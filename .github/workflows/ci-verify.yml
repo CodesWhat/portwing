@@ -516,6 +516,96 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  # Builds the Compose stage of the image Dockerfiles the way GoReleaser does:
+  # all three platforms in ONE buildx invocation on a fresh docker-container
+  # builder. The stage runs on $BUILDPLATFORM with a shared module-cache mount,
+  # so the platform RUNs execute concurrently against one cold cache. That is the
+  # condition that left go.sum entries missing in the 2026-11-27 release (tagged,
+  # never published), and no other PR check builds this stage. Sequential or
+  # warm-cache builds pass with that bug, so don't "optimize" this into either.
+  # No QEMU: the stage runs natively on the runner, only GOARCH differs.
+  #
+  # Advisory: not a required context, and not to be added to the ruleset. It
+  # reports on every PR shape; the build steps are gated on the paths that can
+  # affect the stage, never the workflow trigger.
+  image-compose-stage:
+    name: "Image: Compose Stage Build"
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            auth.docker.io:443
+            codeload.github.com:443
+            docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
+            docker-images-prod.s3.dualstack.us-west-2.amazonaws.com:443
+            github.com:443
+            production.cloudfront.docker.com:443
+            proxy.golang.org:443
+            registry-1.docker.io:443
+            release-assets.githubusercontent.com:443
+            storage.googleapis.com:443
+            sum.golang.org:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          # The PR merge commit and its first parent (the base) are enough to
+          # see which files the PR changes.
+          fetch-depth: 2
+
+      - name: Do the changes touch the image build
+        id: paths
+        run: |
+          set -uo pipefail
+          # No `-e`: when the diff can't be read, build anyway.
+          build=true
+          if changed="$(git diff --name-only HEAD^1 HEAD 2>/dev/null)"; then
+            if ! grep -Eq '^(Dockerfile[^/]*|go\.mod|go\.sum|\.goreleaser\.yml|\.github/workflows/ci-verify\.yml)$' <<<"${changed}"; then
+              build=false
+            fi
+          fi
+          echo "Image build needed: ${build}"
+          echo "build=${build}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        if: steps.paths.outputs.build == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        with:
+          driver: docker-container
+
+      - name: Build compose-builder (Dockerfile.release)
+        if: steps.paths.outputs.build == 'true'
+        run: >
+          docker buildx build
+          --platform linux/amd64,linux/arm64,linux/arm/v7
+          --target compose-builder --output type=cacheonly
+          -f Dockerfile.release .
+
+      - name: Build compose-builder (Dockerfile)
+        if: steps.paths.outputs.build == 'true'
+        run: >
+          docker buildx build
+          --platform linux/amd64,linux/arm64,linux/arm/v7
+          --target compose-builder --output type=cacheonly
+          -f Dockerfile .
+
+      - name: Build compose-builder (Dockerfile.armv7)
+        if: steps.paths.outputs.build == 'true'
+        run: >
+          docker buildx build
+          --platform linux/amd64,linux/arm64,linux/arm/v7
+          --target compose-builder --output type=cacheonly
+          -f Dockerfile.armv7 .
+
   codecov:
     name: "Coverage: Codecov Upload"
     needs: [changes, go-ci, go-ci-receipt]
