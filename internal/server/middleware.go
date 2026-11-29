@@ -94,9 +94,15 @@ type RateLimiter struct {
 	// preAuth bounds, per limiter key, how many requests are in the
 	// pre-verification phase (header/body read plus the credential check).
 	// Entries exist only while a request holds or waits for a slot.
-	preAuthMu  sync.Mutex
-	preAuth    map[string]*preAuthSem
-	maxPreAuth int
+	preAuthMu sync.Mutex
+	preAuth   map[string]*preAuthSem
+	// largeBody counts, per limiter key, the large signed-body slots a
+	// source holds. It is guarded by largeBodyMu, which also covers the
+	// non-blocking take from largeSignedBodySlots so the count and the slot
+	// move together.
+	largeBodyMu sync.Mutex
+	largeBody   map[string]int
+	maxPreAuth  int
 
 	trustedProxies []*net.IPNet
 
@@ -570,7 +576,13 @@ const (
 	// at once, agent-wide. Buffering happens before the signature is checked,
 	// so without it unauthenticated callers could pin 32 MiB each.
 	maxLargeSignedBodies = 4
-	composePath          = "/_portwing/compose"
+	// maxLargeSignedBodiesPerSource caps how many of those slots one source
+	// can hold at once. The pool is agent-wide and each slot is held for as
+	// long as the body trickles in, so without a per-source cap one
+	// unauthenticated address could occupy every slot and turn every other
+	// controller's large compose upload away with 503.
+	maxLargeSignedBodiesPerSource = 1
+	composePath                   = "/_portwing/compose"
 )
 
 // largeSignedBodySlots holds one token per compose-sized signed body being
@@ -583,6 +595,41 @@ var largeSignedBodySlots = make(chan struct{}, maxLargeSignedBodies)
 func wantsLargeSignedBody(r *http.Request) bool {
 	return r.Method == http.MethodPost && r.URL.Path == composePath &&
 		(r.ContentLength > maxSignedBodyBytes || r.ContentLength < 0)
+}
+
+// tryAcquireLargeSignedBody takes one agent-wide large-body slot on behalf of
+// ip, without blocking. It refuses when the source already holds
+// maxLargeSignedBodiesPerSource slots or the pool is full. The returned func
+// frees the slot and is safe to call more than once.
+func (rl *RateLimiter) tryAcquireLargeSignedBody(ip string) (func(), bool) {
+	key := limiterKey(ip)
+	rl.largeBodyMu.Lock()
+	defer rl.largeBodyMu.Unlock()
+	if rl.largeBody[key] >= maxLargeSignedBodiesPerSource {
+		return nil, false
+	}
+	select {
+	case largeSignedBodySlots <- struct{}{}:
+	default:
+		return nil, false
+	}
+	if rl.largeBody == nil {
+		rl.largeBody = make(map[string]int)
+	}
+	rl.largeBody[key]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			<-largeSignedBodySlots
+			rl.largeBodyMu.Lock()
+			defer rl.largeBodyMu.Unlock()
+			if n := rl.largeBody[key] - 1; n > 0 {
+				rl.largeBody[key] = n
+			} else {
+				delete(rl.largeBody, key)
+			}
+		})
+	}, true
 }
 
 // authBodyReadDeadline bounds how long the Ed25519 auth path may block
@@ -679,6 +726,35 @@ func clearPreAuthDeadline(w http.ResponseWriter) {
 	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 }
 
+// rejectSignatureFailure answers a request whose signature check failed with
+// 401 and its X-Portwing-Reason, or with the lockout 429 once the source has
+// spent its failure budget. bodyRead says whether the request body was
+// consumed: when it wasn't, the reply must not leave net/http draining it
+// without a deadline.
+func rejectSignatureFailure(w http.ResponseWriter, r *http.Request, rl *RateLimiter, clientIP string, auditor *audit.Logger, reg *metrics.Registry, err error, bodyRead bool) {
+	reason := auth.ReasonFor(err)
+	// A full nonce cache is the agent's own capacity limit, not a
+	// credential failure, so it must not spend the IP's failure
+	// budget or a busy controller would lock itself out with 429.
+	if !errors.Is(err, auth.ErrNonceCapacity) && rl.recordAuthFailure(clientIP) {
+		rejectLockedOut(w, r, clientIP, auditor, reg)
+		return
+	}
+	slog.Warn("ed25519 authentication failed",
+		"ip", applog.Sanitize(clientIP), "reason", applog.Sanitize(reason))
+	auditor.AuthFailure(clientIP, r.Method, r.URL.Path)
+	if reg != nil {
+		reg.IncRequest(r.Method, http.StatusUnauthorized)
+		reg.IncAuthFailure(reason)
+	}
+	setAuthReason(w.Header(), reason)
+	if bodyRead {
+		http.Error(w, auth.RejectionDetail(err), http.StatusUnauthorized)
+		return
+	}
+	rejectUnadmitted(w, r, auth.RejectionDetail(err), http.StatusUnauthorized)
+}
+
 // authDisabled is the one place the server decides authentication is off: no
 // token verifier and no Ed25519 key registry. NewServer's fail-closed check, the
 // auth middleware's pass-through, and the Host check all use it.
@@ -756,15 +832,22 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			if r.Body != nil {
 				limit := int64(maxSignedBodyBytes)
 				if wantsLargeSignedBody(r) {
-					select {
-					case largeSignedBodySlots <- struct{}{}:
-						defer func() { <-largeSignedBodySlots }()
-						limit = maxSignedComposeBodyBytes
-					default:
+					// Header-only checks first, so a request with an unknown
+					// key or malformed signature metadata is answered the way
+					// verification would answer it, without ever holding a
+					// large slot or buffering its body.
+					if err := auth.PrecheckSignatureHeaders(r, ed.Registry); err != nil {
+						rejectSignatureFailure(w, r, rl, clientIP, auditor, reg, err, false)
+						return
+					}
+					releaseLarge, ok := rl.tryAcquireLargeSignedBody(clientIP)
+					if !ok {
 						w.Header().Set("Retry-After", "1")
 						rejectUnadmitted(w, r, "too many large requests in progress", http.StatusServiceUnavailable)
 						return
 					}
+					defer releaseLarge()
+					limit = maxSignedComposeBodyBytes
 				}
 				r.Body = http.MaxBytesReader(w, r.Body, limit)
 
@@ -788,7 +871,17 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 				}
 				if err != nil {
 					if isDeadlineExceeded(err) {
-						http.Error(w, "request body read timed out", http.StatusRequestTimeout)
+						// A body that stalls past the deadline is an
+						// unauthenticated failure like any other, so it spends
+						// the source's failure budget. Otherwise one source
+						// could keep re-opening stalled uploads indefinitely.
+						// The body is half-sent, so the reply must not wait on
+						// net/http draining it.
+						if rl.recordAuthFailure(clientIP) {
+							rejectLockedOut(w, r, clientIP, auditor, reg)
+							return
+						}
+						rejectUnadmitted(w, r, "request body read timed out", http.StatusRequestTimeout)
 						return
 					}
 					http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
@@ -806,23 +899,7 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			releasePreAuth()
 			keyID := verified.KeyID
 			if err != nil {
-				reason := auth.ReasonFor(err)
-				// A full nonce cache is the agent's own capacity limit, not a
-				// credential failure, so it must not spend the IP's failure
-				// budget or a busy controller would lock itself out with 429.
-				if !errors.Is(err, auth.ErrNonceCapacity) && rl.recordAuthFailure(clientIP) {
-					rejectLockedOut(w, r, clientIP, auditor, reg)
-					return
-				}
-				slog.Warn("ed25519 authentication failed",
-					"ip", applog.Sanitize(clientIP), "reason", applog.Sanitize(reason))
-				auditor.AuthFailure(clientIP, r.Method, r.URL.Path)
-				if reg != nil {
-					reg.IncRequest(r.Method, http.StatusUnauthorized)
-					reg.IncAuthFailure(reason)
-				}
-				setAuthReason(w.Header(), reason)
-				http.Error(w, auth.RejectionDetail(err), http.StatusUnauthorized)
+				rejectSignatureFailure(w, r, rl, clientIP, auditor, reg, err, true)
 				return
 			}
 			if verified.NewlyLocked {

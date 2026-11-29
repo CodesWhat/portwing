@@ -139,7 +139,17 @@ one-minute window that opens at the first failure and resets 60 seconds later:
   trade-off: a legitimate client reconnects after rejection, while a client
   that declares a body and never sends it cannot hold the handler in
   `net/http`'s post-response drain. HTTP/2 rejects only the affected stream
-  and keeps its shared connection available for other requests.
+  and keeps its shared connection available for other requests. Replies that
+  `ServeMux` or `net/http` produce before any handler runs (path-cleaning
+  redirects, 404 and 405 replies, `OPTIONS *`) get the same treatment: a
+  request that declares a body gets a 10-second read deadline before routing,
+  lifted once the request authenticates. A signed body that stalls past that
+  deadline counts as a failed attempt for its source.
+- **Large signed bodies:** signed compose bodies over 1 MiB (or of unknown
+  length) are buffered before the signature is checked, so they share four
+  agent-wide slots and one source can hold only one of them at a time. A
+  request with an unknown key or malformed signature headers is refused before
+  it takes a slot.
 - **Memory cap:** At most 10,000 IP entries are tracked simultaneously;
   new entries beyond the cap are silently dropped to prevent memory
   exhaustion (fail-open for tracking, not for auth).

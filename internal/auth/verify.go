@@ -258,6 +258,73 @@ type VerifyResult struct {
 	LockErr error
 }
 
+// signatureHeaders is the header-only part of a signed request, parsed and
+// checked in the order VerifyRequestDetailed reports failures.
+type signatureHeaders struct {
+	kid   string
+	nonce string
+	// tsUnix is the signed timestamp. It is not compared with the clock here:
+	// skew and replay are decided only after the signature verifies, so a
+	// caller without the key cannot probe either.
+	tsUnix int64
+	sig    []byte
+	key    *AuthorizedKey
+}
+
+// parseSignatureHeaders runs every check that needs only the headers and the
+// registry, never the body: presence, nonce format, key lookup, timestamp
+// syntax and signature encoding. A header that is not a number cannot have
+// been signed, so it is just a bad signature.
+func parseSignatureHeaders(r *http.Request, registry *KeyRegistry) (signatureHeaders, error) {
+	sigHeader := r.Header.Get(HeaderSignature)
+	if sigHeader == "" {
+		return signatureHeaders{}, ErrMissingHeaders
+	}
+
+	kidHeader := r.Header.Get(HeaderKeyID)
+	tsHeader := r.Header.Get(HeaderTimestamp)
+	nonceHeader := r.Header.Get(HeaderNonce)
+
+	if kidHeader == "" || tsHeader == "" || nonceHeader == "" {
+		return signatureHeaders{}, ErrMissingHeaders
+	}
+
+	// Validate nonce format: must be exactly 32 hex characters.
+	if len(nonceHeader) != 32 {
+		return signatureHeaders{}, ErrInvalidNonce
+	}
+	if _, err := hex.DecodeString(nonceHeader); err != nil {
+		return signatureHeaders{}, ErrInvalidNonce
+	}
+
+	// Look up key.
+	key, ok := registry.LookupByID(kidHeader)
+	if !ok {
+		return signatureHeaders{}, ErrUnknownKey
+	}
+
+	tsUnix, err := strconv.ParseInt(tsHeader, 10, 64)
+	if err != nil {
+		return signatureHeaders{}, ErrBadSignature
+	}
+
+	// Decode signature (base64url, no padding).
+	sig, err := base64.RawURLEncoding.DecodeString(sigHeader)
+	if err != nil {
+		return signatureHeaders{}, ErrInvalidSig
+	}
+	return signatureHeaders{kid: kidHeader, nonce: nonceHeader, tsUnix: tsUnix, sig: sig, key: key}, nil
+}
+
+// PrecheckSignatureHeaders runs the header-only checks of VerifyRequestDetailed
+// and returns the error it would return for them, without reading the body or
+// touching the nonce store. A caller that must buffer a large body before
+// verifying uses it to refuse junk metadata first.
+func PrecheckSignatureHeaders(r *http.Request, registry *KeyRegistry) error {
+	_, err := parseSignatureHeaders(r, registry)
+	return err
+}
+
 // VerifyRequest verifies an incoming HTTP request's Ed25519 signature and
 // returns the verified key ID. See VerifyRequestDetailed.
 func VerifyRequest(
@@ -297,47 +364,11 @@ func VerifyRequestDetailed(
 	lru *NonceLRU,
 	maxSkewSeconds int,
 ) (VerifyResult, error) {
-	sigHeader := r.Header.Get(HeaderSignature)
-	if sigHeader == "" {
-		return VerifyResult{}, ErrMissingHeaders
-	}
-
-	kidHeader := r.Header.Get(HeaderKeyID)
-	tsHeader := r.Header.Get(HeaderTimestamp)
-	nonceHeader := r.Header.Get(HeaderNonce)
-
-	if kidHeader == "" || tsHeader == "" || nonceHeader == "" {
-		return VerifyResult{}, ErrMissingHeaders
-	}
-
-	// Validate nonce format: must be exactly 32 hex characters.
-	if len(nonceHeader) != 32 {
-		return VerifyResult{}, ErrInvalidNonce
-	}
-	if _, err := hex.DecodeString(nonceHeader); err != nil {
-		return VerifyResult{}, ErrInvalidNonce
-	}
-
-	// Look up key.
-	key, ok := registry.LookupByID(kidHeader)
-	if !ok {
-		return VerifyResult{}, ErrUnknownKey
-	}
-
-	// Parse the timestamp. Skew and replay are decided only after the
-	// signature verifies, so a caller without the key cannot probe either. A
-	// header that is not a number cannot have been signed, so it is just a bad
-	// signature.
-	tsUnix, err := strconv.ParseInt(tsHeader, 10, 64)
+	h, err := parseSignatureHeaders(r, registry)
 	if err != nil {
-		return VerifyResult{}, ErrBadSignature
+		return VerifyResult{}, err
 	}
-
-	// Decode signature (base64url, no padding).
-	sig, err := base64.RawURLEncoding.DecodeString(sigHeader)
-	if err != nil {
-		return VerifyResult{}, ErrInvalidSig
-	}
+	kidHeader, nonceHeader, tsUnix, sig, key := h.kid, h.nonce, h.tsUnix, h.sig, h.key
 
 	// Build the canonical message. Legacy signatures without a version header
 	// remain valid only for query-free requests whose path needs no

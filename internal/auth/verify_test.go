@@ -273,6 +273,52 @@ func TestVerifyRequestLegacyPlainPathStillAccepted(t *testing.T) {
 	}
 }
 
+func TestPrecheckSignatureHeadersMatchesVerification(t *testing.T) {
+	t.Parallel()
+	reg, lru, pub, priv := testSetup(t)
+
+	valid := func() *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "/v1.44/info", nil)
+		signRequest(t, req, nil, priv, pub, time.Now().Unix(), randomNonce(t))
+		return req
+	}
+	for name, tc := range map[string]struct {
+		mutate func(*http.Request)
+		want   error
+	}{
+		"valid":             {func(*http.Request) {}, nil},
+		"missing signature": {func(r *http.Request) { r.Header.Del(HeaderSignature) }, ErrMissingHeaders},
+		"missing key id":    {func(r *http.Request) { r.Header.Del(HeaderKeyID) }, ErrMissingHeaders},
+		"short nonce":       {func(r *http.Request) { r.Header.Set(HeaderNonce, "abc") }, ErrInvalidNonce},
+		"unknown key":       {func(r *http.Request) { r.Header.Set(HeaderKeyID, "0000000000000000") }, ErrUnknownKey},
+		"bad timestamp":     {func(r *http.Request) { r.Header.Set(HeaderTimestamp, "soon") }, ErrBadSignature},
+		"bad signature enc": {func(r *http.Request) { r.Header.Set(HeaderSignature, "!!!") }, ErrInvalidSig},
+	} {
+		req := valid()
+		tc.mutate(req)
+		precheck := PrecheckSignatureHeaders(req, reg)
+		_, verify := VerifyRequestDetailed(req, nil, reg, lru, 60)
+		if !errors.Is(precheck, tc.want) {
+			t.Errorf("%s: precheck = %v, want %v", name, precheck, tc.want)
+		}
+		if tc.want != nil && !errors.Is(verify, tc.want) {
+			t.Errorf("%s: verification = %v, want %v (precheck must agree with it)", name, verify, tc.want)
+		}
+	}
+
+	// The precheck must not consume the nonce.
+	req := valid()
+	if err := PrecheckSignatureHeaders(req, reg); err != nil {
+		t.Fatalf("precheck: %v", err)
+	}
+	if lru.Seen(req.Header.Get(HeaderNonce)) {
+		t.Fatal("precheck recorded the nonce")
+	}
+	if _, err := VerifyRequestDetailed(req, nil, reg, lru, 60); err != nil {
+		t.Fatalf("request still verifies after the precheck: %v", err)
+	}
+}
+
 func TestVerifyRequest_BadSignature(t *testing.T) {
 	t.Parallel()
 	reg, lru, pub, priv := testSetup(t)
