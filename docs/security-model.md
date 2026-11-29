@@ -226,7 +226,8 @@ headers (`X-Portwing-Key-ID`, `X-Portwing-Timestamp`, `X-Portwing-Nonce`,
 verifies the Ed25519 signature over
 `METHOD\nREQUEST-TARGET\nbody-sha256-hex\ntimestamp\nnonce`, where the request
 target is the escaped path plus the exact raw query string. Unversioned legacy
-signatures are accepted only for query-free requests. No new dependencies.
+signatures are accepted only for query-free requests whose path needs no
+percent-encoding. No new dependencies.
 
 **Audience-bound signatures (version 3):** `X-Portwing-Signature-Version: 3`
 signs `portwing-sig-v3\nAGENT-ID\nMETHOD\nREQUEST-TARGET\nbody-sha256-hex\ntimestamp\nnonce`,

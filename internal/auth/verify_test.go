@@ -208,6 +208,71 @@ func TestVerifyRequest_LegacyCompatibilityIsQueryFreeOnly(t *testing.T) {
 	})
 }
 
+// copySignatureHeaders returns a request for target carrying the signature
+// headers of src, so a signature made over one target can be presented on
+// another.
+func copySignatureHeaders(t *testing.T, src *http.Request, target string) *http.Request {
+	t.Helper()
+	dst := httptest.NewRequest(src.Method, target, nil)
+	for k, v := range src.Header {
+		dst.Header[k] = v
+	}
+	return dst
+}
+
+func TestVerifyRequestLegacyRejectsEncodedSlash(t *testing.T) {
+	t.Parallel()
+	reg, lru, pub, priv := testSetup(t)
+	nonce := randomNonce(t)
+	signed := httptest.NewRequest(http.MethodPost, "/containers/abc/stop", nil)
+	signRequest(t, signed, nil, priv, pub, time.Now().Unix(), nonce)
+	signed.Header.Del(HeaderSignatureVersion)
+	if _, err := VerifyRequest(signed.Clone(signed.Context()), nil, reg, lru, 60); err != nil {
+		t.Fatalf("legacy signature must verify on its own target: %v", err)
+	}
+
+	// A fresh nonce store, so the replay above does not mask the check.
+	_, lru2, _, _ := testSetup(t)
+	req := copySignatureHeaders(t, signed, "/containers/abc%2Fstop")
+	if req.URL.RawPath == "" {
+		t.Fatal("test setup: expected RawPath to be set")
+	}
+	if _, err := VerifyRequest(req, nil, reg, lru2, 60); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("expected ErrBadSignature for an encoded legacy path, got: %v", err)
+	}
+	if lru2.Seen(nonce) {
+		t.Fatal("rejected legacy request must not record its nonce")
+	}
+}
+
+func TestVerifyRequestLegacyRejectsV2SignatureDowngrade(t *testing.T) {
+	t.Parallel()
+	reg, lru, pub, priv := testSetup(t)
+	signed := httptest.NewRequest(http.MethodGet, "/images/a%2Fb/json", nil)
+	signRequest(t, signed, nil, priv, pub, time.Now().Unix(), randomNonce(t))
+	if _, err := VerifyRequest(signed.Clone(signed.Context()), nil, reg, lru, 60); err != nil {
+		t.Fatalf("version 2 signature must verify on its own target: %v", err)
+	}
+
+	_, lru2, _, _ := testSetup(t)
+	req := copySignatureHeaders(t, signed, "/images/a%252Fb/json")
+	req.Header.Del(HeaderSignatureVersion)
+	if _, err := VerifyRequest(req, nil, reg, lru2, 60); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("expected ErrBadSignature for a version 2 signature replayed as legacy, got: %v", err)
+	}
+}
+
+func TestVerifyRequestLegacyPlainPathStillAccepted(t *testing.T) {
+	t.Parallel()
+	reg, lru, pub, priv := testSetup(t)
+	req := httptest.NewRequest(http.MethodGet, "/v1.43/containers/json", nil)
+	signRequest(t, req, nil, priv, pub, time.Now().Unix(), randomNonce(t))
+	req.Header.Del(HeaderSignatureVersion)
+	if _, err := VerifyRequest(req, nil, reg, lru, 60); err != nil {
+		t.Fatalf("plain legacy path must still verify: %v", err)
+	}
+}
+
 func TestVerifyRequest_BadSignature(t *testing.T) {
 	t.Parallel()
 	reg, lru, pub, priv := testSetup(t)

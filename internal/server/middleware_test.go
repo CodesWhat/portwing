@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -892,6 +893,45 @@ func TestEd25519MiddlewareBadTimestamp(t *testing.T) {
 	}
 	if got := rec.Header().Get(auth.HeaderReason); got != "timestamp-skew" {
 		t.Errorf("X-Portwing-Reason: got %q want %q", got, "timestamp-skew")
+	}
+}
+
+// TestEd25519LegacyEncodedTargetNotDispatched checks that a legacy (no version
+// header) signature made over "/containers/abc/stop" is not accepted for the
+// raw target "/containers/abc%2Fstop", and that nothing reaches the handler.
+func TestEd25519LegacyEncodedTargetNotDispatched(t *testing.T) {
+	t.Parallel()
+	ed, priv := setupEd25519(t)
+	rl := NewRateLimiter()
+	t.Cleanup(rl.Stop)
+	var calls atomic.Int32
+	h := rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodPost, "/containers/abc%2Fstop", nil)
+	// Sign the decoded path, the way a legacy signer would.
+	tsUnix := time.Now().Unix()
+	nonce := freshNonce(t)
+	msg := auth.CanonicalMessage(http.MethodPost, "/containers/abc/stop", auth.BodyHashHex(nil), tsUnix, nonce)
+	pub := priv.Public().(ed25519.PublicKey)
+	keyID := sha256.Sum256(pub)
+	req.Header.Set(auth.HeaderKeyID, hex.EncodeToString(keyID[:8]))
+	req.Header.Set(auth.HeaderTimestamp, strconv.FormatInt(tsUnix, 10))
+	req.Header.Set(auth.HeaderNonce, nonce)
+	req.Header.Set(auth.HeaderSignature, base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, msg)))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rec.Code)
+	}
+	if got := rec.Header().Get("X-Portwing-Reason"); got != "invalid-signature" {
+		t.Errorf("X-Portwing-Reason: got %q want invalid-signature", got)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("handler ran %d times for an encoded legacy target, want 0", n)
 	}
 }
 

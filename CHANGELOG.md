@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Unversioned (legacy) request signatures are now refused when the request path needs percent-encoding. Before, `/containers/abc%2Fstop` verified against a signature made for `/containers/abc/stop`, and a version 2 signature over a path containing `%` could be replayed as legacy. Clients that percent-encode path segments need to sign with version 2 or later.
+
 ### Changed
 
 - PRs that touch the image Dockerfiles, `go.mod`, `go.sum` or `.goreleaser.yml` now build the `compose-builder` stage for amd64, arm64 and arm/v7 in one cold buildx run (`Image: Compose Stage Build`, advisory). That's the condition that broke the v1.6.1 release image, and no PR check covered it before. `RELEASING.md` now requires the same single-invocation, fresh-builder build before tagging.

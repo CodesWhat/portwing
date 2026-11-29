@@ -340,8 +340,12 @@ func VerifyRequestDetailed(
 	}
 
 	// Build the canonical message. Legacy signatures without a version header
-	// remain valid only for query-free requests; accepting them with a query
-	// would preserve the query-tampering vulnerability fixed by version 2.
+	// remain valid only for query-free requests whose path needs no
+	// percent-encoding. A query would preserve the query-tampering
+	// vulnerability fixed by version 2, and the legacy message covers the
+	// decoded path, so "/a%2Fb" would verify against a signature made for
+	// "/a/b" (and a version 2 signature over "/a%2Fb" could be replayed as
+	// legacy on "/a%252Fb").
 	policy := registry.signaturePolicy()
 	bodyHash := BodyHashHex(body)
 	var (
@@ -368,6 +372,9 @@ func VerifyRequestDetailed(
 	case "":
 		version = 1
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
+			return VerifyResult{}, ErrBadSignature
+		}
+		if r.URL.EscapedPath() != r.URL.Path {
 			return VerifyResult{}, ErrBadSignature
 		}
 		msg = CanonicalMessage(r.Method, r.URL.Path, bodyHash, tsUnix, nonceHeader)
