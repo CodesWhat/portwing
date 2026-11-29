@@ -231,6 +231,30 @@ func TestRunHashToken_NoInput(t *testing.T) {
 	}
 }
 
+// A pipe handed over as an *os.File isn't a character device, so it takes the
+// plain read path.
+func TestRunHashTokenNonTerminalFileUsesPlainRead(t *testing.T) {
+	t.Parallel()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if _, err := w.WriteString("mysecrettoken\n"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+
+	var stdout, stderr bytes.Buffer
+	code := runHashToken(r, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("want exit 0, got %d; stderr: %s", code, stderr.String())
+	}
+	if out := strings.TrimSpace(stdout.String()); !strings.HasPrefix(out, "$argon2id$") {
+		t.Fatalf("expected argon2id PHC, got %q", out)
+	}
+}
+
 func TestRunHashToken_ScanError(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
