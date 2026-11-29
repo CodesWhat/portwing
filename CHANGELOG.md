@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.6.2] - 2026-11-27
+
+v1.6.1 was tagged but never published: GoReleaser failed on the image build, so there's no GitHub release and no images for it. v1.6.2 carries everything listed under v1.6.1 below.
+
+### Fixed
+
+- The release image's bundled Compose build no longer fails on missing `go.sum` entries. The Compose build stage in `Dockerfile.release`, `Dockerfile` and `Dockerfile.armv7` runs `go mod tidy` after the patched `go get`, so the transitive modules it pulls forward get their checksums before `go mod verify` and the build.
+
 ## [v1.6.1] - 2026-11-27
 
 ### Changed
