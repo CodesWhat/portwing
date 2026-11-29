@@ -7,11 +7,18 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"time"
 )
+
+// maxConnectResponseBytes bounds the proxy's CONNECT reply (status line plus
+// headers). The reply arrives before controller TLS and before any websocket
+// read limit applies, so without a cap a hostile proxy could stream header
+// bytes until the handshake timeout.
+const maxConnectResponseBytes = 16 << 10
 
 // dialFunc is the signature of a context-aware network dial.
 type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -90,12 +97,23 @@ func proxyConnectExchange(conn net.Conn, proxyURL *url.URL, addr string) error {
 		return fmt.Errorf("proxy CONNECT to %s: %w", addr, err)
 	}
 
-	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+	lr := &io.LimitedReader{R: conn, N: maxConnectResponseBytes}
+	br := bufio.NewReader(lr)
+	resp, err := http.ReadResponse(br, req)
 	if err != nil {
+		if lr.N == 0 {
+			return fmt.Errorf("proxy CONNECT to %s: response exceeded %d bytes", addr, maxConnectResponseBytes)
+		}
 		return fmt.Errorf("proxy CONNECT to %s: reading response: %w", addr, err)
 	}
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("proxy refused CONNECT to %s: %q", addr, resp.Status)
+	}
+	// A proxy must not speak before the client's TLS ClientHello. Anything
+	// already buffered would be lost to the TLS layer, which reads conn itself.
+	if br.Buffered() > 0 {
+		return fmt.Errorf("proxy CONNECT to %s: unexpected data after the response head", addr)
 	}
 	return nil
 }

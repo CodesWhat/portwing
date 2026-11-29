@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -419,5 +420,82 @@ func TestConnectProxyCredentialsSentAsProxyAuthorization(t *testing.T) {
 	}
 	if !strings.HasPrefix(heads[0], "CONNECT "+upstream+" HTTP/1.1\r\n") {
 		t.Errorf("unexpected CONNECT request line:\n%s", heads[0])
+	}
+}
+
+// TestConnectProxyResponseOverLimitFailsFast: a reply that never ends its
+// header block must be cut off at the byte cap, not at the handshake timeout.
+func TestConnectProxyResponseOverLimitFailsFast(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]string{
+		"oversized header line": "HTTP/1.1 200 OK\r\nX-Pad: " + strings.Repeat("a", 64<<10) + "\r\n\r\n",
+		"oversized status line": "HTTP/1.1 200 " + strings.Repeat("a", 64<<10) + "\r\n\r\n",
+	}
+	for name, reply := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			proxy := newRawProxy(t, func(conn net.Conn, _ string) {
+				_, _ = io.WriteString(conn, reply)
+			})
+			established, elapsed, err := connectViaRawProxy(t, proxy.addr, proxyTestController(t), 8*time.Second)
+			if established {
+				t.Fatal("established = true through an oversized proxy reply")
+			}
+			if err == nil || !strings.Contains(err.Error(), "exceeded") {
+				t.Fatalf("err = %v, want a response-size error", err)
+			}
+			if elapsed > 3*time.Second {
+				t.Fatalf("took %s, want well under the 10s handshake timeout", elapsed)
+			}
+		})
+	}
+}
+
+// TestConnectProxyResponseUnderLimitEstablishes: a legitimate reply with a few
+// KiB of headers still opens the tunnel.
+func TestConnectProxyResponseUnderLimitEstablishes(t *testing.T) {
+	t.Parallel()
+
+	controller := proxyTestController(t)
+	upstream := strings.TrimPrefix(controller, "http://")
+	proxy := newRawProxy(t, func(conn net.Conn, _ string) {
+		up, err := net.Dial("tcp", upstream)
+		if err != nil {
+			return
+		}
+		defer up.Close()
+		var b strings.Builder
+		b.WriteString("HTTP/1.1 200 Connection established\r\n")
+		for i := 0; i < 8; i++ {
+			fmt.Fprintf(&b, "X-Pad-%d: %s\r\n", i, strings.Repeat("a", 1000))
+		}
+		b.WriteString("\r\n")
+		_, _ = io.WriteString(conn, b.String())
+		done := make(chan struct{}, 2)
+		go func() { _, _ = io.Copy(up, conn); done <- struct{}{} }()
+		go func() { _, _ = io.Copy(conn, up); done <- struct{}{} }()
+		<-done
+	})
+	established, _, err := connectViaRawProxy(t, proxy.addr, controller, 3*time.Second)
+	if !established {
+		t.Fatalf("established = false, want true (err=%v)", err)
+	}
+}
+
+// TestConnectProxyDataBeforeClientHelloFailsClosed: bytes the proxy sends right
+// behind its 200 would be swallowed by the response reader, so refuse them.
+func TestConnectProxyDataBeforeClientHelloFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	proxy := newRawProxy(t, func(conn net.Conn, _ string) {
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\n\r\nearly tunnel bytes")
+	})
+	established, _, err := connectViaRawProxy(t, proxy.addr, proxyTestController(t), 3*time.Second)
+	if established {
+		t.Fatal("established = true despite data before the ClientHello")
+	}
+	if err == nil || !strings.Contains(err.Error(), "unexpected data") {
+		t.Fatalf("err = %v, want the unexpected-data error", err)
 	}
 }
