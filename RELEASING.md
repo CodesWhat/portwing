@@ -45,7 +45,7 @@
 
 6. **No source version bump needed** — the binary's version is injected at build time via GoReleaser ldflags (`-X github.com/codeswhat/portwing/internal/protocol.AgentVersion={{.Version}}`). `AgentVersion` in `internal/protocol/version.go` must stay a `var`: `-X` silently does nothing to a `const`.
 
-7. **Lefthook pre-push** — runs automatically on `git push`. Sequence: clean-tree → release contract (`scripts/package-release-config-test.sh`) and docs archive contract (`scripts/docs-archive-config-test.sh`) → goreleaser snapshot → lint → Qlty → test (-race) → govulncheck → fuzz smoke → actionlint → zizmor → web (`npm run check:web`). The push is blocked if any step fails.
+7. **Lefthook pre-push** — runs automatically on `git push`. Sequence: clean-tree → release contract (`scripts/package-release-config-test.sh`) and docs archive contract (`scripts/docs-archive-config-test.sh`) → goreleaser snapshot → lint → Qlty → test (-race) → govulncheck → fuzz smoke → actionlint → zizmor → web (`npm run check:web`). The push is blocked if any step fails. The snapshot skips `docker`, so pre-push doesn't build the container image; see [Release build before tagging](#release-build-before-tagging).
 
 ---
 
@@ -195,6 +195,33 @@ ones. `quality-report-aggregate` counts artifacts from the current attempt
 only, so a failed-jobs rerun leaves it short of the reports the earlier attempt
 already uploaded.
 
+## Release build before tagging
+
+Run this on the promotion head (the `dev/v1.0` commit being promoted) before
+you dispatch `release-cut.yml`. A tag is permanent: on 2026-11-27 a patch was
+tagged, then GoReleaser failed in the Compose build stage of
+`Dockerfile.release` on missing `go.sum` entries, which left a tag with no
+GitHub release and no images. The lefthook pre-push snapshot above passes
+`--skip=sign,docker,publish,sbom`, so it never builds the image. This step does.
+
+1. Snapshot the full pipeline the way `release.yml` runs it, minus publish and
+   signing:
+
+   ```sh
+   goreleaser release --snapshot --clean --skip=sign,publish,sbom
+   ```
+
+2. Build `Dockerfile.release` on the NAS testbed for `linux/amd64`,
+   `linux/arm64` and `linux/arm/v7`, one build at a time, with a cold module
+   cache and never `--no-cache`. Stage the prebuilt binary at
+   `$TARGETPLATFORM/portwing` in the build context first, as GoReleaser does.
+3. If the full image can't be built there, build the `compose-builder` stage
+   alone in a fresh `golang` container for each architecture. That's the
+   accepted fallback.
+
+Dispatch `release-cut.yml` only after both pass. The release-cut workflow
+doesn't build images, so a break in the image build only shows up after the tag.
+
 ## Cutting the tag
 
 **Preferred path: use the `release-cut` workflow.**
@@ -206,7 +233,7 @@ Go to **Actions → Release: Cut** → **Run workflow** on `main`. The workflow:
 - Validates the CHANGELOG entry is non-empty for the computed tag
 - Creates and pushes an annotated tag using the repo bot identity
 
-For a release candidate, pass an explicit version such as `1.6.1-rc.1`.
+For a release candidate, pass an explicit version such as `1.6.2-rc.1`.
 Use that exact version in the newest dated changelog heading and the current
 release references. The same checks run before the tag is pushed. GoReleaser
 marks it as a prerelease and leaves the stable container `latest` tag
