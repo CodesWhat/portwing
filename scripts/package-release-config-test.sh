@@ -584,6 +584,39 @@ done
 require_exactly_one_active "examples/observability/docker-compose.yml" '^[[:space:]]+test:' \
 	'test: ["CMD", "/usr/bin/portwing", "healthcheck"]' \
 	"the observability example must use the shell-free Portwing healthcheck"
+# The example Prometheus only needs the public certificate as its CA file.
+# Mounting the whole kubernetes.io/tls secret would also hand it the server
+# private key, which the Compose example already avoids. Check each volume that
+# references portwing-tls: it must carry an items list whose only key is
+# tls.crt. standard.yaml keeps its full mount because the agent serves TLS.
+observability_tls_volumes="$(active_lines examples/kubernetes/observability-standard.yaml | awk '
+	function finish() {
+		if (in_tls) {
+			found++
+			if (!has_items || keys != 1 || bad) failed = 1
+		}
+		in_tls = 0; has_items = 0; keys = 0; bad = 0
+	}
+	/^---/ || /^[[:space:]]*- name:/ { finish() }
+	/^[[:space:]]*secretName:[[:space:]]*portwing-tls[[:space:]]*$/ { in_tls = 1; next }
+	in_tls && /^[[:space:]]*items:/ { has_items = 1; next }
+	in_tls && /^[[:space:]]*- key:/ {
+		keys++
+		if ($0 !~ /^[[:space:]]*- key:[[:space:]]*tls\.crt[[:space:]]*$/) bad = 1
+	}
+	END {
+		finish()
+		if (found == 0) print "missing"
+		else if (failed) print "failed"
+		else print "ok"
+	}
+')"
+if [ "${observability_tls_volumes}" != "ok" ]; then
+	echo "FAIL: the example Prometheus must receive only the public TLS certificate, never the server private key (examples/kubernetes/observability-standard.yaml)" >&2
+	failures=$((failures + 1))
+fi
+reject_text "examples/kubernetes/observability-standard.yaml" "tls.key" "the example Prometheus must receive only the public TLS certificate, never the server private key"
+require_text "examples/kubernetes/standard.yaml" "TLS_KEY" "the standard Kubernetes example must keep mounting the server key for the agent"
 openapi_agent_version_examples="$(awk '
 	/^        (version|agentVersion):[[:space:]]*$/ { in_agent_version = 1; next }
 	in_agent_version && /^[[:space:]]+example: "[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?"$/ {

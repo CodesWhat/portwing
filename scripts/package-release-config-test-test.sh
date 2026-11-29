@@ -42,6 +42,7 @@ cp website/src/app/data/faq.ts "${fixture}/website/src/app/data/"
 cp .grype.yaml Dockerfile Dockerfile.dev Dockerfile.armv7 Dockerfile.release "${fixture}/"
 cp api/openapi.yaml "${fixture}/api/"
 cp examples/observability/docker-compose.yml "${fixture}/examples/observability/"
+cp examples/kubernetes/observability-standard.yaml "${fixture}/examples/kubernetes/"
 cp docs/content/docs/current/api-reference.mdx "${fixture}/docs/content/docs/current/"
 cp docs/content/docs/current/standalone-mode.mdx "${fixture}/docs/content/docs/current/"
 cp docs/content/docs/current/observability.mdx "${fixture}/docs/content/docs/current/"
@@ -482,6 +483,23 @@ expect_release_contract_failure \
 	"FAIL: release-cut.yml must prove TARGET_SHA is on origin/main before creating the release tag" \
 	"the package release contract must reject a release cut that can tag a commit outside origin/main"
 restore_release_workflows
+
+obs_tls="${fixture}/examples/kubernetes/observability-standard.yaml"
+cp "${obs_tls}" "${obs_tls}.backup"
+sed '/^            items:$/,/^                path: tls.crt$/d' "${obs_tls}.backup" >"${obs_tls}"
+if cmp -s "${obs_tls}" "${obs_tls}.backup"; then
+	echo "FAIL: the observability TLS mutation did not change the fixture" >&2
+	exit 1
+fi
+expect_release_contract_failure \
+	"FAIL: the example Prometheus must receive only the public TLS certificate, never the server private key" \
+	"the package release contract must reject an observability example that mounts the whole TLS secret"
+cp "${obs_tls}.backup" "${obs_tls}"
+sed 's/key: tls.crt/key: tls.key/; s/path: tls.crt/path: tls.key/' "${obs_tls}.backup" >"${obs_tls}"
+expect_release_contract_failure \
+	"FAIL: the example Prometheus must receive only the public TLS certificate, never the server private key" \
+	"the package release contract must reject an observability example that projects the private key"
+mv "${obs_tls}.backup" "${obs_tls}"
 
 prefix_version="${release_version}0"
 readme_prefix_backup="${fixture}/README.md.prefix-version-backup"
