@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MIT
+
+package edge
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"time"
+)
+
+// dialFunc is the signature of a context-aware network dial.
+type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// dialHTTPConnect returns a dial function that reaches addr through an HTTP
+// proxy with a CONNECT tunnel.
+//
+// gorilla/websocket's built-in CONNECT dialer indexes the reply's status text
+// without checking it exists, so a proxy answering "HTTP/1.1 403" with no
+// reason phrase panics the whole agent, and it reads the reply with no size
+// limit. This one reports every refusal as an ordinary dial error, which
+// the reconnect loop retries.
+func dialHTTPConnect(proxyURL *url.URL, forward dialFunc) dialFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := forward(ctx, network, proxyHostPort(proxyURL))
+		if err != nil {
+			return nil, err
+		}
+		// gorilla applies its handshake deadline only after the dial returns,
+		// so the CONNECT exchange needs the context's deadline of its own.
+		if dl, ok := ctx.Deadline(); ok {
+			if err := conn.SetDeadline(dl); err != nil {
+				_ = conn.Close()
+				return nil, err
+			}
+		}
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		defer stop()
+
+		if err := proxyConnectExchange(conn, proxyURL, addr); err != nil {
+			_ = conn.Close()
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			return nil, err
+		}
+		if !stop() {
+			// The context ended during the exchange and closed the conn.
+			_ = conn.Close()
+			return nil, ctx.Err()
+		}
+		if err := conn.SetDeadline(time.Time{}); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return conn, nil
+	}
+}
+
+// proxyHostPort is the proxy's dial address, defaulting to port 80 like
+// gorilla's own proxy dialer.
+func proxyHostPort(proxyURL *url.URL) string {
+	if proxyURL.Port() != "" {
+		return proxyURL.Host
+	}
+	return net.JoinHostPort(proxyURL.Hostname(), "80")
+}
+
+// proxyConnectExchange sends CONNECT addr and checks the proxy's reply.
+func proxyConnectExchange(conn net.Conn, proxyURL *url.URL, addr string) error {
+	header := http.Header{}
+	if proxyURL.User != nil {
+		// Credentials go out only when a password is present, as gorilla does.
+		if pass, ok := proxyURL.User.Password(); ok {
+			cred := proxyURL.User.Username() + ":" + pass
+			header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(cred)))
+		}
+	}
+	req := &http.Request{
+		Method: http.MethodConnect,
+		URL:    &url.URL{Opaque: addr},
+		Host:   addr,
+		Header: header,
+	}
+	if err := req.Write(conn); err != nil {
+		return fmt.Errorf("proxy CONNECT to %s: %w", addr, err)
+	}
+
+	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+	if err != nil {
+		return fmt.Errorf("proxy CONNECT to %s: reading response: %w", addr, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("proxy refused CONNECT to %s: %q", addr, resp.Status)
+	}
+	return nil
+}

@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - PRs that touch the image Dockerfiles, `go.mod`, `go.sum` or `.goreleaser.yml` now build the `compose-builder` stage for amd64, arm64 and arm/v7 in one cold buildx run (`Image: Compose Stage Build`, advisory). That's the condition that broke the v1.6.1 release image, and no PR check covered it before. `RELEASING.md` now requires the same single-invocation, fresh-builder build before tagging.
 
+### Fixed
+
+- An HTTP proxy that refuses the controller tunnel without a reason phrase (a bare `HTTP/1.1 403`) no longer crashes the agent. The CONNECT exchange moved out of the websocket library, which indexed into the missing text and panicked. A refusal is now a normal dial error and the agent keeps retrying with its health and metrics listener up.
+
 ### Security
 
 - The edge-mode operations listener now has a read timeout (10s) and an idle timeout (120s), so a peer that sends one request and goes quiet can't hold a connection open indefinitely. There's no write timeout, so slow readers of the audit export aren't cut off.

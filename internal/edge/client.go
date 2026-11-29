@@ -575,6 +575,24 @@ func (c *Client) proxyFunc() func(*http.Request) (*url.URL, error) {
 	}
 }
 
+// controllerProxy resolves the proxy for the controller dial, or nil for a
+// direct connection. The selector sees the same request shape gorilla would
+// give it, so NO_PROXY and the scheme check behave as they always have.
+func (c *Client) controllerProxy(wsURL string) (*url.URL, error) {
+	u, err := url.Parse(wsURL)
+	if err != nil {
+		// Leave the malformed URL for the dialer to report.
+		return nil, nil
+	}
+	switch u.Scheme {
+	case "wss":
+		u.Scheme = "https"
+	case "ws":
+		u.Scheme = "http"
+	}
+	return c.proxyFunc()(&http.Request{URL: u})
+}
+
 // proxySelector is the injected hook when set, otherwise the standard
 // environment lookup.
 func (c *Client) proxySelector() func(*http.Request) (*url.URL, error) {
@@ -630,7 +648,19 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	dialer := websocket.Dialer{
 		TLSClientConfig:  tlsConfig,
 		HandshakeTimeout: 10 * time.Second,
-		Proxy:            c.proxyFunc(),
+	}
+	proxyURL, err := c.controllerProxy(wsURL)
+	if err != nil {
+		return false, fmt.Errorf("websocket dial: %w", err)
+	}
+	switch {
+	case proxyURL == nil:
+	case proxyURL.Scheme == "http":
+		// The CONNECT exchange is ours, not gorilla's, so a proxy refusal is a
+		// retryable dial error and its reply is size-bounded.
+		dialer.NetDialContext = dialHTTPConnect(proxyURL, (&net.Dialer{}).DialContext)
+	default:
+		dialer.Proxy = func(*http.Request) (*url.URL, error) { return proxyURL, nil }
 	}
 
 	slog.Info("connecting to controller", "url", applog.RedactURL(wsURL))
