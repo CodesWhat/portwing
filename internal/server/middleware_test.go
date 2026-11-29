@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1010,6 +1011,61 @@ func TestEd25519MiddlewareReplayedNonce(t *testing.T) {
 	}
 	if got := rec2.Header().Get(auth.HeaderReason); got != "replay" {
 		t.Errorf("X-Portwing-Reason: got %q want %q", got, "replay")
+	}
+}
+
+// TestEd25519MiddlewareConcurrentReplayReachesHandlerOnce sends two copies of
+// the same signed request at once and expects exactly one to reach the handler.
+func TestEd25519MiddlewareConcurrentReplayReachesHandlerOnce(t *testing.T) {
+	t.Parallel()
+	ed, priv := setupEd25519(t)
+	rl := NewRateLimiter()
+	t.Cleanup(rl.Stop)
+	var calls atomic.Int32
+	counting := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	})
+	h := rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, counting)
+
+	nonce := freshNonce(t)
+	tsUnix := time.Now().Unix()
+	recs := [2]*httptest.ResponseRecorder{httptest.NewRecorder(), httptest.NewRecorder()}
+	reqs := [2]*http.Request{}
+	for i := range reqs {
+		reqs[i] = httptest.NewRequest(http.MethodGet, "/path", nil)
+		signEd25519Request(t, reqs[i], nil, priv, tsUnix, nonce)
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range reqs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			h.ServeHTTP(recs[i], reqs[i])
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	var ok, replay int
+	for _, rec := range recs {
+		switch {
+		case rec.Code == http.StatusOK:
+			ok++
+		case rec.Code == http.StatusUnauthorized && rec.Header().Get("X-Portwing-Reason") == "replay":
+			replay++
+		default:
+			t.Fatalf("unexpected response: %d reason %q", rec.Code, rec.Header().Get("X-Portwing-Reason"))
+		}
+	}
+	if ok != 1 || replay != 1 {
+		t.Fatalf("got %d accepted and %d replay rejections, want 1 and 1", ok, replay)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("handler ran %d times, want 1", n)
 	}
 }
 
