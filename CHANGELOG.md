@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `AGENTS.md` listed three direct dependencies when `go.mod` has six. The list now matches, and `scripts/go-direct-deps-test.sh` fails the release checks if `go.mod` or the `x/crypto` imports drift from it.
+- `AGENTS.md` said the fuzz smoke and the ClusterFuzzLite tier cover ten targets. There are eleven, and the counts now say so.
 
 ### Changed
 
