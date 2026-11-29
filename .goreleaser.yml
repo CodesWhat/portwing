@@ -103,6 +103,19 @@ signs:
       - "--yes"
     artifacts: checksum
     output: true
+  # Same keyless signature again under a name OpenSSF Scorecard's Signed-Releases
+  # check recognises (*.sigstore.json). checksums.txt.bundle above stays: the
+  # install script and docs reference it, and Scorecard ignores *.bundle.
+  - id: checksums-sigstore
+    cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args:
+      - "sign-blob"
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - "--yes"
+    artifacts: checksum
+    output: true
   - id: packages
     cmd: cosign
     signature: "${artifact}.bundle"

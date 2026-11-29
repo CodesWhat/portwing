@@ -338,7 +338,7 @@ the Git-backed deployment or update its GitHub status.
 
 `release.yml` runs on the tag push:
 
-1. **GoReleaser** — builds the Linux binaries, archives, native Linux packages, and checksums; keyless-signs each `deb`/`rpm` and the checksum manifest; builds and pushes the multi-arch container image to `ghcr.io/codeswhat/portwing`; cosign keyless-signs the images (`docker_signs`); attaches everything to the GitHub release
+1. **GoReleaser** — builds the Linux binaries, archives, native Linux packages, and checksums; keyless-signs each `deb`/`rpm` and the checksum manifest (`checksums.txt.bundle`, plus a `checksums.txt.sigstore.json` copy that OpenSSF Scorecard recognises); builds and pushes the multi-arch container image to `ghcr.io/codeswhat/portwing`; cosign keyless-signs the images (`docker_signs`); attaches everything to the GitHub release
 2. **Attestations** — SLSA Build L2 provenance for every checksummed release asset (archives, native packages, and per-archive SBOMs) and for the container manifest (`gh attestation verify <asset> --repo CodesWhat/portwing`)
 3. **grype-published-image** — scans the pushed manifest by digest with Grype, once per published platform (`linux/amd64`, `linux/arm64`, `linux/arm/v7`), using `.grype.yaml` for suppressions. This checks what users actually pull at release time; `security-grype.yml` also rescans the latest published release and builds source images for all three platforms. Unlike `verify-published` this job is **not** gated on repository visibility; only its SARIF upload is, so the gate keeps working if the repo ever goes private.
 
@@ -376,7 +376,7 @@ the Git-backed deployment or update its GitHub status.
 
 - GitHub Actions: the `release.yml` run is green
 - GHCR image exists: `docker pull ghcr.io/codeswhat/portwing:<version>`
-- The release page has archives and native packages for every supported platform, each package has a `.bundle`, and `checksums.txt` lists them
+- The release page has archives and native packages for every supported platform, each package has a `.bundle`, and `checksums.txt` lists them and has both `checksums.txt.bundle` and `checksums.txt.sigstore.json`
 - `portwing version` (or `GET /api/v1/version`) on the new image reports the tagged version, not `0.1.0` — this catches ldflags injection regressions
 
 **Local image builds.** The from-source Dockerfiles keep Go build and module caches in BuildKit cache mounts, which never enter image layers. Lanes run NAS image builds one at a time, never with `--no-cache`, and never prune the NAS.
