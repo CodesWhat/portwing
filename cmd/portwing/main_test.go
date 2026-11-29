@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -1021,5 +1022,38 @@ func TestRun_StandardMode_DrainsInFlightRequestOnShutdown(t *testing.T) {
 	// finishes sleeping — this assertion catches that.
 	if runRes.returnedAt.Before(result.done) {
 		t.Fatalf("run() returned at %v, before the in-flight request finished at %v", runRes.returnedAt, result.done)
+	}
+}
+
+// The release build injects the version with -ldflags -X. Every other test
+// compares against protocol.AgentVersion itself, so a const, or a var set from
+// a non-constant expression (which -X also ignores), would pass them all and
+// ship a release that reports 0.0.0-dev. This builds the real binary with a
+// sentinel override and checks what `version` prints.
+func TestVersionHonoursReleaseLinkerOverride(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the binary")
+	}
+	const sentinel = "pw-ldflags-sentinel"
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skipf("no go tool on PATH: %v", err)
+	}
+	bin := filepath.Join(t.TempDir(), "portwing")
+
+	build := exec.CommandContext(t.Context(), goBin, "build", "-o", bin,
+		"-ldflags=-X github.com/codeswhat/portwing/internal/protocol.AgentVersion="+sentinel, ".")
+	build.Dir = "."
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+
+	out, err := exec.CommandContext(t.Context(), bin, "version").Output()
+	if err != nil {
+		t.Fatalf("running version: %v", err)
+	}
+	if got, want := string(out), sentinel+"\n"; got != want {
+		t.Fatalf("version output = %q, want %q (the -X override did not take effect)", got, want)
 	}
 }
