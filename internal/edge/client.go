@@ -692,7 +692,7 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	_, msg, err := conn.ReadMessage()
 	if err != nil {
 		closeWebSocket(conn, "read welcome failure")
-		return false, fmt.Errorf("reading welcome: %w", err)
+		return false, c.controllerReadError("reading welcome", err)
 	}
 
 	var env protocol.Envelope
@@ -744,7 +744,7 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	}
 	if env.Type != protocol.TypeWelcome {
 		closeWebSocket(conn, "unexpected welcome type")
-		return false, fmt.Errorf("expected welcome, got %q", env.Type)
+		return false, fmt.Errorf("expected welcome, got %q", c.logControllerText(env.Type))
 	}
 
 	// Reset per-connection negotiated state so a reconnect to an older
@@ -793,7 +793,7 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 			agentMajor := strings.SplitN(protocol.DrydockCompat, ".", 2)[0]
 			if serverMajor != agentMajor {
 				slog.Warn("controller compat level mismatch",
-					"serverCompatLevel", applog.Sanitize(compat),
+					"serverCompatLevel", c.logControllerText(compat),
 					"agentExpects", protocol.DrydockCompat,
 				)
 			}
@@ -1091,7 +1091,7 @@ func (c *Client) readPump(ctx context.Context) error {
 
 		_, msg, err := c.conn.ReadMessage()
 		if err != nil {
-			return fmt.Errorf("read message: %w", err)
+			return c.controllerReadError("read message", err)
 		}
 
 		// Re-arm the read deadline on every received message, including pings
@@ -1242,9 +1242,9 @@ func (c *Client) readPump(ctx context.Context) error {
 				c.cancelPendingBody(errMsg.RequestID)
 			}
 			slog.Warn("received error from controller",
-				"code", applog.Sanitize(errMsg.Code),
-				"message", applog.Sanitize(errMsg.Message),
-				"requestId", applog.Sanitize(errMsg.RequestID),
+				"code", c.logControllerText(errMsg.Code),
+				"message", c.logControllerText(errMsg.Message),
+				"requestId", c.logControllerText(errMsg.RequestID),
 			)
 
 		default:
@@ -2878,6 +2878,18 @@ const maxLoggedControllerText = 512
 // redaction, then the code is redacted, then the length is bounded.
 func (c *Client) logControllerText(s string) string {
 	return applog.SanitizeField(c.redactEnrollCode(applog.StripControl(s)), maxLoggedControllerText)
+}
+
+// controllerReadError wraps a failed read from the controller socket. A close
+// frame carries controller-chosen text that can echo the in-flight enrollment
+// code, and the websocket error prints it, so the text is dropped and only the
+// close code is kept. Any other error is wrapped unchanged.
+func (c *Client) controllerReadError(prefix string, err error) error {
+	var ce *websocket.CloseError
+	if errors.As(err, &ce) {
+		return fmt.Errorf("%s: controller closed the connection (code %d)", prefix, ce.Code)
+	}
+	return fmt.Errorf("%s: %w", prefix, err)
 }
 
 // redactEnrollCode strips the in-flight enrollment code from controller text.

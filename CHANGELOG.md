@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - PRs that touch the image Dockerfiles, `go.mod`, `go.sum` or `.goreleaser.yml` now build the `compose-builder` stage for amd64, arm64 and arm/v7 in one cold buildx run (`Image: Compose Stage Build`, advisory). That's the condition that broke the v1.6.1 release image, and no PR check covered it before. `RELEASING.md` now requires the same single-invocation, fresh-builder build before tagging.
 
+### Security
+
+- A pending `ENROLL_CODE` no longer reaches the logs through other controller-supplied text. The compat-level warning, steady-state error frames, an unexpected welcome type and websocket close-frame text are redacted or dropped the way hello rejections already were. A close now logs only its status code.
+
 ## [v1.6.2] - 2026-11-29
 
 v1.6.1 was tagged but never published: GoReleaser failed on the image build, so there's no GitHub release and no images for it. v1.6.2 carries everything listed under v1.6.1 below.

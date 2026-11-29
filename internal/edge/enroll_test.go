@@ -675,3 +675,178 @@ func TestEnrollWelcomeParseErrorWithSplitCodeIsRedacted(t *testing.T) {
 		})
 	}
 }
+
+// captureEdgeLogs swaps the process-global slog default for a buffer. Tests
+// that call it must not run in parallel.
+func captureEdgeLogs(t *testing.T) *syncBuffer {
+	t.Helper()
+	buf := &syncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return buf
+}
+
+// runUntilFirstReconnect drives Run through one failed connection and stops it
+// when it schedules the reconnect, so "connection lost" has been logged.
+func runUntilFirstReconnect(t *testing.T, cfg *config.Config) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	oldWait := reconnectWait
+	reconnectWait = func(time.Duration) <-chan time.Time {
+		cancel()
+		ch := make(chan time.Time, 1)
+		ch <- time.Now()
+		return ch
+	}
+	t.Cleanup(func() { reconnectWait = oldWait })
+
+	addr := freeAddr(t)
+	cfg.BindAddress = "127.0.0.1"
+	cfg.Port = portFrom(addr)
+	c := newWireClient(t, cfg)
+	_ = c.Run(ctx)
+}
+
+func TestPendingEnrollCodeRedactedFromCompatWarning(t *testing.T) {
+	logs := captureEdgeLogs(t)
+
+	srv := newControllerServer(t, func(ctrl *websocket.Conn) {
+		readHello(t, ctrl)
+		sendWelcomeMsg(t, ctrl, protocol.WelcomeMessage{
+			PollInterval: 30,
+			Config:       map[string]string{"serverCompatLevel": "999." + testEnrollCode},
+		})
+		_ = ctrl.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, _ = ctrl.ReadMessage()
+	})
+	c := newWireClient(t, enrollConfig(t, srv, testEnrollCode))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, _ = c.connect(ctx)
+
+	out := logs.String()
+	if !strings.Contains(out, "controller compat level mismatch") {
+		t.Fatalf("expected the compat warning to be logged:\n%s", out)
+	}
+	if strings.Contains(out, testEnrollCode) {
+		t.Fatalf("enrollment code leaked through the compat warning:\n%s", out)
+	}
+}
+
+func TestPendingEnrollCodeRedactedFromSteadyStateError(t *testing.T) {
+	logs := captureEdgeLogs(t)
+
+	srv := newControllerServer(t, func(ctrl *websocket.Conn) {
+		readHello(t, ctrl)
+		sendWelcomeMsg(t, ctrl, protocol.WelcomeMessage{PollInterval: 30})
+		sendEnvelope(t, ctrl, protocol.TypeError, protocol.ErrorMessage{
+			Code:      "code-" + testEnrollCode,
+			Message:   "bad " + testEnrollCode,
+			RequestID: "req-" + testEnrollCode,
+		})
+		sendEnvelope(t, ctrl, protocol.TypePing, protocol.PingMessage{Timestamp: 1})
+		waitForPong(t, ctrl)
+	})
+	c := newWireClient(t, enrollConfig(t, srv, testEnrollCode))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = c.connect(ctx)
+
+	out := logs.String()
+	if !strings.Contains(out, "received error from controller") {
+		t.Fatalf("expected the controller error to be logged:\n%s", out)
+	}
+	if strings.Contains(out, testEnrollCode) {
+		t.Fatalf("enrollment code leaked through the steady-state error log:\n%s", out)
+	}
+}
+
+func TestPendingEnrollCodeRedactedFromCloseText(t *testing.T) {
+	const closeCode = 4000
+	closeFrame := websocket.FormatCloseMessage(closeCode, "go away "+testEnrollCode)
+
+	cases := []struct {
+		name      string
+		onUpgrade func(t *testing.T, ctrl *websocket.Conn)
+	}{
+		{"before welcome", func(t *testing.T, ctrl *websocket.Conn) {
+			readHello(t, ctrl)
+			_ = ctrl.WriteControl(websocket.CloseMessage, closeFrame, time.Now().Add(2*time.Second))
+		}},
+		{"after welcome", func(t *testing.T, ctrl *websocket.Conn) {
+			readHello(t, ctrl)
+			sendWelcomeMsg(t, ctrl, protocol.WelcomeMessage{PollInterval: 30})
+			sendEnvelope(t, ctrl, protocol.TypePing, protocol.PingMessage{Timestamp: 1})
+			waitForPong(t, ctrl)
+			_ = ctrl.WriteControl(websocket.CloseMessage, closeFrame, time.Now().Add(2*time.Second))
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureEdgeLogs(t)
+			srv := newControllerServer(t, func(ctrl *websocket.Conn) { tc.onUpgrade(t, ctrl) })
+
+			c := newWireClient(t, enrollConfig(t, srv, testEnrollCode))
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_, err := c.connect(ctx)
+			cancel()
+			if err == nil {
+				t.Fatal("connect returned nil after the controller closed")
+			}
+			if strings.Contains(err.Error(), testEnrollCode) {
+				t.Fatalf("returned error leaks the code: %v", err)
+			}
+			if !strings.Contains(err.Error(), "4000") {
+				t.Fatalf("returned error lost the close code: %v", err)
+			}
+
+			runUntilFirstReconnect(t, enrollConfig(t, srv, testEnrollCode))
+			out := logs.String()
+			if !strings.Contains(out, "connection lost") || !strings.Contains(out, "4000") {
+				t.Fatalf("expected a connection lost log carrying the close code:\n%s", out)
+			}
+			if strings.Contains(out, testEnrollCode) {
+				t.Fatalf("enrollment code leaked through the close text:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestUnexpectedWelcomeTypeRedactsEnrollCode(t *testing.T) {
+	srv := newControllerServer(t, func(ctrl *websocket.Conn) {
+		readHello(t, ctrl)
+		sendEnvelope(t, ctrl, "type-"+testEnrollCode, nil)
+	})
+	c := newWireClient(t, enrollConfig(t, srv, testEnrollCode))
+	_, err := c.connect(context.Background())
+	if err == nil {
+		t.Fatal("connect returned nil")
+	}
+	if !strings.Contains(err.Error(), "expected welcome") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(err.Error(), testEnrollCode) {
+		t.Fatalf("error leaks the code: %v", err)
+	}
+}
+
+// waitForPong reads controller-side frames until the pong arrives, skipping the
+// agent's own startup traffic (metrics, inventory, platform errors).
+func waitForPong(t *testing.T, ctrl *websocket.Conn) {
+	t.Helper()
+	for {
+		_ = ctrl.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, raw, err := ctrl.ReadMessage()
+		if err != nil {
+			t.Errorf("waiting for pong: %v", err)
+			return
+		}
+		var env protocol.Envelope
+		if json.Unmarshal(raw, &env) == nil && env.Type == protocol.TypePong {
+			return
+		}
+	}
+}
