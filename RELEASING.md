@@ -211,15 +211,31 @@ GitHub release and no images. The lefthook pre-push snapshot above passes
    goreleaser release --snapshot --clean --skip=sign,publish,sbom
    ```
 
-2. Build `Dockerfile.release` on the NAS testbed for `linux/amd64`,
-   `linux/arm64` and `linux/arm/v7`, one build at a time, with a cold module
-   cache and never `--no-cache`. Stage the prebuilt binary at
-   `$TARGETPLATFORM/portwing` in the build context first, as GoReleaser does.
-3. If the full image can't be built there, build the `compose-builder` stage
-   alone in a fresh `golang` container for each architecture. That's the
-   accepted fallback.
+2. Build the `compose-builder` stage of `Dockerfile.release` for all three
+   platforms (`linux/amd64`, `linux/arm64`, `linux/arm/v7`) in ONE `buildx`
+   invocation, on a freshly created docker-container builder. That's how
+   GoReleaser runs it: the stage runs on `$BUILDPLATFORM`, so the three
+   platform RUNs execute concurrently against one cold module cache, and that
+   is what broke the 2026-11-27 release. A sequential per-platform build, or any build on a
+   warm cache, passes even with that bug, and a repeat build can reuse the
+   cached RUN layer. Never `--no-cache`, and one build at a time on the NAS.
+   Create the builder inside `--exec`: a plain `nas-docker.sh buildx create`
+   binds to a relay socket that closes when the command ends.
 
-Dispatch `release-cut.yml` only after both pass. The release-cut workflow
+   ```sh
+   bash ~/scripts/nas-docker.sh --exec bash -c 'docker buildx create --name pw-pretag --driver docker-container && docker buildx build --builder pw-pretag --platform linux/amd64,linux/arm64,linux/arm/v7 --target compose-builder --output type=cacheonly -f Dockerfile.release .; rc=$?; docker buildx rm pw-pretag; exit $rc'
+   ```
+
+   The NAS has no QEMU, so the full arm images can't be built there. The
+   stage-level build above is the accepted check for those arches. The
+   `Image: Compose Stage Build` job in `ci-verify.yml` runs the same command on
+   PRs that touch the Dockerfiles, `go.mod`, `go.sum` or `.goreleaser.yml`. It
+   is the PR-time equivalent and is advisory, not a required check.
+3. If the NAS builder isn't available, build the `compose-builder` stage in a
+   fresh `golang` container for each architecture. That's the fallback, and it
+   misses the concurrent-cache condition from step 2.
+
+Dispatch `release-cut.yml` only after steps 1 and 2 pass. The release-cut workflow
 doesn't build images, so a break in the image build only shows up after the tag.
 
 ## Cutting the tag
