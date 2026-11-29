@@ -935,6 +935,54 @@ func TestEd25519LegacyEncodedTargetNotDispatched(t *testing.T) {
 	}
 }
 
+// TestAuthMiddlewareEmptyCredentialNeverMatchesEmptyStringHash checks that a
+// TOKEN_HASH made from the empty string can't authenticate a request that
+// presents no credential, and that the request still counts as a failure.
+func TestAuthMiddlewareEmptyCredentialNeverMatchesEmptyStringHash(t *testing.T) {
+	t.Parallel()
+	phc, err := HashToken("")
+	if err != nil {
+		t.Fatalf("HashToken: %v", err)
+	}
+	params, err := ParsePHC(phc)
+	if err != nil {
+		t.Fatalf("ParsePHC: %v", err)
+	}
+	verifier := newArgon2Verifier(params)
+
+	rl := NewRateLimiter()
+	t.Cleanup(rl.Stop)
+	var calls atomic.Int32
+	h := rl.AuthMiddlewareWithEd25519(verifier, Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "192.0.2.40:12345"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for a credential-less request, got %d", rec.Code)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("next handler ran %d times, want 0", n)
+	}
+	rl.mu.Lock()
+	failures := 0
+	if a := rl.attempts["192.0.2.40"]; a != nil {
+		failures = a.count
+	}
+	rl.mu.Unlock()
+	if failures != 1 {
+		t.Fatalf("recorded failures = %d, want 1", failures)
+	}
+	if !verifier.wouldDerive() {
+		t.Fatal("verifier cache must stay cold after a credential-less request")
+	}
+}
+
 // TestEd25519MiddlewareReplayedNonce verifies replay protection.
 func TestEd25519MiddlewareReplayedNonce(t *testing.T) {
 	t.Parallel()

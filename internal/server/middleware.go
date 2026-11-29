@@ -604,6 +604,23 @@ func isDeadlineExceeded(err error) bool {
 	return errors.Is(err, os.ErrDeadlineExceeded)
 }
 
+// rejectNoCredentials answers a request that presented no usable credential:
+// it counts toward the source's failure budget, is audited and metered, and
+// gets a 401 without any derivation having run.
+func rejectNoCredentials(w http.ResponseWriter, r *http.Request, rl *RateLimiter, clientIP string, auditor *audit.Logger, reg *metrics.Registry) {
+	if rl.recordAuthFailure(clientIP) {
+		rejectLockedOut(w, r, clientIP, auditor, reg)
+		return
+	}
+	slog.Warn("authentication failed: no credentials presented", "ip", applog.Sanitize(clientIP))
+	auditor.AuthFailure(clientIP, r.Method, r.URL.Path)
+	if reg != nil {
+		reg.IncRequest(r.Method, http.StatusUnauthorized)
+		reg.IncAuthFailure("no_credentials")
+	}
+	rejectUnadmitted(w, r, "unauthorized", http.StatusUnauthorized)
+}
+
 // rejectUnadmitted answers a request that was turned away before its body was
 // read. net/http drains an unread request body once the handler returns
 // (server.go's finishRequest, then transfer.go's body.Close), and that drain
@@ -799,21 +816,18 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 		if verifier == nil {
 			// Ed25519 was configured but request had no signature, and there
 			// is no token verifier — authentication required but none presented.
-			if rl.recordAuthFailure(clientIP) {
-				rejectLockedOut(w, r, clientIP, auditor, reg)
-				return
-			}
-			slog.Warn("authentication failed: no credentials presented", "ip", applog.Sanitize(clientIP))
-			auditor.AuthFailure(clientIP, r.Method, r.URL.Path)
-			if reg != nil {
-				reg.IncRequest(r.Method, http.StatusUnauthorized)
-				reg.IncAuthFailure("no_credentials")
-			}
-			rejectUnadmitted(w, r, "unauthorized", http.StatusUnauthorized)
+			rejectNoCredentials(w, r, rl, clientIP, auditor, reg)
 			return
 		}
 
 		provided := agentToken(r)
+		// An empty credential is never a candidate. A TOKEN_HASH built from
+		// the empty string would otherwise match a request that presents
+		// nothing, and the check has to come before any derivation.
+		if provided == "" {
+			rejectNoCredentials(w, r, rl, clientIP, auditor, reg)
+			return
+		}
 		// Credentials are verified before the lockout so a valid caller behind
 		// a shared address is never refused. That order must not let a
 		// locked-out source keep triggering cold Argon2 derivations, which

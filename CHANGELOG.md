@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `TOKEN_HASH` now has to carry an Argon2id hash of at least 16 bytes, and a request that presents no credential is rejected as unauthenticated before any hash comparison. A hand-made hash of one or two bytes could match a random credential by chance (and then lock out the real one), and a hash of the empty string could authenticate a request with no credential. Hashes from `portwing hash-token` are 32 bytes and aren't affected.
 - Unversioned (legacy) request signatures are now refused when the request path needs percent-encoding. Before, `/containers/abc%2Fstop` verified against a signature made for `/containers/abc/stop`, and a version 2 signature over a path containing `%` could be replayed as legacy. Clients that percent-encode path segments need to sign with version 2 or later.
 
 ### Changed

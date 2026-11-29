@@ -67,7 +67,10 @@ printf '%s' "$TOKEN" | portwing hash-token
 ```
 
 Set the output as `TOKEN_HASH` (or write it to a file referenced by
-`TOKEN_HASH_FILE`). At runtime Portwing compares the incoming token against
+`TOKEN_HASH_FILE`). Startup refuses a hash shorter than 16 bytes (the CLI emits
+32), because a verifier that short matches a random credential by chance. A
+request that presents no credential is rejected as unauthenticated before any
+hash comparison, so a hash made from an empty string can't authenticate it. At runtime Portwing compares the incoming token against
 the stored hash using Argon2id verification, still wrapped with
 `crypto/subtle` for the final byte comparison to prevent timing leakage.
 
