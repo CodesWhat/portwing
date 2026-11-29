@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The edge-mode operations listener now has a read timeout (10s) and an idle timeout (120s), so a peer that sends one request and goes quiet can't hold a connection open indefinitely. There's no write timeout, so slow readers of the audit export aren't cut off.
 - A pending `ENROLL_CODE` no longer reaches the logs through other controller-supplied text. The compat-level warning, steady-state error frames, an unexpected welcome type and websocket close-frame text are redacted or dropped the way hello rejections already were. A close now logs only its status code.
 
 ## [v1.6.2] - 2026-11-29

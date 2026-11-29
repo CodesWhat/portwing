@@ -2738,6 +2738,12 @@ func (c *Client) startHealthServer() {
 		Addr:              config.ListenAddress(c.cfg.BindAddress, c.cfg.Port),
 		Handler:           c.originGuard().Wrap(mux),
 		ReadHeaderTimeout: 5 * time.Second,
+		// Every route here is a bounded GET, so the whole request must arrive
+		// promptly and an idle keep-alive connection is dropped instead of
+		// held open by a peer that goes quiet. WriteTimeout stays unset so a
+		// slow reader of the audit export isn't cut mid-stream.
+		ReadTimeout: opsReadTimeout,
+		IdleTimeout: opsIdleTimeout,
 		// BaseContext runs once, right after the listener binds, which is
 		// the only hook stdlib gives us to learn the bound address without
 		// owning the listener ourselves.
@@ -2757,6 +2763,13 @@ func (c *Client) startHealthServer() {
 		close(done)
 	}()
 }
+
+// Read and idle limits for the operations listener. Package vars so tests can
+// shrink them.
+var (
+	opsReadTimeout = 10 * time.Second
+	opsIdleTimeout = 120 * time.Second
+)
 
 // originGuard builds the Origin and Host checks for the operations listener.
 // The listener has no authentication, so the Host check is always on, and every

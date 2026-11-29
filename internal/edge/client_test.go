@@ -3,6 +3,7 @@
 package edge
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -14,6 +15,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"net"
@@ -59,6 +61,86 @@ func TestHealthServerConfiguresReadHeaderTimeout(t *testing.T) {
 	}
 	if c.healthServer.ReadHeaderTimeout < 5*time.Second {
 		t.Fatalf("ReadHeaderTimeout = %s, want at least 5s", c.healthServer.ReadHeaderTimeout)
+	}
+	if c.healthServer.ReadTimeout <= 0 {
+		t.Fatalf("ReadTimeout = %s, want a positive bound", c.healthServer.ReadTimeout)
+	}
+	if c.healthServer.IdleTimeout <= 0 {
+		t.Fatalf("IdleTimeout = %s, want a positive bound", c.healthServer.IdleTimeout)
+	}
+}
+
+// startTestHealthServer starts the operations listener on a free loopback port
+// and returns its address.
+func startTestHealthServer(t *testing.T) string {
+	t.Helper()
+	c := &Client{cfg: &config.Config{BindAddress: "127.0.0.1", Port: "0"}}
+	c.startHealthServer()
+	t.Cleanup(func() { _ = c.healthServer.Close() })
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if addr := c.healthListenAddr.Load(); addr != nil {
+			return (*addr).String()
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("health server never bound")
+	return ""
+}
+
+// TestHealthServerClosesIdleConnection: a peer that finishes one request and
+// then goes quiet must not hold its socket past the idle timeout.
+// Not parallel: it shrinks a package var.
+func TestHealthServerClosesIdleConnection(t *testing.T) {
+	old := opsIdleTimeout
+	opsIdleTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { opsIdleTimeout = old })
+
+	conn, err := net.Dial("tcp", startTestHealthServer(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	if _, err := io.WriteString(conn, "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := br.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Fatalf("idle connection read = %v, want io.EOF", err)
+	}
+}
+
+// TestHealthServerBoundsUnreadBody: a request that promises a body and never
+// sends it is cut off by the read timeout instead of pinning the connection.
+// Not parallel: it shrinks a package var.
+func TestHealthServerBoundsUnreadBody(t *testing.T) {
+	old := opsReadTimeout
+	opsReadTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { opsReadTimeout = old })
+
+	conn, err := net.Dial("tcp", startTestHealthServer(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	if _, err := io.WriteString(conn, "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, err = io.Copy(io.Discard, conn)
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		t.Fatal("connection still open after the read timeout")
 	}
 }
 
