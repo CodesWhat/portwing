@@ -641,6 +641,44 @@ func rejectUnadmitted(w http.ResponseWriter, r *http.Request, message string, st
 	http.Error(w, message, status)
 }
 
+// boundPreAuthBody gives every request that declares a body (including chunked,
+// ContentLength -1) a read deadline before any routing happens. ServeMux
+// answers path-cleaning and trailing-slash redirects, and 404/405 replies,
+// without running a Portwing handler, and net/http then discards the unsent
+// body with no deadline of its own. A peer that declares a body and never sends
+// it would pin the connection indefinitely without credentials. The deadline
+// makes that discard time out, and net/http closes the connection after the
+// reply.
+//
+// Handlers that read bodies on purpose replace or clear the deadline: the
+// signed path sets its own, enrollment sets its own, and an authenticated
+// request clears it (clearPreAuthDeadline) before the downstream handler runs,
+// so uploads, hijacked streams and compose keep their unbounded semantics.
+// It is not armed for bodyless requests: an expiring deadline during net/http's
+// background read would cancel the request context.
+//
+// "OPTIONS *" (any method with the asterisk-form target) is answered here with
+// the same bounded rejection. net/http's own handler for it reads a declared
+// body without a deadline, and ServeMux's 400 for it would still drain.
+func boundPreAuthBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.RequestURI == "*" {
+			rejectUnadmitted(w, r, "unsupported request target", http.StatusBadRequest)
+			return
+		}
+		if r.ContentLength != 0 {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(authBodyReadDeadline))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// clearPreAuthDeadline removes the deadline boundPreAuthBody armed, once a
+// request is authenticated and its handler may read the body at its own pace.
+func clearPreAuthDeadline(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+}
+
 // authDisabled is the one place the server decides authentication is off: no
 // token verifier and no Ed25519 key registry. NewServer's fail-closed check, the
 // auth middleware's pass-through, and the Host check all use it.
@@ -670,6 +708,7 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 
 		// No authentication configured - pass through.
 		if authDisabled(verifier, ed) {
+			clearPreAuthDeadline(w)
 			rw := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
 			if reg != nil {
 				reg.IncInFlight()
@@ -884,6 +923,7 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			return
 		}
 
+		clearPreAuthDeadline(w)
 		rw := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
 		if reg != nil {
 			reg.IncInFlight()
