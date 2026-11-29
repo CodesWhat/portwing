@@ -329,6 +329,10 @@ if [ "${archive_mtime_overrides}" -ne 3 ]; then
 	echo "FAIL: release archives must pin all three LICENSE*/README*/CHANGELOG* entries' mtime to the commit date (.goreleaser.yml has ${archive_mtime_overrides} active mtime: \"{{ .CommitDate }}\" line(s), want 3)" >&2
 	failures=$((failures + 1))
 fi
+# shellcheck disable=SC2016 # literal GoReleaser template, not a shell expansion
+require_text ".goreleaser.yml" 'signature: "${artifact}.bundle"' "checksums and packages must keep their .bundle cosign signatures"
+# shellcheck disable=SC2016 # literal GoReleaser template, not a shell expansion
+require_text ".goreleaser.yml" 'signature: "${artifact}.sigstore.json"' "checksums.txt must also carry a Scorecard-recognised .sigstore.json signature"
 require_text ".goreleaser.yml" "nfpms:" "GoReleaser must define native Linux packages"
 require_text ".goreleaser.yml" "formats: [deb, rpm]" "GoReleaser must build deb and rpm packages"
 require_text ".goreleaser.yml" "src: scripts/portwing.service" "native packages must include the systemd unit"

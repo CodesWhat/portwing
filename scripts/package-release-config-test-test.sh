@@ -130,6 +130,19 @@ expect_release_contract_failure \
 	"a different build must not satisfy the Portwing binary timestamp pin"
 cp .goreleaser.yml "${fixture}/.goreleaser.yml"
 
+# Dropping the Scorecard-recognised signature name (or the legacy .bundle one
+# that the install script and docs reference) must fail the contract.
+sed 's/\.sigstore\.json"/.dropped"/' .goreleaser.yml >"${fixture}/.goreleaser.yml"
+expect_release_contract_failure \
+	"checksums.txt must also carry a Scorecard-recognised .sigstore.json signature" \
+	"removing the .sigstore.json signature must fail"
+# shellcheck disable=SC2016 # sed pattern for the literal GoReleaser template
+sed 's/signature: "\${artifact}\.bundle"/signature: "${artifact}.dropped"/' .goreleaser.yml >"${fixture}/.goreleaser.yml"
+expect_release_contract_failure \
+	"checksums and packages must keep their .bundle cosign signatures" \
+	"removing the .bundle signatures must fail"
+cp .goreleaser.yml "${fixture}/.goreleaser.yml"
+
 # Re-adding the Homebrew cask, the tap credential, darwin builds or the
 # Verify Homebrew job must fail the contract.
 printf '\nhomebrew_casks:\n  - name: portwing\n' | cat .goreleaser.yml - >"${fixture}/.goreleaser.yml"

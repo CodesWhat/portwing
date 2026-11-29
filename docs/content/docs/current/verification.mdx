@@ -108,6 +108,11 @@ cosign verify-blob \
   "checksums.txt"
 ```
 
+Releases also carry `checksums.txt.sigstore.json`, the same keyless signature
+under a second name that OpenSSF Scorecard recognises. It's an equivalent Sigstore
+bundle, so `cosign verify-blob --bundle "checksums.txt.sigstore.json"` works with
+the same flags.
+
 ### 2. Verify the archive checksum
 
 Once `checksums.txt` is proven authentic, verify the archive against it:
