@@ -49,7 +49,7 @@ PORTWING_TOKEN=<token> ./scripts/drydock-compat-check.sh http://localhost:3000
 
 ## Hard invariants — do not break these
 
-1. **Dependency policy: three direct deps, period.** `gorilla/websocket`, `google/uuid`, `golang.org/x/crypto`. Everything else is stdlib. Do not add a dependency without explicit maintainer approval; all crypto is stdlib (`crypto/ed25519`, `crypto/subtle`, `x/crypto/argon2`).
+1. **Dependency policy: six direct modules, period.** `gorilla/websocket` (edge tunnel), `google/uuid`, `golang.org/x/crypto` (argon2 only), `golang.org/x/sys` (Linux Compose process groups, terminal echo for `hash-token`), `go.yaml.in/yaml/v4` (Compose project parsing), and `github.com/compose-spec/compose-go/v2` (test-only, dotenv round-trip in `internal/docker/compose_envfile_test.go`). Everything else is stdlib. Do not add a dependency without explicit maintainer approval; all crypto is stdlib (`crypto/ed25519`, `crypto/subtle`, `x/crypto/argon2`). `scripts/go-direct-deps-test.sh` pins the list and the argon2-only `x/crypto` import.
 2. **`statusRecorder` must forward `Flush`, `Hijack`, and `Unwrap`** (`internal/server/middleware.go`). SSE streaming and Docker exec/attach hijacking break silently otherwise. Regression test: `TestAuthMiddlewarePreservesStreamingInterfaces`.
 3. **Rate limiting runs before credential verification** — failed-auth accounting must stay cheap and happen first, including on the enrollment path (`rateLimitOnly` records 401s).
 4. **Nonce replay protection: `NonceLRU.Add` is the atomic authority.** Never gate acceptance on `Seen()` alone — that's a TOCTOU race. `Seen()` is only a cheap pre-verify reject.
