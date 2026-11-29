@@ -43,6 +43,8 @@ cp .grype.yaml Dockerfile Dockerfile.dev Dockerfile.armv7 Dockerfile.release "${
 cp api/openapi.yaml "${fixture}/api/"
 cp examples/observability/docker-compose.yml "${fixture}/examples/observability/"
 cp examples/kubernetes/observability-standard.yaml "${fixture}/examples/kubernetes/"
+cp docs/content/docs/current/installation.mdx "${fixture}/docs/content/docs/current/"
+cp website/src/components/get-started.tsx "${fixture}/website/src/components/"
 cp docs/content/docs/current/api-reference.mdx "${fixture}/docs/content/docs/current/"
 cp docs/content/docs/current/standalone-mode.mdx "${fixture}/docs/content/docs/current/"
 cp docs/content/docs/current/observability.mdx "${fixture}/docs/content/docs/current/"
@@ -500,6 +502,90 @@ expect_release_contract_failure \
 	"FAIL: the example Prometheus must receive only the public TLS certificate, never the server private key" \
 	"the package release contract must reject an observability example that projects the private key"
 mv "${obs_tls}.backup" "${obs_tls}"
+
+# Native package examples must verify the publisher before they install as
+# root. Each mutation keeps the verify command but breaks the ordering or the
+# `&&` gate in one place, so a docs edit that only reorders lines is caught.
+verify_failure="FAIL: native package examples must verify the publisher before installing"
+install_mdx="${fixture}/docs/content/docs/current/installation.mdx"
+cp "${install_mdx}" "${install_mdx}.backup"
+
+mutate_install_mdx() {
+	local description="$1"
+	local before="$2"
+	local after="$3"
+	local section="${4:-}"
+
+	python3 - "${install_mdx}.backup" "${install_mdx}" "${before}" "${after}" "${section}" <<'PY'
+from pathlib import Path
+import sys
+
+src, dst, before, after, section = sys.argv[1:6]
+text = Path(src).read_text()
+start = text.index(section) if section else 0
+head, tail = text[:start], text[start:]
+if before not in tail:
+    sys.exit("mutation target not found: " + before)
+Path(dst).write_text(head + tail.replace(before, after, 1))
+PY
+	if cmp -s "${install_mdx}" "${install_mdx}.backup"; then
+		echo "FAIL: the install mutation did not change the fixture (${description})" >&2
+		exit 1
+	fi
+	expect_release_contract_failure "${verify_failure}" "${description}"
+}
+
+# shellcheck disable=SC2016 # The documented shell command expands PKG.
+{
+	mutate_install_mdx \
+		"the package release contract must reject a deb install line placed above its cosign verify" \
+		'cosign verify-blob \
+' \
+		'sudo apt install "./${PKG}"
+cosign verify-blob \
+' \
+		"## Debian and Ubuntu"
+	mutate_install_mdx \
+		"the package release contract must reject an install that is not gated on the verify" \
+		'  && sudo rpm --install "./${PKG}"' \
+		'  ; sudo rpm --install "./${PKG}"' \
+		"## Fedora, RHEL"
+	mutate_install_mdx \
+		"the package release contract must reject an Upgrade install that is not gated on the verify" \
+		'  "${PKG}" \
+  && sudo apt install "./${PKG}" \
+  && sudo systemctl restart portwing.service' \
+		'  "${PKG}"
+sudo apt install "./${PKG}"
+sudo systemctl restart portwing.service' \
+		"## Upgrade"
+	mutate_install_mdx \
+		"the package release contract must reject an Upgrade install that drops the verify" \
+		'  && sudo rpm --upgrade "./${PKG}"' \
+		'  ; sudo rpm --upgrade "./${PKG}"' \
+		"## Upgrade"
+}
+mv "${install_mdx}.backup" "${install_mdx}"
+
+for flat_file in README.md website/src/components/get-started.tsx; do
+	flat_path="${fixture}/${flat_file}"
+	cp "${flat_path}" "${flat_path}.backup"
+	python3 - "${flat_path}" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+marker = "cosign verify-blob"
+at = text.index(marker)
+line_start = text.rfind("\n", 0, at) + 1
+path.write_text(text[:line_start] + "sudo apt install ./portwing_0.0.0_linux_amd64.deb\n" + text[line_start:])
+PY
+	expect_release_contract_failure \
+		"${verify_failure} (${flat_file}" \
+		"the package release contract must reject ${flat_file} installing before it verifies"
+	mv "${flat_path}.backup" "${flat_path}"
+done
 
 prefix_version="${release_version}0"
 readme_prefix_backup="${fixture}/README.md.prefix-version-backup"

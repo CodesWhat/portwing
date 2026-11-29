@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The native package install and upgrade commands in the installation guide, the README and the website now run `cosign verify-blob` first and install only if it passes. They used to install as root and verify afterward, or not at all. The release contract check enforces the order.
 - The Kubernetes observability example now mounts only `tls.crt` from the `portwing-tls` secret into Prometheus. It used to mount the whole secret, which handed the scraper the server private key it never needed.
 
 ### Changed
