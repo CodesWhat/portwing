@@ -104,8 +104,8 @@ func legacyProjectName(projectDir string) string {
 // uses default discovery, which is one base file plus one override file (see
 // composeBaseFiles). A stale docker-compose.yml next to a compose.yaml is never
 // loaded and must not be read. COMPOSE_FILE would change that set, but
-// buildEnv passes the process environment through unfiltered, so a COMPOSE_FILE
-// set on the agent is not modeled here. Reads go through os.Root so they stay
+// buildEnv passes the process environment through except the agent's
+// credentials, so a COMPOSE_FILE set on the agent is not modeled here. Reads go through os.Root so they stay
 // beneath STACKS_DIR. An unparseable file is an error rather than a guess.
 func (cm *ComposeManager) stackDeclaresName(stackDir string) (bool, error) {
 	if _, err := cm.resolveStackRoot(stackDir); err != nil {

@@ -1193,10 +1193,39 @@ func pathWithin(base, target string) bool {
 	return rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." && !filepath.IsAbs(rel))
 }
 
-// buildEnv constructs the subprocess environment, setting DOCKER_API_VERSION
-// and DOCKER_HOST so compose commands target the correct daemon.
+// agentCredentialEnv names the variables the agent reads its own credentials
+// from. They are stripped from the Compose and docker login child environment
+// so a stack that interpolates ${TOKEN} (or passes a bare TOKEN through) can't
+// pick up the agent's bearer secret. It must track the names read in
+// internal/config/config.go Load and internal/config/enroll.go. The *_FILE
+// entries are paths, not secrets, but stay aligned with the config names.
+var agentCredentialEnv = map[string]bool{
+	"TOKEN":                 true,
+	"DD_AGENT_SECRET":       true,
+	"TOKEN_HASH":            true,
+	"ENROLLMENT_TOKEN":      true,
+	"ENROLL_CODE":           true,
+	"TOKEN_FILE":            true,
+	"DD_AGENT_SECRET_FILE":  true,
+	"TOKEN_HASH_FILE":       true,
+	"ENROLLMENT_TOKEN_FILE": true,
+	"ENROLL_CODE_FILE":      true,
+}
+
+// buildEnv constructs the subprocess environment: the process environment
+// minus the agent's own credential variables, plus DOCKER_API_VERSION and
+// DOCKER_HOST so compose commands target the correct daemon. Everything else
+// (PATH, HOME, DOCKER_CONFIG, COMPOSE_*) passes through.
 func (cm *ComposeManager) buildEnv() []string {
-	env := os.Environ()
+	parent := os.Environ()
+	env := make([]string, 0, len(parent)+2)
+	for _, entry := range parent {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || agentCredentialEnv[key] {
+			continue
+		}
+		env = append(env, entry)
+	}
 
 	env = append(env, "DOCKER_API_VERSION="+strings.TrimPrefix(cm.apiVersion, "v"))
 

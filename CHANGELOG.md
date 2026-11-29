@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The Compose and `docker login` child processes no longer inherit the agent's own credential variables (`TOKEN`, `TOKEN_HASH`, `DD_AGENT_SECRET`, `ENROLLMENT_TOKEN`, `ENROLL_CODE` and their `_FILE` forms). A stack that interpolated `${TOKEN}` used to receive the agent's bearer secret in its container config. `PATH`, `HOME`, `DOCKER_CONFIG` and the `COMPOSE_*` variables still pass through.
+
 ### Changed
 
 - PRs that touch the image Dockerfiles, `go.mod`, `go.sum` or `.goreleaser.yml` now build the `compose-builder` stage for amd64, arm64 and arm/v7 in one cold buildx run (`Image: Compose Stage Build`, advisory). That's the condition that broke the v1.6.1 release image, and no PR check covered it before. `RELEASING.md` now requires the same single-invocation, fresh-builder build before tagging.
