@@ -13,10 +13,19 @@
 # branch existing on the remote. PREPUSH_BASE overrides the base ref.
 #
 # Packages are printed as ./relative/dir, one per line, for every directory with
-# a changed .go file or a changed testdata/ file beneath it. A directory with no
-# .go files left (a deleted package) is dropped, since `go test` cannot load
-# it. A change to go.mod, go.sum or .golangci.yml prints ./... instead, because
-# those alter what every package builds or is judged against.
+# a changed .go file or a changed testdata/ file beneath it. A change to go.mod,
+# go.sum or .golangci.yml prints ./... instead, because those alter what every
+# package builds or is judged against.
+#
+# A directory that held a changed .go file but has none left (a deleted
+# package) prints ./... too: `go test` cannot load it, but a surviving importer
+# may no longer compile, and only the whole module shows that. The embedded
+# banner asset (internal/banner/*.ans) counts as a change to its package.
+#
+# The list is scoped from HEAD, so a push of any other local commit would be
+# checked against the wrong tree. scripts/ci/prepush-scope.sh records the pushed
+# commits in the git dir; when one differs from HEAD, the whole module is
+# printed.
 #
 # With no usable base ref the whole module is printed: failing toward the full
 # run is safe, failing toward nothing is not.
@@ -59,8 +68,23 @@ pick_base() {
 	fi
 }
 
+# True when the pre-push scope step recorded a pushed commit that is not HEAD.
+# A recorded commit that cannot be resolved counts as different.
+foreign_source() {
+	local state head key sha resolved
+	state="$(git rev-parse --git-dir)/portwing-prepush-scope"
+	[ -f "$state" ] || return 1
+	head="$(git rev-parse --verify --quiet 'HEAD^{commit}' || true)"
+	while read -r key sha; do
+		[ "$key" = source ] || continue
+		resolved="$(git rev-parse --verify --quiet "${sha}^{commit}" 2>/dev/null || true)"
+		[ -n "$head" ] && [ "$resolved" = "$head" ] || return 0
+	done <"$state"
+	return 1
+}
+
 base="$(pick_base || true)"
-if [ -z "$base" ]; then
+if [ -z "$base" ] || foreign_source; then
 	if [ "$mode" = files ]; then
 		git ls-files
 	else
@@ -89,6 +113,7 @@ while IFS= read -r file; do
 	testdata/*) dir="." ;;
 	*/testdata/*) dir="${file%%/testdata/*}" ;;
 	*.go) dir="$(dirname "$file")" ;;
+	internal/banner/*.ans) dir="internal/banner" ;;
 	esac
 	[ -n "$dir" ] || continue
 	dirs+="${dir}"$'\n'
@@ -97,8 +122,15 @@ done <<<"$changed"
 [ -n "$dirs" ] || exit 0
 
 root="$(git rev-parse --show-toplevel)"
+pkgs=""
 while IFS= read -r dir; do
 	[ -n "$dir" ] || continue
-	compgen -G "${root}/${dir}/*.go" >/dev/null || continue
-	if [ "$dir" = "." ]; then echo "."; else echo "./${dir}"; fi
+	if ! compgen -G "${root}/${dir}/*.go" >/dev/null; then
+		# No .go files left: the package was deleted, and its importers can't be
+		# named from here.
+		echo "./..."
+		exit 0
+	fi
+	if [ "$dir" = "." ]; then pkgs+=$'.\n'; else pkgs+="./${dir}"$'\n'; fi
 done < <(printf '%s' "$dirs" | sort -u)
+printf '%s' "$pkgs"

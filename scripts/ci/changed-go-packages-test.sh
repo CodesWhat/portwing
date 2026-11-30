@@ -23,7 +23,7 @@ git_q() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=f
 # branch checked out. Prints the repo path.
 new_repo() {
 	local dir="$tmp/$1"
-	mkdir -p "$dir/internal/a" "$dir/internal/b/testdata" "$dir/internal/gone"
+	mkdir -p "$dir/internal/a" "$dir/internal/b/testdata" "$dir/internal/gone" "$dir/internal/banner"
 	git_q -C "$dir" init -q -b dev/v1.0
 	printf 'module example.invalid/m\n\ngo 1.22\n' >"$dir/go.mod"
 	: >"$dir/go.sum"
@@ -31,6 +31,8 @@ new_repo() {
 	printf 'package b\n' >"$dir/internal/b/b.go"
 	printf 'x\n' >"$dir/internal/b/testdata/in.txt"
 	printf 'package gone\n' >"$dir/internal/gone/g.go"
+	printf 'package banner\n' >"$dir/internal/banner/banner.go"
+	printf 'art\n' >"$dir/internal/banner/portwing.ans"
 	printf '# docs\n' >"$dir/README.md"
 	git_q -C "$dir" add -A
 	git_q -C "$dir" commit -q -m base
@@ -82,18 +84,45 @@ printf '# more\n' >>"$repo/README.md"
 git_q -C "$repo" commit -q -am "docs"
 expect "no go changes" "$repo" ""
 
-# A deleted package is dropped, a package that only lost a file is kept.
+# A deleted package can't be loaded, but a surviving importer may no longer
+# compile, so the whole module runs.
 repo="$(new_repo deleted)"
 git_q -C "$repo" rm -q -r internal/gone
 printf 'package a\n' >"$repo/internal/a/extra.go"
 git_q -C "$repo" add -A
 git_q -C "$repo" commit -q -m "delete gone, add to a"
-expect "deleted package" "$repo" "./internal/a"
+expect "deleted package" "$repo" "./..."
 
 repo="$(new_repo deleted-only)"
 git_q -C "$repo" rm -q -r internal/gone
 git_q -C "$repo" commit -q -m "delete gone"
-expect "deleted package only" "$repo" ""
+expect "deleted package only" "$repo" "./..."
+
+# The embedded banner asset belongs to its package.
+repo="$(new_repo banner-asset)"
+printf 'new art\n' >"$repo/internal/banner/portwing.ans"
+git_q -C "$repo" commit -q -am "banner art"
+expect "banner asset" "$repo" "./internal/banner"
+
+# A push of a commit that isn't HEAD would be scoped from the wrong tree, so it
+# widens to the whole module; a push of HEAD itself keeps the scoped list.
+repo="$(new_repo foreign-source)"
+printf 'package a\n\nvar X = 1\n' >"$repo/internal/a/a.go"
+git_q -C "$repo" commit -q -am "change a"
+head_sha="$(git -C "$repo" rev-parse HEAD)"
+base_sha="$(git -C "$repo" rev-parse HEAD~1)"
+printf 'push\nsource %s\n' "$head_sha" >"$repo/.git/portwing-prepush-scope"
+expect "pushing HEAD" "$repo" "./internal/a"
+printf 'push\nsource %s\n' "$base_sha" >"$repo/.git/portwing-prepush-scope"
+expect "pushing another commit" "$repo" "./..."
+printf 'push\nsource %s\nsource %s\n' "$head_sha" "$base_sha" >"$repo/.git/portwing-prepush-scope"
+expect "pushing HEAD and another commit" "$repo" "./..."
+printf 'push\nsource 0123456789abcdef0123456789abcdef01234567\n' >"$repo/.git/portwing-prepush-scope"
+expect "pushing an unresolvable commit" "$repo" "./..."
+printf 'push\nsource %s\n' "$base_sha" >"$repo/.git/portwing-prepush-scope"
+expect "--files with another commit pushed" "$repo" "$(git -C "$repo" ls-files)" --files
+printf 'delete\n' >"$repo/.git/portwing-prepush-scope"
+expect "delete-only scope record" "$repo" "./internal/a"
 
 # --files lists every changed file, Go or not.
 repo="$(new_repo files)"
@@ -116,6 +145,21 @@ git_q -C "$repo" checkout -q -b hotfix
 printf 'package b\n\nvar H = 1\n' >"$repo/internal/b/b.go"
 git_q -C "$repo" commit -q -am "hotfix b"
 expect "main-based branch" "$repo" "./internal/b"
+
+# prepush-scope.sh records the pushed commits for the helper, and a
+# delete-only push as such.
+scope_script="$(cd "$(dirname "$0")" && pwd)/prepush-scope.sh"
+repo="$(new_repo scope-record)"
+zero="0000000000000000000000000000000000000000"
+sha="$(git -C "$repo" rev-parse HEAD)"
+(cd "$repo" && printf 'refs/heads/feature %s refs/heads/feature %s\n' "$sha" "$zero" | bash "$scope_script" >/dev/null)
+if [ "$(cat "$repo/.git/portwing-prepush-scope")" != "$(printf 'push\nsource %s' "$sha")" ]; then
+	fail "prepush-scope record: got [$(cat "$repo/.git/portwing-prepush-scope")]"
+fi
+(cd "$repo" && printf '(delete) %s refs/heads/old %s\n' "$zero" "$sha" | bash "$scope_script" >/dev/null)
+if [ "$(cat "$repo/.git/portwing-prepush-scope")" != "delete" ]; then
+	fail "prepush-scope delete-only record: got [$(cat "$repo/.git/portwing-prepush-scope")]"
+fi
 
 if [ "$failures" -ne 0 ]; then
 	echo "${failures} changed-go-packages check(s) failed" >&2
