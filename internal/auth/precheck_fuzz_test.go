@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // FuzzPrecheckSignatureHeaders feeds arbitrary signature header values to the
@@ -60,6 +61,7 @@ func FuzzPrecheckSignatureHeaders(f *testing.F) {
 		// a cleanup goroutine and ticker that would otherwise outlive the
 		// iteration.
 		lru := NewNonceLRU(1, 60)
+		lru.started = time.Time{} // these tests sign near now; the startup floor has its own tests
 		defer lru.Close()
 		newRequest := func(method, target, version string) *http.Request {
 			parsed, err := url.ParseRequestURI(target)

@@ -8,9 +8,16 @@ import (
 	"strings"
 )
 
+// enrollmentTransportRefused is the portwing_auth_failures_total reason for an
+// enrollment POST over a transport enrollment refuses.
+const enrollmentTransportRefused = "enrollment_transport_refused"
+
 func (s *Server) enrollmentTransport(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && !s.cfg.AllowInsecureEnrollment && !s.secureEnrollment(r) {
+			if s.metrics != nil {
+				s.metrics.IncAuthFailure(enrollmentTransportRefused)
+			}
 			s.auditor.Enrollment(s.rateLimiter.clientIP(r), "", "denied")
 			rejectUnadmitted(w, r, "enrollment requires TLS or HTTPS reported by a trusted proxy", http.StatusForbidden)
 			return

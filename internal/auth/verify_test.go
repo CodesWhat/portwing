@@ -53,6 +53,7 @@ func testSetup(t *testing.T) (
 	// accumulates them until the binary exits. Closing in the helper covers
 	// every caller; Close is idempotent, so a caller may still close early.
 	lru := NewNonceLRU(1000, 60)
+	lru.started = time.Time{} // these tests sign near now; the startup floor has its own tests
 	t.Cleanup(lru.Close)
 
 	return r, lru, pub, priv
@@ -384,6 +385,7 @@ func TestVerifyRequest_ExtremeTimestampSkew(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			reg, lru, pub, priv := testSetup(t)
+			lru.started = time.Time{} // these tests aim at the skew window, not the startup floor
 			nonce := randomNonce(t)
 			req := httptest.NewRequest(http.MethodGet, "/api/portwing/health", nil)
 			signRequest(t, req, nil, priv, pub, tt.timestamp, nonce)
@@ -471,6 +473,7 @@ func TestVerifyRequest_SkewBoundaries(t *testing.T) {
 			pinVerifyClock(t, now)
 
 			reg, lru, pub, priv := testSetup(t)
+			lru.started = time.Time{} // these tests aim at the skew window, not the startup floor
 			req := httptest.NewRequest(http.MethodGet, "/api/portwing/health", nil)
 			nonce := randomNonce(t)
 			signRequest(t, req, nil, priv, pub, tsUnix, nonce)
@@ -521,6 +524,7 @@ func TestVerifyRequest_SkewWarnThreshold(t *testing.T) {
 			pinVerifyClock(t, now)
 
 			reg, lru, pub, priv := testSetup(t)
+			lru.started = time.Time{} // these tests aim at the skew window, not the startup floor
 			req := httptest.NewRequest(http.MethodGet, "/api/portwing/health", nil)
 			nonce := randomNonce(t)
 			signRequest(t, req, nil, priv, pub, tsUnix, nonce)
@@ -649,6 +653,7 @@ func TestVerifyRequest_NonceRecordedAtCapacity(t *testing.T) {
 
 	const capacity = 4
 	lru := NewNonceLRU(capacity, 60)
+	lru.started = time.Time{} // these tests sign near now; the startup floor has its own tests
 	t.Cleanup(lru.Close)
 
 	// Fill to capacity with entries that are past their TTL, the state a
@@ -689,6 +694,7 @@ func TestVerifyRequestNonceCapacityReason(t *testing.T) {
 	t.Parallel()
 	reg, _, pub, priv := testSetup(t)
 	lru := NewNonceLRU(1, 60)
+	lru.started = time.Time{} // these tests sign near now; the startup floor has its own tests
 	t.Cleanup(lru.Close)
 	_ = lru.Add("filler")
 	req := httptest.NewRequest(http.MethodGet, "/ready", nil)

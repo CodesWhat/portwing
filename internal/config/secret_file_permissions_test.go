@@ -33,7 +33,7 @@ func clearSecretFileEnv(t *testing.T) {
 		"TOKEN", "DD_AGENT_SECRET", "TOKEN_FILE", "DD_AGENT_SECRET_FILE",
 		"TOKEN_HASH", "TOKEN_HASH_FILE", "ENROLLMENT_TOKEN", "ENROLLMENT_TOKEN_FILE",
 		"ENROLL_CODE", "ENROLL_CODE_FILE", "AUTHORIZED_KEYS", "AUTHORIZED_KEYS_FILE",
-		"PRIVATE_KEY_FILE", "DRYDOCK_URL", "ALLOW_GROUP_READABLE_SECRETS",
+		"PRIVATE_KEY_FILE", "DRYDOCK_URL", "ALLOW_GROUP_READABLE_SECRETS", "PORTWING_METRICS_AUTH_FILE",
 	} {
 		t.Setenv(name, "")
 	}
@@ -67,6 +67,11 @@ func TestSecretFilePermissionWarnings(t *testing.T) {
 		{"ENROLLMENT_TOKEN_FILE", "enrollment-secret", []string{"TOKEN", "standard-secret"}, func(t *testing.T, cfg *Config) {
 			if cfg.EnrollmentToken != "enrollment-secret" {
 				t.Fatalf("EnrollmentToken = %q", cfg.EnrollmentToken)
+			}
+		}},
+		{"PORTWING_METRICS_AUTH_FILE", "metrics-secret", []string{"TOKEN", "standard-secret"}, func(t *testing.T, cfg *Config) {
+			if cfg.MetricsAuth != "metrics-secret" {
+				t.Fatalf("MetricsAuth = %q", cfg.MetricsAuth)
 			}
 		}},
 		{"ENROLL_CODE_FILE", testEnrollCode, []string{"DRYDOCK_URL", "https://drydock.example.com"}, func(t *testing.T, cfg *Config) {

@@ -336,6 +336,7 @@ test("Compose secret sources match the files the setup recipes create", () => {
     "examples/docker-compose.edge-with-exec.yml": ["./portwing_ed25519.pem"],
     "examples/observability/docker-compose.yml": [
       "../portwing_token.txt",
+      "../portwing_metrics_auth.txt",
       "../portwing_ed25519.pem",
       "../tls/portwing.crt",
       "../tls/portwing.key",
@@ -362,8 +363,9 @@ test("observability setup creates every credential under umask 077", (t) => {
     .join("\n");
   const result = runBash(box, setup);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(lines(box, "first-write-modes.log"), ["600", "600", "600"]);
+  assert.deepEqual(lines(box, "first-write-modes.log"), ["600", "600", "600", "600"]);
   assert.equal(modeOf(join(box.work, "portwing_token.txt")), "400");
+  assert.equal(modeOf(join(box.work, "portwing_metrics_auth.txt")), "400");
   assert.equal(modeOf(join(box.work, "portwing_ed25519.pem")), "400");
   assert.equal(modeOf(join(box.work, "tls", "portwing.key")), "400");
 

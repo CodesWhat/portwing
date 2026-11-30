@@ -424,9 +424,29 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		}
 	}
 
+	env := cm.buildEnv()
 	if req.RegistryAuth != nil {
-		if err := cm.registryLogin(ctx, req.RegistryAuth); err != nil {
+		// A request that supplies registry credentials logs in and runs
+		// Compose against its own Docker config, removed on every exit, so it
+		// can't replace or inherit another request's registry identity or
+		// touch the operator's config.
+		login := *req.RegistryAuth
+		login.Server = normalizeRegistryServer(login.Server)
+		configDir, cleanupConfig, err := newRegistryConfigDir(operatorDockerConfigDir(), login.Server)
+		if err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
+		}
+		defer cleanupConfig()
+		env = withoutRegistryAuthConfig(withDockerConfig(env, configDir), login.Server)
+		if err := cm.registryLogin(ctx, &login, env); err != nil {
+			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
+		}
+		// Compose looks Hub credentials up under the image's literal domain,
+		// so what the login saved is copied to the other Hub keys.
+		if login.Server == "docker.io" {
+			if err := copyHubLogin(configDir); err != nil {
+				return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
+			}
 		}
 	}
 
@@ -435,7 +455,7 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
 
-	cmd.Env = cm.buildEnv()
+	cmd.Env = env
 
 	// stdout and stderr share one limiter so the combined capture is bounded,
 	// not each stream up to the cap independently.
@@ -1128,12 +1148,12 @@ func (cm *ComposeManager) buildCommand(ctx context.Context, req ComposeRequest) 
 	return cmd, nil
 }
 
-// registryLogin performs a docker login using --password-stdin.
-func (cm *ComposeManager) registryLogin(ctx context.Context, auth *RegistryAuth) error {
+// registryLogin performs a docker login using --password-stdin, in env.
+func (cm *ComposeManager) registryLogin(ctx context.Context, auth *RegistryAuth, env []string) error {
 	// #nosec G204 -- arguments are passed directly to docker without a shell; password is sent on stdin.
 	cmd := exec.CommandContext(ctx, "docker", "login", "--username", auth.Username, "--password-stdin", "--", auth.Server)
 	cmd.Stdin = strings.NewReader(auth.Password)
-	cmd.Env = cm.buildEnv()
+	cmd.Env = env
 
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -1200,16 +1220,17 @@ func pathWithin(base, target string) bool {
 // internal/config/config.go Load and internal/config/enroll.go. The *_FILE
 // entries are paths, not secrets, but stay aligned with the config names.
 var agentCredentialEnv = map[string]bool{
-	"TOKEN":                 true,
-	"DD_AGENT_SECRET":       true,
-	"TOKEN_HASH":            true,
-	"ENROLLMENT_TOKEN":      true,
-	"ENROLL_CODE":           true,
-	"TOKEN_FILE":            true,
-	"DD_AGENT_SECRET_FILE":  true,
-	"TOKEN_HASH_FILE":       true,
-	"ENROLLMENT_TOKEN_FILE": true,
-	"ENROLL_CODE_FILE":      true,
+	"TOKEN":                      true,
+	"DD_AGENT_SECRET":            true,
+	"TOKEN_HASH":                 true,
+	"ENROLLMENT_TOKEN":           true,
+	"ENROLL_CODE":                true,
+	"TOKEN_FILE":                 true,
+	"DD_AGENT_SECRET_FILE":       true,
+	"TOKEN_HASH_FILE":            true,
+	"ENROLLMENT_TOKEN_FILE":      true,
+	"ENROLL_CODE_FILE":           true,
+	"PORTWING_METRICS_AUTH_FILE": true,
 }
 
 // buildEnv constructs the subprocess environment: the process environment

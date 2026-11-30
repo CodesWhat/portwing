@@ -37,6 +37,30 @@ type NonceLRU struct {
 	// now.Sub(seen), which is monotonic when both readings carry one. Tests
 	// replace it to simulate a wall-clock step with little monotonic elapsed.
 	elapsed func(seen, now time.Time) time.Duration
+	// started is when this cache, and so this process's replay memory, began.
+	// The cache holds nothing from before it, so a signed request that was
+	// admissible before started can be replayed once after a restart. A zero
+	// value disables the startup floor. See beforeStartFloor.
+	started time.Time
+}
+
+// beforeStartFloor reports whether a signed timestamp predates this process.
+// The nonce cache is per process, so it cannot catch a replay of a request the
+// previous process accepted just before a restart. Such a request was signed
+// before the restart, so refusing every timestamp older than the start closes
+// that replay without a startup refusal window: a request signed after the
+// process came up is accepted at once. The comparison is in whole Unix seconds,
+// the resolution of a signed timestamp, with one second of grace so a request
+// signed in the same second as the start, or just before it by a controller
+// whose clock is a hair behind, still verifies.
+//
+// A request signed with a timestamp ahead of the clock can stay admissible past
+// a restart; that forward-dated residual is on the roadmap.
+func (l *NonceLRU) beforeStartFloor(ts time.Time) bool {
+	if l.started.IsZero() {
+		return false
+	}
+	return ts.Unix() < l.started.Unix()-1
 }
 
 // NewNonceLRU returns a NonceLRU with the given capacity. windowSeconds is
@@ -49,6 +73,14 @@ type NonceLRU struct {
 // byte-identical replay can pass the timestamp check again after its nonce
 // has already been evicted. A background goroutine starts immediately.
 func NewNonceLRU(maxSize int, windowSeconds int) *NonceLRU {
+	return NewNonceLRUStartedAt(maxSize, windowSeconds, time.Now())
+}
+
+// NewNonceLRUStartedAt is NewNonceLRU with an explicit start time for the
+// startup floor. A zero started disables the floor. It exists so tests that
+// sign requests near the present can run against a cache whose floor has
+// passed or been turned off; production code uses NewNonceLRU.
+func NewNonceLRUStartedAt(maxSize int, windowSeconds int, started time.Time) *NonceLRU {
 	if maxSize <= 0 {
 		maxSize = 10000
 	}
@@ -61,6 +93,7 @@ func NewNonceLRU(maxSize int, windowSeconds int) *NonceLRU {
 		ttl:     2 * time.Duration(windowSeconds) * time.Second,
 		done:    make(chan struct{}),
 		now:     time.Now,
+		started: started,
 	}
 	go lru.cleanup()
 	return lru

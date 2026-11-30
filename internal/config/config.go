@@ -3,6 +3,7 @@
 package config
 
 import (
+	"crypto/subtle"
 	"fmt"
 	"log/slog"
 	"net"
@@ -74,6 +75,12 @@ type Config struct {
 	// than the default 100 concurrent streams needs.
 	MaxStreamSessions int
 	MaxExecSessions   int
+	// PreAuthBodyBudget (PREAUTH_BODY_BUDGET_BYTES) is the agent-wide pool of
+	// bytes unauthenticated signed requests may reserve for buffering their
+	// bodies before verification; one source may hold at most 1/4 of it. Zero
+	// means the 128 MiB default for a Config built without Load; Load turns a
+	// non-positive setting into -1, which disables the pool.
+	PreAuthBodyBudget int64
 
 	// Adapter
 	Adapter string
@@ -92,6 +99,11 @@ type Config struct {
 	// SignatureMinVersion is the lowest request signature version accepted for
 	// every key (SIGNATURE_MIN_VERSION: 1 legacy, 2, or 3; default 1).
 	SignatureMinVersion int
+
+	// MetricsAuth is an optional read-only credential for GET and HEAD /metrics
+	// (PORTWING_METRICS_AUTH_FILE). Standard mode accepts it on that route only;
+	// every other route still needs the standard credential. Never log it.
+	MetricsAuth string
 
 	// Model C enrollment token (consumed on first use)
 	EnrollmentToken         string // ENROLLMENT_TOKEN / ENROLLMENT_TOKEN_FILE
@@ -163,6 +175,10 @@ func Load() (*Config, error) {
 	}
 
 	drydockURL := getEnv("DRYDOCK_URL", "")
+	metricsAuth, err := loadMetricsAuth(token, enrollmentToken, drydockURL != "")
+	if err != nil {
+		return nil, err
+	}
 	keyRotationDir := getEnv("KEY_ROTATION_DIR", "")
 	privateKeyFile := getEnv("PRIVATE_KEY_FILE", "")
 	allowInsecureEnrollment := getEnvBool("ALLOW_INSECURE_ENROLLMENT", false)
@@ -327,6 +343,7 @@ func Load() (*Config, error) {
 		SkipDFCollection:  getEnvBool("SKIP_DF_COLLECTION", false),
 		MaxStreamSessions: getEnvInt("MAX_STREAM_SESSIONS", 100),
 		MaxExecSessions:   getEnvInt("MAX_EXEC_SESSIONS", 100),
+		PreAuthBodyBudget: getEnvInt64("PREAUTH_BODY_BUDGET_BYTES", 128<<20),
 
 		Adapter: getEnv("ADAPTER", "drydock"),
 
@@ -334,6 +351,7 @@ func Load() (*Config, error) {
 		AuditBufferSize: getEnvInt("AUDIT_BUFFER_SIZE", 256),
 
 		AuthorizedKeysFile: authorizedKeysFile,
+		MetricsAuth:        metricsAuth,
 		NonceLRUSize:       getEnvInt("NONCE_LRU_SIZE", 10000),
 
 		SignatureMinVersion: signatureMinVersion,
@@ -346,6 +364,10 @@ func Load() (*Config, error) {
 
 		EnrollCode:       enrolled.code,
 		EnrollMarkerPath: enrolled.marker,
+	}
+
+	if cfg.PreAuthBodyBudget <= 0 {
+		cfg.PreAuthBodyBudget = -1
 	}
 
 	if _, err := ParseOriginAllowlist(cfg.AllowedOrigins); err != nil {
@@ -526,6 +548,18 @@ func getEnvInt(key string, fallback int) int {
 	return n
 }
 
+func getEnvInt64(key string, fallback int64) int64 {
+	val := os.Getenv(key)
+	if val == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(val, 10, 64)
+	if err != nil {
+		return fallback
+	}
+	return n
+}
+
 func getEnvBool(key string, fallback bool) bool {
 	val := os.Getenv(key)
 	if val == "" {
@@ -566,6 +600,41 @@ func loadSecretFile(envName, path string) (string, error) {
 		slog.Warn("secret file permissions are too open and the next minor release will refuse to start with them; restrict the file to 0600, or set "+secretFilePermissionOverride+"=true to allow a group-readable file", "env", envName, "problem", problem)
 	}
 	return loadTokenFile(path)
+}
+
+// loadMetricsAuth reads the optional read-only /metrics credential named by
+// PORTWING_METRICS_AUTH_FILE. It is read like the standard secret files
+// (permission warning included). An empty file, or one holding the same value
+// as TOKEN, is refused: either would leave the scraper with no separate
+// credential while looking configured. So is one equal to the armed
+// ENROLLMENT_TOKEN, which would let the scraper enroll a signing key. A match
+// against TOKEN_HASH needs the Argon2 parameters and is checked by the server
+// at startup. Edge mode has no authenticated routes,
+// so the setting is ignored there with a warning.
+func loadMetricsAuth(token, enrollmentToken string, edgeMode bool) (string, error) {
+	const envName = "PORTWING_METRICS_AUTH_FILE"
+	path := getEnv(envName, "")
+	if path == "" {
+		return "", nil
+	}
+	if edgeMode {
+		slog.Warn(envName + " is set but DRYDOCK_URL is also set (edge mode): edge mode's operations listener has no authentication, so the metrics credential is ignored")
+		return "", nil
+	}
+	metricsAuth, err := loadSecretFile(envName, path)
+	if err != nil {
+		return "", fmt.Errorf("reading %s: %w", envName, err)
+	}
+	if metricsAuth == "" {
+		return "", fmt.Errorf("%s: %s is empty", envName, path)
+	}
+	if token != "" && subtle.ConstantTimeCompare([]byte(metricsAuth), []byte(token)) == 1 {
+		return "", fmt.Errorf("%s must hold a different credential than TOKEN: a shared value would give the scraper full Docker access", envName)
+	}
+	if enrollmentToken != "" && subtle.ConstantTimeCompare([]byte(metricsAuth), []byte(enrollmentToken)) == 1 {
+		return "", fmt.Errorf("%s must hold a different credential than ENROLLMENT_TOKEN: a shared value would let the scraper enroll a signing key", envName)
+	}
+	return metricsAuth, nil
 }
 
 func loadTokenFile(path string) (string, error) {

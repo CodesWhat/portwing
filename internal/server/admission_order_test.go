@@ -30,7 +30,7 @@ import (
 func TestAuthMiddlewareConcurrentValidSignedRequestsGetNo429(t *testing.T) {
 	t.Parallel()
 	ed, priv := setupEd25519(t)
-	ed.Nonces = auth.NewNonceLRU(5000, 60)
+	ed.Nonces = auth.NewNonceLRUStartedAt(5000, 60, time.Time{})
 	rl := NewRateLimiter()
 	defer rl.Stop()
 	h := rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, http.HandlerFunc(okHandler))
@@ -108,7 +108,9 @@ func lockOut(rl *RateLimiter, ip string) {
 
 // TestAuthMiddlewareLockedOutSourceStillGets429ForBadCredentials and
 // TestAuthMiddlewareLockedOutSourceValidCredentialsSucceed pin the decided
-// shared-IP behaviour: lockout answers bad credentials, never valid ones.
+// shared-IP behaviour: lockout answers bad credentials, and a valid one still
+// verifies while the source's post-lockout comparison allowance lasts (see
+// failed_auth_compare_budget_test.go for what happens once it is spent).
 func TestAuthMiddlewareLockedOutSourceStillGets429ForBadCredentials(t *testing.T) {
 	t.Parallel()
 	ed, _ := setupEd25519(t)
