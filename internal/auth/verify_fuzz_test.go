@@ -96,6 +96,8 @@ func FuzzVerifyRequest(f *testing.F) {
 		req.Header.Set(HeaderSignatureVersion, fuzzVersion)
 
 		lru := NewNonceLRU(1, 60)
+
+		lru.started = time.Time{} // these tests sign near now; the startup floor has its own tests
 		lru.Close()
 		gotKeyID, verifyErr := VerifyRequest(req, body, registry, lru, 60)
 		if verifyErr != nil {
@@ -155,6 +157,7 @@ func FuzzVerifyRequest(f *testing.F) {
 		validReq := &http.Request{Method: method, URL: parsedURL, Header: make(http.Header)}
 		setValidHeaders(validReq.Header)
 		validLRU := NewNonceLRU(1, 60)
+		validLRU.started = time.Time{} // these tests sign near now; the startup floor has its own tests
 		validLRU.Close()
 		if got, err := VerifyRequest(validReq, body, registry, validLRU, 60); err != nil || got != keyID {
 			t.Fatalf("exact canonical target %q did not verify: key ID %q, error %v", canonicalTarget, got, err)
@@ -169,6 +172,7 @@ func FuzzVerifyRequest(f *testing.F) {
 		mutatedReq := &http.Request{Method: method, URL: &mutatedURL, Header: make(http.Header)}
 		setValidHeaders(mutatedReq.Header)
 		mutatedLRU := NewNonceLRU(1, 60)
+		mutatedLRU.started = time.Time{} // these tests sign near now; the startup floor has its own tests
 		mutatedLRU.Close()
 		if _, err := VerifyRequest(mutatedReq, body, registry, mutatedLRU, 60); !errors.Is(err, ErrBadSignature) {
 			t.Fatalf("mutated canonical target %q returned %v, want ErrBadSignature", CanonicalRequestTarget(&mutatedURL), err)
@@ -188,6 +192,7 @@ func FuzzVerifyRequest(f *testing.F) {
 			v3Req.Header.Set(HeaderSignature, base64.RawURLEncoding.EncodeToString(v3Signature))
 			v3Req.Header.Set(HeaderSignatureVersion, version)
 			v3LRU := NewNonceLRU(1, 60)
+			v3LRU.started = time.Time{} // these tests sign near now; the startup floor has its own tests
 			v3LRU.Close()
 			got, err := VerifyRequest(v3Req, body, registry, v3LRU, 60)
 			if wantOK && (err != nil || got != keyID) {

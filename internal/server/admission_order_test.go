@@ -30,7 +30,7 @@ import (
 func TestAuthMiddlewareConcurrentValidSignedRequestsGetNo429(t *testing.T) {
 	t.Parallel()
 	ed, priv := setupEd25519(t)
-	ed.Nonces = auth.NewNonceLRU(5000, 60)
+	ed.Nonces = auth.NewNonceLRUStartedAt(5000, 60, time.Time{})
 	rl := NewRateLimiter()
 	defer rl.Stop()
 	h := rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, http.HandlerFunc(okHandler))
