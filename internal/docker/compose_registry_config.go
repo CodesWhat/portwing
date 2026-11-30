@@ -185,16 +185,12 @@ func (op operatorConfig) marshal() ([]byte, error) {
 	for k, v := range op.passthrough {
 		cfg[k] = v
 	}
-	rawHelpers, err := json.Marshal(op.credHelpers)
-	if err != nil {
-		return nil, err
-	}
+	// encoding/json can't fail on a map[string]string or a string: every
+	// string encodes (invalid UTF-8 is replaced), so these errors are dropped.
+	rawHelpers, _ := json.Marshal(op.credHelpers)
 	cfg["credHelpers"] = rawHelpers
 	if op.credsStore != "" {
-		rawStore, err := json.Marshal(op.credsStore)
-		if err != nil {
-			return nil, err
-		}
+		rawStore, _ := json.Marshal(op.credsStore)
 		cfg["credsStore"] = rawStore
 	}
 	rawAuths, err := json.Marshal(op.auths)
