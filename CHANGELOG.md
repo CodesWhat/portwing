@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Releases now include `checksums.txt.sigstore.json`, the same cosign keyless signature as `checksums.txt.bundle` under a name OpenSSF Scorecard's Signed-Releases check recognises (it ignores `*.bundle`). Nothing was renamed or removed, and `cosign verify-blob --bundle` works with either file.
 - PRs that touch the image Dockerfiles, `go.mod`, `go.sum` or `.goreleaser.yml` now build the `compose-builder` stage for amd64, arm64 and arm/v7 in one cold buildx run (`Image: Compose Stage Build`, advisory). That's the condition that broke the v1.6.1 release image, and no PR check covered it before. `RELEASING.md` now requires the same single-invocation, fresh-builder build before tagging.
+- Four new fuzz targets cover parsers that had none: the edge frame reader, the signature header precheck, the Drydock message and Docker event payloads, and Compose YAML, env file and project name handling. They run in every fuzz tier and in ClusterFuzzLite, which brings the inventory to fifteen. `FuzzParseImageRef` and `FuzzParseLabels` stay seed-replay-only in the nightly because both are saturated (millions of executions, no new inputs).
 
 ## [v1.6.2] - 2026-11-29
 

@@ -48,9 +48,9 @@ expect_pass "valid fuzz tier fixture must pass"
 
 seed_fixture
 awk '
-	/FuzzEdgeRequestPath \.\/internal\/edge\/"; do/ {
-		print "        # \"FuzzEdgeRequestPath ./internal/edge/\""
-		print "          \"FuzzUnrelated ./internal/edge/\"; do"
+	/FuzzComposeStackInputs \.\/internal\/docker\/"; do/ {
+		print "        # \"FuzzComposeStackInputs ./internal/docker/\""
+		print "          \"FuzzUnrelated ./internal/docker/\"; do"
 		next
 	}
 	{ print }

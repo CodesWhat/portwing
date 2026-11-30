@@ -152,7 +152,11 @@ pre-push:
           "FuzzDecodeContainerLogStream ./internal/docker/" \
           "FuzzComposeRequestValidate ./internal/docker/" \
           "FuzzParseKeyLine ./internal/auth/" \
-          "FuzzEdgeRequestPath ./internal/edge/"; do
+          "FuzzEdgeRequestPath ./internal/edge/" \
+          "FuzzEdgeInboundFrames ./internal/edge/" \
+          "FuzzPrecheckSignatureHeaders ./internal/auth/" \
+          "FuzzDrydockPayloads ./internal/adapter/drydock/" \
+          "FuzzComposeStackInputs ./internal/docker/"; do
           set -- $entry
           FUZZ_RETRIES=2 FUZZ_TIMEOUT=1m FUZZ_PARALLEL="$workers" bash scripts/ci/fuzz-run.sh "$2" "$1" 5s
         done

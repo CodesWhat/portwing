@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"type\":\"exec_input\",\"data\":{\"execId\":\"e1\",\"data\":\"aGVsbG8=\"}}\n{\"type\":\"exec_resize\",\"data\":{\"execId\":\"e1\",\"cols\":80,\"rows\":24}}\n{\"type\":\"exec_end\",\"data\":{\"execId\":\"e1\",\"reason\":\"done\"}}")

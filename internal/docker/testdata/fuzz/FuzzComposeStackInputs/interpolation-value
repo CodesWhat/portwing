@@ -1,0 +1,7 @@
+go test fuzz v1
+[]byte("name: \"  spaced  \"\n")
+string("K")
+string("$VAR ${X:-d} #c")
+string("Z/Y")
+string("\"0o755\"")
+string("host:99999")

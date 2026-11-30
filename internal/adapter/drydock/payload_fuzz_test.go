@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: MIT
+
+package drydock
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/codeswhat/portwing/internal/adapter"
+	"github.com/codeswhat/portwing/internal/docker"
+	"github.com/codeswhat/portwing/internal/protocol"
+)
+
+// payloadFuzzSender records what the adapter sends back so the fuzz body can
+// check the replies are well-formed JSON.
+type payloadFuzzSender struct {
+	sent []payloadFuzzFrame
+}
+
+type payloadFuzzFrame struct {
+	msgType string
+	data    any
+}
+
+func (s *payloadFuzzSender) SendTypedMessage(msgType string, data any) error {
+	s.sent = append(s.sent, payloadFuzzFrame{msgType: msgType, data: data})
+	return nil
+}
+
+// FuzzDrydockPayloads feeds the three untrusted inputs the Drydock adapter
+// parses to the real handlers: the dd:* frames a controller sends, the raw
+// Docker events it turns into dd:container_event, and the {type}/{name} path
+// values of the watcher routes. None may panic, every reply must marshal, and
+// a watcher response must keep its results a JSON array, never null, because
+// Drydock iterates it.
+//
+// The handlers that reach the Docker client (buffered logs, streamed logs with
+// ids, container delete) are skipped; they have no parsing of their own beyond
+// the json.Unmarshal this target already covers for the other frame types.
+func FuzzDrydockPayloads(f *testing.F) {
+	f.Add(protocol.TypeDDWatchRequest, []byte(`{"watcherType":"docker","watcherName":"local"}`), "/api/watchers/docker/local")
+	f.Add(protocol.TypeDDWatchRequest, []byte(`{"watcherType":null,"watcherName":7}`), "/api/watchers/%00/%2e%2e")
+	f.Add(protocol.TypeDDWatchContainerRequest, []byte(`{"watcherType":"docker","watcherName":"local","containerId":"c1"}`), "/api/watchers/Docker/LOCAL")
+	f.Add(protocol.TypeDDTriggerRequest, []byte(`{"triggerType":"restart","triggerName":"web"}`), "/api/triggers")
+	f.Add(protocol.TypeDDContainerLogRequest, []byte(`{"stream":true,"requestId":"","containerId":"c1"}`), "/api/log/entries")
+	f.Add(protocol.TypeDDContainerLogCancel, []byte(`{"requestId":"r1","containerId":"c1"}`), "/api/watchers")
+	f.Add(protocol.TypeDDCancel, []byte(`{"requestId":"r1","reason":"timeout"}`), "/api/watchers/docker")
+	f.Add(protocol.TypeDDCancel, []byte(`{"requestId":123}`), "/api/watchers/a/b/c")
+	f.Add("dd:unknown", []byte(`{}`), "/")
+	f.Add("", []byte(``), "")
+	f.Add("ping", []byte(`not json`), "/api/containers/x")
+	// Docker events, in the shape the daemon sends them.
+	f.Add("event", []byte(`{"Type":"container","Action":"die","Actor":{"ID":"abc","Attributes":{"name":"/web","exitCode":"137"}},"time":1700000000,"timeNano":1700000000123456789}`), "")
+	f.Add("event", []byte(`{"status":"oom","id":"abc","Actor":{"Attributes":{"name":"web"}},"time":1700000000}`), "")
+	f.Add("event", []byte(`{"Type":"network","Action":"connect"}`), "")
+	f.Add("event", []byte(`{"Type":"container","Action":"die","Actor":{"Attributes":{"exitCode":"x"}},"timeNano":-1}`), "")
+
+	f.Fuzz(func(t *testing.T, msgType string, data []byte, routePath string) {
+		a := NewAdapter(nil, "fuzz", AgentInfo{})
+		sender := &payloadFuzzSender{}
+		ctx := context.Background()
+
+		if msgType == protocol.TypeDDContainerDeleteRequest {
+			msgType = "dd:unknown"
+		}
+		if msgType == protocol.TypeDDContainerLogRequest {
+			var req protocol.DDContainerLogRequestMessage
+			if json.Unmarshal(data, &req) == nil && (!req.Stream || (req.RequestID != "" && req.ContainerID != "")) {
+				msgType = "dd:unknown"
+			}
+		}
+
+		known := map[string]bool{
+			protocol.TypeDDWatchRequest:          true,
+			protocol.TypeDDWatchContainerRequest: true,
+			protocol.TypeDDTriggerRequest:        true,
+			protocol.TypeDDContainerLogRequest:   true,
+			protocol.TypeDDContainerLogCancel:    true,
+			protocol.TypeDDCancel:                true,
+		}
+		handled := a.HandleMessage(ctx, sender, msgType, json.RawMessage(data))
+		if handled != known[msgType] {
+			t.Fatalf("HandleMessage(%q) = %v, want %v", msgType, handled, known[msgType])
+		}
+		for _, frame := range sender.sent {
+			if _, err := json.Marshal(frame.data); err != nil {
+				t.Fatalf("reply %q does not marshal: %v", frame.msgType, err)
+			}
+		}
+		if msgType == protocol.TypeDDWatchRequest {
+			var req protocol.DDWatchRequestMessage
+			if json.Unmarshal(data, &req) == nil {
+				if len(sender.sent) != 1 || sender.sent[0].msgType != protocol.TypeDDWatchResponse {
+					t.Fatalf("a valid watch request got %d replies, want one %s", len(sender.sent), protocol.TypeDDWatchResponse)
+				}
+				raw, err := json.Marshal(sender.sent[0].data)
+				if err != nil {
+					t.Fatalf("watch response does not marshal: %v", err)
+				}
+				var resp struct {
+					Results []json.RawMessage `json:"results"`
+				}
+				if err := json.Unmarshal(raw, &resp); err != nil || resp.Results == nil || len(resp.Results) != 0 {
+					t.Fatalf("watch response %s must carry results as an empty array", raw)
+				}
+			}
+		}
+
+		var event docker.DockerEvent
+		if json.Unmarshal(data, &event) == nil {
+			msg, ok := ContainerEventFromDocker(event)
+			if ok {
+				if !forwardedContainerActions[msg.Action] {
+					t.Fatalf("forwarded %q, which is not a forwarded container action", msg.Action)
+				}
+				if event.Type != "" && event.Type != "container" {
+					t.Fatalf("forwarded a %q event", event.Type)
+				}
+				if want := eventTimeMillis(event); msg.Time != want {
+					t.Fatalf("event time = %d, want %d", msg.Time, want)
+				}
+				if _, err := json.Marshal(msg); err != nil {
+					t.Fatalf("container event does not marshal: %v", err)
+				}
+			}
+			eventSender := &payloadFuzzSender{}
+			a.OnDockerEvent(ctx, eventSender, event)
+			if (len(eventSender.sent) == 1) != ok || len(eventSender.sent) > 1 {
+				t.Fatalf("OnDockerEvent sent %d frames, forwardable = %v", len(eventSender.sent), ok)
+			}
+		}
+
+		if !strings.HasPrefix(routePath, "/") {
+			return
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://portwing.test"+routePath, nil)
+		if err != nil {
+			return
+		}
+		mux := http.NewServeMux()
+		pass := func(h http.HandlerFunc) http.Handler { return h }
+		a.RegisterRoutes(mux, pass, adapter.StreamAdmitter(nil))
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			req.Method = method
+			// The Docker-backed routes and the SSE stream are not driven here.
+			if strings.HasPrefix(req.URL.Path, "/api/containers") || req.URL.Path == "/api/events" {
+				continue
+			}
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code == 0 {
+				t.Fatalf("%s %s wrote no status", method, routePath)
+			}
+		}
+	})
+}

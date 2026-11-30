@@ -38,6 +38,10 @@ const FUZZERS = [
   ["FuzzComposeRequestValidate", "./internal/docker/"],
   ["FuzzParseKeyLine", "./internal/auth/"],
   ["FuzzEdgeRequestPath", "./internal/edge/"],
+  ["FuzzEdgeInboundFrames", "./internal/edge/"],
+  ["FuzzPrecheckSignatureHeaders", "./internal/auth/"],
+  ["FuzzDrydockPayloads", "./internal/adapter/drydock/"],
+  ["FuzzComposeStackInputs", "./internal/docker/"],
 ];
 
 // The X1 canary promoted; branch protection now requires only the reusable

@@ -68,6 +68,10 @@ go test -run=^$ -fuzz=^FuzzDecodeContainerLogStream$ -fuzztime=5s ./internal/doc
 go test -run=^$ -fuzz=^FuzzComposeRequestValidate$   -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzParseKeyLine$             -fuzztime=5s ./internal/auth/
 go test -run=^$ -fuzz=^FuzzEdgeRequestPath$          -fuzztime=5s ./internal/edge/
+go test -run=^$ -fuzz=^FuzzEdgeInboundFrames$ -fuzztime=5s ./internal/edge/
+go test -run=^$ -fuzz=^FuzzPrecheckSignatureHeaders$ -fuzztime=5s ./internal/auth/
+go test -run=^$ -fuzz=^FuzzDrydockPayloads$ -fuzztime=5s ./internal/adapter/drydock/
+go test -run=^$ -fuzz=^FuzzComposeStackInputs$ -fuzztime=5s ./internal/docker/
 ```
 
 Every target ships a committed seed corpus under
