@@ -226,6 +226,18 @@ export const roadmap: Milestone[] = [
     ],
   },
   {
+    version: "v1.7",
+    title: "Audit Hardening and Verified Releases",
+    emoji: "🛡️",
+    status: "released",
+    items: [
+      "The 2026-11-29 audit in two waves: a replay floor that survives restarts, a bounded audit ring, a shared pre-auth upload pool and per-source limits on bearer guesses",
+      "PORTWING_METRICS_AUTH_FILE: a read-only credential that scrapes /metrics and nothing else",
+      "Compose requests with registryAuth use request-scoped registry credentials instead of sharing login state",
+      "Releases publish as a draft and promote only after the image and packages are verified",
+    ],
+  },
+  {
     version: "Post-v1",
     title: "Demand-Driven",
     emoji: "🧭",
