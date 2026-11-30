@@ -1069,8 +1069,8 @@ require_exactly_one_active ".goreleaser.yml" \
 
 require_exactly_one_active ".goreleaser.yml" \
 	'^[[:space:]]+replace_existing_draft:' \
-	'  replace_existing_draft: true' \
-	"GoReleaser must replace an existing draft so a rerun leaves exactly one draft for the tag"
+	'  replace_existing_draft: false' \
+	"GoReleaser must not replace drafts by title (it can delete another tag's draft); release.yml removes the same-tag draft by id"
 
 goreleaser_image_tags="$(active_lines ".goreleaser.yml" | awk '
 	/^dockers_v2:/ { in_images = 1; next }
@@ -1147,6 +1147,68 @@ else
 			failures=$((failures + 1))
 		fi
 	done
+fi
+
+# The stale-draft cleanup runs before GoReleaser and deletes only the draft
+# whose tag_name is this tag, by id. Run it against a gh stub serving a release
+# list: other tags' drafts (even ones sharing a title) and published releases
+# must survive, and an ambiguous pair of same-tag drafts must fail untouched.
+release_job="$(workflow_job_block ".github/workflows/release.yml" "release")"
+stale_run="$(workflow_step_run "${release_job}" "Remove a stale draft for this tag")"
+if [ -z "${stale_run}" ]; then
+	echo 'FAIL: the release job must have a "Remove a stale draft for this tag" step with a run script' >&2
+	failures=$((failures + 1))
+else
+	stale_order="$(awk '/^      - name: / { sub(/^      - name: /, ""); print }' <<<"${release_job}" | grep -nxF -e 'Remove a stale draft for this tag' -e 'Run GoReleaser' | cut -d: -f2 | tr '\n' '|')"
+	if [ "${stale_order}" != "Remove a stale draft for this tag|Run GoReleaser|" ]; then
+		echo "FAIL: the stale-draft cleanup must run before GoReleaser creates the new draft (got: ${stale_order})" >&2
+		failures=$((failures + 1))
+	fi
+	stale_fixture="$(mktemp -d)"
+	mkdir -p "${stale_fixture}/bin"
+	printf '%s\n' "${stale_run}" >"${stale_fixture}/step.sh"
+	cat >"${stale_fixture}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+# `gh api` stub: serves the fixture release list and logs every other call.
+set -euo pipefail
+[ "$1" = "api" ] || exit 98
+shift
+method=GET
+path=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--method) method="$2"; shift 2 ;;
+	-*) shift ;;
+	*) path="$1"; shift ;;
+	esac
+done
+if [ "${method}" = "GET" ]; then cat "${STUB_RELEASES}"; else echo "${method} ${path}" >>"${STUB_LOG}"; fi
+STUB
+	chmod +x "${stale_fixture}/bin/gh"
+	# run_stale_step <releases json>: leaves the DELETE calls in the log.
+	run_stale_step() {
+		printf '%s\n' "$1" >"${stale_fixture}/releases.json"
+		: >"${stale_fixture}/log"
+		(cd "${stale_fixture}" && PATH="${stale_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
+			GITHUB_REF_NAME="v9.9.9" STUB_RELEASES="${stale_fixture}/releases.json" STUB_LOG="${stale_fixture}/log" \
+			bash step.sh >/dev/null 2>&1)
+	}
+	other_tags='{"id":7,"tag_name":"v9.9.8","name":"v9.9.9","draft":true},{"id":8,"tag_name":"v9.9.9","name":"v9.9.9","draft":false}'
+	if ! run_stale_step "[${other_tags}]" || [ -s "${stale_fixture}/log" ]; then
+		echo "FAIL: the stale-draft cleanup must delete nothing when no draft carries this tag (another tag's draft sharing the title, and a published release, must survive)" >&2
+		failures=$((failures + 1))
+	fi
+	if ! run_stale_step "[${other_tags},{\"id\":9,\"tag_name\":\"v9.9.9\",\"name\":\"v9.9.9\",\"draft\":true}]" ||
+		[ "$(cat "${stale_fixture}/log")" != "DELETE repos/CodesWhat/portwing/releases/9" ]; then
+		echo "FAIL: the stale-draft cleanup must delete exactly the same-tag draft, by id" >&2
+		failures=$((failures + 1))
+	fi
+	if run_stale_step '[{"id":9,"tag_name":"v9.9.9","draft":true},{"id":10,"tag_name":"v9.9.9","draft":true}]' ||
+		[ -s "${stale_fixture}/log" ]; then
+		echo "FAIL: the stale-draft cleanup must fail without deleting anything when more than one draft carries this tag" >&2
+		failures=$((failures + 1))
+	fi
+	rm -rf "${stale_fixture}"
 fi
 
 # Run the publish step against a gh stub that serves one release from a state

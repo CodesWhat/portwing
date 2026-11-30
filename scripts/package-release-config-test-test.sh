@@ -932,12 +932,45 @@ expect_release_contract_failure \
 	"the package release contract must reject a GoReleaser release that is published before verification"
 restore_goreleaser_config
 
-sed 's/^  replace_existing_draft: true$/  replace_existing_draft: false/' "${fixture}/.goreleaser.yml" >"${fixture}/.goreleaser.yml.tmp"
+sed 's/^  replace_existing_draft: false$/  replace_existing_draft: true/' "${fixture}/.goreleaser.yml" >"${fixture}/.goreleaser.yml.tmp"
 mv "${fixture}/.goreleaser.yml.tmp" "${fixture}/.goreleaser.yml"
 expect_release_contract_failure \
-	"FAIL: GoReleaser must replace an existing draft" \
-	"the package release contract must reject a GoReleaser release that can leave two drafts for one tag"
+	"FAIL: GoReleaser must not replace drafts by title" \
+	"the package release contract must reject title-based draft replacement, which can delete another tag's draft"
 restore_goreleaser_config
+
+# The same-tag draft cleanup, the publish-before-tag ordering with its latest
+# decision, the native-package inventory and the queue key each need a
+# mutation that trips only their own check.
+python3 - "${fixture}/.github/workflows/release.yml" <<'PY'
+import re
+import sys
+
+path = sys.argv[1]
+text = open(path).read()
+start = text.index("      # A rerun after a later job failed rebuilds")
+end = text.index("      - name: Run GoReleaser")
+open(path, "w").write(text[:start] + text[end:])
+PY
+expect_release_contract_failure \
+	'FAIL: the release job must have a "Remove a stale draft for this tag" step' \
+	"the package release contract must reject a release job with no same-tag draft cleanup"
+restore_release_workflows
+
+# shellcheck disable=SC2016 # sed pattern for the literal workflow jq expression.
+sed '/Remove a stale draft for this tag/,/Run GoReleaser/ s/\.draft and \.tag_name == \$tag/.draft/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the stale-draft cleanup must delete nothing when no draft carries this tag" \
+	"the package release contract must reject a cleanup that deletes another tag's draft"
+restore_release_workflows
+
+sed '/Remove a stale draft for this tag/,/Run GoReleaser/ s/-gt 1 \]/-gt 5 ]/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the stale-draft cleanup must fail without deleting anything when more than one draft carries this tag" \
+	"the package release contract must reject a cleanup that guesses between several same-tag drafts"
+restore_release_workflows
 
 # shellcheck disable=SC2016 # sed pattern for the literal workflow expansion.
 sed 's/if \[ -n "\${extra}" \]; then/if false; then/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"

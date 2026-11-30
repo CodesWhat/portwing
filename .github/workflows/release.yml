@@ -176,6 +176,30 @@ jobs:
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
 
+      # A rerun after a later job failed rebuilds the same unpublished version
+      # and must not leave two drafts for the tag. GoReleaser's own
+      # `replace_existing_draft` matches on the release title, so it can delete
+      # an unrelated draft that happens to share it; it is off, and this step
+      # removes only the draft whose tag_name is exactly this tag, by id. More
+      # than one such draft is ambiguous, so it fails instead of guessing.
+      - name: Remove a stale draft for this tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          draft_ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
+            jq -r --arg tag "${GITHUB_REF_NAME}" '.[] | select(.draft and .tag_name == $tag) | .id')"
+          count="$(printf '%s\n' "${draft_ids}" | grep -c . || true)"
+          if [ "${count}" -gt 1 ]; then
+            echo "::error::Found ${count} draft releases for ${GITHUB_REF_NAME} (${draft_ids//$'\n'/, }); remove the extras by hand and rerun."
+            exit 1
+          fi
+          if [ "${count}" -eq 1 ]; then
+            [[ "${draft_ids}" =~ ^[0-9]+$ ]] || { echo "::error::Unexpected draft release id '${draft_ids}'."; exit 1; }
+            echo "Removing stale draft ${draft_ids} for ${GITHUB_REF_NAME}."
+            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/${draft_ids}"
+          fi
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de  # v7.3.0
         with:
