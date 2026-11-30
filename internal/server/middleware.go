@@ -863,16 +863,18 @@ func (rl *RateLimiter) tryAcquireLargeSignedBody(ip string) (func(), bool) {
 const (
 	// defaultPreAuthBodyBudget is the agent-wide pool for bodies buffered
 	// before a signed request is verified.
-	defaultPreAuthBodyBudget int64 = 64 << 20
+	// It is sized so a source's quarter still holds one full 32 MiB compose
+	// upload.
+	defaultPreAuthBodyBudget int64 = 128 << 20
 	// preAuthBodyShareDivisor sets one source's cap on that pool: a source
-	// (an IPv4 address or an IPv6 /64) may hold at most 1/8 of it, so no
+	// (an IPv4 address or an IPv6 /64) may hold at most 1/4 of it, so no
 	// single source can starve the others.
-	preAuthBodyShareDivisor = 8
+	preAuthBodyShareDivisor = 4
 )
 
 // SetPreAuthBodyBudget sets the agent-wide pool of bytes that unauthenticated
 // signed requests may reserve for buffering their bodies. Zero keeps the
-// default (64 MiB) and a negative value disables the pool. Call it before the
+// default (128 MiB) and a negative value disables the pool. Call it before the
 // limiter serves requests.
 func (rl *RateLimiter) SetPreAuthBodyBudget(n int64) {
 	rl.bodyBudgetMu.Lock()
@@ -894,11 +896,12 @@ func preAuthBodyWant(r *http.Request) int64 {
 	return limit
 }
 
-// reservePreAuthBody takes want bytes (clamped to the per-source share, so a
-// request bigger than the share can still run when the source holds nothing
-// else) from the agent-wide pool on behalf of ip, without blocking. It refuses
-// when the source would exceed its share or the pool is spent. The returned
-// release is idempotent and must run on every exit path.
+// reservePreAuthBody takes the full want bytes from the agent-wide pool on
+// behalf of ip, without blocking. The charge is never clamped: it refuses a
+// request bigger than the per-source share, a source that would exceed its
+// share, and a pool without want bytes left, so the pool's total always bounds
+// what is buffered. The returned release is idempotent and must run on every
+// exit path.
 func (rl *RateLimiter) reservePreAuthBody(ip string, want int64) (func(), bool) {
 	rl.bodyBudgetMu.Lock()
 	defer rl.bodyBudgetMu.Unlock()
@@ -910,9 +913,9 @@ func (rl *RateLimiter) reservePreAuthBody(ip string, want int64) (func(), bool) 
 		return func() {}, true
 	}
 	share := max(total/preAuthBodyShareDivisor, 1)
-	n := min(max(want, 1), share)
+	n := max(want, 1)
 	key := limiterKey(ip)
-	if rl.bodyBySource[key]+n > share || rl.bodyReserved+n > total {
+	if n > share || rl.bodyBySource[key]+n > share || rl.bodyReserved+n > total {
 		return nil, false
 	}
 	if rl.bodyBySource == nil {

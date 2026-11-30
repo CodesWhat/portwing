@@ -300,7 +300,7 @@ while bad enrollment credentials use the authentication-failure window.
 | Compose logs tail | 500 lines | Clamp the `logs` operation's `--tail`, which is otherwise unbounded |
 | Compose combined output | 10 MB | Bound buffered stdout+stderr from a compose subprocess |
 | Ed25519 signed-request body | 1 MiB (32 MiB for `POST /_portwing/compose`, at most 4 such bodies buffered at once, agent-wide) | Bound body buffering before signature verification |
-| Ed25519 unauthenticated body pool | 64 MiB agent-wide (`PREAUTH_BODY_BUDGET_BYTES`), at most 1/8 per source; non-positive disables | Stop unauthenticated sources from filling memory with buffered signed bodies. A request that can't get its share gets 429 before its body is read |
+| Ed25519 unauthenticated body pool | 128 MiB agent-wide (`PREAUTH_BODY_BUDGET_BYTES`), at most 1/4 per source; each request is charged its full body allowance; non-positive disables | Stop unauthenticated sources from filling memory with buffered signed bodies. A request that would exceed its share or the pool's remaining bytes gets 429 before its body is read |
 | Ed25519 auth body read | 10 s deadline | Stop a slow-trickled body from holding a handler before authentication |
 | Enrollment request body | 64 KiB | Bound unauthenticated JSON parsing |
 | Cold Argon2id derivations | 2 | Bound memory-hard verification across the agent |

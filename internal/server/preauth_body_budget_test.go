@@ -79,7 +79,7 @@ func TestPreAuthBodyPoolKeysIPv6ByPrefix(t *testing.T) {
 	defer rl.Stop()
 	rl.SetPreAuthBodyBudget(8 << 20)
 
-	release, ok := rl.reservePreAuthBody("2001:db8:1:2::1", 1<<20)
+	release, ok := rl.reservePreAuthBody("2001:db8:1:2::1", 2<<20)
 	if !ok {
 		t.Fatal("first reservation refused")
 	}
@@ -126,22 +126,64 @@ func TestPreAuthBodyPoolRefusesPastTotal(t *testing.T) {
 	requireBodyPoolEmpty(t, rl)
 }
 
-// A request bigger than the per-source share is clamped to it, so a large
-// signed upload still runs when the source holds nothing else.
-func TestPreAuthBodyPoolClampsOversizeRequestToShare(t *testing.T) {
+// A request bigger than the per-source share is refused outright, not clamped
+// to the share: the pool must record what the body can actually buffer.
+func TestPreAuthBodyPoolRefusesOversizeRequest(t *testing.T) {
 	t.Parallel()
 	rl := NewRateLimiter()
 	defer rl.Stop()
 	rl.SetPreAuthBodyBudget(8 << 20)
 
-	release, ok := rl.reservePreAuthBody("203.0.113.5", maxSignedComposeBodyBytes)
-	if !ok {
-		t.Fatal("an oversize request must clamp to the share, not be refused outright")
+	if _, ok := rl.reservePreAuthBody("203.0.113.5", maxSignedComposeBodyBytes); ok {
+		t.Fatal("a request bigger than the share must be refused")
 	}
-	if total, _ := bodyReserved(rl); total != 1<<20 {
-		t.Fatalf("reserved %d bytes, want the 1 MiB share", total)
+	requireBodyPoolEmpty(t, rl)
+	release, ok := rl.reservePreAuthBody("203.0.113.5", 2<<20)
+	if !ok {
+		t.Fatal("a request of exactly the share must be admitted")
 	}
 	release()
+	requireBodyPoolEmpty(t, rl)
+}
+
+// With the defaults a full 32 MiB compose upload fits in a source's share, four
+// of them from four sources are charged their full 128 MiB, and a fifth source
+// is refused until one is released.
+func TestPreAuthBodyPoolChargesFullComposeUploads(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+
+	var releases []func()
+	for i := 0; i < 4; i++ {
+		release, ok := rl.reservePreAuthBody("198.51.100."+string(rune('1'+i)), maxSignedComposeBodyBytes)
+		if !ok {
+			t.Fatalf("32 MiB upload from source %d refused while the pool had room", i)
+		}
+		releases = append(releases, release)
+	}
+	if total, sources := bodyReserved(rl); total != 4*maxSignedComposeBodyBytes || sources != 4 {
+		t.Fatalf("pool holds %d bytes across %d sources, want %d across 4", total, sources, 4*maxSignedComposeBodyBytes)
+	}
+	if total, _ := bodyReserved(rl); total != defaultPreAuthBodyBudget {
+		t.Fatalf("four 32 MiB uploads hold %d bytes, want the whole %d pool", total, defaultPreAuthBodyBudget)
+	}
+	if _, ok := rl.reservePreAuthBody("198.51.100.5", maxSignedComposeBodyBytes); ok {
+		t.Fatal("a fifth 32 MiB upload must be refused by the spent pool")
+	}
+	if _, ok := rl.reservePreAuthBody("198.51.100.5", 1); ok {
+		t.Fatal("a spent pool must refuse even one byte")
+	}
+	releases[0]()
+	release, ok := rl.reservePreAuthBody("198.51.100.5", maxSignedComposeBodyBytes)
+	if !ok {
+		t.Fatal("a released upload must make room for the fifth source")
+	}
+	release()
+	for _, r := range releases[1:] {
+		r()
+	}
+	requireBodyPoolEmpty(t, rl)
 }
 
 func TestPreAuthBodyPoolReleaseIsIdempotent(t *testing.T) {
@@ -166,10 +208,10 @@ func TestPreAuthBodyPoolDefaultAndDisabled(t *testing.T) {
 	def := NewRateLimiter()
 	defer def.Stop()
 	if _, ok := def.reservePreAuthBody("203.0.113.8", defaultPreAuthBodyBudget/preAuthBodyShareDivisor); !ok {
-		t.Fatal("default pool must give a source 1/8 of 64 MiB")
+		t.Fatal("default pool must give a source 1/4 of 128 MiB")
 	}
 	if _, ok := def.reservePreAuthBody("203.0.113.8", 1); ok {
-		t.Fatal("default pool must stop a source at 1/8 of 64 MiB")
+		t.Fatal("default pool must stop a source at 1/4 of 128 MiB")
 	}
 
 	off := NewRateLimiter()
@@ -371,11 +413,11 @@ func TestNewServerAppliesPreAuthBodyBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
-	if _, ok := s.rateLimiter.reservePreAuthBody("203.0.113.70", 1<<20); !ok {
+	if _, ok := s.rateLimiter.reservePreAuthBody("203.0.113.70", 2<<20); !ok {
 		t.Fatal("setup: first reservation refused")
 	}
 	if _, ok := s.rateLimiter.reservePreAuthBody("203.0.113.70", 1); ok {
-		t.Fatal("the configured 8 MiB pool must hold a source to 1 MiB")
+		t.Fatal("the configured 8 MiB pool must hold a source to 2 MiB")
 	}
 
 	cfg = minimalConfig()

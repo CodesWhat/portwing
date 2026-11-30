@@ -713,11 +713,11 @@ func TestLoadPreAuthBodyBudget(t *testing.T) {
 		name, value string
 		want        int64
 	}{
-		{"default", "", 64 << 20},
+		{"default", "", 128 << 20},
 		{"explicit", "1048576", 1 << 20},
 		{"zero disables", "0", -1},
 		{"negative disables", "-5", -1},
-		{"unparseable keeps the default", "lots", 64 << 20},
+		{"unparseable keeps the default", "lots", 128 << 20},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("PREAUTH_BODY_BUDGET_BYTES", tc.value)
