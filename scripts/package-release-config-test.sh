@@ -1069,8 +1069,8 @@ require_exactly_one_active ".goreleaser.yml" \
 
 require_exactly_one_active ".goreleaser.yml" \
 	'^[[:space:]]+replace_existing_draft:' \
-	'  replace_existing_draft: true' \
-	"GoReleaser must replace an existing draft so a rerun leaves exactly one draft for the tag"
+	'  replace_existing_draft: false' \
+	"GoReleaser must not replace drafts by title (it can delete another tag's draft); release.yml removes the same-tag draft by id"
 
 goreleaser_image_tags="$(active_lines ".goreleaser.yml" | awk '
 	/^dockers_v2:/ { in_images = 1; next }
@@ -1149,6 +1149,78 @@ else
 	done
 fi
 
+# The stale-draft cleanup runs before GoReleaser and deletes only the draft
+# whose tag_name is this tag, by id. Run it against a gh stub serving a release
+# list: other tags' drafts (even ones sharing a title) and published releases
+# must survive, and an ambiguous pair of same-tag drafts must fail untouched.
+release_job="$(workflow_job_block ".github/workflows/release.yml" "release")"
+stale_run="$(workflow_step_run "${release_job}" "Remove a stale draft for this tag")"
+if [ -z "${stale_run}" ]; then
+	echo 'FAIL: the release job must have a "Remove a stale draft for this tag" step with a run script' >&2
+	failures=$((failures + 1))
+else
+	stale_order="$(awk '/^      - name: / { sub(/^      - name: /, ""); print }' <<<"${release_job}" | grep -nxF -e 'Remove a stale draft for this tag' -e 'Run GoReleaser' | cut -d: -f2 | tr '\n' '|')"
+	if [ "${stale_order}" != "Remove a stale draft for this tag|Run GoReleaser|" ]; then
+		echo "FAIL: the stale-draft cleanup must run before GoReleaser creates the new draft (got: ${stale_order})" >&2
+		failures=$((failures + 1))
+	fi
+	stale_fixture="$(mktemp -d)"
+	mkdir -p "${stale_fixture}/bin"
+	printf '%s\n' "${stale_run}" >"${stale_fixture}/step.sh"
+	cat >"${stale_fixture}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+# `gh api` stub: serves the fixture release list and logs every other call.
+set -euo pipefail
+[ "$1" = "api" ] || exit 98
+shift
+method=GET
+path=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--method) method="$2"; shift 2 ;;
+	-*) shift ;;
+	*) path="$1"; shift ;;
+	esac
+done
+if [ "${method}" = "GET" ]; then cat "${STUB_RELEASES}"; else echo "${method} ${path}" >>"${STUB_LOG}"; fi
+STUB
+	chmod +x "${stale_fixture}/bin/gh"
+	# run_stale_step <releases json>: leaves the DELETE calls in the log.
+	run_stale_step() {
+		printf '%s\n' "$1" >"${stale_fixture}/releases.json"
+		: >"${stale_fixture}/log"
+		(cd "${stale_fixture}" && PATH="${stale_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
+			GITHUB_REF_NAME="v9.9.9" STUB_RELEASES="${stale_fixture}/releases.json" STUB_LOG="${stale_fixture}/log" \
+			bash step.sh >/dev/null 2>&1)
+	}
+	other_tags='{"id":7,"tag_name":"v9.9.8","name":"v9.9.9","draft":true},{"id":8,"tag_name":"v9.9.9","name":"v9.9.9","draft":false}'
+	if ! run_stale_step "[${other_tags}]" || [ -s "${stale_fixture}/log" ]; then
+		echo "FAIL: the stale-draft cleanup must delete nothing when no draft carries this tag (another tag's draft sharing the title, and a published release, must survive)" >&2
+		failures=$((failures + 1))
+	fi
+	if ! run_stale_step "[${other_tags},{\"id\":9,\"tag_name\":\"v9.9.9\",\"name\":\"v9.9.9\",\"draft\":true}]" ||
+		[ "$(cat "${stale_fixture}/log")" != "DELETE repos/CodesWhat/portwing/releases/9" ]; then
+		echo "FAIL: the stale-draft cleanup must delete exactly the same-tag draft, by id" >&2
+		failures=$((failures + 1))
+	fi
+	if run_stale_step '[{"id":9,"tag_name":"v9.9.9","draft":true},{"id":10,"tag_name":"v9.9.9","draft":true}]' ||
+		[ -s "${stale_fixture}/log" ]; then
+		echo "FAIL: the stale-draft cleanup must fail without deleting anything when more than one draft carries this tag" >&2
+		failures=$((failures + 1))
+	fi
+	rm -rf "${stale_fixture}"
+fi
+
+# GitHub's concurrency `queue: max` would keep every waiting stable promotion,
+# but actionlint rejects the key and this workflow is a required check, so the
+# workflow must not carry it and RELEASING.md must say why.
+if active_lines ".github/workflows/release.yml" | grep -Eq '^[[:space:]]+queue:'; then
+	echo "FAIL: release.yml must not use the concurrency queue key while actionlint rejects it" >&2
+	failures=$((failures + 1))
+fi
+# shellcheck disable=SC2016 # literal backticks in the documented key, not a command substitution
+require_text "RELEASING.md" 'concurrency `queue: max`' "RELEASING.md must document why the stable promotion group does not use queue: max"
+
 # Run the publish step against a gh stub that serves one release from a state
 # file, so the by-id read, the PATCH and the already-published retry are
 # exercised for real.
@@ -1163,37 +1235,48 @@ if [ -n "${promote_job}" ]; then
 		printf '%s\n' "${publish_run}" >"${publish_fixture}/step.sh"
 		cat >"${publish_fixture}/bin/gh" <<'STUB'
 #!/usr/bin/env bash
-# Minimal `gh api` stub: serves and PATCHes one release from $STUB_STATE.
+# `gh api` stub: serves and PATCHes release $STUB_ID from $STUB_STATE, and
+# serves the full release list from $STUB_RELEASES.
 set -euo pipefail
 [ "$1" = "api" ] || exit 98
 shift
 method=GET
 path=
+patch=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--method) method="$2"; shift 2 ;;
-	-F | -H | --jq) shift 2 ;;
+	-F | -f) patch="${patch} $2"; shift 2 ;;
+	-H | --jq) shift 2 ;;
 	-*) shift ;;
 	*) path="$1"; shift ;;
 	esac
 done
-echo "${method} ${path}" >>"${STUB_LOG}"
-[ "${path}" = "repos/CodesWhat/portwing/releases/${STUB_ID}" ] || { echo "unexpected path ${path}" >&2; exit 97; }
+echo "${method} ${path}${patch}" >>"${STUB_LOG}"
+case "${path}" in
+"repos/CodesWhat/portwing/releases?per_page=100") cat "${STUB_RELEASES}"; exit 0 ;;
+"repos/CodesWhat/portwing/releases/${STUB_ID}") ;;
+*) echo "unexpected path ${path}" >&2; exit 97 ;;
+esac
 if [ "${method}" = "PATCH" ]; then
 	jq '.draft = false' "${STUB_STATE}" >"${STUB_STATE}.tmp" && mv "${STUB_STATE}.tmp" "${STUB_STATE}"
 fi
 cat "${STUB_STATE}"
 STUB
 		chmod +x "${publish_fixture}/bin/gh"
-		# run_publish_step <release id given to the step> <state json>
+		# run_publish_step <release id given to the step> <state json> [<release list json>]
 		run_publish_step() {
 			printf '%s\n' "$2" >"${publish_fixture}/state.json"
+			printf '%s\n' "${3:-[]}" >"${publish_fixture}/releases.json"
 			: >"${publish_fixture}/log"
+			: >"${publish_fixture}/out"
 			(cd "${publish_fixture}" && PATH="${publish_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
-				GITHUB_REF_NAME="v9.9.9" RELEASE_ID="$1" STUB_ID=42 STUB_STATE="${publish_fixture}/state.json" \
+				GITHUB_REF_NAME="${PUBLISH_REF:-v9.9.9}" RELEASE_ID="$1" STUB_ID=42 STUB_STATE="${publish_fixture}/state.json" \
+				STUB_RELEASES="${publish_fixture}/releases.json" GITHUB_OUTPUT="${publish_fixture}/out" \
 				STUB_LOG="${publish_fixture}/log" bash step.sh >/dev/null 2>&1)
 		}
-		if ! run_publish_step 42 '{"id":42,"tag_name":"v9.9.9","draft":true}' ||
+		draft_state='{"id":42,"tag_name":"v9.9.9","draft":true}'
+		if ! run_publish_step 42 "${draft_state}" ||
 			[ "$(jq -r .draft "${publish_fixture}/state.json")" != "false" ] ||
 			[ "$(grep -c '^PATCH ' "${publish_fixture}/log")" -ne 1 ]; then
 			echo "FAIL: the publish step must PATCH the verified draft by id and succeed" >&2
@@ -1208,8 +1291,40 @@ STUB
 			echo "FAIL: the publish step must fail when the verified release id belongs to a different tag" >&2
 			failures=$((failures + 1))
 		fi
-		if run_publish_step "" '{"id":42,"tag_name":"v9.9.9","draft":true}'; then
+		if run_publish_step "" "${draft_state}"; then
 			echo "FAIL: the publish step must fail when verify-native-packages exported no release id" >&2
+			failures=$((failures + 1))
+		fi
+		# The latest decision. Own release (id 42) never counts against itself;
+		# prereleases do not count; drafts and an equal tag do.
+		releases_none='[{"id":42,"tag_name":"v9.9.9","draft":true,"prerelease":false},{"id":1,"tag_name":"v9.9.0","draft":false,"prerelease":false},{"id":2,"tag_name":"v9.10.0-rc.1","draft":false,"prerelease":true}]'
+		releases_newer_published='[{"id":42,"tag_name":"v9.9.9","draft":true,"prerelease":false},{"id":3,"tag_name":"v9.10.0","draft":false,"prerelease":false}]'
+		releases_newer_draft='[{"id":42,"tag_name":"v9.9.9","draft":true,"prerelease":false},{"id":4,"tag_name":"v9.10.0","draft":true,"prerelease":false}]'
+		releases_equal_draft='[{"id":42,"tag_name":"v9.9.9","draft":true,"prerelease":false},{"id":5,"tag_name":"v9.9.9","draft":true,"prerelease":false}]'
+		if ! run_publish_step 42 "${draft_state}" "${releases_none}" ||
+			[ "$(cat "${publish_fixture}/out")" != "move-latest=true" ] ||
+			grep -q 'make_latest' "${publish_fixture}/log"; then
+			echo "FAIL: the publish step must offer latest, and not pass make_latest=false, when no equal or newer stable release exists" >&2
+			failures=$((failures + 1))
+		fi
+		for newer in "${releases_newer_published}" "${releases_newer_draft}" "${releases_equal_draft}"; do
+			if ! run_publish_step 42 "${draft_state}" "${newer}" ||
+				[ "$(cat "${publish_fixture}/out")" != "move-latest=false" ] ||
+				! grep -q '^PATCH .* draft=false make_latest=false$' "${publish_fixture}/log"; then
+				echo "FAIL: the publish step must withhold latest and PATCH with make_latest=false when an equal or newer stable is published or drafted (releases: ${newer})" >&2
+				failures=$((failures + 1))
+			fi
+		done
+		# A retry of an already published older stable still reports the decision.
+		if ! run_publish_step 42 '{"id":42,"tag_name":"v9.9.9","draft":false}' "${releases_newer_draft}" ||
+			[ "$(cat "${publish_fixture}/out")" != "move-latest=false" ]; then
+			echo "FAIL: a retried publish must still withhold latest when a newer stable draft exists" >&2
+			failures=$((failures + 1))
+		fi
+		if ! PUBLISH_REF=v9.9.9-rc.1 run_publish_step 42 '{"id":42,"tag_name":"v9.9.9-rc.1","draft":true}' "${releases_newer_published}" ||
+			[ "$(cat "${publish_fixture}/out")" != "move-latest=false" ] ||
+			grep -q 'make_latest' "${publish_fixture}/log"; then
+			echo "FAIL: a prerelease promotion must never move latest and needs no make_latest override" >&2
 			failures=$((failures + 1))
 		fi
 		rm -rf "${publish_fixture}"
@@ -1217,13 +1332,18 @@ STUB
 fi
 
 # Stable promotions are serialised across tags and `latest` never rolls back to
-# an older stable. Run the tag step against stubs: gh serves the published
-# release list, docker records the tags imagetools is asked to create.
+# an older stable. The publish step decides (above); run the tag step against a
+# docker stub that records the tags imagetools is asked to create.
 if [ -n "${promote_job}" ]; then
 	require_block_text "${promote_job}" "release-promote-stable" \
 		"the promote job must serialise stable promotions across tags with one shared concurrency group"
 	require_block_text "${promote_job}" "cancel-in-progress: false" \
 		"the promote job's concurrency group must queue, not cancel, a running promotion"
+	promote_order="$(awk '/^      - name: / { sub(/^      - name: /, ""); print }' <<<"${promote_job}" | grep -nxF -e 'Publish the GitHub release' -e 'Tag the verified digest' | cut -d: -f2 | tr '\n' '|')"
+	if [ "${promote_order}" != "Publish the GitHub release|Tag the verified digest|" ]; then
+		echo "FAIL: the promote job must publish the verified release before it moves any public image tag (got: ${promote_order})" >&2
+		failures=$((failures + 1))
+	fi
 	tag_run="$(workflow_step_run "${promote_job}" "Tag the verified digest")"
 	if [ -z "${tag_run}" ]; then
 		echo 'FAIL: the promote job must have a "Tag the verified digest" step with a run script' >&2
@@ -1232,12 +1352,6 @@ if [ -n "${promote_job}" ]; then
 		tag_fixture="$(mktemp -d)"
 		mkdir -p "${tag_fixture}/bin"
 		printf '%s\n' "${tag_run}" >"${tag_fixture}/step.sh"
-		cat >"${tag_fixture}/bin/gh" <<'STUB'
-#!/usr/bin/env bash
-# `gh api --paginate .../releases` stub: serves the fixture release list.
-[ "$1" = "api" ] || exit 98
-cat "${STUB_RELEASES}"
-STUB
 		cat >"${tag_fixture}/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 # Records `imagetools create` arguments; `imagetools inspect` echoes the digest.
@@ -1247,37 +1361,33 @@ inspect) printf '"%s"\n' "${DIGEST}" ;;
 *) exit 98 ;;
 esac
 STUB
-		chmod +x "${tag_fixture}/bin/gh" "${tag_fixture}/bin/docker"
+		chmod +x "${tag_fixture}/bin/docker"
 		tag_digest="sha256:$(printf 'c%.0s' {1..64})"
-		# run_tag_step <ref name> <releases json>: prints the tags requested.
+		# run_tag_step <ref name> <publish step's move-latest output>: prints the tags requested.
 		run_tag_step() {
-			printf '%s\n' "$2" >"${tag_fixture}/releases.json"
 			: >"${tag_fixture}/log"
 			(cd "${tag_fixture}" && PATH="${tag_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
-				GITHUB_REF_NAME="$1" DIGEST="${tag_digest}" STUB_RELEASES="${tag_fixture}/releases.json" \
+				GITHUB_REF_NAME="$1" DIGEST="${tag_digest}" MOVE_LATEST="$2" \
 				STUB_LOG="${tag_fixture}/log" bash step.sh >/dev/null 2>&1) || return 1
 			grep -o -- '--tag [^ ]*' "${tag_fixture}/log" | sed 's#--tag ghcr.io/codeswhat/portwing:##' | tr '\n' ' '
 		}
-		published_old='[{"tag_name":"v9.9.0","draft":false,"prerelease":false},{"tag_name":"v9.10.0-rc.1","draft":false,"prerelease":true},{"tag_name":"v9.11.0","draft":true,"prerelease":false}]'
-		published_newer='[{"tag_name":"v9.9.0","draft":false,"prerelease":false},{"tag_name":"v9.10.0","draft":false,"prerelease":false}]'
-		got="$(run_tag_step v9.9.1 "${published_old}" || echo FAILED)"
+		got="$(run_tag_step v9.9.1 true || echo FAILED)"
 		if [ "${got}" != "9.9.1 latest " ]; then
-			echo "FAIL: a stable promotion must move latest when no newer stable is published (older stables, prereleases and drafts do not count; got: ${got})" >&2
+			echo "FAIL: a stable promotion must move latest when the publish step allowed it (got: ${got})" >&2
 			failures=$((failures + 1))
 		fi
-		got="$(run_tag_step v9.9.1 "${published_newer}" || echo FAILED)"
+		got="$(run_tag_step v9.9.1 false || echo FAILED)"
 		if [ "${got}" != "9.9.1 " ]; then
-			echo "FAIL: a stable promotion must not move latest when a newer stable (9.10.0) is already published (got: ${got})" >&2
+			echo "FAIL: a stable promotion must not move latest when the publish step withheld it (got: ${got})" >&2
 			failures=$((failures + 1))
 		fi
-		got="$(run_tag_step v9.10.0 "${published_newer}" || echo FAILED)"
-		if [ "${got}" != "9.10.0 latest " ]; then
-			echo "FAIL: a retried promotion of the newest stable must still move latest (got: ${got})" >&2
-			failures=$((failures + 1))
-		fi
-		got="$(run_tag_step v9.12.0-rc.1 "${published_old}" || echo FAILED)"
+		got="$(run_tag_step v9.12.0-rc.1 true || echo FAILED)"
 		if [ "${got}" != "9.12.0-rc.1 " ]; then
 			echo "FAIL: a prerelease promotion must never move latest (got: ${got})" >&2
+			failures=$((failures + 1))
+		fi
+		if run_tag_step v9.9.1 "" >/dev/null; then
+			echo "FAIL: the tag step must fail when the publish step produced no latest decision" >&2
 			failures=$((failures + 1))
 		fi
 		rm -rf "${tag_fixture}"
@@ -1319,9 +1429,10 @@ case "${path}" in
 esac
 STUB
 	chmod +x "${native_fixture}/bin/gh"
-	# run_native_step <names to omit, space separated>: serves the full asset list minus those.
+	# run_native_step <names to omit, space separated> [<extra asset names>]:
+	# serves the full asset list minus the omitted names, plus the extras.
 	run_native_step() {
-		local omit=" $1 " format arch name
+		local omit=" $1 " format arch name extra
 		: >"${native_fixture}/assets"
 		for format in deb rpm; do
 			for arch in amd64 arm64 armv7; do
@@ -1332,6 +1443,8 @@ STUB
 			done
 		done
 		echo "checksums.txt" >>"${native_fixture}/assets"
+		echo "checksums.txt.bundle" >>"${native_fixture}/assets"
+		for extra in ${2:-}; do echo "${extra}" >>"${native_fixture}/assets"; done
 		rm -rf "${native_fixture}/packages"
 		: >"${native_fixture}/out"
 		(cd "${native_fixture}" && PATH="${native_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
@@ -1350,6 +1463,16 @@ STUB
 	fi
 	if run_native_step "portwing_9.9.9_linux_armv7.rpm.bundle"; then
 		echo "FAIL: the native-package download must fail when a package's .bundle is missing" >&2
+		failures=$((failures + 1))
+	fi
+	for extra_asset in portwing_9.9.9_linux_riscv64.deb extra.rpm portwing_9.9.9_linux_ppc64le.rpm.bundle portwing_9.9.9_linux_amd64.apk unrelated.bundle; do
+		if run_native_step "" "${extra_asset}"; then
+			echo "FAIL: the native-package download must fail when the draft carries an extra package or bundle asset (${extra_asset})" >&2
+			failures=$((failures + 1))
+		fi
+	done
+	if ! run_native_step "" "portwing_9.9.9_linux_amd64.tar.gz portwing_9.9.9_linux_amd64.tar.gz.cyclonedx.json checksums.txt.sigstore.json"; then
+		echo "FAIL: the native-package download must ignore archives, SBOMs and the checksum signatures" >&2
 		failures=$((failures + 1))
 	fi
 	rm -rf "${native_fixture}"

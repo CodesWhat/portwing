@@ -176,6 +176,30 @@ jobs:
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
 
+      # A rerun after a later job failed rebuilds the same unpublished version
+      # and must not leave two drafts for the tag. GoReleaser's own
+      # `replace_existing_draft` matches on the release title, so it can delete
+      # an unrelated draft that happens to share it; it is off, and this step
+      # removes only the draft whose tag_name is exactly this tag, by id. More
+      # than one such draft is ambiguous, so it fails instead of guessing.
+      - name: Remove a stale draft for this tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          draft_ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
+            jq -r --arg tag "${GITHUB_REF_NAME}" '.[] | select(.draft and .tag_name == $tag) | .id')"
+          count="$(printf '%s\n' "${draft_ids}" | grep -c . || true)"
+          if [ "${count}" -gt 1 ]; then
+            echo "::error::Found ${count} draft releases for ${GITHUB_REF_NAME} (${draft_ids//$'\n'/, }); remove the extras by hand and rerun."
+            exit 1
+          fi
+          if [ "${count}" -eq 1 ]; then
+            [[ "${draft_ids}" =~ ^[0-9]+$ ]] || { echo "::error::Unexpected draft release id '${draft_ids}'."; exit 1; }
+            echo "Removing stale draft ${draft_ids} for ${GITHUB_REF_NAME}."
+            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/${draft_ids}"
+          fi
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de  # v7.3.0
         with:
@@ -571,20 +595,34 @@ jobs:
           echo "release-id=${release_ids}" >> "$GITHUB_OUTPUT"
           release="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${release_ids}")"
           VERSION="${GITHUB_REF_NAME#v}"
-          missing=0
+          expected=("checksums.txt.bundle")
           for format in deb rpm; do
             for arch in amd64 arm64 armv7; do
-              for name in "portwing_${VERSION}_linux_${arch}.${format}" "portwing_${VERSION}_linux_${arch}.${format}.bundle"; do
-                asset_id="$(jq -r --arg name "${name}" '[.assets[] | select(.name == $name) | .id] | if length == 1 then .[0] else empty end' <<<"${release}")"
-                if [ -z "${asset_id}" ]; then
-                  echo "::error::Draft release ${GITHUB_REF_NAME} has no unique asset named ${name}."
-                  missing=1
-                  continue
-                fi
-                gh api -H "Accept: application/octet-stream" \
-                  "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" >"packages/${name}"
-              done
+              expected+=("portwing_${VERSION}_linux_${arch}.${format}" "portwing_${VERSION}_linux_${arch}.${format}.bundle")
             done
+          done
+          # Publishing exposes every asset on the draft, so the signed set must
+          # be the whole set: an extra package or bundle would ship unverified.
+          # checksums.txt.bundle is the one expected bundle that is not a
+          # native package's.
+          extra="$(jq -r --argjson expected "$(printf '%s\n' "${expected[@]}" | jq -R . | jq -sc .)" '
+            .assets[].name
+            | select(test("\\.(deb|rpm|apk|ipk|archlinux|bundle)$|\\.pkg\\.tar\\.|\\.(msi|pkg|dmg|snap|flatpak|appimage)$"; "i"))
+            | select(. as $name | $expected | index($name) | not)' <<<"${release}")"
+          if [ -n "${extra}" ]; then
+            echo "::error::Draft release ${GITHUB_REF_NAME} has package or bundle assets outside the expected set: ${extra//$'\n'/, }"
+            exit 1
+          fi
+          missing=0
+          for name in "${expected[@]:1}"; do
+            asset_id="$(jq -r --arg name "${name}" '[.assets[] | select(.name == $name) | .id] | if length == 1 then .[0] else empty end' <<<"${release}")"
+            if [ -z "${asset_id}" ]; then
+              echo "::error::Draft release ${GITHUB_REF_NAME} has no unique asset named ${name}."
+              missing=1
+              continue
+            fi
+            gh api -H "Accept: application/octet-stream" \
+              "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" >"packages/${name}"
           done
           [ "${missing}" -eq 0 ]
 
@@ -643,9 +681,10 @@ jobs:
   # The only job that makes anything public. Runs in the Production
   # environment and only after the source check, the Grype gate on every
   # platform, the signature and attestation check, and the native-package
-  # check all passed on the digest the release job pushed. It adds the public
-  # tags to that exact digest (no tag is re-resolved), then undrafts the
-  # release. A failure anywhere earlier leaves a draft release and a staging
+  # check all passed on the digest the release job pushed. It undrafts the
+  # release first (deciding there whether this version may take `latest`),
+  # then adds the public tags to that exact digest (no tag is re-resolved).
+  # A failure anywhere earlier leaves a draft release and a staging
   # tag only; nothing a user could pull by version or `latest`.
   promote:
     name: "Promote Release"
@@ -669,10 +708,13 @@ jobs:
     environment: Production
     # Stable promotions are serialised across tags, not per ref like the
     # workflow-level group, so two stable versions can never write `latest`
-    # at the same time and the "is a newer stable already out" check below
-    # reads a settled state. Prereleases never touch `latest` and keep a
-    # per-ref group so they cannot displace a queued stable promotion. GitHub
-    # keeps one pending run per group: rerun a promotion that was displaced.
+    # at the same time and the "is a newer stable already out" check in the
+    # publish step reads a settled state. Prereleases never touch `latest` and
+    # keep a per-ref group so they cannot displace a queued stable promotion.
+    # GitHub keeps one pending run per group by default: rerun a promotion
+    # that was displaced. `queue: max` would keep them all, but actionlint
+    # 1.7.x rejects the key (this file is a required check), so it stays off
+    # until actionlint accepts it.
     concurrency:
       group: ${{ contains(github.ref_name, '-') && format('release-promote-{0}', github.ref) || 'release-promote-stable' }}
       cancel-in-progress: false
@@ -698,34 +740,87 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Publishes the draft that verify-native-packages checked, by id, and
+      # decides whether this version may take `latest`. Both happen before the
+      # registry write below and inside the same promote concurrency group: a
+      # stable version moves `latest` (GitHub's and GHCR's) only when no other
+      # stable release, published or still a draft, is the same version or
+      # newer. Counting drafts matters: if v1.7.1 already moved GHCR `latest`
+      # and then failed before undrafting, v1.7.0 must still see it. An older
+      # stable is published with make_latest=false so GitHub's default cannot
+      # point installer users at it. Safe to rerun: if an earlier attempt's
+      # PATCH landed but its read-back failed, the release is already published
+      # under the same id and tag, which is success, not a missing draft.
+      - name: Publish the GitHub release
+        id: publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.verify-native-packages.outputs.release-id }}
+        run: |
+          set -euo pipefail
+          [[ "${RELEASE_ID}" =~ ^[0-9]+$ ]] || { echo "::error::No verified release id (got '${RELEASE_ID}')."; exit 1; }
+          endpoint="repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}"
+          release="$(gh api "${endpoint}")"
+          tag="$(jq -r '.tag_name' <<<"${release}")"
+          if [ "${tag}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Verified release ${RELEASE_ID} is tagged '${tag}', not ${GITHUB_REF_NAME}."
+            exit 1
+          fi
+          stable=false
+          move_latest=false
+          case "${GITHUB_REF_NAME#v}" in
+            *-*) ;;
+            *)
+              stable=true
+              others="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
+                jq -r --argjson id "${RELEASE_ID}" '.[] | select(.id != $id and (.prerelease | not) and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | .tag_name')"
+              highest="$(printf '%s\n%s\n' "${GITHUB_REF_NAME}" "${others}" | sed '/^$/d' | sort -V | tail -n 1)"
+              if [ "${highest}" = "${GITHUB_REF_NAME}" ] && ! grep -Fxq -- "${GITHUB_REF_NAME}" <<<"${others}"; then
+                move_latest=true
+              else
+                echo "::notice::${highest} is already published or drafted; leaving latest alone for ${GITHUB_REF_NAME}."
+              fi
+              ;;
+          esac
+          echo "move-latest=${move_latest}" >> "$GITHUB_OUTPUT"
+          if [ "$(jq -r '.draft' <<<"${release}")" = "false" ]; then
+            echo "Release ${RELEASE_ID} (${GITHUB_REF_NAME}) is already published."
+            exit 0
+          fi
+          patch_args=(-F draft=false)
+          if [ "${stable}" = "true" ] && [ "${move_latest}" = "false" ]; then
+            patch_args+=(-f make_latest=false)
+          fi
+          gh api --method PATCH "${endpoint}" "${patch_args[@]}" >/dev/null
+          release="$(gh api "${endpoint}")"
+          if [ "$(jq -r '.draft' <<<"${release}")" != "false" ] || [ "$(jq -r '.tag_name' <<<"${release}")" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Release ${RELEASE_ID} is not published under ${GITHUB_REF_NAME} after promotion."
+            exit 1
+          fi
+
       # `imagetools create` copies the index server-side from the digest, so
       # the public tags point at the verified bytes and the cosign signature
       # and attestation (both keyed to the digest) apply to them unchanged.
-      # `latest` is stable-only: a version with a prerelease part (-rc.1) never
-      # moves it, and neither does a stable version when a newer stable release
-      # is already published (an older run retried after its successor went
-      # out must not roll `latest` back). The promote concurrency group makes
-      # that check and the write below one critical section.
+      # `latest` is stable-only and follows the decision the publish step made
+      # under the same concurrency group: a version with a prerelease part
+      # (-rc.1) never moves it, and neither does a stable version when an equal
+      # or newer stable release is published or drafted.
       - name: Tag the verified digest
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DIGEST: ${{ needs.release.outputs.digest }}
+          MOVE_LATEST: ${{ steps.publish.outputs.move-latest }}
         run: |
           set -euo pipefail
           [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::No release digest (got '${DIGEST}')."; exit 1; }
+          [[ "${MOVE_LATEST}" =~ ^(true|false)$ ]] || { echo "::error::No latest decision from the publish step (got '${MOVE_LATEST}')."; exit 1; }
           image="ghcr.io/codeswhat/portwing"
           VERSION="${GITHUB_REF_NAME#v}"
           tags=("${VERSION}")
           case "${VERSION}" in
             *-*) ;;
             *)
-              published="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
-                jq -r --arg tag "${GITHUB_REF_NAME}" '.[] | select((.draft | not) and (.prerelease | not) and .tag_name != $tag and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | .tag_name')"
-              highest="$(printf '%s\n%s\n' "${GITHUB_REF_NAME}" "${published}" | sed '/^$/d' | sort -V | tail -n 1)"
-              if [ "${highest}" = "${GITHUB_REF_NAME}" ]; then
+              if [ "${MOVE_LATEST}" = "true" ]; then
                 tags+=("latest")
-              else
-                echo "::notice::${highest} is already published; leaving latest alone for ${GITHUB_REF_NAME}."
               fi
               ;;
           esac
@@ -741,32 +836,3 @@ jobs:
               exit 1
             fi
           done
-
-      # Publishes the draft that verify-native-packages checked, by id. Safe to
-      # rerun: if an earlier attempt's PATCH landed but its read-back failed,
-      # the release is already published under the same id and tag, which is
-      # success, not a missing draft.
-      - name: Publish the GitHub release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_ID: ${{ needs.verify-native-packages.outputs.release-id }}
-        run: |
-          set -euo pipefail
-          [[ "${RELEASE_ID}" =~ ^[0-9]+$ ]] || { echo "::error::No verified release id (got '${RELEASE_ID}')."; exit 1; }
-          endpoint="repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}"
-          release="$(gh api "${endpoint}")"
-          tag="$(jq -r '.tag_name' <<<"${release}")"
-          if [ "${tag}" != "${GITHUB_REF_NAME}" ]; then
-            echo "::error::Verified release ${RELEASE_ID} is tagged '${tag}', not ${GITHUB_REF_NAME}."
-            exit 1
-          fi
-          if [ "$(jq -r '.draft' <<<"${release}")" = "false" ]; then
-            echo "Release ${RELEASE_ID} (${GITHUB_REF_NAME}) is already published."
-            exit 0
-          fi
-          gh api --method PATCH "${endpoint}" -F draft=false >/dev/null
-          release="$(gh api "${endpoint}")"
-          if [ "$(jq -r '.draft' <<<"${release}")" != "false" ] || [ "$(jq -r '.tag_name' <<<"${release}")" != "${GITHUB_REF_NAME}" ]; then
-            echo "::error::Release ${RELEASE_ID} is not published under ${GITHUB_REF_NAME} after promotion."
-            exit 1
-          fi
