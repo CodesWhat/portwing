@@ -4,6 +4,11 @@ package server
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -41,6 +46,50 @@ func TestUnauthenticatedRoutesRejectUnreadBodies(t *testing.T) {
 		}
 		assertUnreadBodyRejected(t, ts.URL, http.MethodPost, "/api/portwing/enroll", "Content-Length: 1\r\n", "", http.StatusTooManyRequests)
 	})
+}
+
+// TestEnrollmentWrongCredentialReachesLockoutOnRegisteredRoute drives the real
+// Enroller on the registered route with a wrong bootstrap credential until the
+// per-source lockout trips, then checks the 429 arrives before any body is
+// read and the enrollment credential is untouched.
+func TestEnrollmentWrongCredentialReachesLockoutOnRegisteredRoute(t *testing.T) {
+	s, handler := newRouteTestServer(t, routeTestServerOpts{enroll: true, insecureEnrollment: true})
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	body, err := json.Marshal(map[string]string{
+		"enrollment_token": "wrong",
+		"public_key":       base64.StdEncoding.EncodeToString(pub),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < s.rateLimiter.maxFails; i++ {
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/portwing/enroll", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "localhost"
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("attempt %d: %v", i+1, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: status = %d, want 401", i+1, resp.StatusCode)
+		}
+	}
+
+	assertUnreadBodyRejected(t, ts.URL, http.MethodPost, "/api/portwing/enroll", "Content-Length: 1\r\n", "", http.StatusTooManyRequests)
+	if !s.enroller.Armed() {
+		t.Fatal("wrong credentials consumed the enrollment credential")
+	}
 }
 
 func TestEnrollmentTransportRejectsUnreadBodyAfterAdmission(t *testing.T) {

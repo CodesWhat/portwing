@@ -32,7 +32,7 @@
 <hr>
 
 > [!NOTE]
-> **The current release line is `v1.6.2`; [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published.** The stable container `latest` tag follows the latest published stable release. The semver guarantees in [STABILITY.md](STABILITY.md) already apply to the stable v1 line. v1.0 is the first stable line under the MIT license; v0.9.x and earlier remain AGPL-3.0 and are no longer supported. Wire compatibility remains `portwing/1.0` and `DrydockCompat` 1.4.0; full watcher/update feature compatibility requires Drydock `v1.6.0-rc.11+`. See [CHANGELOG.md](CHANGELOG.md) for the release notes.
+> **The current release line is `v1.7.0`; [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published.** The stable container `latest` tag follows the latest published stable release. The semver guarantees in [STABILITY.md](STABILITY.md) already apply to the stable v1 line. v1.0 is the first stable line under the MIT license; v0.9.x and earlier remain AGPL-3.0 and are no longer supported. Wire compatibility remains `portwing/1.0` and `DrydockCompat` 1.4.0; full watcher/update feature compatibility requires Drydock `v1.6.0-rc.11+`. See [CHANGELOG.md](CHANGELOG.md) for the release notes.
 
 Controller-assisted two-key rotation requires Portwing `v1.0` or later
 and Drydock `v1.8.0-rc.1` or later on the v1.8 line. Both sides require explicit
@@ -102,11 +102,12 @@ helps fund project upkeep; it doesn't cover your deployment's running costs.
 
 **Recommended: the hardened deployment.** It combines three controls: **sockguard** (socket-level request filtering so Portwing never touches the raw Docker socket), **Ed25519 authentication** (signed requests or the required signed edge hello, with replay protection and no shared secret), and a **hardened container runtime** (`read_only`, `cap_drop: ALL`, `no-new-privileges`, secrets-mounted credentials). The plaintext examples publish port 3000 only on host loopback. For remote access, either configure Portwing TLS before widening that bind, or keep the plaintext listener private behind a TLS-terminating reverse proxy. Use [edge mode](https://portwing.codeswhat.com/docs/connection-modes) when the host must dial out, and Drydock `v1.6.0-rc.11+` for the complete v0.9 watcher/update contract.
 
-**Step 1 — generate a token and pull the example:**
+**Step 1 — generate a token and pull the example.** The credential is created inside a fresh owner-only directory with `umask 077`, so no other local user can read it at any point, and the command stops instead of overwriting an existing one:
 
 ```bash
-openssl rand -hex 32 > portwing_token.txt
-sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
+mkdir -m 0700 portwing-creds && cd portwing-creds &&
+  (umask 077 && set -C && openssl rand -hex 32 > portwing_token.txt) &&
+  sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
 export DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)
 # Download the hardened compose file and its sockguard policy
 curl -fsSLO https://raw.githubusercontent.com/CodesWhat/portwing/main/examples/docker-compose.with-sockguard.yml
@@ -133,9 +134,11 @@ This runs sockguard and Portwing as separate containers sharing a filtered socke
 # a fully compromised agent is constrained to the explicit API allowlist in
 # sockguard.yaml.
 #
-# Generate a token first and make it readable by the container user:
-#   openssl rand -hex 32 > portwing_token.txt
-#   sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
+# Generate a token first, inside a fresh owner-only directory (umask 077 so
+# the file is never readable by other users), and hand it to the container user:
+#   mkdir -m 0700 portwing-creds && cd portwing-creds &&
+#     (umask 077 && set -C && openssl rand -hex 32 > portwing_token.txt) &&
+#     sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
 #
 # Both images run as UID 65532. Sockguard needs the numeric group ID of the
 # host Docker socket to open it:
@@ -165,7 +168,7 @@ services:
       - SOCKGUARD_LISTEN_SOCKET=/var/run/sockguard/sockguard.sock
 
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.6.2
+    image: ghcr.io/codeswhat/portwing:1.7.0
     restart: unless-stopped
     depends_on:
       - sockguard
@@ -215,10 +218,10 @@ For hosts behind NAT or a firewall, [`examples/docker-compose.edge.yml`](example
 Edge mode is Ed25519-only — generate a keypair first and register the public key with Drydock (`POST /api/v1/portwing/keys`):
 
 ```bash
-umask 077
-portwing keygen -comment "edge-host-01" > portwing_ed25519.pem
-portwing keygen -pub-from portwing_ed25519.pem
-sudo chown 65532:65532 portwing_ed25519.pem && sudo chmod 0400 portwing_ed25519.pem
+mkdir -m 0700 portwing-creds && cd portwing-creds &&
+  (umask 077 && set -C && portwing keygen -comment "edge-host-01" > portwing_ed25519.pem) &&
+  portwing keygen -pub-from portwing_ed25519.pem &&
+  sudo chown 65532:65532 portwing_ed25519.pem && sudo chmod 0400 portwing_ed25519.pem
 export DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)
 ```
 
@@ -229,7 +232,7 @@ The image runs as UID 65532, so `group_add` with the Docker socket's group ID is
 ```yaml
 services:
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.6.2
+    image: ghcr.io/codeswhat/portwing:1.7.0
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -270,12 +273,23 @@ Stable releases also ship signed/checksummed `deb` and `rpm` packages for
 `amd64`, `arm64`, and `armv7`. There is no macOS binary; on a Mac, run the
 container image with Docker Desktop, OrbStack, or Colima.
 
-```bash
-# Debian/Ubuntu (after downloading the matching release asset)
-sudo apt install ./portwing_1.6.2_linux_amd64.deb
+Packages install as root, so verify the publisher first and install only if the
+check passes. Download the package and its `.bundle` from the release, then:
 
-# Fedora/RHEL (after downloading the matching release asset)
-sudo rpm --install ./portwing_1.6.2_linux_amd64.rpm
+```bash
+# Debian/Ubuntu
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.7.0" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle=portwing_1.7.0_linux_amd64.deb.bundle portwing_1.7.0_linux_amd64.deb \
+  && sudo apt install ./portwing_1.7.0_linux_amd64.deb
+
+# Fedora/RHEL
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.7.0" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle=portwing_1.7.0_linux_amd64.rpm.bundle portwing_1.7.0_linux_amd64.rpm \
+  && sudo rpm --install ./portwing_1.7.0_linux_amd64.rpm
 ```
 
 Packages install the command and, on Linux, a hardened `portwing.service`; they
@@ -299,7 +313,7 @@ docker run -d \
   -v portwing-state:/data/credentials \
   -p 127.0.0.1:3000:3000 \
   -e TOKEN=$(openssl rand -hex 24) \
-  ghcr.io/codeswhat/portwing:1.6.2
+  ghcr.io/codeswhat/portwing:1.7.0
 ```
 
 Portwing now fails closed: Standard mode refuses to start without `TOKEN`,
@@ -319,6 +333,9 @@ The image runs as the non-root `portwing` user (UID 65532); `--group-add` grants
 ```bash
 curl -fsSL https://raw.githubusercontent.com/codeswhat/portwing/main/scripts/install.sh | bash
 ```
+
+The installer verifies the release signature with `cosign` and stops if `cosign`
+is missing. Set `PORTWING_REQUIRE_SIGNATURE=0` to install on the checksum alone.
 
 The generated standard-mode config binds to `127.0.0.1`. Keep that listener
 private behind a TLS-terminating reverse proxy, or configure Portwing TLS before
@@ -488,6 +505,7 @@ High-level themes only; see [ROADMAP.md](ROADMAP.md) for direction and non-goals
 | **v1.4** ✅ | Container Lifecycle Events | Container die, oom, stop, start and restart events are forwarded to Drydock as `dd:container_event` for state alerts, in Standard and Edge mode |
 | **v1.5** ✅ | Correctness, Robustness and Gates | Completion-plan correctness fixes (spurious 429s, signed compose bodies, graceful shutdown, edge backpressure and upload budgets, compose deploy cancellation), stricter auth rate limiting, audit cursor generations and `key_id` on audit records, Compose deploy file modes, and tighter vulnerability gates |
 | **v1.6** ✅ | Timeouts, Cancel and Enrollment | `dd:request-timeout` per-request deadline hint, `dd:cancel` edge request cancellation, edge first-start enrollment with `ENROLL_CODE`, macOS binaries and the Homebrew cask removed (run the container image on a Mac), CI receipt reuse for promotion PRs. The Drydock controller side lands in Drydock's next minor |
+| **v1.7** ✅ | Audit Hardening and Verified Releases | The 2026-11-29 audit hardening in two waves (replay floor, audit ring, pre-auth upload pool, per-source bearer-guess limits), a read-only `PORTWING_METRICS_AUTH_FILE` credential for Prometheus, request-scoped Compose registry credentials, and releases published as a draft and promoted only after verification |
 | **Post-v1** | Demand-Driven | Controller-owned upgrade and rollback waves; transport changes require a demonstrated deployment failure |
 
 SLSA Build L3 isn't tied to a version. It follows an org-shared reusable release workflow landing.

@@ -28,6 +28,16 @@
       "abandonmentThreshold": null
     },
     {
+      "description": "unified/remark parser stack, reviewed 2026-11-29. These are the current latest on npm, with 0 advisories, and the upstream repos are active. They're feature-complete, so not releasing is the steady state.",
+      "matchPackageNames": [
+        "unified",
+        "remark-parse",
+        "remark-stringify",
+        "remark-mdx"
+      ],
+      "abandonmentThreshold": null
+    },
+    {
       "description": "Lighthouse 13.6.0 adds vulnerable glob/minimatch through its Sentry chain (GHSA-3g3m-2fjr-6pw4 and GHSA-g3hv-75wg-m249), verified 2026-10-31. Skip this release; later versions remain eligible for the normal dependency review.",
       "matchPackageNames": [
         "lighthouse"

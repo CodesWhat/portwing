@@ -400,7 +400,7 @@ grep -Fxq '          config: .grype.yaml' <<<"${web_step}" ||
 	fail "the web toolchain step must load .grype.yaml for any npm waivers"
 grep -Fq 'cp package-lock.json' <<<"$(step_block 'Stage the npm lockfile')" ||
 	fail "the staging step must copy the root package-lock.json"
-if grep -v '^[[:space:]]*#' <<<"${deps_block}" | grep -Eq 'npm (ci|install)|setup-node'; then
+if deps_active="$(grep -v '^[[:space:]]*#' <<<"${deps_block}")" && grep -Eq 'npm (ci|install)|setup-node' <<<"${deps_active}"; then
 	fail "grype-deps must not install npm dependencies; node_modules toolchain binaries are never scanned"
 fi
 
@@ -426,8 +426,8 @@ grep -Fxq '        run: ./scripts/check-grype-waiver-expiry.sh .grype.yaml' <<<"
 if grep -Eq '^[[:space:]]+(if|continue-on-error):' <<<"${expiry_step}"; then
 	fail "the expiry step must run on every event and must not continue on error"
 fi
-expiry_line="$(grep -n -F -- '- name: Enforce waiver expiry' <<<"${deps_block}" | head -n1 | cut -d: -f1)"
-first_scan_line="$(grep -n -F -- 'uses: anchore/scan-action@' <<<"${deps_block}" | head -n1 | cut -d: -f1)"
+expiry_line="$(grep -m1 -n -F -- '- name: Enforce waiver expiry' <<<"${deps_block}" | cut -d: -f1)"
+first_scan_line="$(grep -m1 -n -F -- 'uses: anchore/scan-action@' <<<"${deps_block}" | cut -d: -f1)"
 if [ -z "${expiry_line}" ] || [ -z "${first_scan_line}" ] || [ "${expiry_line}" -ge "${first_scan_line}" ]; then
 	fail "the expiry step must run before the first Grype scan"
 fi

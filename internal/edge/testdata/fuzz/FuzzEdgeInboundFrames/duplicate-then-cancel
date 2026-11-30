@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"type\":\"request\",\"data\":{\"requestId\":\"r3\",\"method\":\"POST\",\"path\":\"/build\",\"bodyStream\":true}}\n{\"type\":\"request\",\"data\":{\"requestId\":\"r3\",\"method\":\"POST\",\"path\":\"/build\",\"bodyStream\":true}}\n{\"type\":\"dd:cancel\",\"data\":{\"requestId\":\"r3\",\"reason\":\"timeout\"}}\n{\"type\":\"stream_end\",\"data\":{\"requestId\":\"r3\"}}")

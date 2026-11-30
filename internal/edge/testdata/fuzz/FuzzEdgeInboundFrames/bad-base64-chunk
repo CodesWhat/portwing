@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"type\":\"request\",\"data\":{\"requestId\":\"r2\",\"method\":\"POST\",\"path\":\"/build\",\"bodyStream\":true}}\n{\"type\":\"stream\",\"data\":{\"requestId\":\"r2\",\"data\":\"!!not base64!!\"}}\n{\"type\":\"stream\",\"data\":{\"requestId\":\"r2\",\"data\":\"aGk=\"}}")

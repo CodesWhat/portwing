@@ -50,7 +50,7 @@ func TestAuditRecordsAttributeSigningKey(t *testing.T) {
 	if err := registry.Load(); err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	ed := Ed25519Config{Registry: registry, Nonces: auth.NewNonceLRU(1000, 60), MaxSkewSeconds: 60}
+	ed := Ed25519Config{Registry: registry, Nonces: auth.NewNonceLRUStartedAt(1000, 60, time.Time{}), MaxSkewSeconds: 60}
 
 	sinkPath := filepath.Join(dir, "audit.log")
 	auditor, closeAudit, err := audit.New(sinkPath, 64)

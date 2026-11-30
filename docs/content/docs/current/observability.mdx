@@ -17,7 +17,8 @@ Metrics are available at two paths; both serve identical output:
 | `/_portwing/metrics` | Canonical path. Prefixed `portwing_` and `container_` metrics only. |
 | `/metrics` | Alias for compatibility with default Prometheus scrape configs. |
 
-In standard mode both paths require a valid Bearer token. In edge mode the
+In standard mode both paths require a valid Bearer token, and `/metrics` also accepts
+a [read-only metrics credential](#read-only-metrics-credential). In edge mode the
 local operations listener exposes `/health`, `/ready`, `/_portwing/health`,
 `/metrics`, and `/_portwing/audit/export`; keep that listener on a private
 container or pod network because the metrics and audit-export routes have no
@@ -27,17 +28,38 @@ access to the monitoring/exporter workload rather than the whole cluster.
 The response content-type is `text/plain; version=0.0.4; charset=utf-8`
 (Prometheus text exposition format 0.0.4).
 
+### Read-only metrics credential
+
+The standard bearer also controls Docker, so a Prometheus that holds it can
+drive every agent it scrapes. Set `PORTWING_METRICS_AUTH_FILE` to a file
+holding a second, separate credential and give that one to Prometheus:
+
+```bash
+(umask 077 && set -C && openssl rand -hex 32 > portwing_metrics_auth.txt)
+```
+
+The agent accepts it on `GET` and `HEAD` requests to `/metrics` only. Every other route, including the
+`/_portwing/metrics` alias, answers it with the same 401 as any wrong
+credential. The standard credential keeps working on `/metrics`, so existing
+scrapers don't break, and with the variable unset nothing changes. The file
+takes the same format and permission checks as `TOKEN_FILE`, and startup fails if it
+holds the same value as `TOKEN`, `ENROLLMENT_TOKEN` or the bearer behind
+`TOKEN_HASH`; see
+[Configuration](/configuration). Point the scrape job at `/metrics`, as below.
+Standard mode only: edge mode's operations listener has no authentication.
+
 ## Prometheus scrape config
 
 ```yaml
 scrape_configs:
   - job_name: portwing
     scheme: https          # use http if TLS is not configured
+    metrics_path: /metrics # the read-only metrics credential works here only
     static_configs:
       - targets: ["your-host:3000"]
     authorization:
       type: Bearer
-      credentials: YOUR_PORTWING_TOKEN
+      credentials_file: /etc/prometheus/portwing_metrics_auth
     tls_config:
       # ca_file: /etc/prometheus/portwing-ca.crt  # uncomment if using a custom CA
       insecure_skip_verify: false
@@ -122,7 +144,7 @@ These metrics track HTTP request activity and are the most operationally relevan
 | `portwing_http_requests_total` | counter | `method`, `code` | Total HTTP requests completed, by method and response status code. |
 | `portwing_http_request_duration_seconds` | histogram | — | HTTP request latency in seconds. Exposes `_bucket`, `_sum`, and `_count` series. |
 | `portwing_http_requests_in_flight` | gauge | — | Number of HTTP requests currently being processed. |
-| `portwing_auth_failures_total` | counter | `reason` | Total authentication failures, labelled by failure reason: `bad_token`, `no_credentials`, or (for rejected Ed25519 requests) `timestamp-skew`, `replay`, `unknown-key`, `invalid-signature`, `nonce-capacity`, `audience-mismatch`, `signature-locked`, `signature-version-too-low`, `agent-id-not-v3-compatible`, `agent-id-not-persistent`, `state-not-writable`. `nonce-capacity` indicates a full cache of unexpired nonces, distinct from replay. |
+| `portwing_auth_failures_total` | counter | `reason` | Total authentication failures, labelled by failure reason: `bad_token`, `no_credentials`, or (for rejected Ed25519 requests) `timestamp-skew`, `replay`, `unknown-key`, `invalid-signature`, `nonce-capacity`, `audience-mismatch`, `signature-locked`, `signature-version-too-low`, `agent-id-not-v3-compatible`, `agent-id-not-persistent`, `state-not-writable`. `nonce-capacity` indicates a full cache of unexpired nonces, distinct from replay. A request the origin or host guard refuses before authentication counts under `origin_not_allowed` or `host_not_allowed`, and a denied enrollment counts under `enrollment_bad_credential`, `enrollment_spent` or `enrollment_transport_refused`. |
 | `portwing_rate_limited_total` | counter | — | Total requests blocked by the IP rate limiter. |
 
 Sample lines:
@@ -157,7 +179,7 @@ that remains at capacity while the exporter error counter rises.
 ```text
 # HELP portwing_build_info Portwing agent build metadata.
 # TYPE portwing_build_info gauge
-portwing_build_info{version="1.6.2"} 1
+portwing_build_info{version="1.7.0"} 1
 # HELP portwing_uptime_seconds Seconds since the agent started.
 # TYPE portwing_uptime_seconds gauge
 portwing_uptime_seconds 3842.7
@@ -211,7 +233,7 @@ curl http://your-host:3000/health
 Returns HTTP 200 with the full operational shape:
 
 ```json
-{"status":"ok","live":true,"ready":false,"mode":"standard","version":"1.6.2","uptimeSeconds":3842.7,"docker":"unknown","controller":"not_applicable"}
+{"status":"ok","live":true,"ready":false,"mode":"standard","version":"1.7.0","uptimeSeconds":3842.7,"docker":"unknown","controller":"not_applicable"}
 ```
 
 ### GET /ready
@@ -227,13 +249,13 @@ curl http://your-host:3000/ready
 Standard-mode ready response:
 
 ```json
-{"status":"healthy","live":true,"ready":true,"mode":"standard","version":"1.6.2","uptimeSeconds":3842.7,"docker":"connected","controller":"not_applicable"}
+{"status":"healthy","live":true,"ready":true,"mode":"standard","version":"1.7.0","uptimeSeconds":3842.7,"docker":"connected","controller":"not_applicable"}
 ```
 
 Edge-mode not-ready response:
 
 ```json
-{"status":"unhealthy","live":true,"ready":false,"mode":"edge","version":"1.6.2","uptimeSeconds":42.1,"docker":"connected","controller":"disconnected"}
+{"status":"unhealthy","live":true,"ready":false,"mode":"edge","version":"1.7.0","uptimeSeconds":42.1,"docker":"connected","controller":"disconnected"}
 ```
 
 `GET /_portwing/health` remains as a compatibility alias for `/ready`.
@@ -249,7 +271,14 @@ for liveness and `/ready` for readiness.
 Bearer auth required. Returns agent version, Docker version, connection mode, uptime, hostname, and the capability list.
 
 ```bash
-curl -H "Authorization: Bearer $TOKEN" \
+# Build an owner-only header file so the credential never appears in curl's
+# argument list, where other local users can read it with ps. mktemp creates the
+# file 0600 and printf is a shell builtin, so no process receives the value.
+AUTH_HEADER_FILE="$(mktemp)" && trap 'rm -f "$AUTH_HEADER_FILE"' EXIT
+printf 'Portwing credential: ' >&2; read -rs TOKEN; echo >&2
+printf 'Authorization: Bearer %s\n' "$TOKEN" > "$AUTH_HEADER_FILE"; unset TOKEN
+
+curl -H "@$AUTH_HEADER_FILE" \
   https://your-host:3000/_portwing/info
 ```
 

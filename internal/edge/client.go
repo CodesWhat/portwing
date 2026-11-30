@@ -285,6 +285,10 @@ type Client struct {
 	// inject their own because the environment lookup is cached per process.
 	proxy func(*http.Request) (*url.URL, error)
 
+	// proxyRootCAs is the trust pool for an https:// proxy's certificate. Nil
+	// means the system roots; tests inject a pool for their throwaway CA.
+	proxyRootCAs *x509.CertPool
+
 	// sendCh fronts all post-handshake writes with a single sendPump goroutine,
 	// so a slow controller backs up here instead of head-of-line-blocking every
 	// sender or stalling the read pump. It is nil outside an active connection;
@@ -571,8 +575,29 @@ func (c *Client) proxyFunc() func(*http.Request) (*url.URL, error) {
 		if err != nil || proxyURL == nil {
 			return proxyURL, err
 		}
-		return proxyURL, checkProxyScheme(proxyURL)
+		if err := checkProxyScheme(proxyURL); err != nil {
+			return proxyURL, err
+		}
+		return proxyURL, c.checkProxyAuth(proxyURL)
 	}
+}
+
+// controllerProxy resolves the proxy for the controller dial, or nil for a
+// direct connection. The selector sees the same request shape gorilla would
+// give it, so NO_PROXY and the scheme check behave as they always have.
+func (c *Client) controllerProxy(wsURL string) (*url.URL, error) {
+	u, err := url.Parse(wsURL)
+	if err != nil {
+		// Leave the malformed URL for the dialer to report.
+		return nil, nil
+	}
+	switch u.Scheme {
+	case "wss":
+		u.Scheme = "https"
+	case "ws":
+		u.Scheme = "http"
+	}
+	return c.proxyFunc()(&http.Request{URL: u})
 }
 
 // proxySelector is the injected hook when set, otherwise the standard
@@ -584,15 +609,50 @@ func (c *Client) proxySelector() func(*http.Request) (*url.URL, error) {
 	return http.ProxyFromEnvironment
 }
 
-// checkProxyScheme rejects proxy URLs the WebSocket dialer can't use.
-// gorilla/websocket v1.5.3 tunnels only through http:// (CONNECT) and
-// socks5:// proxies; an https:// proxy would otherwise fail every reconnect
-// with "proxy: unknown scheme: https", which doesn't say what to change.
+// checkProxyScheme rejects proxy URLs the controller dial can't use. It
+// tunnels through https:// and http:// proxies with its own CONNECT exchange
+// and through socks5:// proxies with gorilla's dialer; anything else would
+// otherwise fail every reconnect with "proxy: unknown scheme", which doesn't
+// say what to change.
 func checkProxyScheme(proxyURL *url.URL) error {
-	if proxyURL.Scheme == "http" || proxyURL.Scheme == "socks5" {
+	switch proxyURL.Scheme {
+	case "http", "https", "socks5":
 		return nil
 	}
-	return fmt.Errorf("unsupported proxy scheme %q for the controller connection: use an http:// or socks5:// proxy URL in HTTPS_PROXY or HTTP_PROXY", proxyURL.Scheme)
+	return fmt.Errorf("unsupported proxy scheme %q for the controller connection: use an https://, http:// or socks5:// proxy URL in HTTPS_PROXY or HTTP_PROXY", proxyURL.Scheme)
+}
+
+// proxyAuthIsPlaintext reports whether dialing proxyURL would send its
+// userinfo across the first hop unencrypted. An http:// proxy is sent
+// credentials only when the URL carries a password; a socks5:// proxy is sent
+// any userinfo. An https:// proxy protects the hop with TLS.
+func proxyAuthIsPlaintext(proxyURL *url.URL) bool {
+	if proxyURL.User == nil {
+		return false
+	}
+	switch proxyURL.Scheme {
+	case "http":
+		_, ok := proxyURL.User.Password()
+		return ok
+	case "socks5":
+		return true
+	}
+	return false
+}
+
+// checkProxyAuth refuses to send proxy credentials over a plaintext first hop
+// unless ALLOW_INSECURE_PROXY_AUTH is set, because anyone on the agent-to-proxy
+// path could recover a reusable credential. Credential-free proxies and https://
+// proxies are unaffected.
+func (c *Client) checkProxyAuth(proxyURL *url.URL) error {
+	if !proxyAuthIsPlaintext(proxyURL) {
+		return nil
+	}
+	if c.cfg != nil && c.cfg.AllowInsecureProxyAuth {
+		slog.Warn("sending proxy credentials over a plaintext first hop: they travel in clear between the agent and the proxy, so use ALLOW_INSECURE_PROXY_AUTH=true only when that hop is protected another way", "proxy", applog.RedactURL(proxyURL.String()))
+		return nil
+	}
+	return fmt.Errorf("refusing to send proxy credentials over a plaintext %s:// proxy connection to %s: use an https:// proxy URL, drop the credentials, or set ALLOW_INSECURE_PROXY_AUTH=true if the hop to the proxy is protected another way", proxyURL.Scheme, proxyURL.Host)
 }
 
 // connect dials the WebSocket, performs the hello/welcome handshake, syncs
@@ -630,7 +690,19 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	dialer := websocket.Dialer{
 		TLSClientConfig:  tlsConfig,
 		HandshakeTimeout: 10 * time.Second,
-		Proxy:            c.proxyFunc(),
+	}
+	proxyURL, err := c.controllerProxy(wsURL)
+	if err != nil {
+		return false, fmt.Errorf("websocket dial: %w", err)
+	}
+	switch {
+	case proxyURL == nil:
+	case proxyURL.Scheme == "http" || proxyURL.Scheme == "https":
+		// The CONNECT exchange is ours, not gorilla's, so a proxy refusal is a
+		// retryable dial error and its reply is size-bounded.
+		dialer.NetDialContext = dialHTTPConnect(proxyURL, (&net.Dialer{}).DialContext, c.proxyRootCAs)
+	default:
+		dialer.Proxy = func(*http.Request) (*url.URL, error) { return proxyURL, nil }
 	}
 
 	slog.Info("connecting to controller", "url", applog.RedactURL(wsURL))
@@ -692,7 +764,7 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	_, msg, err := conn.ReadMessage()
 	if err != nil {
 		closeWebSocket(conn, "read welcome failure")
-		return false, fmt.Errorf("reading welcome: %w", err)
+		return false, c.controllerReadError("reading welcome", err)
 	}
 
 	var env protocol.Envelope
@@ -744,7 +816,7 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	}
 	if env.Type != protocol.TypeWelcome {
 		closeWebSocket(conn, "unexpected welcome type")
-		return false, fmt.Errorf("expected welcome, got %q", env.Type)
+		return false, fmt.Errorf("expected welcome, got %q", c.logControllerText(env.Type))
 	}
 
 	// Reset per-connection negotiated state so a reconnect to an older
@@ -793,7 +865,7 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 			agentMajor := strings.SplitN(protocol.DrydockCompat, ".", 2)[0]
 			if serverMajor != agentMajor {
 				slog.Warn("controller compat level mismatch",
-					"serverCompatLevel", applog.Sanitize(compat),
+					"serverCompatLevel", c.logControllerText(compat),
 					"agentExpects", protocol.DrydockCompat,
 				)
 			}
@@ -1091,7 +1163,7 @@ func (c *Client) readPump(ctx context.Context) error {
 
 		_, msg, err := c.conn.ReadMessage()
 		if err != nil {
-			return fmt.Errorf("read message: %w", err)
+			return c.controllerReadError("read message", err)
 		}
 
 		// Re-arm the read deadline on every received message, including pings
@@ -1136,7 +1208,7 @@ func (c *Client) readPump(ctx context.Context) error {
 					c.serveRegistered(tr, req, target, release)
 				}()
 			default:
-				slog.Warn("concurrent request limit reached, rejecting", "max", maxStreams, "request_id", applog.Sanitize(req.RequestID))
+				slog.Warn("concurrent request limit reached, rejecting", "max", maxStreams, "request_id", c.logControllerText(req.RequestID))
 				c.auditRefusedRawExecStart(req.Method, req.Path, c.auditKeyID())
 				_ = c.sendTypedMessage(protocol.TypeError, protocol.ErrorMessage{
 					Message:   "agent busy: too many concurrent requests",
@@ -1194,7 +1266,7 @@ func (c *Client) readPump(ctx context.Context) error {
 				continue
 			}
 			if !c.adapter.HandleMessage(ctx, sender, env.Type, env.Data) {
-				slog.Debug("unhandled message type", "type", applog.Sanitize(env.Type))
+				slog.Debug("unhandled message type", "type", c.logControllerText(env.Type))
 			}
 
 		case protocol.TypeStreamEnd:
@@ -1217,7 +1289,7 @@ func (c *Client) readPump(ctx context.Context) error {
 				continue
 			}
 			if !c.adapter.HandleMessage(ctx, sender, env.Type, env.Data) {
-				slog.Debug("unhandled message type", "type", applog.Sanitize(env.Type))
+				slog.Debug("unhandled message type", "type", c.logControllerText(env.Type))
 			}
 
 		case protocol.TypeDDCancel:
@@ -1242,15 +1314,15 @@ func (c *Client) readPump(ctx context.Context) error {
 				c.cancelPendingBody(errMsg.RequestID)
 			}
 			slog.Warn("received error from controller",
-				"code", applog.Sanitize(errMsg.Code),
-				"message", applog.Sanitize(errMsg.Message),
-				"requestId", applog.Sanitize(errMsg.RequestID),
+				"code", c.logControllerText(errMsg.Code),
+				"message", c.logControllerText(errMsg.Message),
+				"requestId", c.logControllerText(errMsg.RequestID),
 			)
 
 		default:
 			// Delegate to adapter for unrecognized message types.
 			if !c.adapter.HandleMessage(ctx, sender, env.Type, env.Data) {
-				slog.Debug("unhandled message type", "type", applog.Sanitize(env.Type))
+				slog.Debug("unhandled message type", "type", c.logControllerText(env.Type))
 			}
 		}
 	}
@@ -1278,7 +1350,7 @@ func (c *Client) registerPendingBody(req protocol.RequestMessage, target outboun
 	}
 	if _, exists := c.pendingBodies[req.RequestID]; exists {
 		c.pendingBodiesMu.Unlock()
-		slog.Warn("duplicate requestId for streamed request body, rejecting", "request_id", applog.Sanitize(req.RequestID))
+		slog.Warn("duplicate requestId for streamed request body, rejecting", "request_id", c.logControllerText(req.RequestID))
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   "duplicate requestId for streamed request body",
 			RequestID: req.RequestID,
@@ -1287,7 +1359,7 @@ func (c *Client) registerPendingBody(req protocol.RequestMessage, target outboun
 	}
 	if len(c.pendingBodies) >= maxPendingRequestBodies {
 		c.pendingBodiesMu.Unlock()
-		slog.Warn("concurrent streamed request body limit reached, rejecting", "max", maxPendingRequestBodies, "request_id", applog.Sanitize(req.RequestID))
+		slog.Warn("concurrent streamed request body limit reached, rejecting", "max", maxPendingRequestBodies, "request_id", c.logControllerText(req.RequestID))
 		c.auditRefusedRawExecStart(req.Method, req.Path, target.auditKeyID())
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   "agent busy: too many concurrent streamed request bodies",
@@ -1586,7 +1658,7 @@ func (c *Client) dispatchRegisteredBody(ctx context.Context, tr *trackedRequest,
 		defer release()
 		c.serveRegistered(tr, req, target, release)
 	default:
-		slog.Warn("concurrent request limit reached, rejecting", "max", maxStreams, "request_id", applog.Sanitize(req.RequestID))
+		slog.Warn("concurrent request limit reached, rejecting", "max", maxStreams, "request_id", requestLogID(tr.ctx, req.RequestID))
 		c.auditRefusedRawExecStart(req.Method, req.Path, target.auditKeyID())
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   "agent busy: too many concurrent requests",
@@ -1675,7 +1747,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 
 	isExec, admitted := c.admitRawExecStartAs(req.Method, req.Path, target.auditKeyID())
 	if !admitted {
-		slog.Warn("exec session limit reached, rejecting", "max", maxExecSessions, "request_id", applog.Sanitize(req.RequestID))
+		slog.Warn("exec session limit reached, rejecting", "max", maxExecSessions, "request_id", requestLogID(ctx, req.RequestID))
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   "agent busy: exec session limit reached",
 			RequestID: req.RequestID,
@@ -1775,7 +1847,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 						return
 					}
 					slog.Warn("abandoning docker response stream: send failed",
-						"requestId", applog.Sanitize(req.RequestID),
+						"requestId", requestLogID(ctx, req.RequestID),
 						"path", applog.Sanitize(auditPath(req.Path)),
 						"error", applog.Sanitize(sendErr.Error()))
 					c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeError, resp.StatusCode, msEdge(start), target.auditKeyID())
@@ -1809,7 +1881,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 			reason = "error"
 			outcome = audit.OutcomeError
 			slog.Warn("docker response stream ended early",
-				"requestId", applog.Sanitize(req.RequestID),
+				"requestId", requestLogID(ctx, req.RequestID),
 				"path", applog.Sanitize(auditPath(req.Path)),
 				"error", applog.Sanitize(streamErr.Error()))
 		}
@@ -1883,7 +1955,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 		}
 
 		if err := c.sendTypedMessageTo(target, protocol.TypeResponse, respMsg); err != nil {
-			slog.Warn("failed to encode Docker response envelope", "requestId", applog.Sanitize(req.RequestID), "path", applog.Sanitize(auditPath(req.Path)), "error", err)
+			slog.Warn("failed to encode Docker response envelope", "requestId", requestLogID(ctx, req.RequestID), "path", applog.Sanitize(auditPath(req.Path)), "error", err)
 			// Best-effort error reply; connection loss will surface on the read pump.
 			_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 				Message:   fmt.Sprintf("encoding response: %v", err),
@@ -2606,7 +2678,7 @@ func (c *Client) failAllPendingBodies() {
 	for requestID, pb := range dropped {
 		pb.timer.Stop()
 		slog.Debug("dropping streamed request body: controller connection lost",
-			"request_id", applog.Sanitize(requestID))
+			"request_id", c.logControllerText(requestID))
 	}
 	slog.Warn("controller connection lost with streamed request bodies in flight",
 		"count", len(dropped))
@@ -2736,8 +2808,20 @@ func (c *Client) startHealthServer() {
 	})
 	c.healthServer = &http.Server{
 		Addr:              config.ListenAddress(c.cfg.BindAddress, c.cfg.Port),
-		Handler:           c.originGuard().Wrap(mux),
+		Handler:           renewWriteDeadline(c.originGuard().Wrap(mux), func() time.Duration { return opsWriteIdleTimeout }),
 		ReadHeaderTimeout: 5 * time.Second,
+		// Every route here is a bounded GET, so the whole request must arrive
+		// promptly and an idle keep-alive connection is dropped instead of
+		// held open by a peer that goes quiet. WriteTimeout stays unset so a
+		// slow reader of the audit export isn't cut at a fixed point; instead
+		// renewWriteDeadline cuts a peer that stops reading, and a reader that
+		// keeps draining keeps extending its deadline.
+		ReadTimeout: opsReadTimeout,
+		IdleTimeout: opsIdleTimeout,
+		// net/http answers OPTIONS * itself and drains its body before any
+		// handler or timeout of ours is involved. Let it reach the mux, which
+		// replies 400 and closes.
+		DisableGeneralOptionsHandler: true,
 		// BaseContext runs once, right after the listener binds, which is
 		// the only hook stdlib gives us to learn the bound address without
 		// owning the listener ourselves.
@@ -2757,6 +2841,84 @@ func (c *Client) startHealthServer() {
 		close(done)
 	}()
 }
+
+// Read and idle limits for the operations listener. Package vars so tests can
+// shrink them.
+var (
+	opsReadTimeout = 10 * time.Second
+	opsIdleTimeout = 120 * time.Second
+	// opsWriteIdleTimeout is how long one response write may block before the
+	// connection is cut.
+	opsWriteIdleTimeout = 30 * time.Second
+)
+
+// renewWriteDeadline arms a write deadline of idle() before every write to the
+// response, so it measures write inactivity rather than total response time.
+// A client that stops reading a large audit export otherwise keeps its socket,
+// handler goroutine and record snapshot indefinitely: ReadTimeout covers only
+// incoming bytes and IdleTimeout only the gap between requests.
+func renewWriteDeadline(next http.Handler, idle func() time.Duration) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dw := &deadlineResponseWriter{
+			ResponseWriter: w,
+			rc:             http.NewResponseController(w),
+			idle:           idle(),
+		}
+		// With WriteTimeout unset net/http never resets the write deadline, so
+		// the one left by the previous request on this keep-alive connection
+		// would already have expired. Arming here replaces it and also bounds
+		// the final flush net/http performs after the handler returns.
+		dw.arm()
+		next.ServeHTTP(dw, r)
+	})
+}
+
+type deadlineResponseWriter struct {
+	http.ResponseWriter
+	rc   *http.ResponseController
+	idle time.Duration
+}
+
+func (d *deadlineResponseWriter) arm() {
+	// Best effort: a writer with no connection to bound reports
+	// ErrNotSupported and has nothing to cut.
+	_ = d.rc.SetWriteDeadline(time.Now().Add(d.idle))
+}
+
+func (d *deadlineResponseWriter) WriteHeader(code int) {
+	d.arm()
+	d.ResponseWriter.WriteHeader(code)
+}
+
+// opsWriteChunk bounds one write on the operations listener. A response handed
+// over in a single Write (a large /metrics scrape, say) would otherwise have
+// one deadline for the whole body, so a reader that keeps making progress could
+// still be cut. Each chunk gets a fresh deadline instead.
+const opsWriteChunk = 16 << 10
+
+func (d *deadlineResponseWriter) Write(p []byte) (int, error) {
+	written := 0
+	for {
+		d.arm()
+		chunk := p[written:]
+		if len(chunk) > opsWriteChunk {
+			chunk = chunk[:opsWriteChunk]
+		}
+		n, err := d.ResponseWriter.Write(chunk)
+		written += n
+		if err != nil || written >= len(p) {
+			return written, err
+		}
+	}
+}
+
+func (d *deadlineResponseWriter) Flush() {
+	d.arm()
+	_ = d.rc.Flush()
+}
+
+// Unwrap supports http.ResponseController.
+func (d *deadlineResponseWriter) Unwrap() http.ResponseWriter { return d.ResponseWriter }
 
 // originGuard builds the Origin and Host checks for the operations listener.
 // The listener has no authentication, so the Host check is always on, and every
@@ -2783,6 +2945,7 @@ func (c *Client) originGuard() audit.OriginGuard {
 	// A nil *Registry stored in the interface would not compare equal to nil.
 	if c.metrics != nil {
 		guard.Requests = c.metrics
+		guard.Denials = c.metrics
 	}
 	return guard
 }
@@ -2878,6 +3041,18 @@ const maxLoggedControllerText = 512
 // redaction, then the code is redacted, then the length is bounded.
 func (c *Client) logControllerText(s string) string {
 	return applog.SanitizeField(c.redactEnrollCode(applog.StripControl(s)), maxLoggedControllerText)
+}
+
+// controllerReadError wraps a failed read from the controller socket. A close
+// frame carries controller-chosen text that can echo the in-flight enrollment
+// code, and the websocket error prints it, so the text is dropped and only the
+// close code is kept. Any other error is wrapped unchanged.
+func (c *Client) controllerReadError(prefix string, err error) error {
+	var ce *websocket.CloseError
+	if errors.As(err, &ce) {
+		return fmt.Errorf("%s: controller closed the connection (code %d)", prefix, ce.Code)
+	}
+	return fmt.Errorf("%s: %w", prefix, err)
 }
 
 // redactEnrollCode strips the in-flight enrollment code from controller text.

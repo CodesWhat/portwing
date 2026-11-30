@@ -448,6 +448,7 @@ func TestVerifyRequest_FutureTimestamp(t *testing.T) {
 func TestVerifyRequest_ClockSkewWarningPath(t *testing.T) {
 	t.Parallel()
 	reg, lru, pub, priv := testSetup(t)
+	lru.started = time.Time{} // the timestamp is 40s old, so the startup floor would refuse it
 	defer lru.Close()
 
 	req := httptest.NewRequest(http.MethodGet, "/path", nil)
@@ -610,5 +611,24 @@ func TestEnroller_RegistryReloadFailure(t *testing.T) {
 	}
 	if outcome != "allowed" {
 		t.Errorf("expected outcome=allowed, got %q", outcome)
+	}
+}
+
+func TestEnroller_OnDenied_Called(t *testing.T) {
+	t.Parallel()
+	e, _, _ := setupEnroller(t, "tok")
+
+	var reasons []string
+	e.OnDenied = func(reason string) { reasons = append(reasons, reason) }
+
+	req := httptest.NewRequest(http.MethodPost, "/api/portwing/enroll", enrollBody(t, "wrong", ""))
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rec.Code)
+	}
+	if len(reasons) != 1 || reasons[0] == "" {
+		t.Errorf("expected one denial reason, got %v", reasons)
 	}
 }

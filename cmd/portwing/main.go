@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -272,20 +273,52 @@ func runKeygen(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// runHashToken reads a token from stdin, hashes it with Argon2id, and prints
-// the resulting PHC string. The result can be stored as TOKEN_HASH.
-func runHashToken(stdin io.Reader, stdout, stderr io.Writer) int {
-	fmt.Fprint(stderr, "Enter token: ")
-	scanner := bufio.NewScanner(stdin)
+// errNoInput is returned by readLine when the input ends before a line does.
+var errNoInput = errors.New("no input provided")
+
+// errTerminalInput is returned where hash-token can't turn terminal echo off.
+var errTerminalInput = errors.New(`hash-token reads the credential from a pipe on this platform: printf '%s' "$TOKEN" | portwing hash-token`)
+
+// readLine reads one line from r.
+func readLine(r io.Reader) (string, error) {
+	scanner := bufio.NewScanner(r)
 	if !scanner.Scan() {
 		if err := scanner.Err(); err != nil {
-			fmt.Fprintf(stderr, "error reading input: %v\n", err)
-		} else {
+			return "", err
+		}
+		return "", errNoInput
+	}
+	return scanner.Text(), nil
+}
+
+// runHashToken reads a token from stdin, hashes it with Argon2id, and prints
+// the resulting PHC string. The result can be stored as TOKEN_HASH. On a
+// terminal the token is read with echo off; piped input is read as is.
+func runHashToken(stdin io.Reader, stdout, stderr io.Writer) int {
+	const prompt = "Enter token: "
+	var (
+		line string
+		err  error
+	)
+	if f, ok := stdin.(*os.File); ok && isCharDevice(f) {
+		// The prompt is printed once echo is off, not before.
+		line, err = readSecretLine(f, stderr, prompt)
+	} else {
+		fmt.Fprint(stderr, prompt)
+		line, err = readLine(stdin)
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, errNoInput):
 			fmt.Fprintln(stderr, "no input provided")
+		case errors.Is(err, errTerminalInput):
+			fmt.Fprintln(stderr, err)
+		default:
+			fmt.Fprintf(stderr, "error reading input: %v\n", err)
 		}
 		return 1
 	}
-	token := strings.TrimSpace(scanner.Text())
+	token := strings.TrimSpace(line)
 	if token == "" {
 		fmt.Fprintln(stderr, "token must not be empty")
 		return 1
@@ -297,4 +330,11 @@ func runHashToken(stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout, phc)
 	return 0
+}
+
+// isCharDevice reports whether f is a character device, which is what a
+// terminal looks like to Stat. A pipe or regular file is not.
+func isCharDevice(f *os.File) bool {
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }

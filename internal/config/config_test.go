@@ -82,6 +82,24 @@ func TestLoadInsecureEnrollmentOptIn(t *testing.T) {
 	}
 }
 
+func TestLoadInsecureProxyAuthOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{{"", false}, {"true", true}, {"false", false}, {"invalid", false}} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv("ALLOW_INSECURE_PROXY_AUTH", tc.value)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.AllowInsecureProxyAuth != tc.want {
+				t.Fatalf("AllowInsecureProxyAuth = %v, want %v", cfg.AllowInsecureProxyAuth, tc.want)
+			}
+		})
+	}
+}
+
 // TestLoadEdgeModeWithHashOnlyErrors ensures that DRYDOCK_URL + TOKEN_HASH
 // (without TOKEN) returns an error.
 func TestLoadEdgeModeWithHashOnlyErrors(t *testing.T) {
@@ -684,6 +702,31 @@ func TestLoadAllowedHosts(t *testing.T) {
 			}
 			if strings.Join(cfg.AllowedHosts, "|") != strings.Join(tc.want, "|") {
 				t.Fatalf("AllowedHosts = %q, want %q", cfg.AllowedHosts, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadPreAuthBodyBudget(t *testing.T) {
+	setEnv(t, "TOKEN", "x")
+	for _, tc := range []struct {
+		name, value string
+		want        int64
+	}{
+		{"default", "", 128 << 20},
+		{"explicit", "1048576", 1 << 20},
+		{"zero disables", "0", -1},
+		{"negative disables", "-5", -1},
+		{"unparseable keeps the default", "lots", 128 << 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PREAUTH_BODY_BUDGET_BYTES", tc.value)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.PreAuthBodyBudget != tc.want {
+				t.Fatalf("PreAuthBodyBudget = %d, want %d", cfg.PreAuthBodyBudget, tc.want)
 			}
 		})
 	}

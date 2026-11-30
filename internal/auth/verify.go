@@ -258,6 +258,107 @@ type VerifyResult struct {
 	LockErr error
 }
 
+// signatureHeaders is the header-only part of a signed request, parsed and
+// checked in the order VerifyRequestDetailed reports failures.
+type signatureHeaders struct {
+	kid   string
+	nonce string
+	// tsUnix is the signed timestamp. It is not compared with the clock here:
+	// skew and replay are decided only after the signature verifies, so a
+	// caller without the key cannot probe either.
+	tsUnix int64
+	sig    []byte
+	key    *AuthorizedKey
+}
+
+// parseSignatureHeaders runs every check that needs only the headers and the
+// registry, never the body: presence, nonce format, key lookup, timestamp
+// syntax and signature encoding. A header that is not a number cannot have
+// been signed, so it is just a bad signature.
+func parseSignatureHeaders(r *http.Request, registry *KeyRegistry) (signatureHeaders, error) {
+	sigHeader := r.Header.Get(HeaderSignature)
+	if sigHeader == "" {
+		return signatureHeaders{}, ErrMissingHeaders
+	}
+
+	kidHeader := r.Header.Get(HeaderKeyID)
+	tsHeader := r.Header.Get(HeaderTimestamp)
+	nonceHeader := r.Header.Get(HeaderNonce)
+
+	if kidHeader == "" || tsHeader == "" || nonceHeader == "" {
+		return signatureHeaders{}, ErrMissingHeaders
+	}
+
+	// Validate nonce format: must be exactly 32 hex characters.
+	if len(nonceHeader) != 32 {
+		return signatureHeaders{}, ErrInvalidNonce
+	}
+	if _, err := hex.DecodeString(nonceHeader); err != nil {
+		return signatureHeaders{}, ErrInvalidNonce
+	}
+
+	// Look up key.
+	key, ok := registry.LookupByID(kidHeader)
+	if !ok {
+		return signatureHeaders{}, ErrUnknownKey
+	}
+
+	tsUnix, err := strconv.ParseInt(tsHeader, 10, 64)
+	if err != nil {
+		return signatureHeaders{}, ErrBadSignature
+	}
+
+	// Decode signature (base64url, no padding). Only an exactly 64-byte
+	// signature can verify, so any other length is refused before the header is
+	// decoded and, for a well-formed encoding, reported as a failed verification
+	// like it always was.
+	if len(sigHeader) != encodedSignatureLen {
+		if !isRawURLBase64(sigHeader) {
+			return signatureHeaders{}, ErrInvalidSig
+		}
+		return signatureHeaders{}, ErrBadSignature
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(sigHeader)
+	if err != nil {
+		return signatureHeaders{}, ErrInvalidSig
+	}
+	// The decoder skips \r and \n, so an 86-byte header with embedded line
+	// breaks decodes to fewer than 64 bytes. Keep the length check.
+	if len(sig) != ed25519.SignatureSize {
+		return signatureHeaders{}, ErrBadSignature
+	}
+	return signatureHeaders{kid: kidHeader, nonce: nonceHeader, tsUnix: tsUnix, sig: sig, key: key}, nil
+}
+
+// encodedSignatureLen is the length of an unpadded base64url Ed25519 signature.
+var encodedSignatureLen = base64.RawURLEncoding.EncodedLen(ed25519.SignatureSize)
+
+// isRawURLBase64 reports whether s would decode as unpadded base64url,
+// without allocating the decoded bytes.
+func isRawURLBase64(s string) bool {
+	if len(s)%4 == 1 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// PrecheckSignatureHeaders runs the header-only checks of VerifyRequestDetailed
+// and returns the error it would return for them, without reading the body or
+// touching the nonce store. A caller that must buffer a large body before
+// verifying uses it to refuse junk metadata first.
+func PrecheckSignatureHeaders(r *http.Request, registry *KeyRegistry) error {
+	_, err := parseSignatureHeaders(r, registry)
+	return err
+}
+
 // VerifyRequest verifies an incoming HTTP request's Ed25519 signature and
 // returns the verified key ID. See VerifyRequestDetailed.
 func VerifyRequest(
@@ -297,51 +398,19 @@ func VerifyRequestDetailed(
 	lru *NonceLRU,
 	maxSkewSeconds int,
 ) (VerifyResult, error) {
-	sigHeader := r.Header.Get(HeaderSignature)
-	if sigHeader == "" {
-		return VerifyResult{}, ErrMissingHeaders
-	}
-
-	kidHeader := r.Header.Get(HeaderKeyID)
-	tsHeader := r.Header.Get(HeaderTimestamp)
-	nonceHeader := r.Header.Get(HeaderNonce)
-
-	if kidHeader == "" || tsHeader == "" || nonceHeader == "" {
-		return VerifyResult{}, ErrMissingHeaders
-	}
-
-	// Validate nonce format: must be exactly 32 hex characters.
-	if len(nonceHeader) != 32 {
-		return VerifyResult{}, ErrInvalidNonce
-	}
-	if _, err := hex.DecodeString(nonceHeader); err != nil {
-		return VerifyResult{}, ErrInvalidNonce
-	}
-
-	// Look up key.
-	key, ok := registry.LookupByID(kidHeader)
-	if !ok {
-		return VerifyResult{}, ErrUnknownKey
-	}
-
-	// Parse the timestamp. Skew and replay are decided only after the
-	// signature verifies, so a caller without the key cannot probe either. A
-	// header that is not a number cannot have been signed, so it is just a bad
-	// signature.
-	tsUnix, err := strconv.ParseInt(tsHeader, 10, 64)
+	h, err := parseSignatureHeaders(r, registry)
 	if err != nil {
-		return VerifyResult{}, ErrBadSignature
+		return VerifyResult{}, err
 	}
-
-	// Decode signature (base64url, no padding).
-	sig, err := base64.RawURLEncoding.DecodeString(sigHeader)
-	if err != nil {
-		return VerifyResult{}, ErrInvalidSig
-	}
+	kidHeader, nonceHeader, tsUnix, sig, key := h.kid, h.nonce, h.tsUnix, h.sig, h.key
 
 	// Build the canonical message. Legacy signatures without a version header
-	// remain valid only for query-free requests; accepting them with a query
-	// would preserve the query-tampering vulnerability fixed by version 2.
+	// remain valid only for query-free requests whose path needs no
+	// percent-encoding. A query would preserve the query-tampering
+	// vulnerability fixed by version 2, and the legacy message covers the
+	// decoded path, so "/a%2Fb" would verify against a signature made for
+	// "/a/b" (and a version 2 signature over "/a%2Fb" could be replayed as
+	// legacy on "/a%252Fb").
 	policy := registry.signaturePolicy()
 	bodyHash := BodyHashHex(body)
 	var (
@@ -370,6 +439,9 @@ func VerifyRequestDetailed(
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
 			return VerifyResult{}, ErrBadSignature
 		}
+		if r.URL.EscapedPath() != r.URL.Path {
+			return VerifyResult{}, ErrBadSignature
+		}
 		msg = CanonicalMessage(r.Method, r.URL.Path, bodyHash, tsUnix, nonceHeader)
 	default:
 		return VerifyResult{}, ErrBadSignature
@@ -381,9 +453,14 @@ func VerifyRequestDetailed(
 	}
 
 	// Timestamp and replay, now that the caller has proved it holds the key.
-	skew := timeNow().Sub(time.Unix(tsUnix, 0))
+	// The startup floor refuses any timestamp older than this process's start
+	// (less a 1s grace), since its nonce cache cannot remember a nonce the
+	// previous process accepted. It reuses ErrTimestampSkew, so the status and
+	// reason don't change.
+	tsTime := time.Unix(tsUnix, 0)
+	skew := timeNow().Sub(tsTime)
 	maxSkew := time.Duration(maxSkewSeconds) * time.Second
-	if skew < -maxSkew || skew > maxSkew {
+	if skew < -maxSkew || skew > maxSkew || lru.beforeStartFloor(tsTime) {
 		return VerifyResult{}, ErrTimestampSkew
 	}
 	if skew < 0 {

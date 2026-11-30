@@ -29,8 +29,9 @@
 # /api/portwing/ws endpoint rejects token-based hellos. Generate a keypair
 # and register its public key with Drydock before starting:
 #
-#   portwing keygen -comment "edge-host-01" > portwing_ed25519.pem
-#   sudo chown 65532:65532 portwing_ed25519.pem && sudo chmod 0400 portwing_ed25519.pem
+#   mkdir -m 0700 portwing-creds && cd portwing-creds &&
+#     (umask 077 && set -C && portwing keygen -comment "edge-host-01" > portwing_ed25519.pem) &&
+#     sudo chown 65532:65532 portwing_ed25519.pem && sudo chmod 0400 portwing_ed25519.pem
 #
 # keygen prints the PKCS#8 private key (used below as PRIVATE_KEY_FILE) plus
 # an authorized_keys line. Register that public key with your Drydock
@@ -63,7 +64,7 @@ services:
       - SOCKGUARD_LISTEN_SOCKET=/var/run/sockguard/sockguard.sock
 
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.6.2
+    image: ghcr.io/codeswhat/portwing:1.7.0
     restart: unless-stopped
     depends_on:
       - sockguard

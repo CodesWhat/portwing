@@ -562,7 +562,7 @@ kappa="$(jq -c '.packages[] | select(.name == "kappa" and .source == "gated")' <
 [ "$(jq -r '.state' <<<"${kappa}")" = "measured" ] ||
 	fail "a mutant near the top of a short file must still be measured"
 kappa_a="$(jq -r '.mutants[0].a' <<<"${kappa}")"
-printf '%s' "${kappa_a}" | grep -Eq '^[0-9a-f]{12}$' ||
+grep -Eq '^[0-9a-f]{12}$' <<<"${kappa_a}" ||
 	fail "a mutant whose window runs off both ends of a short file must still hash cleanly, got '${kappa_a}'"
 
 # --- omicron/advisory: txt only, without the zero-mutants phrase ------------

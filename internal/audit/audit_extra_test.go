@@ -93,9 +93,9 @@ func TestRecordsAfterAndStats(t *testing.T) {
 		t.Fatalf("New buffered logger: %v", err)
 	}
 	defer loggerCleanup()
-	logger.AuthFailure("a", "GET", "/1")
-	logger.AuthFailure("b", "GET", "/2")
-	logger.AuthFailure("c", "GET", "/3")
+	logger.APIRequest("a", "GET", "/1", OutcomeAllowed, 200, 0)
+	logger.APIRequest("b", "GET", "/2", OutcomeAllowed, 200, 0)
+	logger.APIRequest("c", "GET", "/3", OutcomeAllowed, 200, 0)
 
 	records, stats = logger.RecordsAfter(1, 1)
 	if len(records) != 1 || records[0].Cursor != 2 {
@@ -316,7 +316,7 @@ func TestRecordsWithLimit(t *testing.T) {
 	defer cleanup()
 
 	for i := 0; i < 5; i++ {
-		l.AuthFailure("host", "GET", "/path")
+		l.APIRequest("host", "GET", "/path", OutcomeAllowed, 200, 0)
 	}
 
 	recs := l.Records(2)
@@ -397,5 +397,26 @@ func TestExecStartDeniedOutcomeBuffered(t *testing.T) {
 	recs := l.Records(0)
 	if len(recs) != 1 || recs[0].Outcome != OutcomeDenied || recs[0].Event != EventExecStart {
 		t.Errorf("buffered records = %+v", recs)
+	}
+}
+
+// TestAPIRequestWithBudgetedMarksRecord covers the WithBudgeted option.
+func TestAPIRequestWithBudgetedMarksRecord(t *testing.T) {
+	t.Parallel()
+
+	l, cleanup, err := New("", 8)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer cleanup()
+
+	l.APIRequest("1.2.3.4", "GET", "/metrics", OutcomeAllowed, 200, 1.5, WithBudgeted())
+
+	recs := l.Records(0)
+	if len(recs) != 1 {
+		t.Fatalf("expected 1 buffered record, got %d", len(recs))
+	}
+	if !recs[0].Budgeted {
+		t.Error("record not marked budgeted")
 	}
 }

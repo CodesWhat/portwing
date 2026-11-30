@@ -234,6 +234,75 @@ reject_text_ci() {
 	fi
 }
 
+# Native packages install as root, so the signature check has to gate the
+# install, not follow it. Join each fenced bash block's backslash continuations
+# into logical commands and fail any command that runs a package install or
+# upgrade without a `cosign verify-blob` earlier in the same command, pinned to
+# the release workflow identity for the selected tag and the GitHub Actions
+# OIDC issuer, and joined to the install with `&&`. A verify on a separate line
+# does not count: nothing stops the install when it fails.
+require_verify_before_install() {
+	local file="$1"
+	local pattern="$2"
+	local report
+
+	report="$(awk -v pattern="${pattern}" '
+		function flush(   at, before, vpos, between, ok) {
+			if (cmd == "") return
+			if (match(cmd, pattern)) {
+				installs++
+				before = substr(cmd, 1, RSTART - 1)
+				vpos = index(before, "cosign verify-blob")
+				ok = vpos > 0 &&
+					index(before, "release.yml@refs/tags/v${VERSION}") > 0 &&
+					index(before, "token.actions.githubusercontent.com") > 0
+				if (ok) {
+					between = substr(before, vpos)
+					ok = (between ~ /&&[[:space:]]*(sudo[[:space:]]+)?$/)
+				}
+				if (!ok) print "unverified: " cmd
+			}
+			cmd = ""
+		}
+		/^```bash[[:space:]]*$/ { in_block = 1; cmd = ""; next }
+		/^```/ { if (in_block) flush(); in_block = 0; next }
+		in_block {
+			line = $0
+			if (cmd == "" && line ~ /^[[:space:]]*#/) next
+			if (line ~ /\\[[:space:]]*$/) {
+				sub(/\\[[:space:]]*$/, "", line)
+				cmd = cmd line " "
+				next
+			}
+			cmd = cmd line
+			flush()
+		}
+		END { if (installs == 0) print "no package install command found" }
+	' "${file}")"
+	if [ -n "${report}" ]; then
+		echo "FAIL: native package examples must verify the publisher before installing (${file}:)" >&2
+		printf '%s\n' "${report}" >&2
+		failures=$((failures + 1))
+	fi
+}
+
+# README and the website show the commands as a flat snippet, so the contract is
+# ordering: the first cosign verify-blob must come before the first package
+# install line, and the identity must name the current release tag.
+require_verify_first() {
+	local file="$1"
+	local first_verify
+	local first_install
+
+	first_verify="$(grep -n -m1 -F 'cosign verify-blob' "${file}" | cut -d: -f1 || true)"
+	first_install="$(grep -n -m1 -F 'apt install ./portwing_' "${file}" | cut -d: -f1 || true)"
+	if [ -z "${first_verify}" ] || [ -z "${first_install}" ] || [ "${first_verify}" -ge "${first_install}" ]; then
+		echo "FAIL: native package examples must verify the publisher before installing (${file} must run cosign verify-blob before apt install ./portwing_)" >&2
+		failures=$((failures + 1))
+	fi
+	require_text "${file}" "release.yml@refs/tags/v${release_version}" "native package examples must pin the signer to the current release tag"
+}
+
 validate_current_release_example_values() {
 	local file="$1"
 	local matches="$2"
@@ -288,6 +357,20 @@ require_block_text() {
 	fi
 }
 
+# Print the `run:` script of the named step in a job block, dedented.
+workflow_step_run() {
+	local block="$1"
+	local step="$2"
+
+	awk -v step="${step}" '
+		/^      - name:/ { in_step = ($0 == "      - name: " step); in_run = 0; next }
+		in_step && /^        run: \|$/ { in_run = 1; next }
+		in_run && /^          / { sub(/^          /, ""); print; next }
+		in_run && /^$/ { print; next }
+		in_run { in_run = 0 }
+	' <<<"${block}"
+}
+
 portwing_build_timestamp="$(awk '
 	/^builds:[[:space:]]*$/ { in_builds = 1; next }
 	in_builds && /^[^[:space:]#]/ { exit }
@@ -329,6 +412,10 @@ if [ "${archive_mtime_overrides}" -ne 3 ]; then
 	echo "FAIL: release archives must pin all three LICENSE*/README*/CHANGELOG* entries' mtime to the commit date (.goreleaser.yml has ${archive_mtime_overrides} active mtime: \"{{ .CommitDate }}\" line(s), want 3)" >&2
 	failures=$((failures + 1))
 fi
+# shellcheck disable=SC2016 # literal GoReleaser template, not a shell expansion
+require_text ".goreleaser.yml" 'signature: "${artifact}.bundle"' "checksums and packages must keep their .bundle cosign signatures"
+# shellcheck disable=SC2016 # literal GoReleaser template, not a shell expansion
+require_text ".goreleaser.yml" 'signature: "${artifact}.sigstore.json"' "checksums.txt must also carry a Scorecard-recognised .sigstore.json signature"
 require_text ".goreleaser.yml" "nfpms:" "GoReleaser must define native Linux packages"
 require_text ".goreleaser.yml" "formats: [deb, rpm]" "GoReleaser must build deb and rpm packages"
 require_text ".goreleaser.yml" "src: scripts/portwing.service" "native packages must include the systemd unit"
@@ -338,7 +425,7 @@ require_text ".goreleaser.yml" "dst: /usr/lib/systemd/system/portwing.service" "
 reject_text ".goreleaser.yml" "homebrew_casks:" "GoReleaser must not publish a Homebrew cask"
 reject_text ".goreleaser.yml" "brews:" "GoReleaser must not publish a Homebrew formula"
 reject_text ".goreleaser.yml" "HOMEBREW_TAP_TOKEN" "GoReleaser must not use the Homebrew tap credential"
-if active_lines ".goreleaser.yml" | grep -qiE '^[[:space:]]+- (darwin|windows)$'; then
+if goreleaser_active="$(active_lines ".goreleaser.yml")" && grep -qiE '^[[:space:]]+- (darwin|windows)$' <<<"${goreleaser_active}"; then
 	echo "FAIL: GoReleaser must build linux binaries only (.goreleaser.yml has an active darwin or windows goos entry)" >&2
 	failures=$((failures + 1))
 fi
@@ -360,6 +447,50 @@ for dockerfile in Dockerfile Dockerfile.release Dockerfile.armv7 Dockerfile.dev;
 	require_text "${dockerfile}" "install -d -m 0700 -o 65532 -g 65532 ${credential_root}/data/credentials" "rotation storage must be private and owned by the runtime user"
 done
 
+# The build context is deny-by-default and the from-source recipes copy only the
+# module files and Go source trees, so a local .env, key or bearer file in the
+# checkout can never land in an image layer or a shared builder cache.
+if [ "$(active_lines .dockerignore | sed -n '1p')" != "*" ]; then
+	echo "FAIL: .dockerignore must deny everything by default with a leading * rule" >&2
+	failures=$((failures + 1))
+fi
+dockerignore_allowed='!go.mod
+!go.sum
+!cmd/**/*.go
+!internal/**/*.go
+!internal/banner/portwing.ans
+!.clusterfuzzlite/
+!linux/amd64/portwing
+!linux/arm64/portwing
+!linux/arm/v7/portwing'
+while IFS= read -r allow_rule; do
+	if ! grep -Fxq -- "${allow_rule}" <<<"${dockerignore_allowed}"; then
+		echo "FAIL: .dockerignore allows a path outside the build allowlist (${allow_rule})" >&2
+		failures=$((failures + 1))
+	fi
+done < <(active_lines .dockerignore | grep -E '^!' || true)
+while IFS= read -r allow_rule; do
+	if ! dockerignore_active="$(active_lines .dockerignore)" || ! grep -Fxq -- "${allow_rule}" <<<"${dockerignore_active}"; then
+		echo "FAIL: .dockerignore must allow ${allow_rule#!} for the image builds" >&2
+		failures=$((failures + 1))
+	fi
+done <<<"${dockerignore_allowed}"
+for secret_rule in '**/.env' '**/.env.*' '**/*.pem' '**/*.key' '**/authorized_keys' '**/.planning' '**/.claude' '**/.roadmap'; do
+	if ! dockerignore_active="$(active_lines .dockerignore)" || ! grep -Fxq -- "${secret_rule}" <<<"${dockerignore_active}"; then
+		echo "FAIL: .dockerignore must re-exclude local credential and state files (${secret_rule})" >&2
+		failures=$((failures + 1))
+	fi
+done
+for dockerfile in Dockerfile Dockerfile.armv7 Dockerfile.dev; do
+	if dockerfile_active="$(active_lines "${dockerfile}")" && grep -Eq '^COPY[[:space:]]+\.[[:space:]]+\.' <<<"${dockerfile_active}"; then
+		echo "FAIL: ${dockerfile} must not copy the whole build context (COPY . .)" >&2
+		failures=$((failures + 1))
+	fi
+	require_text "${dockerfile}" "COPY cmd/ ./cmd/" "${dockerfile} must copy only the cmd source tree"
+	require_text "${dockerfile}" "COPY internal/ ./internal/" "${dockerfile} must copy only the internal source tree"
+done
+require_text "Dockerfile.dev" "COPY --from=builder /portwing /portwing" "the development image must carry only the built binary, not the source tree"
+
 builder_ref=""
 for dockerfile in Dockerfile Dockerfile.armv7 Dockerfile.dev; do
 	# shellcheck disable=SC2016 # Match the literal Docker BUILDPLATFORM arg.
@@ -378,7 +509,7 @@ done
 
 # Every supported runtime must use static clients and omit glibc packages.
 for dockerfile in Dockerfile Dockerfile.release; do
-	if active_lines "${dockerfile}" | grep -Eq 'wolfi-base|packages[.]wolfi[.]dev'; then
+	if dockerfile_active="$(active_lines "${dockerfile}")" && grep -Eq 'wolfi-base|packages[.]wolfi[.]dev' <<<"${dockerfile_active}"; then
 		echo "FAIL: ${dockerfile} runtime must not depend on glibc packages" >&2
 		failures=$((failures + 1))
 	fi
@@ -453,9 +584,9 @@ release_version="$(printf '%s\n' "${release_heading}" | sed -E 's/^## \[v([^]]+)
 release_date="$(printf '%s\n' "${release_heading}" | sed -E 's/.*- ([0-9-]+)$/\1/')"
 previous_version="$(printf '%s\n' "${previous_heading}" | sed -E 's/^## \[v([^]]+)\].*/\1/')"
 
-if ! echo "${release_version}" | grep -qE "^${release_version_pattern}$" ||
-	! echo "${release_date}" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' ||
-	! echo "${previous_version}" | grep -qE "^${release_version_pattern}$"; then
+if ! grep -qE "^${release_version_pattern}$" <<<"${release_version}" ||
+	! grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' <<<"${release_date}" ||
+	! grep -qE "^${release_version_pattern}$" <<<"${previous_version}"; then
 	echo "FAIL: could not derive release_version, release_date, and previous_version from CHANGELOG.md's two newest dated stable or RC headings" >&2
 	failures=$((failures + 1))
 	release_version="unresolved"
@@ -584,6 +715,41 @@ done
 require_exactly_one_active "examples/observability/docker-compose.yml" '^[[:space:]]+test:' \
 	'test: ["CMD", "/usr/bin/portwing", "healthcheck"]' \
 	"the observability example must use the shell-free Portwing healthcheck"
+# The example Prometheus only needs the public certificate as its CA file.
+# Mounting the whole kubernetes.io/tls secret would also hand it the server
+# private key, which the Compose example already avoids. Check each volume that
+# references portwing-tls: it must carry an items list whose only key is
+# tls.crt. standard.yaml keeps its full mount because the agent serves TLS.
+observability_tls_volumes="$(active_lines examples/kubernetes/observability-standard.yaml | awk '
+	function finish() {
+		if (in_tls) {
+			found++
+			if (!has_items || keys != 1 || bad) failed = 1
+		}
+		in_tls = 0; has_items = 0; keys = 0; bad = 0
+	}
+	/^---/ || /^[[:space:]]*- name:/ { finish() }
+	/^[[:space:]]*secretName:[[:space:]]*portwing-tls[[:space:]]*$/ { in_tls = 1; next }
+	in_tls && /^[[:space:]]*items:/ { has_items = 1; next }
+	in_tls && /^[[:space:]]*- key:/ {
+		keys++
+		if ($0 !~ /^[[:space:]]*- key:[[:space:]]*tls\.crt[[:space:]]*$/) bad = 1
+	}
+	END {
+		finish()
+		if (found == 0) print "missing"
+		else if (failed) print "failed"
+		else print "ok"
+	}
+')"
+if [ "${observability_tls_volumes}" != "ok" ]; then
+	echo "FAIL: the example Prometheus must receive only the public TLS certificate, never the server private key (examples/kubernetes/observability-standard.yaml)" >&2
+	failures=$((failures + 1))
+fi
+reject_text "examples/kubernetes/observability-standard.yaml" "tls.key" "the example Prometheus must receive only the public TLS certificate, never the server private key"
+require_text "examples/kubernetes/standard.yaml" "TLS_KEY" "the standard Kubernetes example must keep mounting the server key for the agent"
+require_text "examples/kubernetes/standard.yaml" "volumeMount (mountPath /etc/portwing-metrics) and the portwing-metrics-auth" "the standard Kubernetes example must tell operators who drop Prometheus to remove the metrics volumeMount along with the Secret and env var"
+require_text "examples/kubernetes/standard.yaml" "volume under volumes" "the standard Kubernetes example must tell operators who drop Prometheus to remove the metrics Secret volume"
 openapi_agent_version_examples="$(awk '
 	/^        (version|agentVersion):[[:space:]]*$/ { in_agent_version = 1; next }
 	in_agent_version && /^[[:space:]]+example: "[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?"$/ {
@@ -851,7 +1017,7 @@ require_in_grype_command() {
 	local text="$1"
 	local description="$2"
 
-	if ! printf '%s\n' "${grype_invocation}" | grep -Fq -- "$text"; then
+	if ! grep -Fq -- "$text" <<<"${grype_invocation}"; then
 		echo "FAIL: ${description} (the grype invocation in .github/workflows/release.yml must contain: ${text})" >&2
 		failures=$((failures + 1))
 	fi
@@ -893,6 +1059,703 @@ if [ "${actual_grype_gates}" != "${expected_grype_gates}" ]; then
 	failures=$((failures + 1))
 fi
 
+# Publish only after verification. The GitHub release is created as a draft,
+# the image is pushed under a staging tag only, and a final `promote` job in the
+# Production environment is the only thing that adds the public version tag and
+# `latest` and undrafts the release. Each assertion below guards one way that
+# ordering could quietly collapse back into publish-then-scan.
+require_exactly_one_active ".goreleaser.yml" \
+	'^[[:space:]]+draft:' \
+	'  draft: true' \
+	"GoReleaser must create the GitHub release as a draft; release.yml's promote job undrafts it after verification"
+
+require_exactly_one_active ".goreleaser.yml" \
+	'^[[:space:]]+replace_existing_draft:' \
+	'  replace_existing_draft: false' \
+	"GoReleaser must not replace drafts by title (it can delete another tag's draft); release.yml removes the same-tag draft by id"
+
+goreleaser_active="$(active_lines ".goreleaser.yml")"
+goreleaser_image_tags="$(awk '
+	/^dockers_v2:/ { in_images = 1; next }
+	in_images && /^[^[:space:]]/ { exit }
+	in_images && /^    tags:/ { in_tags = 1; next }
+	in_images && in_tags && /^      - / { print; next }
+	in_images && in_tags { exit }
+' <<<"${goreleaser_active}")"
+if [ "${goreleaser_image_tags}" != '      - "staging-{{ .Version }}"' ]; then
+	echo "FAIL: dockers_v2 must push only the staging-{{ .Version }} tag; the public version and latest tags belong to the promote job (got: ${goreleaser_image_tags:-none})" >&2
+	failures=$((failures + 1))
+fi
+
+release_jobs="$(awk '
+	$0 == "jobs:" { in_jobs = 1; next }
+	in_jobs && /^[^[:space:]]/ { exit }
+	in_jobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { name = $1; sub(/:$/, "", name); print name }
+' .github/workflows/release.yml)"
+
+# Collect the needs of one job, whether written as a scalar, a flow list or a
+# block list.
+job_needs() {
+	awk '
+		$1 == "needs:" {
+			field_count = NF
+			$1 = ""
+			gsub(/[\[\],]/, " ")
+			print
+			if (field_count == 1) collecting = 1
+			next
+		}
+		collecting && $1 == "-" { print $2; next }
+		collecting { exit }
+	' <<<"$1" | tr ' ' '\n' | sed '/^$/d'
+}
+
+promote_job="$(workflow_job_block ".github/workflows/release.yml" "promote")"
+if [ -z "${promote_job}" ]; then
+	echo "FAIL: release.yml must have a promote job that adds the public tags and undrafts the release after verification" >&2
+	failures=$((failures + 1))
+else
+	require_block_text "${promote_job}" "environment: Production" \
+		"the promote job must run in the Production environment"
+	require_block_text "${promote_job}" "docker buildx imagetools create" \
+		"the promote job must add the public tags to the verified digest with imagetools create"
+	# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+	require_block_text "${promote_job}" '"${image}@${DIGEST}"' \
+		"the promote job must tag from the digest, not from a tag"
+	require_block_text "${promote_job}" "needs.release.outputs.digest" \
+		"the promote job must consume the digest output of the release job"
+	require_block_text "${promote_job}" "draft=false" \
+		"the promote job must undraft the GitHub release"
+	# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+	require_block_text "${promote_job}" 'needs.verify-native-packages.outputs.release-id' \
+		"the promote job must publish the release id that verify-native-packages verified"
+	require_block_text "$(workflow_job_block ".github/workflows/release.yml" "verify-native-packages")" 'release-id=' \
+		"verify-native-packages must export the id of the draft whose packages it verified"
+	promote_needs="$(job_needs "${promote_job}")"
+	while IFS= read -r job; do
+		[ -n "${job}" ] || continue
+		[ "${job}" = "promote" ] && continue
+		[ "${job}" = "promote-latest" ] && continue
+		[ "${job}" = "${release_prerequisite_job:-}" ] && continue
+		if ! grep -Fxq -- "${job}" <<<"${promote_needs}"; then
+			echo "FAIL: the promote job must depend on every release, scan and verify job (missing: ${job})" >&2
+			failures=$((failures + 1))
+		fi
+	done <<<"${release_jobs}"
+	for required_job in release grype-published-image verify-published verify-native-packages; do
+		if ! grep -Fxq -- "${required_job}" <<<"${promote_needs}"; then
+			echo "FAIL: the promote job must depend on ${required_job}" >&2
+			failures=$((failures + 1))
+		fi
+	done
+fi
+
+# The stale-draft cleanup runs before GoReleaser and deletes only the draft
+# whose tag_name is this tag, by id. Run it against a gh stub serving a release
+# list: other tags' drafts (even ones sharing a title) and published releases
+# must survive, and an ambiguous pair of same-tag drafts must fail untouched.
+release_job="$(workflow_job_block ".github/workflows/release.yml" "release")"
+stale_run="$(workflow_step_run "${release_job}" "Remove a stale draft for this tag")"
+if [ -z "${stale_run}" ]; then
+	echo 'FAIL: the release job must have a "Remove a stale draft for this tag" step with a run script' >&2
+	failures=$((failures + 1))
+else
+	stale_order="$(awk '/^      - name: / { sub(/^      - name: /, ""); print }' <<<"${release_job}" | grep -nxF -e 'Remove a stale draft for this tag' -e 'Run GoReleaser' | cut -d: -f2 | tr '\n' '|')"
+	if [ "${stale_order}" != "Remove a stale draft for this tag|Run GoReleaser|" ]; then
+		echo "FAIL: the stale-draft cleanup must run before GoReleaser creates the new draft (got: ${stale_order})" >&2
+		failures=$((failures + 1))
+	fi
+	stale_fixture="$(mktemp -d)"
+	mkdir -p "${stale_fixture}/bin"
+	printf '%s\n' "${stale_run}" >"${stale_fixture}/step.sh"
+	cat >"${stale_fixture}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+# `gh api` stub: serves the fixture release list and logs every other call.
+set -euo pipefail
+[ "$1" = "api" ] || exit 98
+shift
+method=GET
+path=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--method) method="$2"; shift 2 ;;
+	-*) shift ;;
+	*) path="$1"; shift ;;
+	esac
+done
+if [ "${method}" = "GET" ]; then cat "${STUB_RELEASES}"; else echo "${method} ${path}" >>"${STUB_LOG}"; fi
+STUB
+	chmod +x "${stale_fixture}/bin/gh"
+	# run_stale_step <releases json>: leaves the DELETE calls in the log.
+	run_stale_step() {
+		printf '%s\n' "$1" >"${stale_fixture}/releases.json"
+		: >"${stale_fixture}/log"
+		(cd "${stale_fixture}" && PATH="${stale_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
+			GITHUB_REF_NAME="v9.9.9" STUB_RELEASES="${stale_fixture}/releases.json" STUB_LOG="${stale_fixture}/log" \
+			bash step.sh >/dev/null 2>&1)
+	}
+	bot='"author":{"login":"github-actions[bot]"}'
+	other_tags="{\"id\":7,\"tag_name\":\"v9.9.8\",\"name\":\"v9.9.9\",\"draft\":true,${bot}},{\"id\":8,\"tag_name\":\"v9.9.9\",\"name\":\"v9.9.9\",\"draft\":false,${bot}}"
+	if ! run_stale_step "[${other_tags}]" || [ -s "${stale_fixture}/log" ]; then
+		echo "FAIL: the stale-draft cleanup must delete nothing when no draft carries this tag (another tag's draft sharing the title, and a published release, must survive)" >&2
+		failures=$((failures + 1))
+	fi
+	if ! run_stale_step "[${other_tags},{\"id\":9,\"tag_name\":\"v9.9.9\",\"name\":\"v9.9.9\",\"draft\":true,${bot}}]" ||
+		[ "$(cat "${stale_fixture}/log")" != "DELETE repos/CodesWhat/portwing/releases/9" ]; then
+		echo "FAIL: the stale-draft cleanup must delete exactly the same-tag draft, by id" >&2
+		failures=$((failures + 1))
+	fi
+	if run_stale_step "[{\"id\":9,\"tag_name\":\"v9.9.9\",\"draft\":true,${bot}},{\"id\":10,\"tag_name\":\"v9.9.9\",\"draft\":true,${bot}}]" ||
+		[ -s "${stale_fixture}/log" ]; then
+		echo "FAIL: the stale-draft cleanup must fail without deleting anything when more than one draft carries this tag" >&2
+		failures=$((failures + 1))
+	fi
+	# A same-tag draft that github-actions[bot] did not author is a maintainer's
+	# prepared release: stop the run and leave it, whether it stands alone or
+	# next to a workflow draft.
+	user='"author":{"login":"scttbnsn"}'
+	if run_stale_step "[{\"id\":11,\"tag_name\":\"v9.9.9\",\"name\":\"Custom title\",\"draft\":true,${user}}]" ||
+		[ -s "${stale_fixture}/log" ]; then
+		echo "FAIL: the stale-draft cleanup must fail without deleting a same-tag draft that github-actions[bot] did not author" >&2
+		failures=$((failures + 1))
+	fi
+	if run_stale_step "[{\"id\":9,\"tag_name\":\"v9.9.9\",\"draft\":true,${bot}},{\"id\":11,\"tag_name\":\"v9.9.9\",\"draft\":true,${user}}]" ||
+		[ -s "${stale_fixture}/log" ]; then
+		echo "FAIL: the stale-draft cleanup must delete nothing when a same-tag draft by another author sits next to a workflow draft" >&2
+		failures=$((failures + 1))
+	fi
+	if run_stale_step '[{"id":11,"tag_name":"v9.9.9","draft":true}]' ||
+		[ -s "${stale_fixture}/log" ]; then
+		echo "FAIL: the stale-draft cleanup must treat a same-tag draft with no author as not its own" >&2
+		failures=$((failures + 1))
+	fi
+	rm -rf "${stale_fixture}"
+fi
+
+# GitHub's concurrency `queue: max` is rejected by actionlint, and this workflow
+# is a required check, so it must not carry the key. Nothing needs it: promote
+# is grouped per ref so versions never evict each other, and promote-latest
+# converges on the newest published stable release, so an evicted pending run
+# there is harmless. RELEASING.md must say so.
+if release_active="$(active_lines ".github/workflows/release.yml")" && grep -Eq '^[[:space:]]+queue:' <<<"${release_active}"; then
+	echo "FAIL: release.yml must not use the concurrency queue key while actionlint rejects it" >&2
+	failures=$((failures + 1))
+fi
+require_text "RELEASING.md" "converges on the newest published stable release" "RELEASING.md must document why an evicted promote-latest run is harmless"
+
+# The docker stub shared by the tag and latest steps. It keeps one file per tag
+# in $STUB_STATE holding the digest that tag resolves to: `imagetools create
+# --tag <ref> <src>@<digest>` stores <digest> (or $STUB_STORE_DIGEST, to model a
+# registry that resolves to the wrong bytes, or nothing when $STUB_NO_MOVE is
+# set), `imagetools inspect <ref>` prints it, and every create is logged.
+# shellcheck disable=SC2016 # stub source, written out verbatim.
+docker_stub_body='#!/usr/bin/env bash
+case "$3" in
+create)
+	shift 3
+	printf "%s\n" "$*" >>"${STUB_LOG}"
+	[ -z "${STUB_NO_MOVE:-}" ] || exit 0
+	tagref="$2"
+	src="$3"
+	printf "%s" "${STUB_STORE_DIGEST:-${src#*@}}" >"${STUB_STATE}/${tagref##*:}"
+	;;
+inspect)
+	f="${STUB_STATE}/${4##*:}"
+	[ -f "${f}" ] || exit 1
+	printf "\"%s\"\n" "$(cat "${f}")"
+	;;
+*) exit 98 ;;
+esac'
+
+# Promote publishes by id, after the version tag exists, and never decides
+# `latest`. Run the publish step against a gh stub that serves and PATCHes one
+# release (id 42) from a state file and fails any other call, so a listing of
+# the other releases would fail the step.
+if [ -n "${promote_job}" ]; then
+	publish_run="$(workflow_step_run "${promote_job}" "Publish the GitHub release")"
+	if [ -z "${publish_run}" ]; then
+		echo 'FAIL: the promote job must have a "Publish the GitHub release" step with a run script' >&2
+		failures=$((failures + 1))
+	else
+		publish_fixture="$(mktemp -d)"
+		mkdir -p "${publish_fixture}/bin"
+		printf '%s\n' "${publish_run}" >"${publish_fixture}/step.sh"
+		cat >"${publish_fixture}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+# `gh api` stub: serves and PATCHes release $STUB_ID from $STUB_STATE.
+set -euo pipefail
+[ "$1" = "api" ] || exit 98
+shift
+method=GET
+path=
+patch=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--method) method="$2"; shift 2 ;;
+	-F | -f) patch="${patch} $2"; shift 2 ;;
+	-H | --jq) shift 2 ;;
+	-*) shift ;;
+	*) path="$1"; shift ;;
+	esac
+done
+echo "${method} ${path}${patch}" >>"${STUB_LOG}"
+case "${path}" in
+"repos/CodesWhat/portwing/releases/${STUB_ID}") ;;
+*) echo "unexpected path ${path}" >&2; exit 97 ;;
+esac
+if [ "${method}" = "PATCH" ]; then
+	jq '.draft = false' "${STUB_STATE}" >"${STUB_STATE}.tmp" && mv "${STUB_STATE}.tmp" "${STUB_STATE}"
+fi
+cat "${STUB_STATE}"
+STUB
+		chmod +x "${publish_fixture}/bin/gh"
+		# run_publish_step <release id given to the step> <state json>
+		run_publish_step() {
+			printf '%s\n' "$2" >"${publish_fixture}/state.json"
+			: >"${publish_fixture}/log"
+			(cd "${publish_fixture}" && PATH="${publish_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
+				GITHUB_REF_NAME="${PUBLISH_REF:-v9.9.9}" RELEASE_ID="$1" STUB_ID=42 STUB_STATE="${publish_fixture}/state.json" \
+				STUB_LOG="${publish_fixture}/log" bash step.sh >/dev/null 2>&1)
+		}
+		draft_state='{"id":42,"tag_name":"v9.9.9","draft":true}'
+		if ! run_publish_step 42 "${draft_state}" ||
+			[ "$(jq -r .draft "${publish_fixture}/state.json")" != "false" ] ||
+			[ "$(grep -c '^PATCH ' "${publish_fixture}/log")" -ne 1 ]; then
+			echo "FAIL: the publish step must PATCH the verified draft by id and succeed" >&2
+			failures=$((failures + 1))
+		fi
+		if ! run_publish_step 42 "${draft_state}" ||
+			! grep -qx 'PATCH repos/CodesWhat/portwing/releases/42 draft=false make_latest=false' "${publish_fixture}/log"; then
+			echo "FAIL: the publish step must PATCH a stable release with make_latest=false, since promote-latest decides which release is latest" >&2
+			failures=$((failures + 1))
+		fi
+		if ! PUBLISH_REF=v9.9.9-rc.1 run_publish_step 42 '{"id":42,"tag_name":"v9.9.9-rc.1","draft":true}' ||
+			! grep -qx 'PATCH repos/CodesWhat/portwing/releases/42 draft=false' "${publish_fixture}/log"; then
+			echo "FAIL: the publish step must PATCH a prerelease with draft=false and no make_latest override" >&2
+			failures=$((failures + 1))
+		fi
+		if ! run_publish_step 42 '{"id":42,"tag_name":"v9.9.9","draft":false}' ||
+			grep -q '^PATCH ' "${publish_fixture}/log"; then
+			echo "FAIL: the publish step must treat an already-published release with the same id and tag as success, without another PATCH" >&2
+			failures=$((failures + 1))
+		fi
+		if run_publish_step 42 '{"id":42,"tag_name":"v9.9.8","draft":true}'; then
+			echo "FAIL: the publish step must fail when the verified release id belongs to a different tag" >&2
+			failures=$((failures + 1))
+		fi
+		if run_publish_step "" "${draft_state}"; then
+			echo "FAIL: the publish step must fail when verify-native-packages exported no release id" >&2
+			failures=$((failures + 1))
+		fi
+		rm -rf "${publish_fixture}"
+	fi
+fi
+
+# Each version promotes under its own per-ref group, so a third promotion can
+# never displace a waiting one, and the version tag is created and verified
+# before the release is published. Run the tag step against the docker stub.
+if [ -n "${promote_job}" ]; then
+	# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+	require_block_text "${promote_job}" "group: \${{ format('release-promote-{0}', github.ref) }}" \
+		"the promote job must group its concurrency per ref for every tag, so distinct versions never evict each other"
+	require_block_text "${promote_job}" "cancel-in-progress: false" \
+		"the promote job's concurrency group must queue, not cancel, a running promotion"
+	promote_order="$(awk '/^      - name: / { sub(/^      - name: /, ""); print }' <<<"${promote_job}" | grep -nxF -e 'Tag the verified version' -e 'Publish the GitHub release' | cut -d: -f2 | tr '\n' '|')"
+	if [ "${promote_order}" != "Tag the verified version|Publish the GitHub release|" ]; then
+		echo "FAIL: the promote job must create and verify the version tag before it publishes the release (got: ${promote_order})" >&2
+		failures=$((failures + 1))
+	fi
+	tag_run="$(workflow_step_run "${promote_job}" "Tag the verified version")"
+	if [ -z "${tag_run}" ]; then
+		echo 'FAIL: the promote job must have a "Tag the verified version" step with a run script' >&2
+		failures=$((failures + 1))
+	else
+		tag_fixture="$(mktemp -d)"
+		mkdir -p "${tag_fixture}/bin" "${tag_fixture}/state"
+		printf '%s\n' "${tag_run}" >"${tag_fixture}/step.sh"
+		printf '%s\n' "${docker_stub_body}" >"${tag_fixture}/bin/docker"
+		chmod +x "${tag_fixture}/bin/docker"
+		tag_digest="sha256:$(printf 'c%.0s' {1..64})"
+		# run_tag_step <ref name> [digest]: prints the tags requested. Extra
+		# environment (STUB_STORE_DIGEST, STUB_NO_MOVE) comes from the caller.
+		run_tag_step() {
+			: >"${tag_fixture}/log"
+			rm -f "${tag_fixture}/state/"*
+			(cd "${tag_fixture}" && PATH="${tag_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
+				GITHUB_REF_NAME="$1" DIGEST="${2-${tag_digest}}" STUB_STATE="${tag_fixture}/state" \
+				STUB_LOG="${tag_fixture}/log" bash step.sh >/dev/null 2>&1) || return 1
+			grep -o -- '--tag [^ ]*' "${tag_fixture}/log" | sed 's#--tag ghcr.io/codeswhat/portwing:##' | tr '\n' ' '
+		}
+		got="$(run_tag_step v9.9.1 || echo FAILED)"
+		if [ "${got}" != "9.9.1 " ]; then
+			echo "FAIL: a stable promotion must tag only its version and leave latest to promote-latest (got: ${got})" >&2
+			failures=$((failures + 1))
+		fi
+		got="$(run_tag_step v9.12.0-rc.1 || echo FAILED)"
+		if [ "${got}" != "9.12.0-rc.1 " ]; then
+			echo "FAIL: a prerelease promotion must tag only its version (got: ${got})" >&2
+			failures=$((failures + 1))
+		fi
+		if STUB_STORE_DIGEST="sha256:$(printf 'd%.0s' {1..64})" run_tag_step v9.9.1 >/dev/null; then
+			echo "FAIL: the tag step must fail when the version tag resolves to a different digest" >&2
+			failures=$((failures + 1))
+		fi
+		if STUB_NO_MOVE=1 run_tag_step v9.9.1 >/dev/null; then
+			echo "FAIL: the tag step must fail when the version tag does not resolve after imagetools create" >&2
+			failures=$((failures + 1))
+		fi
+		if run_tag_step v9.9.1 "" >/dev/null; then
+			echo "FAIL: the tag step must fail when the release job produced no digest" >&2
+			failures=$((failures + 1))
+		fi
+		rm -rf "${tag_fixture}"
+	fi
+fi
+
+# promote-latest owns GitHub's latest release and the GHCR latest tag. It is
+# stable-only, runs under its own coalescing group, and reconciles to the newest
+# PUBLISHED stable release no matter which version triggered it, so an evicted
+# pending run is harmless and a retry repairs both sides.
+latest_job="$(workflow_job_block ".github/workflows/release.yml" "promote-latest")"
+if [ -z "${latest_job}" ]; then
+	echo "FAIL: release.yml must have a promote-latest job that moves latest after promote" >&2
+	failures=$((failures + 1))
+else
+	require_block_text "${latest_job}" "environment: Production" \
+		"the promote-latest job must run in the Production environment"
+	require_block_text "${latest_job}" "group: release-latest" \
+		"the promote-latest job must serialise every latest move in the release-latest concurrency group"
+	require_block_text "${latest_job}" "cancel-in-progress: false" \
+		"the promote-latest job's concurrency group must queue, not cancel, a running latest move"
+	require_block_text "${latest_job}" "contents: write" \
+		"the promote-latest job must be able to update the GitHub release"
+	require_block_text "${latest_job}" "packages: write" \
+		"the promote-latest job must be able to write the GHCR latest tag"
+	require_block_text "${latest_job}" "docker/login-action" \
+		"the promote-latest job must log in to GHCR"
+	require_block_text "${latest_job}" "egress-policy: block" \
+		"the promote-latest job must run under a blocking harden-runner policy"
+	if ! grep -Fxq -- "promote" <<<"$(job_needs "${latest_job}")"; then
+		echo "FAIL: the promote-latest job must depend on promote" >&2
+		failures=$((failures + 1))
+	fi
+	latest_if="$(awk '
+		/^    if:/ { in_if = 1 }
+		in_if && !/^    if:/ && /^    [A-Za-z0-9_-]+:/ { exit }
+		in_if { print }
+	' <<<"${latest_job}" | tr '\n' ' ' | tr -s ' ')"
+	require_block_text "${latest_if}" "needs.promote.result == 'success'" \
+		"the promote-latest condition must require promote to succeed"
+	require_block_text "${latest_if}" "!contains(github.ref_name, '-')" \
+		"the promote-latest condition must keep prerelease versions away from latest"
+
+	newest_run="$(workflow_step_run "${latest_job}" "Point GitHub latest at the newest published stable release")"
+	image_run="$(workflow_step_run "${latest_job}" "Point the latest image tag at that release")"
+	if [ -z "${newest_run}" ] || [ -z "${image_run}" ]; then
+		echo "FAIL: the promote-latest job must have the GitHub latest step and the latest image tag step, each with a run script" >&2
+		failures=$((failures + 1))
+	else
+		latest_fixture="$(mktemp -d)"
+		mkdir -p "${latest_fixture}/bin" "${latest_fixture}/state"
+		printf '%s\n' "${newest_run}" >"${latest_fixture}/newest.sh"
+		printf '%s\n' "${image_run}" >"${latest_fixture}/image.sh"
+		printf '%s\n' "${docker_stub_body}" >"${latest_fixture}/bin/docker"
+		cat >"${latest_fixture}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+# `gh api` stub: serves the release list from $STUB_RELEASES. A PATCH with
+# make_latest=true records that release's tag as GitHub's latest (unless
+# $STUB_IGNORE_PATCH is set); `releases/latest` serves it.
+set -euo pipefail
+[ "$1" = "api" ] || exit 98
+shift
+method=GET
+path=
+patch=
+jqexpr=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--method) method="$2"; shift 2 ;;
+	-F | -f) patch="${patch} $2"; shift 2 ;;
+	--jq) jqexpr="$2"; shift 2 ;;
+	-*) shift ;;
+	*) path="$1"; shift ;;
+	esac
+done
+echo "${method} ${path}${patch}" >>"${STUB_LOG}"
+case "${method} ${path}" in
+"GET repos/CodesWhat/portwing/releases?per_page=100") cat "${STUB_RELEASES}" ;;
+"GET repos/CodesWhat/portwing/releases/latest")
+	[ -f "${STUB_STATE}/github-latest" ] || exit 1
+	printf '{"tag_name":"%s"}\n' "$(cat "${STUB_STATE}/github-latest")" | jq -r "${jqexpr:-.}"
+	;;
+PATCH*)
+	[ -n "${STUB_IGNORE_PATCH:-}" ] || jq -r --arg id "${path##*/}" '.[] | select((.id | tostring) == $id) | .tag_name' "${STUB_RELEASES}" >"${STUB_STATE}/github-latest"
+	;;
+*) echo "unexpected call ${method} ${path}" >&2; exit 97 ;;
+esac
+STUB
+		chmod +x "${latest_fixture}/bin/gh" "${latest_fixture}/bin/docker"
+		# run_newest_step <triggering ref> <releases json>: output file has the step's outputs.
+		run_newest_step() {
+			printf '%s\n' "$2" >"${latest_fixture}/releases.json"
+			: >"${latest_fixture}/log"
+			: >"${latest_fixture}/out"
+			rm -f "${latest_fixture}/state/"*
+			(cd "${latest_fixture}" && PATH="${latest_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
+				GITHUB_REF_NAME="$1" STUB_RELEASES="${latest_fixture}/releases.json" STUB_STATE="${latest_fixture}/state" \
+				STUB_LOG="${latest_fixture}/log" GITHUB_OUTPUT="${latest_fixture}/out" bash newest.sh >/dev/null 2>&1)
+		}
+		# A newer draft that never verified, an older published stable, a newer
+		# prerelease and a stable line published out of order.
+		rel_draft='{"id":50,"tag_name":"v9.10.1","draft":true,"prerelease":false}'
+		rel_old='{"id":10,"tag_name":"v9.9.0","draft":false,"prerelease":false}'
+		rel_patch='{"id":42,"tag_name":"v9.9.9","draft":false,"prerelease":false}'
+		rel_rc='{"id":60,"tag_name":"v9.11.0-rc.1","draft":false,"prerelease":true}'
+		rel_newer='{"id":43,"tag_name":"v9.10.0","draft":false,"prerelease":false}'
+		if ! run_newest_step v9.9.9 "[${rel_draft},${rel_rc},${rel_patch},${rel_old}]" ||
+			! grep -qx 'PATCH repos/CodesWhat/portwing/releases/42 make_latest=true' "${latest_fixture}/log" ||
+			grep -q 'releases/50\|releases/60\|releases/10 ' "${latest_fixture}/log" ||
+			[ "$(cat "${latest_fixture}/out")" != "version=9.9.9" ]; then
+			echo "FAIL: promote-latest must reconcile to the newest published stable release, ignoring drafts and prereleases (an abandoned newer draft must not keep a verified patch off latest)" >&2
+			failures=$((failures + 1))
+		fi
+		if ! run_newest_step v9.9.0 "[${rel_old},${rel_newer},${rel_patch}]" ||
+			! grep -qx 'PATCH repos/CodesWhat/portwing/releases/43 make_latest=true' "${latest_fixture}/log" ||
+			[ "$(cat "${latest_fixture}/out")" != "version=9.10.0" ]; then
+			echo "FAIL: promote-latest must pick the highest published stable version, whichever version triggered the run" >&2
+			failures=$((failures + 1))
+		fi
+		if run_newest_step v9.9.9 "[${rel_draft},${rel_rc}]"; then
+			echo "FAIL: promote-latest must fail when no published stable release exists" >&2
+			failures=$((failures + 1))
+		fi
+		if STUB_IGNORE_PATCH=1 run_newest_step v9.9.9 "[${rel_patch}]"; then
+			echo "FAIL: promote-latest must fail when GitHub's latest release is not the one it just selected" >&2
+			failures=$((failures + 1))
+		fi
+		# run_image_step <version> [version digest to preload]: prints the tags requested.
+		run_image_step() {
+			: >"${latest_fixture}/log"
+			rm -f "${latest_fixture}/state/"*
+			[ -z "${2:-}" ] || printf '%s' "$2" >"${latest_fixture}/state/$1"
+			(cd "${latest_fixture}" && PATH="${latest_fixture}/bin:${PATH}" VERSION="$1" \
+				STUB_STATE="${latest_fixture}/state" STUB_LOG="${latest_fixture}/log" bash image.sh >/dev/null 2>&1) || return 1
+			cat "${latest_fixture}/log"
+		}
+		latest_digest="sha256:$(printf 'e%.0s' {1..64})"
+		got="$(run_image_step 9.9.9 "${latest_digest}" || echo FAILED)"
+		if [ "${got}" != "--tag ghcr.io/codeswhat/portwing:latest ghcr.io/codeswhat/portwing@${latest_digest}" ]; then
+			echo "FAIL: promote-latest must copy the newest version's digest to the latest tag (got: ${got})" >&2
+			failures=$((failures + 1))
+		fi
+		if run_image_step 9.9.9 "" >/dev/null; then
+			echo "FAIL: promote-latest must fail when the newest version's image tag does not resolve" >&2
+			failures=$((failures + 1))
+		fi
+		if STUB_NO_MOVE=1 run_image_step 9.9.9 "${latest_digest}" >/dev/null; then
+			echo "FAIL: promote-latest must fail when the latest tag does not resolve after imagetools create" >&2
+			failures=$((failures + 1))
+		fi
+		if STUB_STORE_DIGEST="sha256:$(printf 'f%.0s' {1..64})" run_image_step 9.9.9 "${latest_digest}" >/dev/null; then
+			echo "FAIL: promote-latest must fail when the latest tag resolves to a different digest" >&2
+			failures=$((failures + 1))
+		fi
+		if run_image_step "9.9.9-rc.1" "${latest_digest}" >/dev/null; then
+			echo "FAIL: promote-latest must refuse a prerelease version for latest" >&2
+			failures=$((failures + 1))
+		fi
+		rm -rf "${latest_fixture}"
+	fi
+fi
+
+# The native-package check must see all six packages and their six bundles
+# before it verifies anything. Run the download step against a gh stub that
+# serves a draft with a configurable asset list.
+native_job="$(workflow_job_block ".github/workflows/release.yml" "verify-native-packages")"
+native_run="$(workflow_step_run "${native_job}" "Download native packages and signatures")"
+if [ -z "${native_run}" ]; then
+	echo 'FAIL: verify-native-packages must have a "Download native packages and signatures" step with a run script' >&2
+	failures=$((failures + 1))
+else
+	native_fixture="$(mktemp -d)"
+	mkdir -p "${native_fixture}/bin"
+	printf '%s\n' "${native_run}" >"${native_fixture}/step.sh"
+	cat >"${native_fixture}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+# `gh api` stub: one draft release (id 42) whose asset names come from $STUB_ASSETS.
+[ "$1" = "api" ] || exit 98
+expr=
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+	[ "${args[i]}" = "--jq" ] && expr="${args[i + 1]}"
+done
+path=
+for arg in "${args[@]}"; do
+	case "${arg}" in repos/*) path="${arg}" ;; esac
+done
+case "${path}" in
+*"/releases?per_page=100") echo '[{"id":42,"tag_name":"v9.9.9","draft":true}]' ;;
+*"/releases/42")
+	release="$(jq -Rn '[inputs | select(length > 0)] | to_entries | {id: 42, assets: map({id: (.key + 100), name: .value})}' <"${STUB_ASSETS}")"
+	if [ -n "${expr}" ]; then jq -r "${expr}" <<<"${release}"; else echo "${release}"; fi ;;
+*"/releases/assets/"*) echo "asset ${path##*/}" ;;
+*) exit 97 ;;
+esac
+STUB
+	chmod +x "${native_fixture}/bin/gh"
+	# run_native_step <names to omit, space separated> [<extra asset names>]:
+	# serves the full asset list minus the omitted names, plus the extras.
+	run_native_step() {
+		local omit=" $1 " format arch name extra
+		: >"${native_fixture}/assets"
+		for format in deb rpm; do
+			for arch in amd64 arm64 armv7; do
+				for name in "portwing_9.9.9_linux_${arch}.${format}" "portwing_9.9.9_linux_${arch}.${format}.bundle"; do
+					case "${omit}" in *" ${name} "*) continue ;; esac
+					echo "${name}" >>"${native_fixture}/assets"
+				done
+			done
+		done
+		echo "checksums.txt" >>"${native_fixture}/assets"
+		echo "checksums.txt.bundle" >>"${native_fixture}/assets"
+		for extra in ${2:-}; do echo "${extra}" >>"${native_fixture}/assets"; done
+		rm -rf "${native_fixture}/packages"
+		: >"${native_fixture}/out"
+		(cd "${native_fixture}" && PATH="${native_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
+			GITHUB_REF_NAME="v9.9.9" GITHUB_OUTPUT="${native_fixture}/out" STUB_ASSETS="${native_fixture}/assets" \
+			bash step.sh >/dev/null 2>&1)
+	}
+	if ! run_native_step "" ||
+		[ "$(find "${native_fixture}/packages" -type f | wc -l | tr -d ' ')" -ne 12 ] ||
+		[ "$(cat "${native_fixture}/out")" != "release-id=42" ]; then
+		echo "FAIL: the native-package download must fetch all twelve packages and bundles and export the release id" >&2
+		failures=$((failures + 1))
+	fi
+	if run_native_step "portwing_9.9.9_linux_arm64.deb"; then
+		echo "FAIL: the native-package download must fail when the arm64 deb is missing" >&2
+		failures=$((failures + 1))
+	fi
+	if run_native_step "portwing_9.9.9_linux_armv7.rpm.bundle"; then
+		echo "FAIL: the native-package download must fail when a package's .bundle is missing" >&2
+		failures=$((failures + 1))
+	fi
+	for extra_asset in portwing_9.9.9_linux_riscv64.deb extra.rpm portwing_9.9.9_linux_ppc64le.rpm.bundle portwing_9.9.9_linux_amd64.apk unrelated.bundle; do
+		if run_native_step "" "${extra_asset}"; then
+			echo "FAIL: the native-package download must fail when the draft carries an extra package or bundle asset (${extra_asset})" >&2
+			failures=$((failures + 1))
+		fi
+	done
+	if ! run_native_step "" "portwing_9.9.9_linux_amd64.tar.gz portwing_9.9.9_linux_amd64.tar.gz.cyclonedx.json checksums.txt.sigstore.json"; then
+		echo "FAIL: the native-package download must ignore archives, SBOMs and the checksum signatures" >&2
+		failures=$((failures + 1))
+	fi
+	rm -rf "${native_fixture}"
+fi
+
+# `needs` alone does not stop promote: with !cancelled() in `if`, a job runs
+# after a failed need unless the condition names that need's success. Every
+# required result must be checked there, and the one tolerated skip is
+# verify-published on a non-public repository.
+if [ -n "${promote_job}" ]; then
+	promote_if="$(awk '
+		/^    if:/ { in_if = 1 }
+		in_if && !/^    if:/ && /^    [A-Za-z0-9_-]+:/ { exit }
+		in_if { print }
+	' <<<"${promote_job}" | tr '\n' ' ' | tr -s ' ')"
+	require_block_text "${promote_if}" '!cancelled()' \
+		"the promote condition must keep !cancelled() so a cancelled run never publishes"
+	for required_result in release grype-published-image verify-native-packages verify-published; do
+		require_block_text "${promote_if}" "needs.${required_result}.result == 'success'" \
+			"the promote condition must require needs.${required_result}.result == 'success' (needs alone does not stop promote after a failed scan)"
+	done
+	require_block_text "${promote_if}" "(needs.verify-published.result == 'skipped' && github.event.repository.visibility != 'public')" \
+		"the promote condition must keep the private-repository skip exception, limited to verify-published on a non-public repository"
+	skip_count="$(grep -o "== 'skipped'" <<<"${promote_if}" | grep -c . || true)"
+	alternative_count="$(grep -o '||' <<<"${promote_if}" | grep -c . || true)"
+	if [ "${skip_count}" -ne 1 ] || [ "${alternative_count}" -ne 1 ]; then
+		echo "FAIL: the promote condition's skip exception must stay specific to verify-published (found ${skip_count} skipped checks and ${alternative_count} alternatives, want 1 and 1)" >&2
+		failures=$((failures + 1))
+	fi
+fi
+
+# release.yml must also not trigger an earlier job on promote's output, which
+# would be a cycle and a way to publish before verifying.
+release_job_block="$(workflow_job_block ".github/workflows/release.yml" "release")"
+# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+require_block_text "${release_job_block}" 'digest: ${{ steps.manifest-digest.outputs.digest }}' \
+	"the release job must expose the pushed manifest digest as a job output"
+
+# The digest comes from GoReleaser's dist/artifacts.json, never from re-resolving
+# the mutable staging tag after the push: a tag moved by another writer would get
+# genuine build provenance for the substituted image.
+require_block_text "${release_job_block}" "dist/artifacts.json" \
+	"the release job must take the image digest from GoReleaser's dist/artifacts.json"
+if active_release_job="$(grep -vE '^[[:space:]]*#' <<<"${release_job_block}")" &&
+	grep -Eq 'imagetools[[:space:]]+inspect|docker[[:space:]]+(manifest|pull)' <<<"${active_release_job}"; then
+	echo "FAIL: the release job must not re-resolve the image from the registry; read the digest from dist/artifacts.json" >&2
+	failures=$((failures + 1))
+fi
+
+# Run the digest step against fixture artifacts.json files, with a docker stub
+# that fails if the step reaches for the registry at all.
+digest_step_run="$(workflow_step_run "${release_job_block}" "Read container manifest digest")"
+if [ -z "${digest_step_run}" ]; then
+	echo "FAIL: the release job must have a "Read container manifest digest" step with a run script" >&2
+	failures=$((failures + 1))
+else
+	digest_fixture="$(mktemp -d)"
+	mkdir -p "${digest_fixture}/dist" "${digest_fixture}/bin"
+	printf '#!/bin/sh\necho "docker must not be called" >&2\nexit 99\n' >"${digest_fixture}/bin/docker"
+	chmod +x "${digest_fixture}/bin/docker"
+	printf '%s\n' "${digest_step_run}" >"${digest_fixture}/step.sh"
+	good_digest="sha256:$(printf 'a%.0s' {1..64})"
+	other_digest="sha256:$(printf 'b%.0s' {1..64})"
+	# run_digest_step <artifacts.json body>: prints the step's exit status and output.
+	run_digest_step() {
+		printf '%s\n' "$1" >"${digest_fixture}/dist/artifacts.json"
+		: >"${digest_fixture}/out"
+		(cd "${digest_fixture}" && PATH="${digest_fixture}/bin:${PATH}" GITHUB_REF_NAME="v9.9.9" \
+			GITHUB_OUTPUT="${digest_fixture}/out" bash step.sh >/dev/null 2>&1)
+	}
+	staging_image="ghcr.io/codeswhat/portwing:staging-9.9.9"
+	if ! run_digest_step "[{\"type\":\"Docker Image\",\"name\":\"ghcr.io/codeswhat/portwing:staging-0.0.1\",\"extra\":{\"Digest\":\"${other_digest}\"}},{\"type\":\"Docker Image\",\"name\":\"${staging_image}\",\"extra\":{\"Digest\":\"${good_digest}\"}}]" ||
+		[ "$(cat "${digest_fixture}/out")" != "digest=${good_digest}" ]; then
+		echo "FAIL: the manifest-digest step must output the artifacts.json digest of the matching staging image" >&2
+		failures=$((failures + 1))
+	fi
+	if run_digest_step "[{\"type\":\"Docker Image\",\"name\":\"${staging_image}\",\"extra\":{\"Digest\":\"${good_digest}\"}},{\"type\":\"Docker Image\",\"name\":\"${staging_image}\",\"extra\":{\"Digest\":\"${other_digest}\"}}]"; then
+		echo "FAIL: the manifest-digest step must fail when artifacts.json records two different digests for the staging image" >&2
+		failures=$((failures + 1))
+	fi
+	if run_digest_step "[{\"type\":\"Docker Image\",\"name\":\"ghcr.io/codeswhat/portwing:staging-0.0.1\",\"extra\":{\"Digest\":\"${good_digest}\"}}]"; then
+		echo "FAIL: the manifest-digest step must fail when artifacts.json has no digest for the staging image" >&2
+		failures=$((failures + 1))
+	fi
+	if run_digest_step "[{\"type\":\"Docker Image\",\"name\":\"${staging_image}\",\"extra\":{\"Digest\":\"not-a-digest\"}}]"; then
+		echo "FAIL: the manifest-digest step must fail on a malformed digest" >&2
+		failures=$((failures + 1))
+	fi
+	rm -rf "${digest_fixture}"
+fi
+
+# No job except promote and promote-latest may touch a public image tag. Comment lines are ignored
+# so explanations can name the tags.
+while IFS= read -r job; do
+	[ -n "${job}" ] || continue
+	[ "${job}" = "promote" ] && continue
+	[ "${job}" = "promote-latest" ] && continue
+	job_text="$(workflow_job_block ".github/workflows/release.yml" "${job}" | grep -vE '^[[:space:]]*#' || true)"
+	public_tag_refs="$(grep -oE 'ghcr\.io/codeswhat/portwing:[^[:space:]"]*' <<<"${job_text}" | grep -vE '^ghcr\.io/codeswhat/portwing:staging-' || true)"
+	if [ -n "${public_tag_refs}" ]; then
+		echo "FAIL: job ${job} must not resolve or pull a public image tag before promote; use the release job's digest output (found: ${public_tag_refs//$'\n'/, })" >&2
+		failures=$((failures + 1))
+	fi
+	if grep -qE '(^|[^[:alnum:]_-])latest([^[:alnum:]_-]|$)' <<<"${job_text}"; then
+		echo "FAIL: job ${job} must not mention the latest tag; only promote-latest moves it" >&2
+		failures=$((failures + 1))
+	fi
+done <<<"${release_jobs}"
+
 # The star chart is the hosted Star History embed (api.star-history.com/chart),
 # anonymous, so there is no credential to manage and nothing to refresh. The
 # warpchart.dev rejection stays: it was the prescribed replacement for three
@@ -921,26 +1784,26 @@ chart_url='https://api\.star-history\.com/chart\?repos=CodesWhat/portwing&type=d
 dark_source_pattern="<source[^>]*[[:space:]]media=\"\(prefers-color-scheme:[[:space:]]*dark\)\"[^>]*[[:space:]]srcset=\"${chart_url}&theme=dark\""
 light_source_pattern="<source[^>]*[[:space:]]media=\"\(prefers-color-scheme:[[:space:]]*light\)\"[^>]*[[:space:]]srcset=\"${chart_url}\""
 img_pattern="<img([[:space:]][^>]*)?[[:space:]]src=\"${chart_url}\""
-if ! printf '%s\n' "${picture_block}" | grep -Eq "${dark_source_pattern}"; then
+if ! grep -Eq "${dark_source_pattern}" <<<"${picture_block}"; then
 	echo "FAIL: the star-history <picture> needs a dark <source> (media prefers-color-scheme: dark) whose srcset is the api.star-history.com/chart URL for CodesWhat/portwing with theme=dark" >&2
 	failures=$((failures + 1))
 fi
-if ! printf '%s\n' "${picture_block}" | grep -Eq "${light_source_pattern}"; then
+if ! grep -Eq "${light_source_pattern}" <<<"${picture_block}"; then
 	echo "FAIL: the star-history <picture> needs a light <source> (media prefers-color-scheme: light) whose srcset is the api.star-history.com/chart URL for CodesWhat/portwing" >&2
 	failures=$((failures + 1))
 fi
-if ! printf '%s\n' "${picture_block}" | grep -Eq "${img_pattern}"; then
+if ! grep -Eq "${img_pattern}" <<<"${picture_block}"; then
 	echo "FAIL: the star-history <picture> needs an <img> whose src is the api.star-history.com/chart URL for CodesWhat/portwing" >&2
 	failures=$((failures + 1))
 fi
-if ! printf '%s\n' "${star_flat}" | grep -Eq '<a[[:space:]][^>]*href="https://www\.star-history\.com/\?repos=CodesWhat%2Fportwing[^"]*"'; then
+if ! grep -Eq '<a[[:space:]][^>]*href="https://www\.star-history\.com/\?repos=CodesWhat%2Fportwing[^"]*"' <<<"${star_flat}"; then
 	echo "FAIL: the star-history chart must link to its star-history.com chart page" >&2
 	failures=$((failures + 1))
 fi
 # A chart snippet generated for a private or authenticated setup carries a sealed
 # or raw credential parameter; the anonymous form needs none, and a README is
 # public. Matched on the parameter names rather than any one value.
-if printf '%s\n' "${star_section}" | grep -Eiq '(sealed_token|[?&](access_)?token|github_pat_|ghp_|gho_)'; then
+if grep -Eiq '(sealed_token|[?&](access_)?token|github_pat_|ghp_|gho_)' <<<"${star_section}"; then
 	echo "FAIL: the star-history section must not carry a credential parameter (the anonymous /chart URL needs none)" >&2
 	failures=$((failures + 1))
 fi
@@ -963,6 +1826,7 @@ if [ -f "docs/content/docs/current/installation.mdx" ]; then
 	require_text "docs/content/docs/current/installation.mdx" "Uninstall" "package removal must be documented"
 	require_text "docs/content/docs/current/installation.mdx" "portwing.service" "service expectations must be documented"
 	require_text "docs/content/docs/current/installation.mdx" "checksums.txt" "artifact verification must be linked to package installation"
+	require_verify_before_install "docs/content/docs/current/installation.mdx" '(apt install|rpm --install|rpm --upgrade)[[:space:]]+"?\./'
 fi
 
 reject_text "README.md" "brew install --cask" "the repository landing page must not advertise Homebrew installation"
@@ -973,6 +1837,8 @@ reject_text "RELEASING.md" "HOMEBREW_TAP_TOKEN" "maintainer release docs must no
 require_text "RELEASING.md" "verify-native-packages" "maintainer release docs must describe the native package gate"
 reject_text "website/src/components/get-started.tsx" "codeswhat/tap/portwing" "the website must not advertise the Homebrew cask"
 require_text "website/src/components/get-started.tsx" "apt install ./portwing_" "the website must advertise the deb package"
+require_verify_first "README.md"
+require_verify_first "website/src/components/get-started.tsx"
 
 require_text "scripts/ci/go-release-check.sh" "bash scripts/package-release-config-test.sh" "CI release adapter must enforce the package release contract"
 require_text "scripts/ci/go-release-check.sh" "bash scripts/install-config-permissions-test.sh" "CI release adapter must enforce installer config permissions"

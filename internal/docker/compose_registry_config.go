@@ -1,0 +1,413 @@
+package docker
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// dockerHubAliases are the names a Docker Hub login can arrive under. They all
+// name one registry, so a request that supplies any of them replaces the
+// operator's entry for every other.
+var dockerHubAliases = map[string]bool{
+	"docker.io":            true,
+	"index.docker.io":      true,
+	"registry-1.docker.io": true,
+}
+
+// dockerHubConfigKey is the key the Docker CLI uses for Docker Hub.
+const dockerHubConfigKey = "https://index.docker.io/v1/"
+
+// normalizeRegistryServer reduces a registry server or Docker config key to
+// the value everything else derives from: lowercased, with the scheme and
+// anything from the first slash on removed the way docker login does, and
+// every Docker Hub alias folded to docker.io. The login argument, the override
+// keys and the keys removed from the operator's config all come from this one
+// value, so they can't disagree about which registry a request means.
+func normalizeRegistryServer(server string) string {
+	k := strings.ToLower(strings.TrimSpace(server))
+	k = strings.TrimPrefix(k, "https://")
+	k = strings.TrimPrefix(k, "http://")
+	if host, _, ok := strings.Cut(k, "/"); ok {
+		k = host
+	}
+	if dockerHubAliases[k] {
+		return "docker.io"
+	}
+	return k
+}
+
+// dockerHubAuthKeys are the keys a Docker Hub credential is copied under in
+// the request's config once docker login has saved it. docker login stores
+// only the legacy hub key, but Compose looks credentials up under the literal
+// domain of the image reference, and the CLI maps only docker.io and
+// index.docker.io onto the hub key. An image that names registry-1.docker.io
+// would otherwise miss the request's login, and could land on the operator's
+// helper.
+var dockerHubAuthKeys = []string{"docker.io", "index.docker.io", "registry-1.docker.io", dockerHubConfigKey}
+
+// detectDefaultCredsStore returns the credential store the Docker CLI would
+// auto-select on this host for a config that names none: the platform's
+// helper, when its docker-credential-* binary is on PATH, and empty otherwise.
+// It mirrors the CLI's own detection (cli/config/credentials, DetectDefaultStore).
+func detectDefaultCredsStore() string {
+	var store string
+	switch runtime.GOOS {
+	case "darwin":
+		store = "osxkeychain"
+	case "windows":
+		store = "wincred"
+	case "linux":
+		store = "secretservice"
+		if _, err := exec.LookPath("pass"); err == nil {
+			store = "pass"
+		}
+	default:
+		return ""
+	}
+	if _, err := exec.LookPath("docker-credential-" + store); err != nil {
+		return ""
+	}
+	return store
+}
+
+// registryConfigKeys lists the config keys a login for the normalized server
+// can be stored or looked up under, so a credHelpers override covers each of
+// them.
+func registryConfigKeys(server string) []string {
+	if server != "docker.io" {
+		return []string{server, "https://" + server, "http://" + server}
+	}
+	keys := make([]string, 0, 3*len(dockerHubAliases)+1)
+	for _, host := range []string{"docker.io", "index.docker.io", "registry-1.docker.io"} {
+		keys = append(keys, host, "https://"+host, "http://"+host)
+	}
+	return append(keys, dockerHubConfigKey)
+}
+
+// operatorConfig is the operator's Docker config with its credential fields
+// pulled out of the passthrough. The Docker CLI decodes config.json with
+// encoding/json into a struct, which matches field names case-insensitively
+// and merges repeated map fields, so `credhelpers` or `Auths` are credential
+// fields to it. They are decoded the same way here, so no spelling of one can
+// slip past the filtering and sit beside the canonical field Portwing writes.
+type operatorConfig struct {
+	// passthrough holds every other field, kept verbatim.
+	passthrough map[string]json.RawMessage
+	auths       map[string]json.RawMessage
+	credHelpers map[string]string
+	credsStore  string
+}
+
+func newOperatorConfig() operatorConfig {
+	return operatorConfig{
+		passthrough: map[string]json.RawMessage{},
+		auths:       map[string]json.RawMessage{},
+		credHelpers: map[string]string{},
+	}
+}
+
+// parseOperatorConfig decodes a Docker config.json. Variants of auths and
+// credHelpers are merged, later entries winning like Docker's decoder, and a
+// later non-null credsStore replaces an earlier one.
+func parseOperatorConfig(raw []byte) (operatorConfig, error) {
+	op := newOperatorConfig()
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return op, fmt.Errorf("parsing docker config: %w", err)
+	}
+	if tok == nil {
+		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+			return op, fmt.Errorf("parsing docker config: unexpected data after null")
+		}
+		return op, nil
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return op, fmt.Errorf("parsing docker config: expected a JSON object")
+	}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return op, fmt.Errorf("parsing docker config: %w", err)
+		}
+		key, _ := keyTok.(string)
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return op, fmt.Errorf("parsing docker config: %w", err)
+		}
+		switch {
+		case strings.EqualFold(key, "auths"):
+			if err := json.Unmarshal(value, &op.auths); err != nil {
+				return op, fmt.Errorf("parsing docker config auths: %w", err)
+			}
+		case strings.EqualFold(key, "credHelpers"):
+			if err := json.Unmarshal(value, &op.credHelpers); err != nil {
+				return op, fmt.Errorf("parsing docker config credHelpers: %w", err)
+			}
+		case strings.EqualFold(key, "credsStore"):
+			if err := json.Unmarshal(value, &op.credsStore); err != nil {
+				return op, fmt.Errorf("parsing docker config credsStore: %w", err)
+			}
+		default:
+			op.passthrough[key] = value
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return op, fmt.Errorf("parsing docker config: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return op, fmt.Errorf("parsing docker config: unexpected data after the JSON object")
+	}
+	// A JSON null decodes to a nil map, which the override assigned later
+	// would panic on.
+	if op.auths == nil {
+		op.auths = map[string]json.RawMessage{}
+	}
+	if op.credHelpers == nil {
+		op.credHelpers = map[string]string{}
+	}
+	return op, nil
+}
+
+// marshal renders the config with the credential fields written back under
+// their canonical names. credHelpers is always written, credsStore only when
+// set.
+// marshal encodes the config. Every RawMessage in it came out of a JSON
+// decoder (parseOperatorConfig, or an entry docker login saved and that was
+// parsed back), so encoding can't fail; a failure means that invariant broke,
+// and marshal panics rather than write a truncated config.
+func (op operatorConfig) marshal() []byte {
+	cfg := make(map[string]json.RawMessage, len(op.passthrough)+3)
+	for k, v := range op.passthrough {
+		cfg[k] = v
+	}
+	// encoding/json can't fail on a map[string]string or a string: every
+	// string encodes (invalid UTF-8 is replaced), so these errors are dropped.
+	rawHelpers, _ := json.Marshal(op.credHelpers)
+	cfg["credHelpers"] = rawHelpers
+	if op.credsStore != "" {
+		rawStore, _ := json.Marshal(op.credsStore)
+		cfg["credsStore"] = rawStore
+	}
+	cfg["auths"] = mustMarshalDecoded(op.auths)
+	return mustMarshalDecoded(cfg)
+}
+
+func mustMarshalDecoded(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic("docker config holds a value that did not come from a JSON decoder: " + err.Error())
+	}
+	return b
+}
+
+// operatorDockerConfigDir returns the directory the Docker CLI reads its
+// config from in the agent's own environment.
+func operatorDockerConfigDir() string {
+	if dir := os.Getenv("DOCKER_CONFIG"); dir != "" {
+		return dir
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, ".docker")
+	}
+	return ""
+}
+
+// newRegistryConfigDir creates a private, request-scoped Docker config
+// directory for a request that supplies registry credentials. Its config.json
+// is a copy of the operator's config with the credential state replaced: the
+// operator's credsStore is kept (or, with none, the host's default helper the
+// CLI would have auto-selected) and so are the credHelpers and auths for every
+// other registry, but entries for the registry the request supplied are
+// dropped (credentials for Docker Hub are fanned out across its alias keys
+// after the login, see copyHubLogin), and the file store is forced for that registry (whether or not the
+// operator has a credsStore) so the request's login lands in this directory's
+// config.json rather than a shared store. The operator's own config is only
+// read, never written.
+//
+// The caller must call the returned cleanup on every exit path.
+func newRegistryConfigDir(operatorDir, rawServer string) (dir string, cleanup func(), err error) {
+	op := newOperatorConfig()
+	if operatorDir != "" {
+		raw, readErr := os.ReadFile(filepath.Join(operatorDir, "config.json")) // #nosec G304 -- operator-controlled Docker config path.
+		switch {
+		case readErr == nil:
+			parsed, parseErr := parseOperatorConfig(raw)
+			if parseErr != nil {
+				return "", nil, parseErr
+			}
+			op = parsed
+		case !errors.Is(readErr, os.ErrNotExist):
+			return "", nil, fmt.Errorf("reading docker config: %w", readErr)
+		}
+	}
+
+	supplied := normalizeRegistryServer(rawServer)
+	helpers, auths := op.credHelpers, op.auths
+
+	// The CLI auto-selects a platform helper only for a config with no
+	// credential state at all. The copy always carries a credHelpers override,
+	// which would switch that off for every other registry, so the choice the
+	// CLI would have made for the operator's config is written down instead.
+	if op.credsStore == "" && len(helpers) == 0 && len(auths) == 0 {
+		op.credsStore = detectDefaultCredsStore()
+	}
+
+	for key := range helpers {
+		if normalizeRegistryServer(key) == supplied {
+			delete(helpers, key)
+		}
+	}
+	for key := range auths {
+		if normalizeRegistryServer(key) == supplied {
+			delete(auths, key)
+		}
+	}
+
+	// An empty helper name makes the CLI use the file store for that registry
+	// even when a credsStore is set. Without it the credsStore would win over
+	// the login written to this directory's config.json. It is installed even
+	// when the operator has no credsStore or helpers: a config with nothing to
+	// say about credentials lets the CLI auto-select a host helper (the
+	// keychain, a desktop store) and the request login would land in it,
+	// outliving the request.
+	for _, key := range registryConfigKeys(supplied) {
+		helpers[key] = ""
+	}
+
+	op.credHelpers, op.auths = helpers, auths
+	body := op.marshal()
+
+	// MkdirTemp creates the directory 0700.
+	dir, err = os.MkdirTemp("", "portwing-docker-config-")
+	if err != nil {
+		return "", nil, fmt.Errorf("creating request docker config: %w", err)
+	}
+	cleanup = func() { _ = os.RemoveAll(dir) }
+
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), body, 0o600); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("writing request docker config: %w", err)
+	}
+
+	// The CLI looks for plugins (docker compose among them) under its config
+	// directory first, so keep an operator-provisioned plugin directory visible.
+	if operatorDir != "" {
+		plugins := filepath.Join(operatorDir, "cli-plugins")
+		if abs, absErr := filepath.Abs(plugins); absErr == nil {
+			if _, statErr := os.Stat(abs); statErr == nil {
+				if err := os.Symlink(abs, filepath.Join(dir, "cli-plugins")); err != nil {
+					cleanup()
+					return "", nil, fmt.Errorf("linking docker cli-plugins: %w", err)
+				}
+			}
+		}
+	}
+
+	return dir, cleanup, nil
+}
+
+// copyHubLogin copies the entry docker login saved for Docker Hub in the
+// request's config to every other key a Hub lookup can use. It copies what
+// Docker stored, not what the request carried: the login strips a trailing
+// line ending from the password and can save an identity credential in place
+// of it, so an entry built from the raw request could pass the login and still
+// fail the pull. The entry is copied verbatim and never logged. A login that
+// saved no Hub entry leaves the config as it is.
+func copyHubLogin(dir string) error {
+	path := filepath.Join(dir, "config.json")
+	raw, err := os.ReadFile(path) // #nosec G304 -- request-scoped config path created by newRegistryConfigDir.
+	if err != nil {
+		return fmt.Errorf("reading request docker config: %w", err)
+	}
+	op, err := parseOperatorConfig(raw)
+	if err != nil {
+		return err
+	}
+	entry, ok := op.auths[dockerHubConfigKey]
+	if !ok {
+		for key, v := range op.auths {
+			if normalizeRegistryServer(key) == "docker.io" {
+				entry, ok = v, true
+				break
+			}
+		}
+	}
+	if !ok {
+		// Nothing was saved, so there is nothing to copy.
+		return nil
+	}
+	for _, key := range dockerHubAuthKeys {
+		op.auths[key] = append(json.RawMessage(nil), entry...)
+	}
+	body := op.marshal()
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		return fmt.Errorf("writing request docker config: %w", err)
+	}
+	return nil
+}
+
+// withDockerConfig returns env with DOCKER_CONFIG set to dir, replacing any
+// existing entry.
+func withDockerConfig(env []string, dir string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "DOCKER_CONFIG=") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, "DOCKER_CONFIG="+dir)
+}
+
+// withoutRegistryAuthConfig returns env with the registry named by server (and
+// every alias of it) removed from DOCKER_AUTH_CONFIG, so the operator's
+// environment can't supply credentials for the registry the request logged in
+// to. Entries for other registries are kept. When no registry is left, or the
+// value isn't a Docker config object the CLI could read either, the variable
+// is dropped. server is normalized here, so a raw or normalized value both work.
+func withoutRegistryAuthConfig(env []string, server string) []string {
+	const prefix = "DOCKER_AUTH_CONFIG="
+	supplied := normalizeRegistryServer(server)
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		value, ok := strings.CutPrefix(entry, prefix)
+		if !ok {
+			out = append(out, entry)
+			continue
+		}
+		if filtered, keep := filterAuthConfig(value, supplied); keep {
+			out = append(out, prefix+filtered)
+		}
+	}
+	return out
+}
+
+// filterAuthConfig drops the supplied registry from a DOCKER_AUTH_CONFIG value
+// and reports whether anything is left worth keeping. The value is decoded the
+// way the operator's config file is, so a differently spelled auths field is
+// merged and filtered like the canonical one.
+func filterAuthConfig(value, supplied string) (string, bool) {
+	op, err := parseOperatorConfig([]byte(value))
+	if err != nil {
+		return "", false
+	}
+	for key := range op.auths {
+		if normalizeRegistryServer(key) == supplied {
+			delete(op.auths, key)
+		}
+	}
+	if len(op.auths) == 0 {
+		return "", false
+	}
+	body := op.marshal()
+	return string(body), true
+}

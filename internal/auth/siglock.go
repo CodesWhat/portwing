@@ -84,7 +84,7 @@ func OpenSignatureLocks(dir string) (*SignatureLocks, error) {
 }
 
 func readSignatureLocks(path string) (map[string]time.Time, os.FileInfo, error) {
-	f, err := openCredentialFile(path, "signature locks")
+	f, err := openManagedStateFile(path, "signature locks")
 	if err != nil {
 		// Only an absent file or non-directory parent means no locks.
 		// Permission and other lookup errors must not silently drop locks.

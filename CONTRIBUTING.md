@@ -68,6 +68,10 @@ go test -run=^$ -fuzz=^FuzzDecodeContainerLogStream$ -fuzztime=5s ./internal/doc
 go test -run=^$ -fuzz=^FuzzComposeRequestValidate$   -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzParseKeyLine$             -fuzztime=5s ./internal/auth/
 go test -run=^$ -fuzz=^FuzzEdgeRequestPath$          -fuzztime=5s ./internal/edge/
+go test -run=^$ -fuzz=^FuzzEdgeInboundFrames$ -fuzztime=5s ./internal/edge/
+go test -run=^$ -fuzz=^FuzzPrecheckSignatureHeaders$ -fuzztime=5s ./internal/auth/
+go test -run=^$ -fuzz=^FuzzDrydockPayloads$ -fuzztime=5s ./internal/adapter/drydock/
+go test -run=^$ -fuzz=^FuzzComposeStackInputs$ -fuzztime=5s ./internal/docker/
 ```
 
 Every target ships a committed seed corpus under
@@ -111,7 +115,7 @@ The `website`, `docs`, and `analytics` npm workspaces (plus the root
 `scripts/` workspace) are checked for dead files, unused exports, and
 unlisted/unused dependencies by [knip](https://knip.dev), configured in
 `knip.json`. Run it with `npm run knip`; it also runs as part of
-`npm run check:web` (lefthook pre-push and CI's node-ci "Web Contract" job).
+`npm run check:web` (CI's node-ci "Web Contract" job on every PR, and lefthook pre-push when `website/`, `docs/`, `analytics/` or the npm manifests changed).
 
 `knip.json` is plain JSON, so the reasons behind each entry live here instead
 of inline comments:

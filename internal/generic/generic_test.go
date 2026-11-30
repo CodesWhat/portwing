@@ -824,6 +824,32 @@ func TestServeHTTPNonFlusher(t *testing.T) {
 	}
 }
 
+// A shared cache must not hold the authenticated event stream.
+func TestEventSSESendsNoStoreCacheControl(t *testing.T) {
+	t.Parallel()
+
+	client, shutdown := newTestDockerClientWithEvents(t)
+	defer shutdown()
+
+	b := NewEventBroadcaster(client)
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil).WithContext(ctx)
+	rec := &syncRecorder{rec: httptest.NewRecorder()}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.ServeHTTP(rec, req)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	<-done
+
+	cc := rec.rec.Header().Get("Cache-Control")
+	if !strings.Contains(cc, "no-cache") || !strings.Contains(cc, "no-store") {
+		t.Fatalf("Cache-Control = %q, want no-cache and no-store", cc)
+	}
+}
+
 func TestEventSSEWritesWellFormedEvent(t *testing.T) {
 	t.Parallel()
 

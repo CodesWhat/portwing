@@ -3,7 +3,11 @@
 package drydock
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -176,5 +180,23 @@ func TestBuildWatcherSnapshotPayloadEmptyInventory(t *testing.T) {
 	// Drydock expects a JSON array, never null.
 	if string(payload.Data.Containers) != "[]" {
 		t.Fatalf("expected empty containers array, got %s", payload.Data.Containers)
+	}
+}
+
+// A shared cache must not hold the authenticated event stream, and Drydock's
+// compatibility check still expects no-cache.
+func TestSSEServeHTTPSendsNoStoreCacheControl(t *testing.T) {
+	b := NewSSEBroadcaster(fakeContainerProvider{}, "v-test", AgentInfo{})
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "/api/events", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { defer close(done); b.ServeHTTP(rec, req) }()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	<-done
+	cc := rec.Header().Get("Cache-Control")
+	if !strings.Contains(cc, "no-cache") || !strings.Contains(cc, "no-store") {
+		t.Fatalf("Cache-Control = %q, want no-cache and no-store", cc)
 	}
 }

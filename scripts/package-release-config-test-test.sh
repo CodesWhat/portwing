@@ -39,9 +39,12 @@ cp scripts/verify-scanner-exclusions.sh "${fixture}/scripts/"
 cp README.md COMPATIBILITY.md ROADMAP.md "${fixture}/"
 cp website/public/llms.txt "${fixture}/website/public/"
 cp website/src/app/data/faq.ts "${fixture}/website/src/app/data/"
-cp .grype.yaml Dockerfile Dockerfile.dev Dockerfile.armv7 Dockerfile.release "${fixture}/"
+cp .dockerignore .grype.yaml Dockerfile Dockerfile.dev Dockerfile.armv7 Dockerfile.release "${fixture}/"
 cp api/openapi.yaml "${fixture}/api/"
 cp examples/observability/docker-compose.yml "${fixture}/examples/observability/"
+cp examples/kubernetes/observability-standard.yaml "${fixture}/examples/kubernetes/"
+cp docs/content/docs/current/installation.mdx "${fixture}/docs/content/docs/current/"
+cp website/src/components/get-started.tsx "${fixture}/website/src/components/"
 cp docs/content/docs/current/api-reference.mdx "${fixture}/docs/content/docs/current/"
 cp docs/content/docs/current/standalone-mode.mdx "${fixture}/docs/content/docs/current/"
 cp docs/content/docs/current/observability.mdx "${fixture}/docs/content/docs/current/"
@@ -130,6 +133,19 @@ expect_release_contract_failure \
 	"a different build must not satisfy the Portwing binary timestamp pin"
 cp .goreleaser.yml "${fixture}/.goreleaser.yml"
 
+# Dropping the Scorecard-recognised signature name (or the legacy .bundle one
+# that the install script and docs reference) must fail the contract.
+sed 's/\.sigstore\.json"/.dropped"/' .goreleaser.yml >"${fixture}/.goreleaser.yml"
+expect_release_contract_failure \
+	"checksums.txt must also carry a Scorecard-recognised .sigstore.json signature" \
+	"removing the .sigstore.json signature must fail"
+# shellcheck disable=SC2016 # sed pattern for the literal GoReleaser template
+sed 's/signature: "\${artifact}\.bundle"/signature: "${artifact}.dropped"/' .goreleaser.yml >"${fixture}/.goreleaser.yml"
+expect_release_contract_failure \
+	"checksums and packages must keep their .bundle cosign signatures" \
+	"removing the .bundle signatures must fail"
+cp .goreleaser.yml "${fixture}/.goreleaser.yml"
+
 # Re-adding the Homebrew cask, the tap credential, darwin builds or the
 # Verify Homebrew job must fail the contract.
 printf '\nhomebrew_casks:\n  - name: portwing\n' | cat .goreleaser.yml - >"${fixture}/.goreleaser.yml"
@@ -188,6 +204,41 @@ for recipe in Dockerfile Dockerfile.dev Dockerfile.armv7 Dockerfile.release; do
 		"shared credential directories in ${recipe} must fail the image contract"
 	cp "${recipe}" "${fixture}/${recipe}"
 done
+
+# Local credentials must stay out of the build context and the image layers.
+for recipe in Dockerfile Dockerfile.dev Dockerfile.armv7; do
+	sed 's@^COPY cmd/ ./cmd/$@COPY . .@' "${recipe}" >"${fixture}/${recipe}"
+	expect_release_contract_failure \
+		"must copy only the cmd source tree" \
+		"a broad COPY in ${recipe} must fail the image contract"
+	cp "${recipe}" "${fixture}/${recipe}"
+done
+sed 's@^COPY --from=builder /portwing /portwing$@COPY --from=builder /src /src@' Dockerfile.dev >"${fixture}/Dockerfile.dev"
+expect_release_contract_failure \
+	"the development image must carry only the built binary" \
+	"copying the source tree into the development image must fail the image contract"
+cp Dockerfile.dev "${fixture}/Dockerfile.dev"
+
+sed '/^\*$/d' .dockerignore >"${fixture}/.dockerignore"
+expect_release_contract_failure \
+	".dockerignore must deny everything by default" \
+	"a .dockerignore without the deny-all rule must fail the image contract"
+{
+	cat .dockerignore
+	printf '!.env\n'
+} >"${fixture}/.dockerignore"
+expect_release_contract_failure \
+	".dockerignore allows a path outside the build allowlist" \
+	"allowing an extra path through .dockerignore must fail the image contract"
+sed '/^!internal\/banner\/portwing[.]ans$/d' .dockerignore >"${fixture}/.dockerignore"
+expect_release_contract_failure \
+	".dockerignore must allow internal/banner/portwing.ans" \
+	"dropping the embedded banner from the allowlist must fail the image contract"
+sed '/^\*\*\/[.]env$/d' .dockerignore >"${fixture}/.dockerignore"
+expect_release_contract_failure \
+	".dockerignore must re-exclude local credential and state files" \
+	"dropping the credential re-exclusions must fail the image contract"
+cp .dockerignore "${fixture}/.dockerignore"
 
 # A healthcheck in a build stage cannot protect the final scratch image.
 for recipe in Dockerfile Dockerfile.release; do
@@ -483,6 +534,107 @@ expect_release_contract_failure \
 	"the package release contract must reject a release cut that can tag a commit outside origin/main"
 restore_release_workflows
 
+obs_tls="${fixture}/examples/kubernetes/observability-standard.yaml"
+cp "${obs_tls}" "${obs_tls}.backup"
+sed '/^            items:$/,/^                path: tls.crt$/d' "${obs_tls}.backup" >"${obs_tls}"
+if cmp -s "${obs_tls}" "${obs_tls}.backup"; then
+	echo "FAIL: the observability TLS mutation did not change the fixture" >&2
+	exit 1
+fi
+expect_release_contract_failure \
+	"FAIL: the example Prometheus must receive only the public TLS certificate, never the server private key" \
+	"the package release contract must reject an observability example that mounts the whole TLS secret"
+cp "${obs_tls}.backup" "${obs_tls}"
+sed 's/key: tls.crt/key: tls.key/; s/path: tls.crt/path: tls.key/' "${obs_tls}.backup" >"${obs_tls}"
+expect_release_contract_failure \
+	"FAIL: the example Prometheus must receive only the public TLS certificate, never the server private key" \
+	"the package release contract must reject an observability example that projects the private key"
+mv "${obs_tls}.backup" "${obs_tls}"
+
+# Native package examples must verify the publisher before they install as
+# root. Each mutation keeps the verify command but breaks the ordering or the
+# `&&` gate in one place, so a docs edit that only reorders lines is caught.
+verify_failure="FAIL: native package examples must verify the publisher before installing"
+install_mdx="${fixture}/docs/content/docs/current/installation.mdx"
+cp "${install_mdx}" "${install_mdx}.backup"
+
+mutate_install_mdx() {
+	local description="$1"
+	local before="$2"
+	local after="$3"
+	local section="${4:-}"
+
+	python3 - "${install_mdx}.backup" "${install_mdx}" "${before}" "${after}" "${section}" <<'PY'
+from pathlib import Path
+import sys
+
+src, dst, before, after, section = sys.argv[1:6]
+text = Path(src).read_text()
+start = text.index(section) if section else 0
+head, tail = text[:start], text[start:]
+if before not in tail:
+    sys.exit("mutation target not found: " + before)
+Path(dst).write_text(head + tail.replace(before, after, 1))
+PY
+	if cmp -s "${install_mdx}" "${install_mdx}.backup"; then
+		echo "FAIL: the install mutation did not change the fixture (${description})" >&2
+		exit 1
+	fi
+	expect_release_contract_failure "${verify_failure}" "${description}"
+}
+
+# shellcheck disable=SC2016 # The documented shell command expands PKG.
+{
+	mutate_install_mdx \
+		"the package release contract must reject a deb install line placed above its cosign verify" \
+		'cosign verify-blob \
+' \
+		'sudo apt install "./${PKG}"
+cosign verify-blob \
+' \
+		"## Debian and Ubuntu"
+	mutate_install_mdx \
+		"the package release contract must reject an install that is not gated on the verify" \
+		'  && sudo rpm --install "./${PKG}"' \
+		'  ; sudo rpm --install "./${PKG}"' \
+		"## Fedora, RHEL"
+	mutate_install_mdx \
+		"the package release contract must reject an Upgrade install that is not gated on the verify" \
+		'  "${PKG}" \
+  && sudo apt install "./${PKG}" \
+  && sudo systemctl restart portwing.service' \
+		'  "${PKG}"
+sudo apt install "./${PKG}"
+sudo systemctl restart portwing.service' \
+		"## Upgrade"
+	mutate_install_mdx \
+		"the package release contract must reject an Upgrade install that drops the verify" \
+		'  && sudo rpm --upgrade "./${PKG}"' \
+		'  ; sudo rpm --upgrade "./${PKG}"' \
+		"## Upgrade"
+}
+mv "${install_mdx}.backup" "${install_mdx}"
+
+for flat_file in README.md website/src/components/get-started.tsx; do
+	flat_path="${fixture}/${flat_file}"
+	cp "${flat_path}" "${flat_path}.backup"
+	python3 - "${flat_path}" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+marker = "cosign verify-blob"
+at = text.index(marker)
+line_start = text.rfind("\n", 0, at) + 1
+path.write_text(text[:line_start] + "sudo apt install ./portwing_0.0.0_linux_amd64.deb\n" + text[line_start:])
+PY
+	expect_release_contract_failure \
+		"${verify_failure} (${flat_file}" \
+		"the package release contract must reject ${flat_file} installing before it verifies"
+	mv "${flat_path}.backup" "${flat_path}"
+done
+
 prefix_version="${release_version}0"
 readme_prefix_backup="${fixture}/README.md.prefix-version-backup"
 cp "${fixture}/README.md" "${readme_prefix_backup}"
@@ -766,6 +918,283 @@ for recipe in Dockerfile Dockerfile.armv7 Dockerfile.release; do
 	expect_release_contract_failure "Compose must build with patched containerd" "A vulnerable Compose dependency must fail"
 	cp "${recipe}" "${fixture}/${recipe}"
 done
+
+# Publish-after-verify: each mutation below undoes one half of the ordering and
+# must trip its own check.
+restore_goreleaser_config() {
+	cp .goreleaser.yml "${fixture}/"
+}
+
+sed 's/^  draft: true$/  draft: false/' "${fixture}/.goreleaser.yml" >"${fixture}/.goreleaser.yml.tmp"
+mv "${fixture}/.goreleaser.yml.tmp" "${fixture}/.goreleaser.yml"
+expect_release_contract_failure \
+	"FAIL: GoReleaser must create the GitHub release as a draft" \
+	"the package release contract must reject a GoReleaser release that is published before verification"
+restore_goreleaser_config
+
+sed 's/^  replace_existing_draft: false$/  replace_existing_draft: true/' "${fixture}/.goreleaser.yml" >"${fixture}/.goreleaser.yml.tmp"
+mv "${fixture}/.goreleaser.yml.tmp" "${fixture}/.goreleaser.yml"
+expect_release_contract_failure \
+	"FAIL: GoReleaser must not replace drafts by title" \
+	"the package release contract must reject title-based draft replacement, which can delete another tag's draft"
+restore_goreleaser_config
+
+# The same-tag draft cleanup, the tag-before-publish ordering, the promote-latest
+# reconciliation, the native-package inventory and the queue key each need a
+# mutation that trips only their own check.
+python3 - "${fixture}/.github/workflows/release.yml" <<'PY'
+import re
+import sys
+
+path = sys.argv[1]
+text = open(path).read()
+start = text.index("      # A rerun after a later job failed rebuilds")
+end = text.index("      - name: Run GoReleaser")
+open(path, "w").write(text[:start] + text[end:])
+PY
+expect_release_contract_failure \
+	'FAIL: the release job must have a "Remove a stale draft for this tag" step' \
+	"the package release contract must reject a release job with no same-tag draft cleanup"
+restore_release_workflows
+
+# shellcheck disable=SC2016 # sed pattern for the literal workflow jq expression.
+sed '/Remove a stale draft for this tag/,/Run GoReleaser/ s/\.draft and \.tag_name == \$tag/.draft/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the stale-draft cleanup must delete nothing when no draft carries this tag" \
+	"the package release contract must reject a cleanup that deletes another tag's draft"
+restore_release_workflows
+
+# shellcheck disable=SC2016 # sed pattern for the literal workflow awk program.
+sed '/Remove a stale draft for this tag/,/Run GoReleaser/ s/NF \&\& \$2 != "github-actions\[bot\]"/0/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the stale-draft cleanup must fail without deleting a same-tag draft that github-actions[bot] did not author" \
+	"the package release contract must reject a cleanup that deletes a maintainer's same-tag draft"
+restore_release_workflows
+
+sed '/Remove a stale draft for this tag/,/Run GoReleaser/ s/-gt 1 \]/-gt 5 ]/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the stale-draft cleanup must fail without deleting anything when more than one draft carries this tag" \
+	"the package release contract must reject a cleanup that guesses between several same-tag drafts"
+restore_release_workflows
+
+# shellcheck disable=SC2016 # sed pattern for the literal workflow expansion.
+sed 's/if \[ -n "\${extra}" \]; then/if false; then/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the native-package download must fail when the draft carries an extra package or bundle asset" \
+	"the package release contract must reject a native-package check that ignores extra draft assets"
+restore_release_workflows
+
+# shellcheck disable=SC2016 # sed pattern for the literal workflow text.
+sed 's/\*) patch_args+=(-f make_latest=false) ;;/*) ;;/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the publish step must PATCH a stable release with make_latest=false" \
+	"the package release contract must reject publishing a stable release without make_latest=false"
+restore_release_workflows
+
+# promote-latest must reconcile to published releases only: counting drafts
+# lets an abandoned newer draft keep a verified patch off latest.
+sed 's/select((\.draft | not) and (\.prerelease | not)/select((.prerelease | not)/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: promote-latest must reconcile to the newest published stable release, ignoring drafts and prereleases" \
+	"the package release contract must reject a latest job that reads drafts"
+restore_release_workflows
+
+sed '/Point GitHub latest at the newest published stable release/,/Point the latest image tag/ s/sort -V | tail -n 1/sort | tail -n 1/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: promote-latest must pick the highest published stable version" \
+	"the package release contract must reject a latest job that sorts versions lexically"
+restore_release_workflows
+
+sed "s/ \&\& !contains(github.ref_name, '-') }}\$/ }}/" "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote-latest condition must keep prerelease versions away from latest" \
+	"the package release contract must reject a latest job that runs for prereleases"
+restore_release_workflows
+
+# Swap the version-tag step and the publish step. The mutated order is asserted
+# before the contract runs, so this exercises Publish, Tag and not a duplicate.
+python3 - "${fixture}/.github/workflows/release.yml" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path).read()
+tag_start = text.index("      # `imagetools create` copies the index server-side")
+publish_start = text.index("      # Publishes the draft that verify-native-packages checked")
+job_end = text.index("  # Moves GitHub's \"latest\" release and the GHCR `latest` tag")
+tag_block = text[tag_start:publish_start]
+publish_block = text[publish_start:job_end]
+mutated = text[:tag_start] + publish_block + tag_block + text[job_end:]
+names = [line for line in mutated.splitlines() if line.startswith("      - name: ")]
+assert names.count("      - name: Tag the verified version") == 1, names
+assert names.count("      - name: Publish the GitHub release") == 1, names
+assert mutated.index("      - name: Publish the GitHub release") < mutated.index("      - name: Tag the verified version"), "swap did not put Publish before Tag"
+open(path, "w").write(mutated)
+PY
+expect_release_contract_failure \
+	"FAIL: the promote job must create and verify the version tag before it publishes the release (got: Publish the GitHub release|Tag the verified version|)" \
+	"the package release contract must reject publishing the release before the version tag exists"
+restore_release_workflows
+
+sed 's/^      cancel-in-progress: false$/      cancel-in-progress: false\n      queue: max/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: release.yml must not use the concurrency queue key" \
+	"the package release contract must reject a queue key that actionlint does not accept"
+restore_release_workflows
+
+sed 's/converges on the newest published stable release/is eventually consistent/' "${fixture}/RELEASING.md" >"${fixture}/RELEASING.md.tmp"
+mv "${fixture}/RELEASING.md.tmp" "${fixture}/RELEASING.md"
+expect_release_contract_failure \
+	"FAIL: RELEASING.md must document why an evicted promote-latest run is harmless" \
+	"the package release contract must reject release docs that drop the latest reconciliation rationale"
+cp RELEASING.md "${fixture}/RELEASING.md"
+
+sed 's/^      - "staging-{{ .Version }}"$/      - "{{ .Version }}"/' "${fixture}/.goreleaser.yml" >"${fixture}/.goreleaser.yml.tmp"
+mv "${fixture}/.goreleaser.yml.tmp" "${fixture}/.goreleaser.yml"
+expect_release_contract_failure \
+	"FAIL: dockers_v2 must push only the staging-{{ .Version }} tag" \
+	"the package release contract must reject GoReleaser pushing the public version tag before verification"
+restore_goreleaser_config
+
+awk '
+	/^  promote:$/ { skip = 1; next }
+	skip && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { skip = 0 }
+	!skip { print }
+' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: release.yml must have a promote job" \
+	"the package release contract must reject a release workflow with no promote job"
+restore_release_workflows
+
+sed '/^      - grype-published-image$/d' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote job must depend on grype-published-image" \
+	"the package release contract must reject a promote job that does not wait for the Grype gate"
+restore_release_workflows
+
+sed '/^      - verify-native-packages$/d' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote job must depend on verify-native-packages" \
+	"the package release contract must reject a promote job that does not wait for package verification"
+restore_release_workflows
+
+# shellcheck disable=SC2016 # literal workflow text to rewrite, not a shell expansion
+sed 's#docker pull "ghcr.io/codeswhat/portwing@${DIGEST}"#docker pull "ghcr.io/codeswhat/portwing:${GITHUB_REF_NAME\#v}"#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: job verify-published must not resolve or pull a public image tag before promote" \
+	"the package release contract must reject a verify job that re-resolves the version tag"
+restore_release_workflows
+
+sed 's#docker buildx imagetools create#docker buildx imagetools inspect#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote job must add the public tags to the verified digest" \
+	"the package release contract must reject a promote job that no longer tags the verified digest"
+restore_release_workflows
+
+sed 's/draft=false/draft=true/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote job must undraft the GitHub release" \
+	"the package release contract must reject a promote job that never undrafts the release"
+restore_release_workflows
+
+sed 's#dist/artifacts.json#dist/other.json#g' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the release job must take the image digest from GoReleaser's dist/artifacts.json" \
+	"the package release contract must reject a release job that stops reading the digest from artifacts.json"
+restore_release_workflows
+
+# shellcheck disable=SC2016 # literal workflow text to rewrite, not a shell expansion
+awk '
+	{ print }
+	$0 == "          VERSION=\"${GITHUB_REF_NAME#v}\"" { print "          docker buildx imagetools inspect \"ghcr.io/codeswhat/portwing:staging-${VERSION}\" >/dev/null" }
+' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the release job must not re-resolve the image from the registry" \
+	"the package release contract must reject a release job that re-resolves the staging tag"
+restore_release_workflows
+
+sed 's#needs.verify-native-packages.outputs.release-id#needs.release.outputs.digest#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote job must publish the release id that verify-native-packages verified" \
+	"the package release contract must reject a promote job that stops using the verified release id"
+restore_release_workflows
+
+sed 's#^            exit 0$#            exit 1#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the publish step must treat an already-published release with the same id and tag as success" \
+	"the package release contract must reject a publish step that fails a rerun after the release was already published"
+restore_release_workflows
+
+# shellcheck disable=SC2016 # sed pattern for the literal workflow expression.
+sed "s#format('release-promote-{0}', github.ref)#'release-promote-stable'#" \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote job must group its concurrency per ref for every tag" \
+	"the package release contract must reject a promote group shared across versions, which evicts a waiting promotion"
+restore_release_workflows
+
+sed 's#for arch in amd64 arm64 armv7; do#for arch in amd64; do#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the native-package download must fetch all twelve packages and bundles" \
+	"the package release contract must reject a package check that stops requiring the arm packages"
+restore_release_workflows
+
+# Each success condition in promote.if is load-bearing: with !cancelled() present,
+# `needs` alone would let promote run after a failed need.
+for required_result in release grype-published-image verify-native-packages verify-published; do
+	if [ "${required_result}" = "verify-published" ]; then
+		sed "/^      (needs.verify-published.result == 'success' ||\$/d" \
+			"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+	else
+		sed "/^      needs.${required_result}.result == 'success' &&\$/d" \
+			"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+	fi
+	mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+	expect_release_contract_failure \
+		"FAIL: the promote condition must require needs.${required_result}.result == 'success'" \
+		"the package release contract must reject a promote condition that no longer requires ${required_result} to succeed"
+	restore_release_workflows
+done
+
+sed 's/\${{ !cancelled() &&$/${{ /' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote condition must keep !cancelled()" \
+	"the package release contract must reject a promote condition without !cancelled()"
+restore_release_workflows
+
+sed "s/(needs.verify-published.result == 'skipped' && github.event.repository.visibility != 'public')/(needs.verify-published.result == 'skipped' || needs.grype-published-image.result == 'skipped')/" \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote condition must keep the private-repository skip exception, limited to verify-published" \
+	"the package release contract must reject a promote condition that tolerates a skipped scan"
+restore_release_workflows
 
 release_major="${release_version%%.*}"
 rc_version="$((10#${release_major} + 1)).0.0-rc.1"

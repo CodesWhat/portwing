@@ -32,7 +32,7 @@ docker run -d --name portwing \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -e TOKEN="$TOKEN" \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.6.2
+  ghcr.io/codeswhat/portwing:1.7.0
 ```
 
 <Callout type="warn">
@@ -56,7 +56,7 @@ docker run -d --name portwing \
   -v /run/secrets/portwing-token:/run/secrets/portwing-token:ro \
   -e TOKEN_FILE=/run/secrets/portwing-token \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.6.2
+  ghcr.io/codeswhat/portwing:1.7.0
 ```
 
 This is appropriate for Docker secrets, Kubernetes secret volumes, or any orchestrator that can inject files but not env vars safely.
@@ -81,7 +81,7 @@ docker run -d --name portwing \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -e TOKEN_HASH="$HASH" \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.6.2
+  ghcr.io/codeswhat/portwing:1.7.0
 ```
 
 To keep the hash out of the environment entirely, write it to a file and use `TOKEN_HASH_FILE`:
@@ -112,7 +112,12 @@ a timestamp skew greater than the allowed window (60 seconds by default, set by
 `MAX_CLOCK_SKEW_SECONDS`), and tracks nonces in an in-memory
 LRU to prevent replay. Each nonce is retained for at least twice the skew
 window before it can be evicted, so a nonce stays blocked for as long as its
-timestamp could still verify.
+timestamp could still verify. The cache doesn't survive a restart, so the agent
+refuses any request signed before it started (with one second of grace), which
+keeps a request the previous process accepted from being replayed once after
+the restart. That refusal is reported as `timestamp-skew`. A request signed
+after the agent came up verifies at once. A signature dated ahead of the
+controller's clock can outlast a restart, so use TLS and keep the clocks close.
 
 Version 2 signatures cover the method, request target, body hash, timestamp and
 nonce, but not which agent they're meant for, and each agent keeps its own
@@ -163,7 +168,7 @@ docker run -d --name portwing \
   -v portwing-state:/data/credentials \
   -e AUTHORIZED_KEYS=/etc/portwing/authorized_keys \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.6.2
+  ghcr.io/codeswhat/portwing:1.7.0
 ```
 
 The `portwing-state` volume keeps the agent ID and the signature version locks across restarts. The image pre-creates a writable `/data/credentials`, so without the volume version 3 is still enabled for the life of the container, but the agent ID and the downgrade locks are lost when the container is replaced. Mount the volume so they survive. See [Signature version 3](#signature-version-3-audience-bound).
@@ -329,15 +334,29 @@ with root-owned files that the agent cannot read after a restart.
 
 **Requiring v3 everywhere.** `SIGNATURE_MIN_VERSION=3` refuses version 2 and
 legacy signatures for all keys, locked or not, with
-`X-Portwing-Reason: signature-version-too-low`. `2` refuses only legacy. The
-default is `1`, which accepts everything. Like the lock, the minimum is only
-reported after the signature verified.
+`X-Portwing-Reason: signature-version-too-low`. `2` refuses a request with no
+version header and verifies the complete version 2 target, query included, but
+it cannot prove which format the signer used: for a query-free path that needs
+no escaping, legacy and version 2 sign the same bytes, so a signature made the
+legacy way verifies under the version 2 header. Use `3` where you need the
+formats kept apart; version 3 signs a domain tag and the audience. The default
+is `1`, which accepts everything. Like the lock, the minimum is only reported
+after the signature verified.
 
 **Persistence.** Container images prepare `/data/credentials`; mount a volume
 there, or set `STATE_DIR`. It defaults to `KEY_ROTATION_DIR` when that is set.
-The directory must be writable by the agent and not world-writable; group write
-is fine, so a Kubernetes `fsGroup` volume works. The shipped Compose and
-Kubernetes examples mount it. The agent checks that the directory is writable,
+The directory must be writable by the agent and not world-writable. Provision it
+private and agent-owned, under a parent only trusted users can write:
+`install -d -m 0700 -o 65532 -g 65532 /var/lib/portwing/credentials`. Anyone who
+can write the directory can replace or delete the agent ID and the downgrade
+locks, which changes signing policy, so allow group write only when every
+writer, including every other workload that mounts the volume, is trusted to
+administer signing policy. A dedicated `fsGroup` volume that only the agent
+mounts is fine. On Linux and macOS the agent refuses an `agent-id` or
+`signature-locks.json` that is a symlink or is owned by anyone other than its
+own UID or root, rejects it at startup, and keeps the locks it already holds
+when a later reload fails. The shipped Compose and Kubernetes examples mount
+the directory. The agent checks that the directory is writable,
 not that it survives the container being replaced, so an unmounted image
 directory enables v3 but loses the agent ID and locks on replacement. Without a
 usable directory and without `AGENT_ID`, the agent refuses v3

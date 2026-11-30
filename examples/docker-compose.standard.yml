@@ -3,8 +3,9 @@
 # The image runs as the non-root `portwing` user (UID 65532). Before starting,
 # generate a token and make it readable by that user, and export the numeric
 # group ID of your Docker socket so the agent can reach it:
-#   openssl rand -hex 32 > portwing_token.txt
-#   sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
+#   mkdir -m 0700 portwing-creds && cd portwing-creds &&
+#     (umask 077 && set -C && openssl rand -hex 32 > portwing_token.txt) &&
+#     sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
 #   export DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)
 #
 # The image ships a built-in HEALTHCHECK against /health (process liveness only;
@@ -16,7 +17,7 @@
 
 services:
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.6.2
+    image: ghcr.io/codeswhat/portwing:1.7.0
     restart: unless-stopped
     read_only: true
     cap_drop:

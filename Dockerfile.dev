@@ -1,3 +1,13 @@
+# Stage 1: Build the binary from only the module and source paths it needs, so
+# nothing else in the build context reaches the development image.
+FROM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+RUN CGO_ENABLED=0 go build -o /portwing ./cmd/portwing
+
 FROM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf
 # Mirror the release images: dedicated portwing user (UID 65532). Reaching
 # the host Docker socket requires --group-add with the socket's GID.
@@ -6,11 +16,7 @@ RUN apk add --no-cache git docker-cli docker-compose \
     && adduser -D -H -u 65532 -G portwing -h /home/portwing -s /sbin/nologin portwing \
     && install -d -o 65532 -g 65532 /home/portwing /data/stacks \
     && install -d -m 0700 -o 65532 -g 65532 /data/credentials
-WORKDIR /src
-COPY go.mod go.sum ./
-RUN go mod download
-COPY . .
-RUN CGO_ENABLED=0 go build -o /portwing ./cmd/portwing
+COPY --from=builder /portwing /portwing
 
 ENV HOME=/home/portwing \
     DOCKER_CONFIG=/tmp/.docker

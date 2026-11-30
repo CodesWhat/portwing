@@ -62,6 +62,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -n "${destination}" ]
+printf 'tar\n' >>"${INSTALL_TEST_TAR_LOG:-/dev/null}"
 printf '#!/usr/bin/env bash\n' >"${destination}/portwing"
 chmod 0755 "${destination}/portwing"
 EOF
@@ -221,6 +222,7 @@ run_installer() {
 			INSTALL_TEST_RELEASE_DIR="${default_release}" \
 			INSTALL_TEST_DOWNLOAD_DIR="${case_root}/download" \
 			INSTALL_TEST_OWNERSHIP_LOG="${ownership_log}" \
+			PORTWING_REQUIRE_SIGNATURE=0 \
 			PATH="${fixture_bin}:/usr/bin:/bin" \
 			/bin/bash "${case_root}/install-under-test.sh" v0.0.0 >/dev/null
 	)
@@ -242,7 +244,9 @@ run_verify_case() {
 
 	prepare_case "${case_root}"
 	: >"${case_root}/cosign.log"
-	INSTALL_TEST_CONFIG_DIR="${case_root}/etc/portwing" \
+	: >"${case_root}/tar.log"
+	INSTALL_TEST_TAR_LOG="${case_root}/tar.log" \
+		INSTALL_TEST_CONFIG_DIR="${case_root}/etc/portwing" \
 		INSTALL_TEST_RELEASE_DIR="${release_dir}" \
 		INSTALL_TEST_DOWNLOAD_DIR="${case_root}/download" \
 		INSTALL_TEST_OWNERSHIP_LOG="${case_root}/ownership.log" \
@@ -268,6 +272,10 @@ run_verify_case() {
 		fi
 		if [ -e "${case_root}/usr/local/bin/portwing" ] || [ -e "${case_root}/etc/portwing" ]; then
 			echo "FAIL: ${name}: installer changed the system despite rejecting the release" >&2
+			exit 1
+		fi
+		if [ -s "${case_root}/tar.log" ]; then
+			echo "FAIL: ${name}: installer extracted the archive despite rejecting the release" >&2
 			exit 1
 		fi
 	fi
@@ -371,7 +379,23 @@ fi
 
 base_path="${fixture_bin}:/usr/bin:/bin"
 
-run_verify_case happy-no-cosign "${default_release}" "${base_path}" ok
+run_verify_case default-no-cosign "${default_release}" "${base_path}" fail
+if ! grep -Fq 'cosign is not installed' "${test_root}/verify-default-no-cosign/out.log"; then
+	echo "FAIL: default-no-cosign case did not fail for the missing cosign" >&2
+	failure=1
+fi
+run_verify_case optout-no-cosign "${default_release}" "${base_path}" ok PORTWING_REQUIRE_SIGNATURE=0
+if ! grep -Fq 'installing without signature verification' "${test_root}/verify-optout-no-cosign/out.log"; then
+	echo "FAIL: explicit opt-out did not warn that signature verification was skipped" >&2
+	failure=1
+fi
+run_verify_case invalid-require-signature "${default_release}" "${cosign_ok_bin}:${base_path}" fail PORTWING_REQUIRE_SIGNATURE=maybe
+run_verify_case optout-cosign-rejects "${default_release}" "${cosign_fail_bin}:${base_path}" fail PORTWING_REQUIRE_SIGNATURE=0
+nobundle_release="${test_root}/release-no-bundle"
+make_release "${nobundle_release}"
+rm "${nobundle_release}/checksums.txt.bundle"
+run_verify_case missing-bundle "${nobundle_release}" "${cosign_ok_bin}:${base_path}" fail
+run_verify_case happy-cosign-default "${default_release}" "${cosign_ok_bin}:${base_path}" ok
 run_verify_case happy-cosign "${default_release}" "${cosign_ok_bin}:${base_path}" ok
 if ! grep -Fq 'verify-blob' "${test_root}/verify-happy-cosign/cosign.log" ||
 	! grep -Fq -- '--certificate-identity=https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v0.0.0' "${test_root}/verify-happy-cosign/cosign.log" ||

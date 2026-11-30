@@ -17,13 +17,14 @@ func fakeLoginDocker(t *testing.T, exitCode, stderrText string) (argvPath, stdin
 	binDir := t.TempDir()
 	argvPath = filepath.Join(binDir, "argv")
 	stdinPath = filepath.Join(binDir, "stdin")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$PORTWING_TEST_ARGV\"\ncat > \"$PORTWING_TEST_STDIN\"\n" +
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$PORTWING_TEST_ARGV\"\ncat > \"$PORTWING_TEST_STDIN\"\nenv > \"$PORTWING_TEST_ENV\"\n" +
 		"printf '%s' \"$PORTWING_TEST_STDERR\" >&2\nexit " + exitCode + "\n"
 	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PORTWING_TEST_ARGV", argvPath)
 	t.Setenv("PORTWING_TEST_STDIN", stdinPath)
+	t.Setenv("PORTWING_TEST_ENV", filepath.Join(binDir, "env"))
 	t.Setenv("PORTWING_TEST_STDERR", stderrText)
 	t.Setenv("PATH", binDir+string(filepath.ListSeparator)+os.Getenv("PATH"))
 	return argvPath, stdinPath
@@ -44,7 +45,7 @@ func TestRegistryLogin_PasswordViaStdinNeverArgv(t *testing.T) {
 			argvPath, stdinPath := fakeLoginDocker(t, tc.exit, "")
 			cm := &ComposeManager{stacksDir: t.TempDir()}
 
-			err := cm.registryLogin(t.Context(), &RegistryAuth{Server: "registry.example.com", Username: "alice", Password: password})
+			err := cm.registryLogin(t.Context(), &RegistryAuth{Server: "registry.example.com", Username: "alice", Password: password}, cm.buildEnv())
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("registryLogin error = %v, wantErr %v", err, tc.wantErr)
 			}
@@ -88,7 +89,7 @@ func TestRegistryLogin_FailureReportsStderrAndStopsExecute(t *testing.T) {
 	}
 	cm := &ComposeManager{stacksDir: dir, composeBin: "docker", isV2: true}
 
-	err := cm.registryLogin(t.Context(), &RegistryAuth{Server: "registry.example.com", Username: "alice", Password: password})
+	err := cm.registryLogin(t.Context(), &RegistryAuth{Server: "registry.example.com", Username: "alice", Password: password}, cm.buildEnv())
 	if err == nil || !strings.Contains(err.Error(), "docker login") || !strings.Contains(err.Error(), "unauthorized: bad credentials") {
 		t.Fatalf("registryLogin error = %v, want docker login failure carrying stderr", err)
 	}
@@ -116,5 +117,31 @@ func TestRegistryLogin_FailureReportsStderrAndStopsExecute(t *testing.T) {
 	}
 	if strings.Contains(string(argvRaw), "compose") {
 		t.Fatalf("compose ran after a failed login; last docker argv:\n%s", argvRaw)
+	}
+}
+
+// docker login runs with the agent's credential variables stripped.
+func TestRegistryLoginChildEnvOmitsAgentCredentials(t *testing.T) {
+	argvPath, _ := fakeLoginDocker(t, "0", "")
+	t.Setenv("TOKEN", "sentinel-bearer")
+	t.Setenv("DD_AGENT_SECRET", "sentinel-secret")
+	cm := &ComposeManager{stacksDir: t.TempDir()}
+
+	if err := cm.registryLogin(t.Context(), &RegistryAuth{Server: "registry.example.com", Username: "alice", Password: "pw"}, cm.buildEnv()); err != nil {
+		t.Fatalf("registryLogin: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(argvPath), "env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"sentinel-bearer", "sentinel-secret"} {
+		if strings.Contains(string(raw), bad) {
+			t.Errorf("docker login child env contains %q", bad)
+		}
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "TOKEN=") || strings.HasPrefix(line, "DD_AGENT_SECRET=") {
+			t.Errorf("docker login child env has %q", line)
+		}
 	}
 }

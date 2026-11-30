@@ -3,6 +3,8 @@
 package server
 
 import (
+	"encoding/base64"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,7 +40,7 @@ func TestParsePHCRoundTrip(t *testing.T) {
 func TestParsePHCRejectsWrongVersion(t *testing.T) {
 	t.Parallel()
 
-	phc := "$argon2id$v=18$m=19456,t=2,p=1$c29tZXNhbHQ$aGFzaA"
+	phc := "$argon2id$v=18$m=19456,t=2,p=1$c29tZXNhbHQ$aGFzaGhhc2hoYXNoaGFzaA"
 	if _, err := ParsePHC(phc); err == nil {
 		t.Fatal("expected error for wrong version, got nil")
 	}
@@ -48,7 +50,7 @@ func TestParsePHCRejectsWrongVersion(t *testing.T) {
 func TestParsePHCRejectsBadAlgorithm(t *testing.T) {
 	t.Parallel()
 
-	phc := "$argon2i$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$aGFzaA"
+	phc := "$argon2i$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$aGFzaGhhc2hoYXNoaGFzaA"
 	if _, err := ParsePHC(phc); err == nil {
 		t.Fatal("expected error for wrong algorithm, got nil")
 	}
@@ -58,7 +60,7 @@ func TestParsePHCRejectsBadAlgorithm(t *testing.T) {
 func TestParsePHCRejectsBadBase64Salt(t *testing.T) {
 	t.Parallel()
 
-	phc := "$argon2id$v=19$m=19456,t=2,p=1$not!valid!base64$aGFzaA"
+	phc := "$argon2id$v=19$m=19456,t=2,p=1$not!valid!base64$aGFzaGhhc2hoYXNoaGFzaA"
 	if _, err := ParsePHC(phc); err == nil {
 		t.Fatal("expected error for bad base64 salt, got nil")
 	}
@@ -319,7 +321,7 @@ func TestParsePHCRejectsOverflowParams(t *testing.T) {
 func TestParsePHCAcceptsMemoryAtUint32Max(t *testing.T) {
 	t.Parallel()
 
-	const good = "$argon2id$v=19$m=4294967295,t=2,p=1$c29tZXNhbHQ$aGFzaA"
+	const good = "$argon2id$v=19$m=4294967295,t=2,p=1$c29tZXNhbHQ$aGFzaGhhc2hoYXNoaGFzaA"
 
 	p, err := ParsePHC(good)
 	if err != nil {
@@ -336,7 +338,7 @@ func TestParsePHCAcceptsMemoryAtUint32Max(t *testing.T) {
 func TestParsePHCAcceptsTimeAtUint32Max(t *testing.T) {
 	t.Parallel()
 
-	const good = "$argon2id$v=19$m=19456,t=4294967295,p=1$c29tZXNhbHQ$aGFzaA"
+	const good = "$argon2id$v=19$m=19456,t=4294967295,p=1$c29tZXNhbHQ$aGFzaGhhc2hoYXNoaGFzaA"
 
 	p, err := ParsePHC(good)
 	if err != nil {
@@ -353,7 +355,7 @@ func TestParsePHCAcceptsTimeAtUint32Max(t *testing.T) {
 func TestParsePHCAcceptsParallelismAt255(t *testing.T) {
 	t.Parallel()
 
-	const good = "$argon2id$v=19$m=19456,t=2,p=255$c29tZXNhbHQ$aGFzaA"
+	const good = "$argon2id$v=19$m=19456,t=2,p=255$c29tZXNhbHQ$aGFzaGhhc2hoYXNoaGFzaA"
 
 	p, err := ParsePHC(good)
 	if err != nil {
@@ -370,7 +372,7 @@ func TestParsePHCAcceptsParallelismAt255(t *testing.T) {
 func TestParsePHCAcceptsTimeAtMinimumOne(t *testing.T) {
 	t.Parallel()
 
-	const good = "$argon2id$v=19$m=19456,t=1,p=1$c29tZXNhbHQ$aGFzaA"
+	const good = "$argon2id$v=19$m=19456,t=1,p=1$c29tZXNhbHQ$aGFzaGhhc2hoYXNoaGFzaA"
 
 	p, err := ParsePHC(good)
 	if err != nil {
@@ -392,7 +394,7 @@ func TestParsePHCMemoryParallelismBoundary(t *testing.T) {
 	t.Parallel()
 
 	const salt = "c29tZXNhbHQ"
-	const hash = "aGFzaA"
+	const hash = "aGFzaGhhc2hoYXNoaGFzaA"
 
 	// Exactly at the threshold (8*2=16): must be accepted.
 	atThreshold := "$argon2id$v=19$m=16,t=1,p=2$" + salt + "$" + hash
@@ -409,5 +411,35 @@ func TestParsePHCMemoryParallelismBoundary(t *testing.T) {
 	belowThreshold := "$argon2id$v=19$m=10,t=1,p=2$" + salt + "$" + hash
 	if _, err := ParsePHC(belowThreshold); err == nil {
 		t.Fatal("ParsePHC with memory=10, parallelism=2 (below real 8*parallelism threshold) accepted, want error")
+	}
+}
+
+// TestParsePHCRejectsShortHash verifies that a verifier too short to resist
+// chance matches is refused, while the CLI's own output still parses.
+func TestParsePHCRejectsShortHash(t *testing.T) {
+	t.Parallel()
+
+	phcWithHashLen := func(n int) string {
+		return fmt.Sprintf("$argon2id$v=19$m=64,t=1,p=1$%s$%s",
+			base64.RawStdEncoding.EncodeToString([]byte("0123456789abcdef")),
+			base64.RawStdEncoding.EncodeToString(make([]byte, n)))
+	}
+	for _, n := range []int{1, 2, 15} {
+		if _, err := ParsePHC(phcWithHashLen(n)); err == nil {
+			t.Errorf("ParsePHC accepted a %d-byte hash", n)
+		}
+	}
+	for _, n := range []int{16, 32} {
+		if _, err := ParsePHC(phcWithHashLen(n)); err != nil {
+			t.Errorf("ParsePHC rejected a %d-byte hash: %v", n, err)
+		}
+	}
+
+	phc, err := HashToken("operator-credential")
+	if err != nil {
+		t.Fatalf("HashToken: %v", err)
+	}
+	if _, err := ParsePHC(phc); err != nil {
+		t.Fatalf("HashToken output must still parse: %v", err)
 	}
 }

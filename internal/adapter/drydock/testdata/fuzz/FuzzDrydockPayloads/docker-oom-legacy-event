@@ -1,0 +1,4 @@
+go test fuzz v1
+string("event")
+[]byte("{\"status\":\"oom\",\"id\":\"abc\",\"Actor\":{\"Attributes\":{\"name\":\"web\"}},\"time\":1700000000}")
+string("")

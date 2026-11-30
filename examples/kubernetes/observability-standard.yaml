@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: MIT
-# Prometheus scraper for kubernetes/standard.yaml. The Portwing token and TLS
-# certificate secrets are reused from that manifest's prerequisites.
+# Prometheus scraper for kubernetes/standard.yaml. The read-only metrics
+# credential (portwing-metrics-auth, accepted on /metrics only) and the public
+# certificate from the portwing-tls secret are reused from that manifest's
+# prerequisites. The agent's Docker-control secret (portwing-token) is never
+# mounted here. Only the certificate is projected from the TLS secret.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -18,7 +21,7 @@ data:
           - targets: [portwing.portwing.svc:3000]
         authorization:
           type: Bearer
-          credentials_file: /etc/portwing-auth/token
+          credentials_file: /etc/portwing-auth/credential
         tls_config:
           ca_file: /etc/portwing-tls/tls.crt
           server_name: portwing.portwing.svc
@@ -63,7 +66,7 @@ spec:
             - name: config
               mountPath: /etc/prometheus
               readOnly: true
-            - name: token
+            - name: metrics-auth
               mountPath: /etc/portwing-auth
               readOnly: true
             - name: tls
@@ -92,12 +95,18 @@ spec:
         - name: config
           configMap:
             name: portwing-prometheus-standard
-        - name: token
+        - name: metrics-auth
           secret:
-            secretName: portwing-token
+            secretName: portwing-metrics-auth
+            items:
+              - key: credential
+                path: credential
         - name: tls
           secret:
             secretName: portwing-tls
+            items:
+              - key: tls.crt
+                path: tls.crt
         - name: data
           emptyDir: {}
 ---

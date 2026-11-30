@@ -374,6 +374,7 @@ func verifyVector(t *testing.T, f vectorFile, v vector) error {
 	}
 	reg.SetSignaturePolicy(SignaturePolicy{AgentID: v.PresentedTo, MinVersion: v.State.MinVersion, V3Unavailable: v.State.V3Unavailable, Locks: locks})
 	lru := NewNonceLRU(100, 60)
+	lru.started = time.Time{} // vectors carry a fixed past timestamp; the startup floor has its own tests
 	t.Cleanup(lru.Close)
 
 	r := httptest.NewRequest(v.Request.Method, v.Request.Target, strings.NewReader(v.Request.Body))

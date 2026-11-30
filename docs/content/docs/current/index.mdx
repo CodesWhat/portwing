@@ -68,7 +68,10 @@ The strongest posture runs Portwing and Sockguard as two hardened containers sha
 filtered socket — neither mounts the raw Docker socket directly:
 
 ```bash
-openssl rand -hex 32 > portwing_token.txt
+mkdir -m 0700 portwing-creds && cd portwing-creds &&
+  (umask 077 && set -C && openssl rand -hex 32 > portwing_token.txt) &&
+  sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
+export DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)
 curl -fsSLO https://raw.githubusercontent.com/CodesWhat/portwing/main/examples/docker-compose.with-sockguard.yml
 curl -fsSLO https://raw.githubusercontent.com/CodesWhat/portwing/main/examples/sockguard.yaml
 docker compose -f docker-compose.with-sockguard.yml up -d

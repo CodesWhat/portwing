@@ -10,9 +10,18 @@
 # and register its public key with Drydock before applying this manifest:
 #
 #   kubectl create namespace portwing --dry-run=client -o yaml | kubectl apply -f -
-#   portwing keygen -comment "edge-host-01" > portwing_ed25519.pem
-#   kubectl -n portwing create secret generic portwing-key \
-#     --from-file=portwing_ed25519.pem=portwing_ed25519.pem
+#   (
+#     staging="$(mktemp -d)" && trap 'rm -rf "$staging"' EXIT &&
+#     umask 077 &&
+#     portwing keygen -comment "edge-host-01" > "$staging/portwing_ed25519.pem" &&
+#     portwing keygen -pub-from "$staging/portwing_ed25519.pem" &&
+#     kubectl -n portwing create secret generic portwing-key \
+#       --from-file=portwing_ed25519.pem="$staging/portwing_ed25519.pem"
+#   )
+#
+# -pub-from prints the public line to register with Drydock. mktemp -d is
+# owner-only (0700) and the trap removes the staged key when the subshell
+# exits, on success or failure.
 #
 # This Secret is shared by every pod in the DaemonSet, so every node presents
 # the same identity and one compromised node can impersonate the others. For
@@ -99,7 +108,7 @@ spec:
         # supplementalGroups: [999]
       containers:
         - name: portwing
-          image: ghcr.io/codeswhat/portwing:1.6.2
+          image: ghcr.io/codeswhat/portwing:1.7.0
           imagePullPolicy: Always
           # Private operations port only; no host port is published. The Edge
           # listener has no inbound auth and includes audit export as well as

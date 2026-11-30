@@ -433,6 +433,10 @@ func TestExecute_TruncatesOversizedOutput(t *testing.T) {
 	if !strings.Contains(resp.Output, "truncated") {
 		t.Fatalf("Execute: expected a truncation marker in output, got %d bytes with no marker", len(resp.Output))
 	}
+	// The marker is appended to the captured output, not substituted for it.
+	if len(resp.Output) < maxComposeOutputBytes {
+		t.Fatalf("Execute: marker replaced the captured output, got only %d bytes", len(resp.Output))
+	}
 	// The marker names the exact limit in MB (maxComposeOutputBytes/(1024*1024)
 	// == 10), not just any number, so an arithmetic change to that
 	// computation is caught rather than just the presence of "truncated".
@@ -725,7 +729,7 @@ func TestRegistryLogin_Success(t *testing.T) {
 		Password: "pass",
 	}
 
-	if err := cm.registryLogin(t.Context(), auth); err != nil {
+	if err := cm.registryLogin(t.Context(), auth, cm.buildEnv()); err != nil {
 		t.Fatalf("registryLogin: unexpected error %v", err)
 	}
 }

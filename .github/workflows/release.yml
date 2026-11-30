@@ -90,6 +90,11 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     environment: Production
+    outputs:
+      # The multi-arch index digest GoReleaser recorded when it pushed the
+      # staging tag. Every later job consumes this value and never resolves a
+      # tag.
+      digest: ${{ steps.manifest-digest.outputs.digest }}
     permissions:
       contents: write
       packages: write
@@ -171,6 +176,40 @@ jobs:
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
 
+      # A rerun after a later job failed rebuilds the same unpublished version
+      # and must not leave two drafts for the tag. GoReleaser's own
+      # `replace_existing_draft` matches on the release title, so it can delete
+      # an unrelated draft that happens to share it; it is off, and this step
+      # removes only the draft whose tag_name is exactly this tag, by id. A
+      # draft is a previous workflow output only when github-actions[bot]
+      # authored it. A same-tag draft by anyone else is a maintainer's prepared
+      # release, with notes and assets this job must not destroy, so it stops
+      # the run. More than one workflow draft is ambiguous, so it fails instead
+      # of guessing.
+      - name: Remove a stale draft for this tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          drafts="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
+            jq -r --arg tag "${GITHUB_REF_NAME}" '.[] | select(.draft and .tag_name == $tag) | "\(.id)\t\(.author.login // "")"')"
+          foreign="$(awk -F'\t' 'NF && $2 != "github-actions[bot]" { print $1 " (" $2 ")" }' <<<"${drafts}")"
+          if [ -n "${foreign}" ]; then
+            echo "::error::Found a draft release for ${GITHUB_REF_NAME} that github-actions[bot] did not create (${foreign//$'\n'/, }); remove or rename it by hand and rerun."
+            exit 1
+          fi
+          draft_ids="$(cut -f1 <<<"${drafts}")"
+          count="$(printf '%s\n' "${draft_ids}" | grep -c . || true)"
+          if [ "${count}" -gt 1 ]; then
+            echo "::error::Found ${count} draft releases for ${GITHUB_REF_NAME} (${draft_ids//$'\n'/, }); remove the extras by hand and rerun."
+            exit 1
+          fi
+          if [ "${count}" -eq 1 ]; then
+            [[ "${draft_ids}" =~ ^[0-9]+$ ]] || { echo "::error::Unexpected draft release id '${draft_ids}'."; exit 1; }
+            echo "Removing stale draft ${draft_ids} for ${GITHUB_REF_NAME}."
+            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/${draft_ids}"
+          fi
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de  # v7.3.0
         with:
@@ -179,20 +218,27 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Resolve container manifest digest
+      # The digest comes from GoReleaser's own record of what it pushed
+      # (dist/artifacts.json, the index digest Buildx returned), never from
+      # re-resolving the mutable staging tag: another GHCR writer moving the
+      # tag after the build would otherwise get genuine build provenance for
+      # the substituted image. Fail closed. Without exactly one digest there
+      # is nothing to scan, verify or promote, and the release stays a draft.
+      - name: Read container manifest digest
         id: manifest-digest
         shell: bash
         run: |
+          set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
-          DIGEST=$(docker buildx imagetools inspect "ghcr.io/codeswhat/portwing:${VERSION}" \
-            --format '{{json .Manifest.Digest}}' | tr -d '"' || true)
-          if [ -z "$DIGEST" ]; then
-            # Not fatal here: failing this job would skip verify-published and
-            # the post-publish Grype scan. verify-published checks the image
-            # attestation and fails the run if it's missing.
-            echo "No manifest digest resolved, skipping image attestation."
+          IMAGE="ghcr.io/codeswhat/portwing:staging-${VERSION}"
+          DIGESTS="$(jq -r --arg image "${IMAGE}" '
+            [.[] | select(.type == "Docker Image" and .name == $image) | .extra.Digest // empty] | unique | .[]
+          ' dist/artifacts.json)"
+          if [ "$(printf '%s\n' "${DIGESTS}" | grep -c .)" -ne 1 ] || ! [[ "${DIGESTS}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Expected exactly one manifest digest for ${IMAGE} in dist/artifacts.json (got '${DIGESTS//$'\n'/ }')."
+            exit 1
           fi
-          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "digest=${DIGESTS}" >> "$GITHUB_OUTPUT"
 
       # Attests every artifact listed in checksums.txt: archives, packages, and
       # per-archive SBOMs. Verify any one with:
@@ -210,10 +256,11 @@ jobs:
           create-storage-record: false
 
       # Container images (per-arch AND manifest lists) are cosign keyless-signed
-      # by GoReleaser docker_signs; the version-tag manifest additionally gets
-      # GitHub build provenance here when the repo is public.
+      # on their digest by GoReleaser docker_signs; the manifest additionally
+      # gets GitHub build provenance here when the repo is public. Both are
+      # keyed to the digest, so they carry over to the tags `promote` adds.
       - name: Attest container manifest
-        if: github.event.repository.visibility == 'public' && steps.manifest-digest.outputs.digest != ''
+        if: github.event.repository.visibility == 'public'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-name: ghcr.io/codeswhat/portwing
@@ -360,26 +407,22 @@ jobs:
           rm -rf "${workdir}"
           grype version
 
-      - name: Resolve container manifest digest
-        id: manifest-digest
-        shell: bash
+      - name: Check release digest
+        env:
+          DIGEST: ${{ needs.release.outputs.digest }}
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
-          DIGEST="$(docker buildx imagetools inspect "ghcr.io/codeswhat/portwing:${VERSION}" \
-            --format '{{json .Manifest.Digest}}' | tr -d '"')"
-          if [ -z "${DIGEST}" ]; then
-            echo "::error::Could not resolve a manifest digest for ghcr.io/codeswhat/portwing:${VERSION}; refusing to scan an unpinned tag."
+          if ! [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::The release job did not hand over a manifest digest (got '${DIGEST}'); refusing to scan an unpinned image."
             exit 1
           fi
-          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
 
       - name: Run Grype against the published image
         id: grype
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
-          DIGEST: ${{ steps.manifest-digest.outputs.digest }}
+          DIGEST: ${{ needs.release.outputs.digest }}
           GATE: ${{ matrix.gate }}
         run: |
           set -euo pipefail
@@ -426,7 +469,7 @@ jobs:
         if: always()
         env:
           PLATFORM: ${{ matrix.platform }}
-          DIGEST: ${{ steps.manifest-digest.outputs.digest }}
+          DIGEST: ${{ needs.release.outputs.digest }}
           GATE: ${{ matrix.gate }}
         run: |
           if [ "${GATE}" = "none" ]; then
@@ -472,35 +515,51 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
 
+      # Everything below addresses the image by the digest the release job
+      # pushed. The version tag does not exist yet; `promote` adds it once this
+      # job passes.
       - name: Pull released image
+        env:
+          DIGEST: ${{ needs.release.outputs.digest }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          docker pull "ghcr.io/codeswhat/portwing:${VERSION}"
+          set -euo pipefail
+          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::No release digest (got '${DIGEST}')."; exit 1; }
+          docker pull "ghcr.io/codeswhat/portwing@${DIGEST}"
 
       - name: Verify cosign signature
+        env:
+          DIGEST: ${{ needs.release.outputs.digest }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
+          set -euo pipefail
           cosign verify \
             --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/${GITHUB_REF_NAME}" \
             --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
-            "ghcr.io/codeswhat/portwing:${VERSION}"
+            "ghcr.io/codeswhat/portwing@${DIGEST}"
 
       - name: Verify gh attestation
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          gh attestation verify "oci://ghcr.io/codeswhat/portwing:${VERSION}" \
+          set -euo pipefail
+          gh attestation verify "oci://ghcr.io/codeswhat/portwing@${DIGEST}" \
             --repo CodesWhat/portwing \
             --signer-workflow CodesWhat/portwing/.github/workflows/release.yml
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIGEST: ${{ needs.release.outputs.digest }}
 
   verify-native-packages:
     name: "Verify Native Packages"
     needs: release
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    outputs:
+      # The draft whose packages passed verification. `promote` publishes this
+      # exact release by id, never whichever release the tag resolves to later.
+      release-id: ${{ steps.draft.outputs.release-id }}
     permissions:
-      contents: read
+      # write, not read: the release is still a draft here, and GitHub lists
+      # and serves draft releases and their assets only to a token with push
+      # access. The job only downloads.
+      contents: write
 
     steps:
       - name: Harden Runner
@@ -525,18 +584,57 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
 
+      # The release is a draft until `promote`, and the tag API does not serve
+      # drafts, so find the one draft for this tag and fetch assets by id. All
+      # six packages (deb and rpm for amd64, arm64 and armv7) and their six
+      # Sigstore bundles must be there: a draft missing an arm package would
+      # otherwise pass and arm users would find out after publication.
       - name: Download native packages and signatures
+        id: draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           mkdir -p packages
-          gh release download "${GITHUB_REF_NAME}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --pattern "*.deb" \
-            --pattern "*.deb.bundle" \
-            --pattern "*.rpm" \
-            --pattern "*.rpm.bundle" \
-            --dir packages
+          release_ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
+            jq -r --arg tag "${GITHUB_REF_NAME}" '.[] | select(.draft and .tag_name == $tag) | .id')"
+          if [ "$(printf '%s\n' "${release_ids}" | grep -c .)" -ne 1 ]; then
+            echo "::error::Expected exactly one draft release for ${GITHUB_REF_NAME}, found: ${release_ids:-none}"
+            exit 1
+          fi
+          echo "release-id=${release_ids}" >> "$GITHUB_OUTPUT"
+          release="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${release_ids}")"
+          VERSION="${GITHUB_REF_NAME#v}"
+          expected=("checksums.txt.bundle")
+          for format in deb rpm; do
+            for arch in amd64 arm64 armv7; do
+              expected+=("portwing_${VERSION}_linux_${arch}.${format}" "portwing_${VERSION}_linux_${arch}.${format}.bundle")
+            done
+          done
+          # Publishing exposes every asset on the draft, so the signed set must
+          # be the whole set: an extra package or bundle would ship unverified.
+          # checksums.txt.bundle is the one expected bundle that is not a
+          # native package's.
+          extra="$(jq -r --argjson expected "$(printf '%s\n' "${expected[@]}" | jq -R . | jq -sc .)" '
+            .assets[].name
+            | select(test("\\.(deb|rpm|apk|ipk|archlinux|bundle)$|\\.pkg\\.tar\\.|\\.(msi|pkg|dmg|snap|flatpak|appimage)$"; "i"))
+            | select(. as $name | $expected | index($name) | not)' <<<"${release}")"
+          if [ -n "${extra}" ]; then
+            echo "::error::Draft release ${GITHUB_REF_NAME} has package or bundle assets outside the expected set: ${extra//$'\n'/, }"
+            exit 1
+          fi
+          missing=0
+          for name in "${expected[@]:1}"; do
+            asset_id="$(jq -r --arg name "${name}" '[.assets[] | select(.name == $name) | .id] | if length == 1 then .[0] else empty end' <<<"${release}")"
+            if [ -z "${asset_id}" ]; then
+              echo "::error::Draft release ${GITHUB_REF_NAME} has no unique asset named ${name}."
+              missing=1
+              continue
+            fi
+            gh api -H "Accept: application/octet-stream" \
+              "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" >"packages/${name}"
+          done
+          [ "${missing}" -eq 0 ]
 
       - name: Verify native package signatures
         run: |
@@ -589,3 +687,198 @@ jobs:
               test -f /usr/lib/systemd/system/portwing.service
               grep -Fq "ExecStart=/usr/bin/portwing" /usr/lib/systemd/system/portwing.service
             '
+
+  # Makes a release public. Runs in the Production environment and only after
+  # the source check, the Grype gate on every platform, the signature and
+  # attestation check, and the native-package check all passed on the digest
+  # the release job pushed. It adds the public version tag to that exact digest
+  # (no tag is re-resolved) and verifies it, then undrafts the release, so the
+  # announced version is always pullable. A failure anywhere earlier leaves a
+  # draft release and a staging tag only; nothing a user could pull by version.
+  # `latest` is promote-latest's job, below.
+  promote:
+    name: "Promote Release"
+    needs:
+      - release
+      - grype-published-image
+      - verify-published
+      - verify-native-packages
+    # verify-published is skipped while the repo is private, which would skip
+    # this job with it. Treat that one skip as a pass; every other result must
+    # be success.
+    if: >-
+      ${{ !cancelled() &&
+      needs.release.result == 'success' &&
+      needs.grype-published-image.result == 'success' &&
+      needs.verify-native-packages.result == 'success' &&
+      (needs.verify-published.result == 'success' ||
+      (needs.verify-published.result == 'skipped' && github.event.repository.visibility != 'public')) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    environment: Production
+    # One group per ref, for every tag, so two distinct versions never evict
+    # each other: GitHub keeps a single pending run per group, and a shared
+    # group would let a third promotion displace a waiting one and strand its
+    # verified release as a draft. Only the shared `latest` move is serialised,
+    # in promote-latest below.
+    concurrency:
+      group: ${{ format('release-promote-{0}', github.ref) }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      packages: write
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            ghcr.io:443
+            github.com:443
+            pkg-containers.githubusercontent.com:443
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # `imagetools create` copies the index server-side from the digest, so
+      # the public version tag points at the verified bytes and the cosign
+      # signature and attestation (both keyed to the digest) apply to it
+      # unchanged. It goes first: the release below announces this tag, so the
+      # image must already resolve to the verified digest when the release
+      # becomes public. `latest` is not touched here; promote-latest owns it.
+      - name: Tag the verified version
+        env:
+          DIGEST: ${{ needs.release.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::No release digest (got '${DIGEST}')."; exit 1; }
+          image="ghcr.io/codeswhat/portwing"
+          VERSION="${GITHUB_REF_NAME#v}"
+          docker buildx imagetools create --tag "${image}:${VERSION}" "${image}@${DIGEST}"
+          got="$(docker buildx imagetools inspect "${image}:${VERSION}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          if [ "${got}" != "${DIGEST}" ]; then
+            echo "::error::${image}:${VERSION} resolves to ${got}, not the verified ${DIGEST}."
+            exit 1
+          fi
+
+      # Publishes the draft that verify-native-packages checked, by id, once
+      # its version tag exists. A stable release is always published with
+      # make_latest=false: which release is "latest" is promote-latest's
+      # decision, so GitHub's default cannot point installer users at a patch
+      # of an older line. A prerelease needs no override. Safe to rerun: if an
+      # earlier attempt's PATCH landed but its read-back failed, the release is
+      # already published under the same id and tag, which is success, not a
+      # missing draft.
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.verify-native-packages.outputs.release-id }}
+        run: |
+          set -euo pipefail
+          [[ "${RELEASE_ID}" =~ ^[0-9]+$ ]] || { echo "::error::No verified release id (got '${RELEASE_ID}')."; exit 1; }
+          endpoint="repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}"
+          release="$(gh api "${endpoint}")"
+          tag="$(jq -r '.tag_name' <<<"${release}")"
+          if [ "${tag}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Verified release ${RELEASE_ID} is tagged '${tag}', not ${GITHUB_REF_NAME}."
+            exit 1
+          fi
+          if [ "$(jq -r '.draft' <<<"${release}")" = "false" ]; then
+            echo "Release ${RELEASE_ID} (${GITHUB_REF_NAME}) is already published."
+            exit 0
+          fi
+          patch_args=(-F draft=false)
+          case "${GITHUB_REF_NAME#v}" in
+            *-*) ;;
+            *) patch_args+=(-f make_latest=false) ;;
+          esac
+          gh api --method PATCH "${endpoint}" "${patch_args[@]}" >/dev/null
+          release="$(gh api "${endpoint}")"
+          if [ "$(jq -r '.draft' <<<"${release}")" != "false" ] || [ "$(jq -r '.tag_name' <<<"${release}")" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Release ${RELEASE_ID} is not published under ${GITHUB_REF_NAME} after promotion."
+            exit 1
+          fi
+
+  # Moves GitHub's "latest" release and the GHCR `latest` tag, for stable
+  # versions only, and always to the newest PUBLISHED stable release (never a
+  # draft), whichever version triggered this run. Because it converges on that
+  # state instead of acting on its own version, the group below can safely keep
+  # one pending run: an evicted run is harmless, and re-running this job after
+  # any failure repairs both GitHub and GHCR, including after a newer draft was
+  # abandoned or a promotion ran out of order.
+  promote-latest:
+    name: "Promote Latest"
+    needs:
+      - promote
+    if: ${{ !cancelled() && needs.promote.result == 'success' && !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    environment: Production
+    concurrency:
+      group: release-latest
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      packages: write
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            ghcr.io:443
+            github.com:443
+            pkg-containers.githubusercontent.com:443
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Point GitHub latest at the newest published stable release
+        id: newest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          newest="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
+            jq -r '.[] | select((.draft | not) and (.prerelease | not) and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | "\(.tag_name) \(.id)"' |
+            sort -V | tail -n 1)"
+          read -r tag id <<<"${newest}"
+          [[ "${tag:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "${id:-}" =~ ^[0-9]+$ ]] || { echo "::error::No published stable release found (got '${newest}')."; exit 1; }
+          echo "Newest published stable release is ${tag} (id ${id}); this run was triggered by ${GITHUB_REF_NAME}."
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${id}" -f make_latest=true >/dev/null
+          got="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name')"
+          if [ "${got}" != "${tag}" ]; then
+            echo "::error::GitHub's latest release is ${got}, not ${tag}."
+            exit 1
+          fi
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      # Copies the version tag's index server-side, so `latest` points at the
+      # bytes promote verified and tagged for that release.
+      - name: Point the latest image tag at that release
+        env:
+          VERSION: ${{ steps.newest.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::No stable version from the previous step (got '${VERSION}')."; exit 1; }
+          image="ghcr.io/codeswhat/portwing"
+          digest="$(docker buildx imagetools inspect "${image}:${VERSION}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::${image}:${VERSION} does not resolve to a digest (got '${digest}')."; exit 1; }
+          docker buildx imagetools create --tag "${image}:latest" "${image}@${digest}"
+          got="$(docker buildx imagetools inspect "${image}:latest" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          if [ "${got}" != "${digest}" ]; then
+            echo "::error::${image}:latest resolves to ${got}, not ${digest} (${VERSION})."
+            exit 1
+          fi
