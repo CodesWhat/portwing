@@ -193,7 +193,9 @@ func FuzzEdgeInboundFrames(f *testing.F) {
 			t.Fatalf("%d pending bodies, over the %d limit", len(c.pendingBodies), maxPendingRequestBodies)
 		}
 		for id, pb := range c.pendingBodies {
-			if int64(len(pb.buf)) > maxRequestBodyStream || len(pb.buf) > cap(pb.buf) {
+			// len <= cap always holds for a slice, so only the backing array's
+			// capacity can show a per-request allocation past the limit.
+			if int64(len(pb.buf)) > maxRequestBodyStream || int64(cap(pb.buf)) > maxRequestBodyStream {
 				t.Fatalf("pending body %q holds %d bytes (cap %d), over the %d byte per-request limit", id, len(pb.buf), cap(pb.buf), maxRequestBodyStream)
 			}
 		}

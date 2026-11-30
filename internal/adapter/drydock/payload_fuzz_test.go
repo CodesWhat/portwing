@@ -152,8 +152,50 @@ func FuzzDrydockPayloads(f *testing.F) {
 			}
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, req)
-			if rec.Code == 0 {
-				t.Fatalf("%s %s wrote no status", method, routePath)
+			// httptest.NewRecorder starts at 200, so "wrote a status" proves
+			// nothing: check the status and payload the route's pattern owes.
+			switch rec.Code {
+			case http.StatusMovedPermanently, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+				// ServeMux cleaned the path and redirected; Handler reports the
+				// cleaned path's pattern, not the redirect.
+				continue
+			}
+			_, pattern := mux.Handler(req)
+			switch pattern {
+			case "GET /api/watchers", "GET /api/triggers", "GET /api/log/entries":
+				if rec.Code != http.StatusOK || !json.Valid(rec.Body.Bytes()) {
+					t.Fatalf("%s %s = %d %q, want 200 and JSON", method, routePath, rec.Code, rec.Body.Bytes())
+				}
+			case "GET /api/watchers/{type}/{name}":
+				var want *protocol.ComponentDescriptor
+				for _, watcher := range GetWatcherComponents() {
+					if strings.EqualFold(watcher.Type, req.PathValue("type")) && strings.EqualFold(watcher.Name, req.PathValue("name")) {
+						want = &watcher
+						break
+					}
+				}
+				if want == nil {
+					if rec.Code != http.StatusNotFound {
+						t.Fatalf("%s %s = %d, want 404 for an unknown watcher", method, routePath, rec.Code)
+					}
+					break
+				}
+				var got protocol.ComponentDescriptor
+				if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Type != want.Type || got.Name != want.Name {
+					t.Fatalf("%s %s = %d %q, want 200 with watcher %s/%s", method, routePath, rec.Code, rec.Body.Bytes(), want.Type, want.Name)
+				}
+			case "POST /api/watchers/{type}/{name}", "POST /api/watchers/{type}/{name}/container/{id}",
+				"POST /api/triggers/{type}/{name}", "POST /api/triggers/{type}/{name}/batch":
+				if rec.Code != http.StatusNotImplemented || !json.Valid(rec.Body.Bytes()) {
+					t.Fatalf("%s %s = %d %q, want 501 and a JSON error", method, routePath, rec.Code, rec.Body.Bytes())
+				}
+			case "":
+				// Answered by ServeMux itself: not found or wrong method.
+				switch rec.Code {
+				case http.StatusNotFound, http.StatusMethodNotAllowed:
+				default:
+					t.Fatalf("%s %s unrouted but answered %d", method, routePath, rec.Code)
+				}
 			}
 		}
 	})
