@@ -748,6 +748,8 @@ if [ "${observability_tls_volumes}" != "ok" ]; then
 fi
 reject_text "examples/kubernetes/observability-standard.yaml" "tls.key" "the example Prometheus must receive only the public TLS certificate, never the server private key"
 require_text "examples/kubernetes/standard.yaml" "TLS_KEY" "the standard Kubernetes example must keep mounting the server key for the agent"
+require_text "examples/kubernetes/standard.yaml" "volumeMount (mountPath /etc/portwing-metrics) and the portwing-metrics-auth" "the standard Kubernetes example must tell operators who drop Prometheus to remove the metrics volumeMount along with the Secret and env var"
+require_text "examples/kubernetes/standard.yaml" "volume under volumes" "the standard Kubernetes example must tell operators who drop Prometheus to remove the metrics Secret volume"
 openapi_agent_version_examples="$(awk '
 	/^        (version|agentVersion):[[:space:]]*$/ { in_agent_version = 1; next }
 	in_agent_version && /^[[:space:]]+example: "[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?"$/ {

@@ -3,11 +3,13 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -68,6 +70,20 @@ func TestMetricsCredentialWorksOnMetricsOnly(t *testing.T) {
 				t.Fatalf("%s %s with the metrics credential = %d, want 401", route.method, route.path, rec.Code)
 			}
 		})
+	}
+}
+
+// The route pattern serves HEAD as well as GET, so the metrics credential works
+// for both and the docs say so. Other methods on /metrics are not accepted.
+func TestMetricsCredentialWorksOnGetAndHeadOnly(t *testing.T) {
+	t.Parallel()
+	_, handler := newRouteTestServer(t, routeTestServerOpts{token: testStandardBearer, metricsAuth: testMetricsBearer})
+
+	if rec := serveWith(handler, 1, http.MethodHead, "/metrics", "bearer", testMetricsBearer); rec.Code != http.StatusOK {
+		t.Fatalf("HEAD /metrics with the metrics credential = %d, want 200", rec.Code)
+	}
+	if rec := serveWith(handler, 2, http.MethodPost, "/metrics", "bearer", testMetricsBearer); rec.Code == http.StatusOK {
+		t.Fatalf("POST /metrics with the metrics credential = %d, want it refused", rec.Code)
 	}
 }
 
@@ -159,8 +175,11 @@ func TestMetricsCredentialVerifierWithTokenHash(t *testing.T) {
 	if ok, attempted := v.VerifyWithCapacity(testMetricsBearer); !ok || !attempted {
 		t.Fatalf("VerifyWithCapacity(metrics) = %v, %v", ok, attempted)
 	}
-	if ok, ran := v.verifyRecovery(testMetricsBearer); !ok || !ran {
-		t.Fatalf("verifyRecovery(metrics) = %v, %v", ok, ran)
+	if !v.verifyCheap(testMetricsBearer) || v.verifyCheap(testStandardBearer) {
+		t.Fatal("verifyCheap must compare the metrics credential alone")
+	}
+	if ok, ran := v.verifyRecovery(testMetricsBearer); ok || !ran {
+		t.Fatalf("verifyRecovery must not accept the metrics credential: got %v, %v", ok, ran)
 	}
 	if ok, _ := v.verifyRecovery(testStandardBearer); !ok {
 		t.Fatal("verifyRecovery must fall through to the standard verifier")
@@ -176,4 +195,95 @@ func TestMetricsCredentialVerifierWithTokenHash(t *testing.T) {
 	if ok, ran := bare.verifyRecovery("nope"); ok || !ran {
 		t.Fatalf("bare verifyRecovery(nope) = %v, %v", ok, ran)
 	}
+}
+
+// A valid metrics scrape from a locked-out shared address succeeds under the
+// source's cheap comparison allowance and leaves the one cold TOKEN_HASH
+// recovery for the control credential, which then still recovers.
+func TestMetricsScrapeDoesNotSpendColdRecovery(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	standard, derivations := countingArgon2Verifier(testStandardBearer)
+	h := rl.AuthMiddlewareWithEd25519(newMetricsCredentialVerifier(testMetricsBearer, standard), Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
+	const ip = "203.0.113.90"
+	lockOut(rl, ip)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, testMetricsBearer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metrics scrape from a locked-out source, cold hash: status %d, want 200", rec.Code)
+	}
+	if got := derivations.Load(); got != 0 {
+		t.Fatalf("a metrics scrape ran %d cold derivations, want 0", got)
+	}
+	if !rl.recoveryAvailable(ip) {
+		t.Fatal("a metrics scrape spent the cold recovery")
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, testStandardBearer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("control bearer after a scrape: status %d, want 200", rec.Code)
+	}
+	if got := derivations.Load(); got != 1 {
+		t.Fatalf("recovery ran %d derivations, want 1", got)
+	}
+}
+
+// With the recovery already spent a valid scrape still gets through, and a
+// wrong guess is charged to the comparison allowance, not the recovery.
+func TestMetricsScrapeSucceedsAfterRecoverySpent(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	standard, derivations := countingArgon2Verifier(testStandardBearer)
+	h := rl.AuthMiddlewareWithEd25519(newMetricsCredentialVerifier(testMetricsBearer, standard), Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
+	const ip = "203.0.113.91"
+	lockOut(rl, ip)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "wrong"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("wrong guess spending the recovery: status %d, want 429", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, testMetricsBearer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metrics scrape after the recovery was spent: status %d, want 200", rec.Code)
+	}
+	if got := derivations.Load(); got != 1 {
+		t.Fatalf("derivations = %d, want 1 (the wrong guess)", got)
+	}
+}
+
+// A metrics credential that verifies against TOKEN_HASH would hand the scraper
+// the control bearer, so startup refuses it; a distinct one starts.
+func TestNewServerRefusesMetricsCredentialMatchingTokenHash(t *testing.T) {
+	t.Parallel()
+	phc, err := HashToken(testStandardBearer)
+	if err != nil {
+		t.Fatalf("HashToken: %v", err)
+	}
+	client, stop := newStubDockerClient(t)
+	defer stop()
+
+	cfg := minimalConfig()
+	cfg.TokenHash = phc
+	cfg.MetricsAuth = testStandardBearer
+	_, err = NewServer(cfg, client, &stubServerAdapter{})
+	if err == nil || !strings.Contains(err.Error(), "different credential than TOKEN_HASH") {
+		t.Fatalf("NewServer error = %v, want it to refuse a metrics credential matching TOKEN_HASH", err)
+	}
+
+	cfg = minimalConfig()
+	cfg.TokenHash = phc
+	cfg.MetricsAuth = testMetricsBearer
+	s, err := NewServer(cfg, client, &stubServerAdapter{})
+	if err != nil {
+		t.Fatalf("a distinct metrics credential must start: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = s.Shutdown(ctx)
 }

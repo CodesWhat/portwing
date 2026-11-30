@@ -80,7 +80,7 @@ Cold Argon2id work is bounded to two concurrent derivations across the agent.
 Additional cold requests receive HTTP 429 before allocating Argon2 memory.
 Until the first successful verification, a locked-out source still gets one
 cold recovery comparison per failure window, so a controller sharing an address
-with a noisy caller can authenticate. At most one recovery derivation runs at a
+with a noisy caller can still recover while that comparison is unspent. At most one recovery derivation runs at a
 time, inside the cap of two. A failed comparison spends the opportunity without
 extending the window, and a refusal for capacity leaves it available. Another
 caller on the same source can use the opportunity first; a configured Ed25519
@@ -162,9 +162,13 @@ one-minute window that opens at the first failure and resets 60 seconds later:
   window, reserved before each runs. A correct credential gives its
   reservation back, so only wrong guesses spend it. Once it is spent, every
   bearer request from that source is refused with 429 without a comparison,
-  correct or not, until the window ends. Ed25519 signatures use a separate
-  path and are not refused for it. An untracked source (table full) has no
-  window to charge and is still compared.
+  correct or not, until the window ends. So a noisy neighbour on a shared
+  address can't lock a controller out of signatures or of the cold `TOKEN_HASH`
+  recovery, but a controller using a bearer can get 429 after the neighbour
+  spends the allowance. Ed25519 signatures use a separate
+  path and are not refused for it. Sources the full table can't
+  track share one allowance of 10 comparisons per window between them, so a
+  flood of fresh addresses can't test guesses without limit.
 - **Connection reuse:** auth failures and admission rejections before body reads close the
   HTTP/1 connection and expire its read deadline. This is the permanent
   trade-off: a legitimate client reconnects after rejection, while a client
@@ -182,11 +186,14 @@ one-minute window that opens at the first failure and resets 60 seconds later:
   request with an unknown key or malformed signature headers is refused before
   it takes a slot.
 - **Unauthenticated body pool:** buffered signed-request bodies draw from one
-  agent-wide pool of 64 MiB (`PREAUTH_BODY_BUDGET_BYTES`). A source holds at
-  most 1/8 of it, so one address or /64 can't fill it. A request that can't get
-  its share is refused with 429 before its body is read, and the reservation
-  is returned when verification ends, whatever the outcome. A non-positive
-  setting disables the pool.
+  agent-wide pool of 128 MiB (`PREAUTH_BODY_BUDGET_BYTES`). A source holds at
+  most 1/4 of it, so one address or /64 can't fill it. Each request is charged
+  the full body it may buffer (its declared length when known and within the
+  cap, otherwise the cap), with no clamp to the share, so a 32 MiB compose
+  upload is charged 32 MiB. A request that would exceed its source's share or
+  the pool's remaining bytes is refused with 429 before its body is read, and
+  the reservation is returned when verification ends, whatever the outcome. A
+  non-positive setting disables the pool.
 - **Memory cap:** At most 10,000 IP entries are tracked simultaneously;
   new entries beyond the cap are silently dropped to prevent memory
   exhaustion (fail-open for tracking, not for auth).

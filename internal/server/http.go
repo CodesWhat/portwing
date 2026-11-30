@@ -151,7 +151,7 @@ type Server struct {
 	httpServer   *http.Server
 	startTime    time.Time
 
-	// metricsVerifier guards GET /metrics only: it adds the optional
+	// metricsVerifier guards GET and HEAD /metrics only: it adds the optional
 	// read-only metrics credential to what the standard verifier accepts. Nil
 	// means the route uses verifier like every other.
 	metricsVerifier tokenVerifier
@@ -240,6 +240,13 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		params, err := ParsePHC(cfg.TokenHash)
 		if err != nil {
 			return nil, fmt.Errorf("parsing TOKEN_HASH: %w", err)
+		}
+		// The read-only metrics credential must not also be the bearer behind
+		// TOKEN_HASH: a scraper holding it would control Docker. This is the
+		// one derivation the check costs, run once at startup; it leaves the
+		// verifier's cache cold either way.
+		if cfg.MetricsAuth != "" && params.Verify(cfg.MetricsAuth) {
+			return nil, fmt.Errorf("PORTWING_METRICS_AUTH_FILE must hold a different credential than TOKEN_HASH: a shared value would give the scraper full Docker access")
 		}
 		verifier = newArgon2Verifier(params)
 	}
@@ -525,8 +532,9 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	authWrap := func(h http.HandlerFunc) http.Handler {
 		return authWrapWith(s.verifier, h)
 	}
-	// The read-only metrics credential is accepted on GET /metrics and nowhere
-	// else, so /_portwing/metrics and every other route stay on authWrap.
+	// The read-only metrics credential is accepted on GET and HEAD /metrics (the
+	// "GET /metrics" pattern serves both) and nowhere else, so
+	// /_portwing/metrics and every other route stay on authWrap.
 	metricsAuthWrap := authWrap
 	if s.metricsVerifier != nil {
 		metricsAuthWrap = func(h http.HandlerFunc) http.Handler {

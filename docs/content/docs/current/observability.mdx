@@ -38,11 +38,13 @@ holding a second, separate credential and give that one to Prometheus:
 (umask 077 && set -C && openssl rand -hex 32 > portwing_metrics_auth.txt)
 ```
 
-The agent accepts it on `GET /metrics` only. Every other route, including the
+The agent accepts it on `GET` and `HEAD` requests to `/metrics` only. Every other route, including the
 `/_portwing/metrics` alias, answers it with the same 401 as any wrong
 credential. The standard credential keeps working on `/metrics`, so existing
 scrapers don't break, and with the variable unset nothing changes. The file
-takes the same format and permission checks as `TOKEN_FILE`; see
+takes the same format and permission checks as `TOKEN_FILE`, and startup fails if it
+holds the same value as `TOKEN`, `ENROLLMENT_TOKEN` or the bearer behind
+`TOKEN_HASH`; see
 [Configuration](/configuration). Point the scrape job at `/metrics`, as below.
 Standard mode only: edge mode's operations listener has no authentication.
 

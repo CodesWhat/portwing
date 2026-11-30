@@ -77,8 +77,8 @@ type Config struct {
 	MaxExecSessions   int
 	// PreAuthBodyBudget (PREAUTH_BODY_BUDGET_BYTES) is the agent-wide pool of
 	// bytes unauthenticated signed requests may reserve for buffering their
-	// bodies before verification; one source may hold at most 1/8 of it. Zero
-	// means the 64 MiB default for a Config built without Load; Load turns a
+	// bodies before verification; one source may hold at most 1/4 of it. Zero
+	// means the 128 MiB default for a Config built without Load; Load turns a
 	// non-positive setting into -1, which disables the pool.
 	PreAuthBodyBudget int64
 
@@ -100,7 +100,7 @@ type Config struct {
 	// every key (SIGNATURE_MIN_VERSION: 1 legacy, 2, or 3; default 1).
 	SignatureMinVersion int
 
-	// MetricsAuth is an optional read-only credential for GET /metrics
+	// MetricsAuth is an optional read-only credential for GET and HEAD /metrics
 	// (PORTWING_METRICS_AUTH_FILE). Standard mode accepts it on that route only;
 	// every other route still needs the standard credential. Never log it.
 	MetricsAuth string
@@ -175,7 +175,7 @@ func Load() (*Config, error) {
 	}
 
 	drydockURL := getEnv("DRYDOCK_URL", "")
-	metricsAuth, err := loadMetricsAuth(token, drydockURL != "")
+	metricsAuth, err := loadMetricsAuth(token, enrollmentToken, drydockURL != "")
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +343,7 @@ func Load() (*Config, error) {
 		SkipDFCollection:  getEnvBool("SKIP_DF_COLLECTION", false),
 		MaxStreamSessions: getEnvInt("MAX_STREAM_SESSIONS", 100),
 		MaxExecSessions:   getEnvInt("MAX_EXEC_SESSIONS", 100),
-		PreAuthBodyBudget: getEnvInt64("PREAUTH_BODY_BUDGET_BYTES", 64<<20),
+		PreAuthBodyBudget: getEnvInt64("PREAUTH_BODY_BUDGET_BYTES", 128<<20),
 
 		Adapter: getEnv("ADAPTER", "drydock"),
 
@@ -606,9 +606,12 @@ func loadSecretFile(envName, path string) (string, error) {
 // PORTWING_METRICS_AUTH_FILE. It is read like the standard secret files
 // (permission warning included). An empty file, or one holding the same value
 // as TOKEN, is refused: either would leave the scraper with no separate
-// credential while looking configured. Edge mode has no authenticated routes,
+// credential while looking configured. So is one equal to the armed
+// ENROLLMENT_TOKEN, which would let the scraper enroll a signing key. A match
+// against TOKEN_HASH needs the Argon2 parameters and is checked by the server
+// at startup. Edge mode has no authenticated routes,
 // so the setting is ignored there with a warning.
-func loadMetricsAuth(token string, edgeMode bool) (string, error) {
+func loadMetricsAuth(token, enrollmentToken string, edgeMode bool) (string, error) {
 	const envName = "PORTWING_METRICS_AUTH_FILE"
 	path := getEnv(envName, "")
 	if path == "" {
@@ -627,6 +630,9 @@ func loadMetricsAuth(token string, edgeMode bool) (string, error) {
 	}
 	if token != "" && subtle.ConstantTimeCompare([]byte(metricsAuth), []byte(token)) == 1 {
 		return "", fmt.Errorf("%s must hold a different credential than TOKEN: a shared value would give the scraper full Docker access", envName)
+	}
+	if enrollmentToken != "" && subtle.ConstantTimeCompare([]byte(metricsAuth), []byte(enrollmentToken)) == 1 {
+		return "", fmt.Errorf("%s must hold a different credential than ENROLLMENT_TOKEN: a shared value would let the scraper enroll a signing key", envName)
 	}
 	return metricsAuth, nil
 }

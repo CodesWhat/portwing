@@ -160,6 +160,49 @@ func TestOverBudgetSourceReadUsesReducedDeadline(t *testing.T) {
 	}
 }
 
+// A request that checked the stall table while it had room, then waited behind
+// the source's other request for admission, must be held to the reduced read
+// if the budget filled while it waited, not get the full interval.
+// Not parallel: it shrinks authBodyReadDeadline.
+func TestOverBudgetRecheckedAfterAdmission(t *testing.T) {
+	shrinkAuthBodyReadDeadline(t, 10*time.Second)
+	ts, rl, priv, _ := newOverBudgetServer(t)
+	rl.maxPreAuth = 1
+
+	holder := dialSigned(t, ts, priv, []byte("hello"), false)
+	waitForPreAuthRefs(t, rl, overBudgetIP, 1)
+	waiter := dialSigned(t, ts, priv, []byte("hello"), false)
+	waitForPreAuthRefs(t, rl, overBudgetIP, 2)
+	if rl.stallBudgetSpent(overBudgetIP) {
+		t.Fatal("setup: the budget must still have room when the waiter queued")
+	}
+
+	spendStallBudget(rl, overBudgetIP)
+	_ = holder.Close()
+
+	start := time.Now()
+	if code := readStatus(t, waiter, 4*time.Second); code != http.StatusTooManyRequests {
+		t.Fatalf("waiter admitted after the budget filled: status %d, want 429 after the reduced read", code)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("waiter's read took %v, want about the reduced %v", elapsed, overBudgetReadDeadline())
+	}
+	if n := overBudgetReadsHeld(rl, overBudgetIP); n != 0 {
+		t.Fatalf("over-budget read still held after the request: %d", n)
+	}
+}
+
+func waitForPreAuthRefs(t *testing.T, rl *RateLimiter, ip string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for preAuthRefs(rl, limiterKey(ip)) != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("pre-auth refs for %s = %d, want %d", ip, preAuthRefs(rl, limiterKey(ip)), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // Not parallel: it shrinks authBodyReadDeadline.
 func TestOverBudgetReadDeadlineBounds(t *testing.T) {
 	for _, tc := range []struct {
