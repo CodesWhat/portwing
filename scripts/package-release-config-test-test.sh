@@ -1037,6 +1037,7 @@ expect_release_contract_failure \
 	"the package release contract must reject a promote concurrency group that is per ref"
 restore_release_workflows
 
+# shellcheck disable=SC2016 # sed pattern for the literal workflow expression.
 sed 's#\[ "${highest}" = "${GITHUB_REF_NAME}" \]#true#' \
 	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
 mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
