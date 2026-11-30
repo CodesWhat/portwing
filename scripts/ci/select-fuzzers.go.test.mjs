@@ -248,7 +248,10 @@ describe("select-fuzzers against the real module", () => {
   });
 
   it("selects the edge fuzzer for an edge-only change", () => {
-    assert.deepEqual(namesOf(selectReal(["internal/edge/dispatch.go"])), ["FuzzEdgeRequestPath", "FuzzEdgeInboundFrames"]);
+    assert.deepEqual(namesOf(selectReal(["internal/edge/dispatch.go"])), [
+      "FuzzEdgeRequestPath",
+      "FuzzEdgeInboundFrames",
+    ]);
   });
 
   it("selects FuzzVerifyRequest for a non-ASCII seed corpus file under internal/auth", () => {

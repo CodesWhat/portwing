@@ -13,8 +13,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -136,7 +136,10 @@ case " $* " in
 esac
 exit 0`,
   );
-  stub("sudo", `printf 'sudo %s\\n' "$*" >>"$SANDBOX/calls.log"\ncase "$1" in chown) exit 0 ;; *) exec "$@" ;; esac`);
+  stub(
+    "sudo",
+    `printf 'sudo %s\\n' "$*" >>"$SANDBOX/calls.log"\ncase "$1" in chown) exit 0 ;; *) exec "$@" ;; esac`,
+  );
   stub("stat", `echo 999`);
   stub("jq", `cat`);
   stub(
@@ -231,7 +234,11 @@ test("standalone guide runnable block keeps the credential out of docker argumen
     `Authorization: Bearer ${SECRET}\n`,
   );
   assert.equal(modeOf(join(creds, "portwing_token.txt")), "400");
-  assert.deepEqual(lines(box, "first-write-modes.log"), ["600"], "created owner-only under umask 022");
+  assert.deepEqual(
+    lines(box, "first-write-modes.log"),
+    ["600"],
+    "created owner-only under umask 022",
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -273,7 +280,10 @@ for (const [file, needle] of tokenSetupFiles) {
 
 const edgeSetupFiles = [
   ["README.md", 'portwing keygen -comment "edge-host-01" > portwing_ed25519.pem'],
-  ["docs/content/docs/current/getting-started.mdx", 'keygen -comment "edge-host-01" > portwing_ed25519.pem'],
+  [
+    "docs/content/docs/current/getting-started.mdx",
+    'keygen -comment "edge-host-01" > portwing_ed25519.pem',
+  ],
 ];
 
 for (const [file, needle] of edgeSetupFiles) {
@@ -308,7 +318,10 @@ for (const file of [
   "examples/docker-compose.edge-with-exec.yml",
 ]) {
   test(`${file} header setup restricts permissions before writing the credential`, () => {
-    const header = read(file).split("\n").filter((line) => line.startsWith("#")).join("\n");
+    const header = read(file)
+      .split("\n")
+      .filter((line) => line.startsWith("#"))
+      .join("\n");
     assert.match(header, /mkdir -m 0700 portwing-creds/);
     assert.match(header, /umask 077 && set -C/);
     assert.doesNotMatch(header, /^#\s+(openssl rand|portwing keygen).*>.*\n#\s+sudo chown/m);
@@ -345,7 +358,7 @@ test("observability setup creates every credential under umask 077", (t) => {
   const block = blockContaining("examples/README.md", "-subj /CN=portwing-standard");
   const setup = block
     .split("\n")
-    .filter((line) => !/^(docker compose|export|DRYDOCK_URL|#|  docker compose)/.test(line))
+    .filter((line) => !/^(docker compose|export|DRYDOCK_URL|#| {2}docker compose)/.test(line))
     .join("\n");
   const result = runBash(box, setup);
   assert.equal(result.status, 0, result.stderr);
@@ -374,7 +387,10 @@ for (const [name, needle, secrets] of kubernetesRecipes) {
   test(`kubernetes ${name} import stages credentials privately and removes them`, (t) => {
     const box = sandbox();
     t.after(() => cleanup(box));
-    const block = blockContaining(file, needle).split("\n").filter((line) => !line.startsWith("#")).join("\n");
+    const block = blockContaining(file, needle)
+      .split("\n")
+      .filter((line) => !line.startsWith("#"))
+      .join("\n");
     assert.match(block, /mktemp -d/);
 
     const ok = runBash(box, block);
@@ -395,14 +411,27 @@ for (const [name, needle, secrets] of kubernetesRecipes) {
   test(`kubernetes ${name} import removes staged credentials when the import fails`, (t) => {
     const box = sandbox();
     t.after(() => cleanup(box));
-    const block = blockContaining(file, needle).split("\n").filter((line) => !line.startsWith("#")).join("\n");
+    const block = blockContaining(file, needle)
+      .split("\n")
+      .filter((line) => !line.startsWith("#"))
+      .join("\n");
     const failed = runBash(box, block, { env: { KUBECTL_FAIL: "1" } });
-    assert.ok(lines(box, "staged-listing.log").length >= 1, "the failing import must have seen staged files");
-    assert.deepEqual(readdirSync(box.staging), [], `staged credentials survived a failed import: ${failed.stderr}`);
+    assert.ok(
+      lines(box, "staged-listing.log").length >= 1,
+      "the failing import must have seen staged files",
+    );
+    assert.deepEqual(
+      readdirSync(box.staging),
+      [],
+      `staged credentials survived a failed import: ${failed.stderr}`,
+    );
   });
 
   test(`${manifest} header uses the same private staging recipe`, () => {
-    const header = read(manifest).split("\n").filter((line) => line.startsWith("#")).join("\n");
+    const header = read(manifest)
+      .split("\n")
+      .filter((line) => line.startsWith("#"))
+      .join("\n");
     assert.match(header, /mktemp -d/);
     assert.match(header, /umask 077/);
     assert.match(header, /rm -rf "\$staging"/);
@@ -433,16 +462,21 @@ for (const file of clientDocs) {
     const box = sandbox();
     t.after(() => cleanup(box));
     const blocks = fencedBlocks(file).filter(
-      (block) => block.includes("curl ") && (block.includes("AUTH_HEADER_FILE") || file === standalone),
+      (block) =>
+        block.includes("curl ") && (block.includes("AUTH_HEADER_FILE") || file === standalone),
     );
-    const setups = fencedBlocks(file).filter((block) => block.includes('AUTH_HEADER_FILE="$(mktemp)"'));
+    const setups = fencedBlocks(file).filter((block) =>
+      block.includes('AUTH_HEADER_FILE="$(mktemp)"'),
+    );
     if (file !== standalone) assert.ok(setups.length >= 1, `${file} must build the header file`);
 
     // The standalone guide builds auth_header.txt during setup; reproduce it.
     const headerFile = join(box.dir, "standalone-auth-header.txt");
     writeFileSync(headerFile, `Authorization: Bearer ${SECRET}\n`, { mode: 0o600 });
     const preamble = file === standalone ? `export AUTH_HEADER_FILE=${headerFile}\n` : "";
-    const script = [preamble, ...setups, ...blocks.filter((block) => !setups.includes(block))].join("\n");
+    const script = [preamble, ...setups, ...blocks.filter((block) => !setups.includes(block))].join(
+      "\n",
+    );
 
     const result = runBash(box, script, { input: `${SECRET}\n` });
     assert.equal(result.status, 0, result.stderr);
@@ -460,7 +494,8 @@ for (const file of clientDocs) {
     }
     if (file !== standalone) {
       const leftover = headers.map((header) => header.match(/^HEADERFILE (\S+)/)[1]);
-      for (const path of leftover) assert.ok(!existsSync(path), "the temporary header file is removed at exit");
+      for (const path of leftover)
+        assert.ok(!existsSync(path), "the temporary header file is removed at exit");
     }
   });
 }
