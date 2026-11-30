@@ -671,6 +671,35 @@ func TestWithoutRegistryAuthConfig(t *testing.T) {
 	}
 }
 
+// The CLI decodes DOCKER_AUTH_CONFIG like config.json, so a sibling spelling of
+// auths merges with the canonical one and can't keep the supplied registry.
+func TestWithoutRegistryAuthConfig_SiblingAuthsSpellingsAreFiltered(t *testing.T) {
+	in := `{"auths":{"ghcr.io":{"auth":"Z2g="}},"Auths":{"reg.example.com":{"auth":"eA=="}},"proxies":{"default":{}}}`
+	got := withoutRegistryAuthConfig([]string{"DOCKER_AUTH_CONFIG=" + in}, "reg.example.com")
+	v, ok := authConfigValue(got)
+	if !ok {
+		t.Fatal("DOCKER_AUTH_CONFIG was dropped, want ghcr.io kept")
+	}
+	if strings.Contains(v, "reg.example.com") || strings.Contains(v, `"Auths"`) {
+		t.Errorf("DOCKER_AUTH_CONFIG = %s, want the supplied registry gone and one canonical auths field", v)
+	}
+	var cfg struct {
+		Auths   map[string]json.RawMessage `json:"auths"`
+		Proxies json.RawMessage            `json:"proxies"`
+	}
+	if err := json.Unmarshal([]byte(v), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.Auths["ghcr.io"]; !ok || len(cfg.Auths) != 1 || cfg.Proxies == nil {
+		t.Errorf("auths = %v, proxies = %s, want only ghcr.io and the other fields kept", cfg.Auths, cfg.Proxies)
+	}
+
+	only := `{"auths":{},"AUTHS":{"reg.example.com":{"auth":"eA=="}}}`
+	if _, ok := authConfigValue(withoutRegistryAuthConfig([]string{"DOCKER_AUTH_CONFIG=" + only}, "reg.example.com")); ok {
+		t.Error("DOCKER_AUTH_CONFIG kept, want it dropped when only the supplied registry was left")
+	}
+}
+
 func TestWithoutRegistryAuthConfig_AbsentIsUntouched(t *testing.T) {
 	env := []string{"PATH=/bin"}
 	if got := withoutRegistryAuthConfig(env, "reg.example.com"); strings.Join(got, "|") != "PATH=/bin" {

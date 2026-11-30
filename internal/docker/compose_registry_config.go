@@ -394,32 +394,23 @@ func withoutRegistryAuthConfig(env []string, server string) []string {
 }
 
 // filterAuthConfig drops the supplied registry from a DOCKER_AUTH_CONFIG value
-// and reports whether anything is left worth keeping.
+// and reports whether anything is left worth keeping. The value is decoded the
+// way the operator's config file is, so a differently spelled auths field is
+// merged and filtered like the canonical one.
 func filterAuthConfig(value, supplied string) (string, bool) {
-	cfg := map[string]json.RawMessage{}
-	if err := json.Unmarshal([]byte(value), &cfg); err != nil || cfg == nil {
-		return "", false
-	}
-	auths := map[string]json.RawMessage{}
-	if raw, ok := cfg["auths"]; ok {
-		if err := json.Unmarshal(raw, &auths); err != nil {
-			return "", false
-		}
-	}
-	for key := range auths {
-		if normalizeRegistryServer(key) == supplied {
-			delete(auths, key)
-		}
-	}
-	if len(auths) == 0 {
-		return "", false
-	}
-	rawAuths, err := json.Marshal(auths)
+	op, err := parseOperatorConfig([]byte(value))
 	if err != nil {
 		return "", false
 	}
-	cfg["auths"] = rawAuths
-	body, err := json.Marshal(cfg)
+	for key := range op.auths {
+		if normalizeRegistryServer(key) == supplied {
+			delete(op.auths, key)
+		}
+	}
+	if len(op.auths) == 0 {
+		return "", false
+	}
+	body, err := op.marshal()
 	if err != nil {
 		return "", false
 	}
