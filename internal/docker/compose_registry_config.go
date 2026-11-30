@@ -1,0 +1,190 @@
+package docker
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// dockerHubAliases are the names a Docker Hub login can arrive under. They all
+// name one registry, so a request that supplies any of them replaces the
+// operator's entry for every other.
+var dockerHubAliases = map[string]bool{
+	"docker.io":            true,
+	"index.docker.io":      true,
+	"registry-1.docker.io": true,
+}
+
+// dockerHubConfigKey is the key the Docker CLI uses for Docker Hub.
+const dockerHubConfigKey = "https://index.docker.io/v1/"
+
+// canonicalRegistryKey reduces a registry server or Docker config key to a
+// comparable host: no scheme, no trailing slash, no /v1 suffix, and every
+// Docker Hub alias folded together.
+func canonicalRegistryKey(key string) string {
+	k := strings.ToLower(strings.TrimSpace(key))
+	k = strings.TrimPrefix(k, "https://")
+	k = strings.TrimPrefix(k, "http://")
+	k = strings.TrimSuffix(k, "/")
+	k = strings.TrimSuffix(k, "/v1")
+	if dockerHubAliases[k] {
+		return "docker.io"
+	}
+	return k
+}
+
+// registryConfigKeys lists the config keys a login for server can be stored or
+// looked up under, so a credHelpers override covers each of them.
+func registryConfigKeys(server string) []string {
+	host := canonicalRegistryKey(server)
+	keys := []string{server, host, "https://" + host, "http://" + host}
+	if host == "docker.io" {
+		keys = append(keys, dockerHubConfigKey)
+	}
+	return keys
+}
+
+// operatorDockerConfigDir returns the directory the Docker CLI reads its
+// config from in the agent's own environment.
+func operatorDockerConfigDir() string {
+	if dir := os.Getenv("DOCKER_CONFIG"); dir != "" {
+		return dir
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, ".docker")
+	}
+	return ""
+}
+
+// newRegistryConfigDir creates a private, request-scoped Docker config
+// directory for a request that supplies registry credentials. Its config.json
+// is a copy of the operator's config with the credential state replaced: the
+// operator's credsStore is kept and so are the credHelpers and auths for every
+// other registry, but entries for the registry the request supplied are
+// dropped, and a credsStore is overridden for that registry so the request's
+// login lands in this directory's config.json rather than a shared store. The
+// operator's own config is only read, never written.
+//
+// The caller must call the returned cleanup on every exit path.
+func newRegistryConfigDir(operatorDir, server string) (dir string, cleanup func(), err error) {
+	cfg := map[string]json.RawMessage{}
+	if operatorDir != "" {
+		raw, readErr := os.ReadFile(filepath.Join(operatorDir, "config.json")) // #nosec G304 -- operator-controlled Docker config path.
+		switch {
+		case readErr == nil:
+			if jsonErr := json.Unmarshal(raw, &cfg); jsonErr != nil {
+				return "", nil, fmt.Errorf("parsing docker config: %w", jsonErr)
+			}
+			if cfg == nil {
+				cfg = map[string]json.RawMessage{}
+			}
+		case !errors.Is(readErr, os.ErrNotExist):
+			return "", nil, fmt.Errorf("reading docker config: %w", readErr)
+		}
+	}
+
+	supplied := canonicalRegistryKey(server)
+
+	helpers := map[string]string{}
+	if raw, ok := cfg["credHelpers"]; ok {
+		if err := json.Unmarshal(raw, &helpers); err != nil {
+			return "", nil, fmt.Errorf("parsing docker config credHelpers: %w", err)
+		}
+	}
+	for key := range helpers {
+		if canonicalRegistryKey(key) == supplied {
+			delete(helpers, key)
+		}
+	}
+
+	auths := map[string]json.RawMessage{}
+	if raw, ok := cfg["auths"]; ok {
+		if err := json.Unmarshal(raw, &auths); err != nil {
+			return "", nil, fmt.Errorf("parsing docker config auths: %w", err)
+		}
+	}
+	for key := range auths {
+		if canonicalRegistryKey(key) == supplied {
+			delete(auths, key)
+		}
+	}
+
+	// An empty helper name makes the CLI use the file store for that registry
+	// even when a credsStore is set. Without it the credsStore would win over
+	// the login written to this directory's config.json.
+	var credsStore string
+	if raw, ok := cfg["credsStore"]; ok {
+		if err := json.Unmarshal(raw, &credsStore); err != nil {
+			return "", nil, fmt.Errorf("parsing docker config credsStore: %w", err)
+		}
+	}
+	if credsStore != "" {
+		for _, key := range registryConfigKeys(server) {
+			helpers[key] = ""
+		}
+	}
+
+	if len(helpers) > 0 {
+		raw, err := json.Marshal(helpers)
+		if err != nil {
+			return "", nil, err
+		}
+		cfg["credHelpers"] = raw
+	} else {
+		delete(cfg, "credHelpers")
+	}
+	rawAuths, err := json.Marshal(auths)
+	if err != nil {
+		return "", nil, err
+	}
+	cfg["auths"] = rawAuths
+
+	body, err := json.Marshal(cfg)
+	if err != nil {
+		return "", nil, err
+	}
+
+	// MkdirTemp creates the directory 0700.
+	dir, err = os.MkdirTemp("", "portwing-docker-config-")
+	if err != nil {
+		return "", nil, fmt.Errorf("creating request docker config: %w", err)
+	}
+	cleanup = func() { _ = os.RemoveAll(dir) }
+
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), body, 0o600); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("writing request docker config: %w", err)
+	}
+
+	// The CLI looks for plugins (docker compose among them) under its config
+	// directory first, so keep an operator-provisioned plugin directory visible.
+	if operatorDir != "" {
+		plugins := filepath.Join(operatorDir, "cli-plugins")
+		if abs, absErr := filepath.Abs(plugins); absErr == nil {
+			if _, statErr := os.Stat(abs); statErr == nil {
+				if err := os.Symlink(abs, filepath.Join(dir, "cli-plugins")); err != nil {
+					cleanup()
+					return "", nil, fmt.Errorf("linking docker cli-plugins: %w", err)
+				}
+			}
+		}
+	}
+
+	return dir, cleanup, nil
+}
+
+// withDockerConfig returns env with DOCKER_CONFIG set to dir, replacing any
+// existing entry.
+func withDockerConfig(env []string, dir string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "DOCKER_CONFIG=") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, "DOCKER_CONFIG="+dir)
+}

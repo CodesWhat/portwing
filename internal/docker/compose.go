@@ -424,8 +424,19 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		}
 	}
 
+	env := cm.buildEnv()
 	if req.RegistryAuth != nil {
-		if err := cm.registryLogin(ctx, req.RegistryAuth); err != nil {
+		// A request that supplies registry credentials logs in and runs
+		// Compose against its own Docker config, removed on every exit, so it
+		// can't replace or inherit another request's registry identity or
+		// touch the operator's config.
+		configDir, cleanupConfig, err := newRegistryConfigDir(operatorDockerConfigDir(), req.RegistryAuth.Server)
+		if err != nil {
+			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
+		}
+		defer cleanupConfig()
+		env = withDockerConfig(env, configDir)
+		if err := cm.registryLogin(ctx, req.RegistryAuth, env); err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 		}
 	}
@@ -435,7 +446,7 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
 
-	cmd.Env = cm.buildEnv()
+	cmd.Env = env
 
 	// stdout and stderr share one limiter so the combined capture is bounded,
 	// not each stream up to the cap independently.
@@ -1128,12 +1139,12 @@ func (cm *ComposeManager) buildCommand(ctx context.Context, req ComposeRequest) 
 	return cmd, nil
 }
 
-// registryLogin performs a docker login using --password-stdin.
-func (cm *ComposeManager) registryLogin(ctx context.Context, auth *RegistryAuth) error {
+// registryLogin performs a docker login using --password-stdin, in env.
+func (cm *ComposeManager) registryLogin(ctx context.Context, auth *RegistryAuth, env []string) error {
 	// #nosec G204 -- arguments are passed directly to docker without a shell; password is sent on stdin.
 	cmd := exec.CommandContext(ctx, "docker", "login", "--username", auth.Username, "--password-stdin", "--", auth.Server)
 	cmd.Stdin = strings.NewReader(auth.Password)
-	cmd.Env = cm.buildEnv()
+	cmd.Env = env
 
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

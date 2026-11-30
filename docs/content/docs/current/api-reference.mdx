@@ -492,6 +492,14 @@ non-root container user must read.
 
 `operation` is required and must be one of: `up`, `down`, `pull`, `ps`, `logs`, `restart`, `stop`, `start`. `stackName` is required.
 
+`registryAuth` is optional. When present, the agent runs `docker login` and the
+Compose command against a private, request-scoped Docker config that is removed
+when the request ends. It's a copy of the agent's own Docker config minus any
+`credHelpers` or `auths` entry for `registryAuth.server`, so concurrent requests
+can't replace each other's registry login and the login is never written to the
+agent's config. Credential helpers and logins for other registries still work.
+Requests without `registryAuth` use the agent's Docker config unchanged.
+
 For the `logs` operation, `tail` defaults to 100 lines and is clamped to a
 maximum of 500 — the agent always passes an explicit `--tail`, so an unbounded
 dump is never the default. Combined stdout and stderr from any compose
