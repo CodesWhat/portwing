@@ -29,21 +29,40 @@ Use strong authentication, TLS in standard mode, and the
 [sockguard deployment](/getting-started) when you need an API allowlist.
 </Callout>
 
+## Verify before installing
+
+Every native package is listed in `checksums.txt`. The release pipeline signs
+both that checksum manifest and each `deb`/`rpm` artifact with keyless Sigstore
+bundles. Native packages install as root, so check the signature before you run
+the installer. The commands below chain the two with `&&`, so a failed
+`cosign verify-blob` stops the install. The check pins the identity to the
+release workflow for the tag you selected, which is what catches an asset that
+was replaced or uploaded outside that workflow.
+
+To check the checksum manifest as well, follow
+[Release Verification](/verification). The release workflow also installs the
+published `amd64` deb and rpm in clean distribution containers.
+
 ## Debian and Ubuntu
 
-Download the package for your architecture from the
-[GitHub release](https://github.com/CodesWhat/portwing/releases). For example:
+Download the package for your architecture and its signature bundle from the
+[GitHub release](https://github.com/CodesWhat/portwing/releases), verify it, and
+install it only if the check passes. For example:
 
 ```bash
 VERSION=1.6.2
+PKG="portwing_${VERSION}_linux_amd64.deb"
 gh release download "v${VERSION}" \
   --repo CodesWhat/portwing \
-  --pattern "portwing_${VERSION}_linux_amd64.deb" \
-  --pattern "portwing_${VERSION}_linux_amd64.deb.bundle" \
-  --pattern checksums.txt \
-  --pattern checksums.txt.bundle
+  --pattern "${PKG}" \
+  --pattern "${PKG}.bundle"
 
-sudo apt install ./portwing_${VERSION}_linux_amd64.deb
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle="${PKG}.bundle" \
+  "${PKG}" \
+  && sudo apt install "./${PKG}"
 portwing version
 ```
 
@@ -51,42 +70,27 @@ Use `linux_arm64.deb` on 64-bit Arm or `linux_armv7.deb` on 32-bit Arm.
 
 ## Fedora, RHEL, and compatible distributions
 
-Download the matching package and its signature bundle:
+Download the matching package and its signature bundle, then verify and install
+it the same way:
 
 ```bash
 VERSION=1.6.2
+PKG="portwing_${VERSION}_linux_amd64.rpm"
 gh release download "v${VERSION}" \
   --repo CodesWhat/portwing \
-  --pattern "portwing_${VERSION}_linux_amd64.rpm" \
-  --pattern "portwing_${VERSION}_linux_amd64.rpm.bundle" \
-  --pattern checksums.txt \
-  --pattern checksums.txt.bundle
-
-sudo rpm --install ./portwing_${VERSION}_linux_amd64.rpm
-portwing version
-```
-
-Use `linux_arm64.rpm` on 64-bit Arm or `linux_armv7.rpm` on 32-bit Arm.
-
-## Verify before installing
-
-Every native package is listed in `checksums.txt`. The release pipeline signs
-both that checksum manifest and each `deb`/`rpm` artifact with keyless Sigstore
-bundles. Verify the checksum manifest as described in
-[Release Verification](/verification), then check the downloaded package:
-
-```bash
-sha256sum --check checksums.txt --ignore-missing
+  --pattern "${PKG}" \
+  --pattern "${PKG}.bundle"
 
 cosign verify-blob \
   --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${VERSION}" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
-  --bundle="portwing_${VERSION}_linux_amd64.deb.bundle" \
-  "portwing_${VERSION}_linux_amd64.deb"
+  --bundle="${PKG}.bundle" \
+  "${PKG}" \
+  && sudo rpm --install "./${PKG}"
+portwing version
 ```
 
-Replace `.deb` with `.rpm` for an rpm package. The release workflow also
-installs the published `amd64` deb and rpm in clean distribution containers.
+Use `linux_arm64.rpm` on 64-bit Arm or `linux_armv7.rpm` on 32-bit Arm.
 
 ## Install script
 
@@ -161,18 +165,45 @@ is a meaningful privilege boundary.
 
 ## Upgrade
 
+Verify the new package before installing it, the same as a first install. Set
+`VERSION` to the release you are moving to.
+
 Debian or Ubuntu:
 
 ```bash
-sudo apt install ./portwing_NEW_VERSION_linux_amd64.deb
-sudo systemctl restart portwing.service
+VERSION=1.6.2
+PKG="portwing_${VERSION}_linux_amd64.deb"
+gh release download "v${VERSION}" \
+  --repo CodesWhat/portwing \
+  --pattern "${PKG}" \
+  --pattern "${PKG}.bundle"
+
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle="${PKG}.bundle" \
+  "${PKG}" \
+  && sudo apt install "./${PKG}" \
+  && sudo systemctl restart portwing.service
 ```
 
 Fedora, RHEL, or compatible distributions:
 
 ```bash
-sudo rpm --upgrade ./portwing_NEW_VERSION_linux_amd64.rpm
-sudo systemctl restart portwing.service
+VERSION=1.6.2
+PKG="portwing_${VERSION}_linux_amd64.rpm"
+gh release download "v${VERSION}" \
+  --repo CodesWhat/portwing \
+  --pattern "${PKG}" \
+  --pattern "${PKG}.bundle"
+
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle="${PKG}.bundle" \
+  "${PKG}" \
+  && sudo rpm --upgrade "./${PKG}" \
+  && sudo systemctl restart portwing.service
 ```
 
 Review the [changelog](https://github.com/CodesWhat/portwing/blob/main/CHANGELOG.md)

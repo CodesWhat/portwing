@@ -234,6 +234,75 @@ reject_text_ci() {
 	fi
 }
 
+# Native packages install as root, so the signature check has to gate the
+# install, not follow it. Join each fenced bash block's backslash continuations
+# into logical commands and fail any command that runs a package install or
+# upgrade without a `cosign verify-blob` earlier in the same command, pinned to
+# the release workflow identity for the selected tag and the GitHub Actions
+# OIDC issuer, and joined to the install with `&&`. A verify on a separate line
+# does not count: nothing stops the install when it fails.
+require_verify_before_install() {
+	local file="$1"
+	local pattern="$2"
+	local report
+
+	report="$(awk -v pattern="${pattern}" '
+		function flush(   at, before, vpos, between, ok) {
+			if (cmd == "") return
+			if (match(cmd, pattern)) {
+				installs++
+				before = substr(cmd, 1, RSTART - 1)
+				vpos = index(before, "cosign verify-blob")
+				ok = vpos > 0 &&
+					index(before, "release.yml@refs/tags/v${VERSION}") > 0 &&
+					index(before, "token.actions.githubusercontent.com") > 0
+				if (ok) {
+					between = substr(before, vpos)
+					ok = (between ~ /&&[[:space:]]*(sudo[[:space:]]+)?$/)
+				}
+				if (!ok) print "unverified: " cmd
+			}
+			cmd = ""
+		}
+		/^```bash[[:space:]]*$/ { in_block = 1; cmd = ""; next }
+		/^```/ { if (in_block) flush(); in_block = 0; next }
+		in_block {
+			line = $0
+			if (cmd == "" && line ~ /^[[:space:]]*#/) next
+			if (line ~ /\\[[:space:]]*$/) {
+				sub(/\\[[:space:]]*$/, "", line)
+				cmd = cmd line " "
+				next
+			}
+			cmd = cmd line
+			flush()
+		}
+		END { if (installs == 0) print "no package install command found" }
+	' "${file}")"
+	if [ -n "${report}" ]; then
+		echo "FAIL: native package examples must verify the publisher before installing (${file}:)" >&2
+		printf '%s\n' "${report}" >&2
+		failures=$((failures + 1))
+	fi
+}
+
+# README and the website show the commands as a flat snippet, so the contract is
+# ordering: the first cosign verify-blob must come before the first package
+# install line, and the identity must name the current release tag.
+require_verify_first() {
+	local file="$1"
+	local first_verify
+	local first_install
+
+	first_verify="$(grep -n -m1 -F 'cosign verify-blob' "${file}" | cut -d: -f1 || true)"
+	first_install="$(grep -n -m1 -F 'apt install ./portwing_' "${file}" | cut -d: -f1 || true)"
+	if [ -z "${first_verify}" ] || [ -z "${first_install}" ] || [ "${first_verify}" -ge "${first_install}" ]; then
+		echo "FAIL: native package examples must verify the publisher before installing (${file} must run cosign verify-blob before apt install ./portwing_)" >&2
+		failures=$((failures + 1))
+	fi
+	require_text "${file}" "release.yml@refs/tags/v${release_version}" "native package examples must pin the signer to the current release tag"
+}
+
 validate_current_release_example_values() {
 	local file="$1"
 	local matches="$2"
@@ -588,6 +657,39 @@ done
 require_exactly_one_active "examples/observability/docker-compose.yml" '^[[:space:]]+test:' \
 	'test: ["CMD", "/usr/bin/portwing", "healthcheck"]' \
 	"the observability example must use the shell-free Portwing healthcheck"
+# The example Prometheus only needs the public certificate as its CA file.
+# Mounting the whole kubernetes.io/tls secret would also hand it the server
+# private key, which the Compose example already avoids. Check each volume that
+# references portwing-tls: it must carry an items list whose only key is
+# tls.crt. standard.yaml keeps its full mount because the agent serves TLS.
+observability_tls_volumes="$(active_lines examples/kubernetes/observability-standard.yaml | awk '
+	function finish() {
+		if (in_tls) {
+			found++
+			if (!has_items || keys != 1 || bad) failed = 1
+		}
+		in_tls = 0; has_items = 0; keys = 0; bad = 0
+	}
+	/^---/ || /^[[:space:]]*- name:/ { finish() }
+	/^[[:space:]]*secretName:[[:space:]]*portwing-tls[[:space:]]*$/ { in_tls = 1; next }
+	in_tls && /^[[:space:]]*items:/ { has_items = 1; next }
+	in_tls && /^[[:space:]]*- key:/ {
+		keys++
+		if ($0 !~ /^[[:space:]]*- key:[[:space:]]*tls\.crt[[:space:]]*$/) bad = 1
+	}
+	END {
+		finish()
+		if (found == 0) print "missing"
+		else if (failed) print "failed"
+		else print "ok"
+	}
+')"
+if [ "${observability_tls_volumes}" != "ok" ]; then
+	echo "FAIL: the example Prometheus must receive only the public TLS certificate, never the server private key (examples/kubernetes/observability-standard.yaml)" >&2
+	failures=$((failures + 1))
+fi
+reject_text "examples/kubernetes/observability-standard.yaml" "tls.key" "the example Prometheus must receive only the public TLS certificate, never the server private key"
+require_text "examples/kubernetes/standard.yaml" "TLS_KEY" "the standard Kubernetes example must keep mounting the server key for the agent"
 openapi_agent_version_examples="$(awk '
 	/^        (version|agentVersion):[[:space:]]*$/ { in_agent_version = 1; next }
 	in_agent_version && /^[[:space:]]+example: "[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?"$/ {
@@ -967,6 +1069,7 @@ if [ -f "docs/content/docs/current/installation.mdx" ]; then
 	require_text "docs/content/docs/current/installation.mdx" "Uninstall" "package removal must be documented"
 	require_text "docs/content/docs/current/installation.mdx" "portwing.service" "service expectations must be documented"
 	require_text "docs/content/docs/current/installation.mdx" "checksums.txt" "artifact verification must be linked to package installation"
+	require_verify_before_install "docs/content/docs/current/installation.mdx" '(apt install|rpm --install|rpm --upgrade)[[:space:]]+"?\./'
 fi
 
 reject_text "README.md" "brew install --cask" "the repository landing page must not advertise Homebrew installation"
@@ -977,6 +1080,8 @@ reject_text "RELEASING.md" "HOMEBREW_TAP_TOKEN" "maintainer release docs must no
 require_text "RELEASING.md" "verify-native-packages" "maintainer release docs must describe the native package gate"
 reject_text "website/src/components/get-started.tsx" "codeswhat/tap/portwing" "the website must not advertise the Homebrew cask"
 require_text "website/src/components/get-started.tsx" "apt install ./portwing_" "the website must advertise the deb package"
+require_verify_first "README.md"
+require_verify_first "website/src/components/get-started.tsx"
 
 require_text "scripts/ci/go-release-check.sh" "bash scripts/package-release-config-test.sh" "CI release adapter must enforce the package release contract"
 require_text "scripts/ci/go-release-check.sh" "bash scripts/install-config-permissions-test.sh" "CI release adapter must enforce installer config permissions"

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
-# Prometheus scraper for kubernetes/standard.yaml. The Portwing token and TLS
-# certificate secrets are reused from that manifest's prerequisites.
+# Prometheus scraper for kubernetes/standard.yaml. The Portwing token secret and
+# the public certificate from the portwing-tls secret are reused from that
+# manifest's prerequisites. Only the certificate is projected into this pod.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -98,6 +99,9 @@ spec:
         - name: tls
           secret:
             secretName: portwing-tls
+            items:
+              - key: tls.crt
+                path: tls.crt
         - name: data
           emptyDir: {}
 ---

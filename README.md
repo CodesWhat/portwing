@@ -270,12 +270,23 @@ Stable releases also ship signed/checksummed `deb` and `rpm` packages for
 `amd64`, `arm64`, and `armv7`. There is no macOS binary; on a Mac, run the
 container image with Docker Desktop, OrbStack, or Colima.
 
-```bash
-# Debian/Ubuntu (after downloading the matching release asset)
-sudo apt install ./portwing_1.6.2_linux_amd64.deb
+Packages install as root, so verify the publisher first and install only if the
+check passes. Download the package and its `.bundle` from the release, then:
 
-# Fedora/RHEL (after downloading the matching release asset)
-sudo rpm --install ./portwing_1.6.2_linux_amd64.rpm
+```bash
+# Debian/Ubuntu
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.6.2" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle=portwing_1.6.2_linux_amd64.deb.bundle portwing_1.6.2_linux_amd64.deb \
+  && sudo apt install ./portwing_1.6.2_linux_amd64.deb
+
+# Fedora/RHEL
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.6.2" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle=portwing_1.6.2_linux_amd64.rpm.bundle portwing_1.6.2_linux_amd64.rpm \
+  && sudo rpm --install ./portwing_1.6.2_linux_amd64.rpm
 ```
 
 Packages install the command and, on Linux, a hardened `portwing.service`; they
