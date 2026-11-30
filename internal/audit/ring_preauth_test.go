@@ -377,7 +377,7 @@ func TestRingPreAuthBookkeepingUnderRandomPushes(t *testing.T) {
 
 func TestPreAuthBudget(t *testing.T) {
 	t.Parallel()
-	for capacity, want := range map[int]int{1: 1, 2: 1, 3: 1, 4: 1, 8: 2, 256: 64, 257: 64} {
+	for capacity, want := range map[int]int{1: 0, 2: 0, 3: 0, 4: 1, 7: 1, 8: 2, 256: 64, 257: 64} {
 		if got := preAuthBudget(capacity); got != want {
 			t.Errorf("preAuthBudget(%d) = %d, want %d", capacity, got, want)
 		}
@@ -419,5 +419,42 @@ func TestBudgetedIsNotExported(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(string(b)), "budget") {
 		t.Fatalf("record JSON exposes the budget flag: %s", b)
+	}
+}
+
+// In a ring too small to spare a quarter, pre-auth records are not stored at
+// all: with AUDIT_BUFFER_SIZE=1 one ordinary denial used to evict the only
+// privileged record. The sink still gets every denial.
+func TestRingTooSmallForPreAuthKeepsPrivilegedRecords(t *testing.T) {
+	t.Parallel()
+	for _, capacity := range []int{1, 2, 3} {
+		path := filepath.Join(t.TempDir(), "audit.log")
+		logger, cleanup, err := New(path, capacity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		logger.ring.push(privilegedRecord(preAuthTestEpoch, 1))
+		const denials = 5
+		for i := 0; i < denials; i++ {
+			logger.AuthFailure(fmt.Sprintf("203.0.113.%d", i), "GET", "/_portwing/info")
+		}
+		logger.RateLimited("203.0.113.9", "GET", "/_portwing/info")
+		logger.Enrollment("203.0.113.9", "", OutcomeDenied)
+		cleanup()
+
+		recs := logger.Records(0)
+		if len(recs) != 1 || recs[0].Path != "/containers/1/restart" {
+			t.Fatalf("capacity %d: ring = %+v, want only the privileged record", capacity, recs)
+		}
+		if got := logger.ring.preAuth; got != 0 {
+			t.Fatalf("capacity %d: pre-auth tally = %d, want 0", capacity, got)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lines := strings.Count(string(data), "\n"); lines != denials+2 {
+			t.Fatalf("capacity %d: sink lines = %d, want %d (every denial)", capacity, lines, denials+2)
+		}
 	}
 }

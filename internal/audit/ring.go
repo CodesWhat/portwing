@@ -105,7 +105,7 @@ func newRing(capacity int) *ring {
 // reach the port can write them. An identical denial (same event, reason,
 // source and route) within preAuthCoalesceWindow of a stored one only raises
 // that record's Count. And pre-auth records never hold more than a quarter of
-// the ring: past that, the oldest pre-auth record makes room, so a flood can
+// the ring (none, in a ring under four slots): past that, the oldest pre-auth record makes room, so a flood can
 // cost privileged records at most that quarter, and only once the ring is full.
 // Every denial is still written to the sink and counted by the caller's
 // metrics; only the ring's copy is folded or dropped.
@@ -122,10 +122,16 @@ func (rb *ring) push(r Record) {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
 	if preAuth {
+		budget := preAuthBudget(rb.capacity)
+		if budget == 0 {
+			// Too small a ring to spare a slot: the sink and counters still
+			// have the record, but it must not displace a privileged one.
+			return
+		}
 		if rb.coalesceLocked(r) {
 			return
 		}
-		if rb.preAuth >= preAuthBudget(rb.capacity) {
+		if rb.preAuth >= budget {
 			rb.removeOldestPreAuthLocked()
 		}
 	}
@@ -144,9 +150,10 @@ func (rb *ring) push(r Record) {
 	}
 }
 
-// preAuthBudget is the most ring slots pre-auth denials may hold.
+// preAuthBudget is the most ring slots pre-auth denials may hold. It is a floor
+// division, so a ring under preAuthBudgetDivisor slots holds none.
 func preAuthBudget(capacity int) int {
-	return max(1, capacity/preAuthBudgetDivisor)
+	return capacity / preAuthBudgetDivisor
 }
 
 // coalesceLocked folds r into a stored pre-auth record that is the same denial
