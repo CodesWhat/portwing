@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -50,6 +52,31 @@ func normalizeRegistryServer(server string) string {
 // key. An image that names registry-1.docker.io would otherwise miss the
 // request's login, and could land on the operator's helper.
 var dockerHubAuthKeys = []string{"docker.io", "index.docker.io", "registry-1.docker.io", dockerHubConfigKey}
+
+// detectDefaultCredsStore returns the credential store the Docker CLI would
+// auto-select on this host for a config that names none: the platform's
+// helper, when its docker-credential-* binary is on PATH, and empty otherwise.
+// It mirrors the CLI's own detection (cli/config/credentials, DetectDefaultStore).
+func detectDefaultCredsStore() string {
+	var store string
+	switch runtime.GOOS {
+	case "darwin":
+		store = "osxkeychain"
+	case "windows":
+		store = "wincred"
+	case "linux":
+		store = "secretservice"
+		if _, err := exec.LookPath("pass"); err == nil {
+			store = "pass"
+		}
+	default:
+		return ""
+	}
+	if _, err := exec.LookPath("docker-credential-" + store); err != nil {
+		return ""
+	}
+	return store
+}
 
 // registryConfigKeys lists the config keys a login for the normalized server
 // can be stored or looked up under, so a credHelpers override covers each of
@@ -162,12 +189,13 @@ func operatorDockerConfigDir() string {
 // newRegistryConfigDir creates a private, request-scoped Docker config
 // directory for a request that supplies registry credentials. Its config.json
 // is a copy of the operator's config with the credential state replaced: the
-// operator's credsStore is kept and so are the credHelpers and auths for every
+// operator's credsStore is kept (or, with none, the host's default helper the
+// CLI would have auto-selected) and so are the credHelpers and auths for every
 // other registry, but entries for the registry the request supplied are
 // dropped, and the file store is forced for that registry (whether or not the
 // operator has a credsStore) so the request's login lands in this directory's
-// config.json rather than a shared store. The
-// operator's own config is only read, never written.
+// config.json rather than a shared store. The operator's own config is only
+// read, never written.
 //
 // The caller must call the returned cleanup on every exit path.
 func newRegistryConfigDir(operatorDir, rawServer string, creds *RegistryAuth) (dir string, cleanup func(), err error) {
@@ -188,6 +216,14 @@ func newRegistryConfigDir(operatorDir, rawServer string, creds *RegistryAuth) (d
 
 	supplied := normalizeRegistryServer(rawServer)
 	cfg, helpers, auths := op.passthrough, op.credHelpers, op.auths
+
+	// The CLI auto-selects a platform helper only for a config with no
+	// credential state at all. The copy always carries a credHelpers override,
+	// which would switch that off for every other registry, so the choice the
+	// CLI would have made for the operator's config is written down instead.
+	if op.credsStore == "" && len(helpers) == 0 && len(auths) == 0 {
+		op.credsStore = detectDefaultCredsStore()
+	}
 
 	for key := range helpers {
 		if normalizeRegistryServer(key) == supplied {

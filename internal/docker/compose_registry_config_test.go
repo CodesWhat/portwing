@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -163,6 +164,7 @@ func TestNewRegistryConfigDir_NullCredHelpersWithCredsStore(t *testing.T) {
 
 func TestNewRegistryConfigDir_NoOperatorConfig(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("PATH", t.TempDir()) // no host credential helper to auto-detect
 	dir, cleanup, err := newRegistryConfigDir(filepath.Join(t.TempDir(), "absent"), "reg.example.com", nil)
 	if err != nil {
 		t.Fatalf("missing operator config must not be an error: %v", err)
@@ -183,6 +185,7 @@ func TestNewRegistryConfigDir_NoOperatorConfig(t *testing.T) {
 // the CLI would auto-select a host helper. The override must still be there.
 func TestNewRegistryConfigDir_FileStoreOverrideWithoutCredsStore(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("PATH", t.TempDir()) // no host credential helper to auto-detect
 	for name, body := range map[string]string{
 		"only the target in auths": `{"auths":{"reg.example.com":{"auth":"b3BlcjpvbGQ="}}}`,
 		"empty operator config":    `{}`,
@@ -869,5 +872,111 @@ func TestNewRegistryConfigDir_NonHubLoginWritesNoPreloadedAuth(t *testing.T) {
 	defer cleanup()
 	if cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json"))); len(cfg.Auths) != 0 {
 		t.Errorf("auths = %v, want docker login to be the only writer outside Docker Hub", cfg.Auths)
+	}
+}
+
+// fakeCredHelperPath puts executable stand-ins for the named binaries on a PATH
+// of their own and returns nothing else on it.
+func fakeCredHelperPath(t *testing.T, names ...string) {
+	t.Helper()
+	bin := t.TempDir()
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil { // #nosec G306 -- test stand-in must be executable.
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+}
+
+// wantDetectedStore is what the Docker CLI's own detection picks on this host
+// when the platform helper (and, on Linux, optionally pass) is on PATH.
+func wantDetectedStore(t *testing.T, withPass bool) string {
+	t.Helper()
+	switch runtime.GOOS {
+	case "darwin":
+		return "osxkeychain"
+	case "linux":
+		if withPass {
+			return "pass"
+		}
+		return "secretservice"
+	default:
+		t.Skip("no unix host credential helper detection on " + runtime.GOOS)
+		return ""
+	}
+}
+
+func platformHelperBinary(withPass bool) []string {
+	switch runtime.GOOS {
+	case "darwin":
+		return []string{"docker-credential-osxkeychain"}
+	case "linux":
+		if withPass {
+			return []string{"pass", "docker-credential-pass"}
+		}
+		return []string{"docker-credential-secretservice"}
+	}
+	return nil
+}
+
+// A config with no credential state lets the CLI auto-select the host helper
+// for every registry. The copy always has a credHelpers override, which turns
+// that off, so the detected helper is written into credsStore and only the
+// supplied registry is pinned to the file store.
+func TestNewRegistryConfigDir_KeepsDetectedHostCredentialHelper(t *testing.T) {
+	for _, withPass := range []bool{false, true} {
+		if withPass && runtime.GOOS != "linux" {
+			continue
+		}
+		t.Run(map[bool]string{false: "platform default", true: "pass"}[withPass], func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			want := wantDetectedStore(t, withPass)
+			fakeCredHelperPath(t, platformHelperBinary(withPass)...)
+
+			dir, cleanup, err := newRegistryConfigDir(writeOperatorConfig(t, `{}`), "reg.example.com", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
+			if cfg.CredsStore != want {
+				t.Errorf("credsStore = %q, want the detected %q", cfg.CredsStore, want)
+			}
+			for _, key := range []string{"reg.example.com", "https://reg.example.com"} {
+				if got, ok := cfg.CredHelpers[key]; !ok || got != "" {
+					t.Errorf("credHelpers[%q] = %q (present %v), want the file-store pin for the supplied registry", key, got, ok)
+				}
+			}
+		})
+	}
+}
+
+func TestNewRegistryConfigDir_NoDetectedStoreWhenHelperMissingOrConfigured(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	helper := platformHelperBinary(false)
+	if helper == nil {
+		t.Skip("no unix host credential helper detection on " + runtime.GOOS)
+	}
+	for name, tc := range map[string]struct {
+		body     string
+		binaries []string
+		want     string
+	}{
+		"helper not installed":         {body: `{}`, want: ""},
+		"operator credsStore wins":     {body: `{"credsStore":"operator-store"}`, binaries: helper, want: "operator-store"},
+		"operator auths, as the CLI":   {body: `{"auths":{"old.example.com":{"auth":"x"}}}`, binaries: helper, want: ""},
+		"operator helpers, as the CLI": {body: `{"credHelpers":{"old.example.com":"h"}}`, binaries: helper, want: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeCredHelperPath(t, tc.binaries...)
+			dir, cleanup, err := newRegistryConfigDir(writeOperatorConfig(t, tc.body), "reg.example.com", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			if got := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json"))).CredsStore; got != tc.want {
+				t.Errorf("credsStore = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
