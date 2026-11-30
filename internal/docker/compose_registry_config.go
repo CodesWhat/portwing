@@ -2,6 +2,7 @@ package docker
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,15 +43,26 @@ func normalizeRegistryServer(server string) string {
 	return k
 }
 
+// dockerHubAuthKeys are the keys a Docker Hub credential is written under in
+// the request's config. docker login stores only the legacy hub key, but
+// Compose looks credentials up under the literal domain of the image
+// reference, and the CLI maps only docker.io and index.docker.io onto the hub
+// key. An image that names registry-1.docker.io would otherwise miss the
+// request's login, and could land on the operator's helper.
+var dockerHubAuthKeys = []string{"docker.io", "index.docker.io", "registry-1.docker.io", dockerHubConfigKey}
+
 // registryConfigKeys lists the config keys a login for the normalized server
 // can be stored or looked up under, so a credHelpers override covers each of
 // them.
 func registryConfigKeys(server string) []string {
-	keys := []string{server, "https://" + server, "http://" + server}
-	if server == "docker.io" {
-		keys = append(keys, dockerHubConfigKey)
+	if server != "docker.io" {
+		return []string{server, "https://" + server, "http://" + server}
 	}
-	return keys
+	keys := make([]string, 0, 3*len(dockerHubAliases)+1)
+	for _, host := range []string{"docker.io", "index.docker.io", "registry-1.docker.io"} {
+		keys = append(keys, host, "https://"+host, "http://"+host)
+	}
+	return append(keys, dockerHubConfigKey)
 }
 
 // operatorConfig is the operator's Docker config with its credential fields
@@ -158,7 +170,7 @@ func operatorDockerConfigDir() string {
 // operator's own config is only read, never written.
 //
 // The caller must call the returned cleanup on every exit path.
-func newRegistryConfigDir(operatorDir, rawServer string) (dir string, cleanup func(), err error) {
+func newRegistryConfigDir(operatorDir, rawServer string, creds *RegistryAuth) (dir string, cleanup func(), err error) {
 	op := newOperatorConfig()
 	if operatorDir != "" {
 		raw, readErr := os.ReadFile(filepath.Join(operatorDir, "config.json")) // #nosec G304 -- operator-controlled Docker config path.
@@ -185,6 +197,20 @@ func newRegistryConfigDir(operatorDir, rawServer string) (dir string, cleanup fu
 	for key := range auths {
 		if normalizeRegistryServer(key) == supplied {
 			delete(auths, key)
+		}
+	}
+
+	// Docker Hub credentials go under every key a lookup can use, so the
+	// literal registry-1.docker.io domain finds the request's login too.
+	if creds != nil && supplied == "docker.io" {
+		entry, err := json.Marshal(map[string]string{
+			"auth": base64.StdEncoding.EncodeToString([]byte(creds.Username + ":" + creds.Password)),
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		for _, key := range dockerHubAuthKeys {
+			auths[key] = entry
 		}
 	}
 
