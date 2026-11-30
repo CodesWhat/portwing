@@ -48,6 +48,14 @@ type coldTokenVerifier interface {
 	verifyRecovery(token string) (valid bool, attempted bool)
 }
 
+// cheapCredentialVerifier is implemented by a verifier that accepts a second
+// credential by a raw comparison, ahead of the one that may need a derivation.
+// The middleware compares it under the locked-out source's ordinary comparison
+// allowance and never reserves the cold recovery for it.
+type cheapCredentialVerifier interface {
+	verifyCheap(token string) bool
+}
+
 func verifyTokenWithCapacity(verifier tokenVerifier, token string) (bool, bool) {
 	if bounded, ok := verifier.(capacityTokenVerifier); ok {
 		return bounded.VerifyWithCapacity(token)
@@ -701,6 +709,18 @@ func (rl *RateLimiter) reserveLockedComparison(ip string) (lockedComparison, boo
 	return lockedComparison{key: key, window: a.firstFail, held: true}, true
 }
 
+// lockedComparisonAvailable reports, without changing state, whether reserving
+// a locked-out comparison for ip would succeed.
+func (rl *RateLimiter) lockedComparisonAvailable(ip string) bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	a, ok := rl.attempts[limiterKey(ip)]
+	if !ok || !rl.inLockedWindow(a) {
+		return true
+	}
+	return !a.lockedWindow.Equal(a.firstFail) || a.lockedCompares < rl.maxFails
+}
+
 // releaseLockedComparison hands back a reservation whose comparison succeeded
 // or never ran, so a correct credential never spends the allowance. A
 // reservation from an earlier window is ignored; failures stay charged.
@@ -1316,10 +1336,15 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 		// bounded allowance of such comparisons is unspent, or when it spends
 		// the one cold recovery comparison its failure window allows.
 		cold, isCold := verifier.(coldTokenVerifier)
+		cheap, hasCheap := verifier.(cheapCredentialVerifier)
 		lockedOutCold := func() bool {
 			return isCold && cold.wouldDerive() && rl.lockedOut(clientIP)
 		}
-		if lockedOutCold() && !rl.recoveryAvailable(clientIP) {
+		// A verifier with a cheap credential (the metrics scrape secret) can
+		// still answer a locked-out source from its comparison allowance, so
+		// only a source with neither the cold recovery nor that allowance left
+		// is turned away here.
+		if lockedOutCold() && !rl.recoveryAvailable(clientIP) && (!hasCheap || !rl.lockedComparisonAvailable(clientIP)) {
 			rejectLockedOut(w, r, clientIP, auditor, reg)
 			return
 		}
@@ -1327,40 +1352,56 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 		if !admitted {
 			return
 		}
-		// Admission can wait for seconds behind the source's other requests,
-		// and those can push it into lockout or spend its recovery meanwhile.
-		// Without this recheck every queued request would still run a cold
-		// derivation. The reservation is atomic, so of several requests
-		// competing for one opportunity exactly one proceeds.
-		var recoveryWindow time.Time
-		recovering := false
-		if lockedOutCold() {
-			var ok bool
-			if recoveryWindow, ok = rl.reserveRecovery(clientIP); !ok {
-				releasePreAuth()
-				rejectLockedOut(w, r, clientIP, auditor, reg)
-				return
-			}
-			recovering = true
-		}
-		// A locked-out source's raw or cached comparisons are bounded too:
-		// the one cold recovery above is its own allowance, and every other
-		// comparison draws from the source's post-lockout allowance before
-		// it runs, so a spent source is refused without comparing anything.
+		// A locked-out source's raw or cached comparisons are bounded: every
+		// comparison draws from the source's post-lockout allowance before it
+		// runs, so a spent source is refused without comparing anything. The
+		// cheap credential is compared first and under that allowance, never
+		// under the cold recovery below, so a valid scrape can't spend the one
+		// derivation the control credential needs to recover.
 		var lockedCmp lockedComparison
-		if !recovering {
-			var ok bool
-			if lockedCmp, ok = rl.reserveLockedComparison(clientIP); !ok {
-				releasePreAuth()
-				rejectLockedOut(w, r, clientIP, auditor, reg)
-				return
-			}
+		cmpReserved, cmpOK, cheapValid := false, true, false
+		if hasCheap {
+			lockedCmp, cmpOK = rl.reserveLockedComparison(clientIP)
+			cmpReserved = true
+			cheapValid = cmpOK && cheap.verifyCheap(provided)
 		}
 		var valid, attempted bool
-		if recovering {
-			valid, attempted = cold.verifyRecovery(provided)
+		var recoveryWindow time.Time
+		recovering := false
+		if cheapValid {
+			valid, attempted = true, true
 		} else {
-			valid, attempted = verifyTokenWithCapacity(verifier, provided)
+			// Admission can wait for seconds behind the source's other
+			// requests, and those can push it into lockout or spend its
+			// recovery meanwhile. Without this recheck every queued request
+			// would still run a cold derivation. The reservation is atomic, so
+			// of several requests competing for one opportunity exactly one
+			// proceeds. The one cold recovery is its own allowance, apart from
+			// the comparisons.
+			if lockedOutCold() {
+				var ok bool
+				if recoveryWindow, ok = rl.reserveRecovery(clientIP); !ok {
+					releasePreAuth()
+					rejectLockedOut(w, r, clientIP, auditor, reg)
+					return
+				}
+				recovering = true
+			}
+			if !recovering {
+				if !cmpReserved {
+					lockedCmp, cmpOK = rl.reserveLockedComparison(clientIP)
+				}
+				if !cmpOK {
+					releasePreAuth()
+					rejectLockedOut(w, r, clientIP, auditor, reg)
+					return
+				}
+			}
+			if recovering {
+				valid, attempted = cold.verifyRecovery(provided)
+			} else {
+				valid, attempted = verifyTokenWithCapacity(verifier, provided)
+			}
 		}
 		releasePreAuth()
 		if valid || !attempted {
