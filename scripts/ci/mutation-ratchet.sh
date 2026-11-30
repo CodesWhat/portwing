@@ -292,8 +292,9 @@ while IFS= read -r name; do
 		pool="$(printf '%s\n%s\n' "${current_pool_value}" "${history_values}" | awk 'NF')"
 		samples="$(printf '%s\n' "${pool}" | awk 'NF' | wc -l | tr -d ' ')"
 
-		basis="$(printf '%s\n' "${pool}" | sort -g | head -n1)"
-		max_val="$(printf '%s\n' "${pool}" | sort -g | tail -n1)"
+		sorted_pool="$(sort -g <<<"${pool}")"
+		basis="${sorted_pool%%$'\n'*}"
+		max_val="${sorted_pool##*$'\n'}"
 		spread="$(awk -v a="${max_val}" -v b="${basis}" 'BEGIN { printf "%.10f", a - b }')"
 		seed="$(seed_buffer "${name}" "${metric}")"
 		buffer="$(awk -v s="${spread}" -v sd="${seed}" 'BEGIN {

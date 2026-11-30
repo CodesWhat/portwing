@@ -51,7 +51,8 @@ if [ "${mktemp_count}" -ne 2 ]; then
 	exit 1
 fi
 
-if find "${generated_fixtures}" -mindepth 1 -maxdepth 1 -type d -print -quit | grep -q .; then
+leftover_fixture="$(find "${generated_fixtures}" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+if [ -n "${leftover_fixture}" ]; then
 	echo "FAIL: package release self-test must clean earlier fixtures after setup failure" >&2
 	exit 1
 fi

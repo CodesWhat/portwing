@@ -95,8 +95,8 @@ gate="always() && (github.event_name == 'schedule' || github.event_name == 'work
 # text, disabled) apart, so every "the job must call/run X" assertion below
 # routes through this instead of a bare `grep -Fq`.
 assert_invoked() {
-	local needle="$1" label="$2" block="$3"
-	if ! grep -F "${needle}" <<<"${block}" | grep -Eqv '^[[:space:]]*:([[:space:]]|$)'; then
+	local needle="$1" label="$2" block="$3" matches
+	if ! matches="$(grep -F "${needle}" <<<"${block}")" || ! grep -Eqv '^[[:space:]]*:([[:space:]]|$)' <<<"${matches}"; then
 		fail "${label}"
 	fi
 }
