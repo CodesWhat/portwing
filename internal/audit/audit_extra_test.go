@@ -399,3 +399,24 @@ func TestExecStartDeniedOutcomeBuffered(t *testing.T) {
 		t.Errorf("buffered records = %+v", recs)
 	}
 }
+
+// TestAPIRequestWithBudgetedMarksRecord covers the WithBudgeted option.
+func TestAPIRequestWithBudgetedMarksRecord(t *testing.T) {
+	t.Parallel()
+
+	l, cleanup, err := New("", 8)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer cleanup()
+
+	l.APIRequest("1.2.3.4", "GET", "/metrics", OutcomeAllowed, 200, 1.5, WithBudgeted())
+
+	recs := l.Records(0)
+	if len(recs) != 1 {
+		t.Fatalf("expected 1 buffered record, got %d", len(recs))
+	}
+	if !recs[0].Budgeted {
+		t.Error("record not marked budgeted")
+	}
+}

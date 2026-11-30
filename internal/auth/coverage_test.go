@@ -613,3 +613,22 @@ func TestEnroller_RegistryReloadFailure(t *testing.T) {
 		t.Errorf("expected outcome=allowed, got %q", outcome)
 	}
 }
+
+func TestEnroller_OnDenied_Called(t *testing.T) {
+	t.Parallel()
+	e, _, _ := setupEnroller(t, "tok")
+
+	var reasons []string
+	e.OnDenied = func(reason string) { reasons = append(reasons, reason) }
+
+	req := httptest.NewRequest(http.MethodPost, "/api/portwing/enroll", enrollBody(t, "wrong", ""))
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rec.Code)
+	}
+	if len(reasons) != 1 || reasons[0] == "" {
+		t.Errorf("expected one denial reason, got %v", reasons)
+	}
+}

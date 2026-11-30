@@ -292,3 +292,43 @@ func TestFullStallTableSecondConcurrentReadRefused(t *testing.T) {
 	}
 	_ = stalled.Close()
 }
+
+// A request that checked the stall table while it had room and then waited for
+// admission is refused outright, not read, when the budget filled meanwhile and
+// the source's one reduced read went to another request in the meantime.
+// Not parallel: it shrinks authBodyReadDeadline.
+func TestOverBudgetRecheckRefusedWhenReducedReadTaken(t *testing.T) {
+	shrinkAuthBodyReadDeadline(t, 10*time.Second)
+	ts, rl, priv, _ := newOverBudgetServer(t)
+	rl.maxPreAuth = 1
+
+	holder := dialSigned(t, ts, priv, []byte("hello"), false)
+	waitForPreAuthRefs(t, rl, overBudgetIP, 1)
+	waiter := dialSigned(t, ts, priv, []byte("hello"), false)
+	waitForPreAuthRefs(t, rl, overBudgetIP, 2)
+	if rl.stallBudgetSpent(overBudgetIP) {
+		t.Fatal("setup: the budget must still have room when the waiter queued")
+	}
+
+	spendStallBudget(rl, overBudgetIP)
+	// Arrives once the budget is spent, so it takes the reduced read before it
+	// queues for admission behind the holder.
+	taker := dialSigned(t, ts, priv, []byte("hello"), false)
+	deadline := time.Now().Add(2 * time.Second)
+	for overBudgetReadsHeld(rl, overBudgetIP) != 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("setup: the third request never took the reduced read")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	_ = holder.Close()
+	start := time.Now()
+	if code := readStatus(t, waiter, 4*time.Second); code != http.StatusTooManyRequests {
+		t.Fatalf("waiter status %d, want 429 once the reduced read was taken", code)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("waiter took %v to be refused; it should not wait on a read", elapsed)
+	}
+	_ = taker.Close()
+}
