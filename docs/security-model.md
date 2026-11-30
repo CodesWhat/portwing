@@ -146,6 +146,14 @@ one-minute window that opens at the first failure and resets 60 seconds later:
 
 - **Threshold:** 10 failures within 60 seconds triggers a block.
 - **Response:** HTTP 429 (`Too Many Requests`) until the window expires.
+- **Comparisons after lockout:** the threshold decides the response, not how
+  many guesses run. A locked-out source gets 10 further bearer comparisons per
+  window, reserved before each runs. A correct credential gives its
+  reservation back, so only wrong guesses spend it. Once it is spent, every
+  bearer request from that source is refused with 429 without a comparison,
+  correct or not, until the window ends. Ed25519 signatures use a separate
+  path and are not refused for it. An untracked source (table full) has no
+  window to charge and is still compared.
 - **Connection reuse:** auth failures and admission rejections before body reads close the
   HTTP/1 connection and expire its read deadline. This is the permanent
   trade-off: a legitimate client reconnects after rejection, while a client
@@ -162,6 +170,12 @@ one-minute window that opens at the first failure and resets 60 seconds later:
   agent-wide slots and one source can hold only one of them at a time. A
   request with an unknown key or malformed signature headers is refused before
   it takes a slot.
+- **Unauthenticated body pool:** buffered signed-request bodies draw from one
+  agent-wide pool of 64 MiB (`PREAUTH_BODY_BUDGET_BYTES`). A source holds at
+  most 1/8 of it, so one address or /64 can't fill it. A request that can't get
+  its share is refused with 429 before its body is read, and the reservation
+  is returned when verification ends, whatever the outcome. A non-positive
+  setting disables the pool.
 - **Memory cap:** At most 10,000 IP entries are tracked simultaneously;
   new entries beyond the cap are silently dropped to prevent memory
   exhaustion (fail-open for tracking, not for auth).

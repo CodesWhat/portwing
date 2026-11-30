@@ -706,3 +706,28 @@ func TestLoadAllowedHosts(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadPreAuthBodyBudget(t *testing.T) {
+	setEnv(t, "TOKEN", "x")
+	for _, tc := range []struct {
+		name, value string
+		want        int64
+	}{
+		{"default", "", 64 << 20},
+		{"explicit", "1048576", 1 << 20},
+		{"zero disables", "0", -1},
+		{"negative disables", "-5", -1},
+		{"unparseable keeps the default", "lots", 64 << 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PREAUTH_BODY_BUDGET_BYTES", tc.value)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.PreAuthBodyBudget != tc.want {
+				t.Fatalf("PreAuthBodyBudget = %d, want %d", cfg.PreAuthBodyBudget, tc.want)
+			}
+		})
+	}
+}

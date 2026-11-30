@@ -379,6 +379,10 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		}()
 	}
 
+	// Zero (a Config built without Load) keeps the limiter's default pool;
+	// Load turns a non-positive PREAUTH_BODY_BUDGET_BYTES into -1, which
+	// disables it.
+	s.rateLimiter.SetPreAuthBodyBudget(cfg.PreAuthBodyBudget)
 	if len(cfg.TrustedProxies) > 0 {
 		nets, err := ParseTrustedProxies(cfg.TrustedProxies)
 		if err != nil {
