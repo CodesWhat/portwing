@@ -980,6 +980,35 @@ expect_release_contract_failure \
 	"the package release contract must reject a native-package check that ignores extra draft assets"
 restore_release_workflows
 
+sed 's/patch_args+=(-f make_latest=false)/:/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the publish step must withhold latest and PATCH with make_latest=false" \
+	"the package release contract must reject publishing an older stable without make_latest=false"
+restore_release_workflows
+
+# shellcheck disable=SC2016 # sed pattern for the literal workflow jq expression.
+sed 's/select(\.id != \$id and /select(.id != $id and (.draft | not) and /' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the publish step must withhold latest and PATCH with make_latest=false when an equal or newer stable is published or drafted" \
+	"the package release contract must reject a latest check that ignores newer drafts"
+restore_release_workflows
+
+python3 - "${fixture}/.github/workflows/release.yml" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path).read()
+tag = text.index("      # `imagetools create` copies the index server-side")
+publish = text.index("      # Publishes the draft that verify-native-packages checked")
+open(path, "w").write(text[:tag] + text[publish:] + "\n" + text[tag:publish].rstrip("\n") + "\n")
+PY
+expect_release_contract_failure \
+	"FAIL: the promote job must publish the verified release before it moves any public image tag" \
+	"the package release contract must reject moving the image tags before the release is published"
+restore_release_workflows
+
 sed 's/^      cancel-in-progress: false$/      cancel-in-progress: false\n      queue: max/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
 mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
 expect_release_contract_failure \
@@ -1098,7 +1127,7 @@ sed 's#\[ "${highest}" = "${GITHUB_REF_NAME}" \]#true#' \
 	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
 mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
 expect_release_contract_failure \
-	"FAIL: a stable promotion must not move latest when a newer stable" \
+	"FAIL: the publish step must withhold latest and PATCH with make_latest=false when an equal or newer stable" \
 	"the package release contract must reject a promotion that can roll latest back to an older stable"
 restore_release_workflows
 

@@ -1235,37 +1235,48 @@ if [ -n "${promote_job}" ]; then
 		printf '%s\n' "${publish_run}" >"${publish_fixture}/step.sh"
 		cat >"${publish_fixture}/bin/gh" <<'STUB'
 #!/usr/bin/env bash
-# Minimal `gh api` stub: serves and PATCHes one release from $STUB_STATE.
+# `gh api` stub: serves and PATCHes release $STUB_ID from $STUB_STATE, and
+# serves the full release list from $STUB_RELEASES.
 set -euo pipefail
 [ "$1" = "api" ] || exit 98
 shift
 method=GET
 path=
+patch=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--method) method="$2"; shift 2 ;;
-	-F | -H | --jq) shift 2 ;;
+	-F | -f) patch="${patch} $2"; shift 2 ;;
+	-H | --jq) shift 2 ;;
 	-*) shift ;;
 	*) path="$1"; shift ;;
 	esac
 done
-echo "${method} ${path}" >>"${STUB_LOG}"
-[ "${path}" = "repos/CodesWhat/portwing/releases/${STUB_ID}" ] || { echo "unexpected path ${path}" >&2; exit 97; }
+echo "${method} ${path}${patch}" >>"${STUB_LOG}"
+case "${path}" in
+"repos/CodesWhat/portwing/releases?per_page=100") cat "${STUB_RELEASES}"; exit 0 ;;
+"repos/CodesWhat/portwing/releases/${STUB_ID}") ;;
+*) echo "unexpected path ${path}" >&2; exit 97 ;;
+esac
 if [ "${method}" = "PATCH" ]; then
 	jq '.draft = false' "${STUB_STATE}" >"${STUB_STATE}.tmp" && mv "${STUB_STATE}.tmp" "${STUB_STATE}"
 fi
 cat "${STUB_STATE}"
 STUB
 		chmod +x "${publish_fixture}/bin/gh"
-		# run_publish_step <release id given to the step> <state json>
+		# run_publish_step <release id given to the step> <state json> [<release list json>]
 		run_publish_step() {
 			printf '%s\n' "$2" >"${publish_fixture}/state.json"
+			printf '%s\n' "${3:-[]}" >"${publish_fixture}/releases.json"
 			: >"${publish_fixture}/log"
+			: >"${publish_fixture}/out"
 			(cd "${publish_fixture}" && PATH="${publish_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
-				GITHUB_REF_NAME="v9.9.9" RELEASE_ID="$1" STUB_ID=42 STUB_STATE="${publish_fixture}/state.json" \
+				GITHUB_REF_NAME="${PUBLISH_REF:-v9.9.9}" RELEASE_ID="$1" STUB_ID=42 STUB_STATE="${publish_fixture}/state.json" \
+				STUB_RELEASES="${publish_fixture}/releases.json" GITHUB_OUTPUT="${publish_fixture}/out" \
 				STUB_LOG="${publish_fixture}/log" bash step.sh >/dev/null 2>&1)
 		}
-		if ! run_publish_step 42 '{"id":42,"tag_name":"v9.9.9","draft":true}' ||
+		draft_state='{"id":42,"tag_name":"v9.9.9","draft":true}'
+		if ! run_publish_step 42 "${draft_state}" ||
 			[ "$(jq -r .draft "${publish_fixture}/state.json")" != "false" ] ||
 			[ "$(grep -c '^PATCH ' "${publish_fixture}/log")" -ne 1 ]; then
 			echo "FAIL: the publish step must PATCH the verified draft by id and succeed" >&2
@@ -1280,8 +1291,40 @@ STUB
 			echo "FAIL: the publish step must fail when the verified release id belongs to a different tag" >&2
 			failures=$((failures + 1))
 		fi
-		if run_publish_step "" '{"id":42,"tag_name":"v9.9.9","draft":true}'; then
+		if run_publish_step "" "${draft_state}"; then
 			echo "FAIL: the publish step must fail when verify-native-packages exported no release id" >&2
+			failures=$((failures + 1))
+		fi
+		# The latest decision. Own release (id 42) never counts against itself;
+		# prereleases do not count; drafts and an equal tag do.
+		releases_none='[{"id":42,"tag_name":"v9.9.9","draft":true,"prerelease":false},{"id":1,"tag_name":"v9.9.0","draft":false,"prerelease":false},{"id":2,"tag_name":"v9.10.0-rc.1","draft":false,"prerelease":true}]'
+		releases_newer_published='[{"id":42,"tag_name":"v9.9.9","draft":true,"prerelease":false},{"id":3,"tag_name":"v9.10.0","draft":false,"prerelease":false}]'
+		releases_newer_draft='[{"id":42,"tag_name":"v9.9.9","draft":true,"prerelease":false},{"id":4,"tag_name":"v9.10.0","draft":true,"prerelease":false}]'
+		releases_equal_draft='[{"id":42,"tag_name":"v9.9.9","draft":true,"prerelease":false},{"id":5,"tag_name":"v9.9.9","draft":true,"prerelease":false}]'
+		if ! run_publish_step 42 "${draft_state}" "${releases_none}" ||
+			[ "$(cat "${publish_fixture}/out")" != "move-latest=true" ] ||
+			grep -q 'make_latest' "${publish_fixture}/log"; then
+			echo "FAIL: the publish step must offer latest, and not pass make_latest=false, when no equal or newer stable release exists" >&2
+			failures=$((failures + 1))
+		fi
+		for newer in "${releases_newer_published}" "${releases_newer_draft}" "${releases_equal_draft}"; do
+			if ! run_publish_step 42 "${draft_state}" "${newer}" ||
+				[ "$(cat "${publish_fixture}/out")" != "move-latest=false" ] ||
+				! grep -q '^PATCH .* draft=false make_latest=false$' "${publish_fixture}/log"; then
+				echo "FAIL: the publish step must withhold latest and PATCH with make_latest=false when an equal or newer stable is published or drafted (releases: ${newer})" >&2
+				failures=$((failures + 1))
+			fi
+		done
+		# A retry of an already published older stable still reports the decision.
+		if ! run_publish_step 42 '{"id":42,"tag_name":"v9.9.9","draft":false}' "${releases_newer_draft}" ||
+			[ "$(cat "${publish_fixture}/out")" != "move-latest=false" ]; then
+			echo "FAIL: a retried publish must still withhold latest when a newer stable draft exists" >&2
+			failures=$((failures + 1))
+		fi
+		if ! PUBLISH_REF=v9.9.9-rc.1 run_publish_step 42 '{"id":42,"tag_name":"v9.9.9-rc.1","draft":true}' "${releases_newer_published}" ||
+			[ "$(cat "${publish_fixture}/out")" != "move-latest=false" ] ||
+			grep -q 'make_latest' "${publish_fixture}/log"; then
+			echo "FAIL: a prerelease promotion must never move latest and needs no make_latest override" >&2
 			failures=$((failures + 1))
 		fi
 		rm -rf "${publish_fixture}"
@@ -1289,13 +1332,18 @@ STUB
 fi
 
 # Stable promotions are serialised across tags and `latest` never rolls back to
-# an older stable. Run the tag step against stubs: gh serves the published
-# release list, docker records the tags imagetools is asked to create.
+# an older stable. The publish step decides (above); run the tag step against a
+# docker stub that records the tags imagetools is asked to create.
 if [ -n "${promote_job}" ]; then
 	require_block_text "${promote_job}" "release-promote-stable" \
 		"the promote job must serialise stable promotions across tags with one shared concurrency group"
 	require_block_text "${promote_job}" "cancel-in-progress: false" \
 		"the promote job's concurrency group must queue, not cancel, a running promotion"
+	promote_order="$(awk '/^      - name: / { sub(/^      - name: /, ""); print }' <<<"${promote_job}" | grep -nxF -e 'Publish the GitHub release' -e 'Tag the verified digest' | cut -d: -f2 | tr '\n' '|')"
+	if [ "${promote_order}" != "Publish the GitHub release|Tag the verified digest|" ]; then
+		echo "FAIL: the promote job must publish the verified release before it moves any public image tag (got: ${promote_order})" >&2
+		failures=$((failures + 1))
+	fi
 	tag_run="$(workflow_step_run "${promote_job}" "Tag the verified digest")"
 	if [ -z "${tag_run}" ]; then
 		echo 'FAIL: the promote job must have a "Tag the verified digest" step with a run script' >&2
@@ -1304,12 +1352,6 @@ if [ -n "${promote_job}" ]; then
 		tag_fixture="$(mktemp -d)"
 		mkdir -p "${tag_fixture}/bin"
 		printf '%s\n' "${tag_run}" >"${tag_fixture}/step.sh"
-		cat >"${tag_fixture}/bin/gh" <<'STUB'
-#!/usr/bin/env bash
-# `gh api --paginate .../releases` stub: serves the fixture release list.
-[ "$1" = "api" ] || exit 98
-cat "${STUB_RELEASES}"
-STUB
 		cat >"${tag_fixture}/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 # Records `imagetools create` arguments; `imagetools inspect` echoes the digest.
@@ -1319,37 +1361,33 @@ inspect) printf '"%s"\n' "${DIGEST}" ;;
 *) exit 98 ;;
 esac
 STUB
-		chmod +x "${tag_fixture}/bin/gh" "${tag_fixture}/bin/docker"
+		chmod +x "${tag_fixture}/bin/docker"
 		tag_digest="sha256:$(printf 'c%.0s' {1..64})"
-		# run_tag_step <ref name> <releases json>: prints the tags requested.
+		# run_tag_step <ref name> <publish step's move-latest output>: prints the tags requested.
 		run_tag_step() {
-			printf '%s\n' "$2" >"${tag_fixture}/releases.json"
 			: >"${tag_fixture}/log"
 			(cd "${tag_fixture}" && PATH="${tag_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
-				GITHUB_REF_NAME="$1" DIGEST="${tag_digest}" STUB_RELEASES="${tag_fixture}/releases.json" \
+				GITHUB_REF_NAME="$1" DIGEST="${tag_digest}" MOVE_LATEST="$2" \
 				STUB_LOG="${tag_fixture}/log" bash step.sh >/dev/null 2>&1) || return 1
 			grep -o -- '--tag [^ ]*' "${tag_fixture}/log" | sed 's#--tag ghcr.io/codeswhat/portwing:##' | tr '\n' ' '
 		}
-		published_old='[{"tag_name":"v9.9.0","draft":false,"prerelease":false},{"tag_name":"v9.10.0-rc.1","draft":false,"prerelease":true},{"tag_name":"v9.11.0","draft":true,"prerelease":false}]'
-		published_newer='[{"tag_name":"v9.9.0","draft":false,"prerelease":false},{"tag_name":"v9.10.0","draft":false,"prerelease":false}]'
-		got="$(run_tag_step v9.9.1 "${published_old}" || echo FAILED)"
+		got="$(run_tag_step v9.9.1 true || echo FAILED)"
 		if [ "${got}" != "9.9.1 latest " ]; then
-			echo "FAIL: a stable promotion must move latest when no newer stable is published (older stables, prereleases and drafts do not count; got: ${got})" >&2
+			echo "FAIL: a stable promotion must move latest when the publish step allowed it (got: ${got})" >&2
 			failures=$((failures + 1))
 		fi
-		got="$(run_tag_step v9.9.1 "${published_newer}" || echo FAILED)"
+		got="$(run_tag_step v9.9.1 false || echo FAILED)"
 		if [ "${got}" != "9.9.1 " ]; then
-			echo "FAIL: a stable promotion must not move latest when a newer stable (9.10.0) is already published (got: ${got})" >&2
+			echo "FAIL: a stable promotion must not move latest when the publish step withheld it (got: ${got})" >&2
 			failures=$((failures + 1))
 		fi
-		got="$(run_tag_step v9.10.0 "${published_newer}" || echo FAILED)"
-		if [ "${got}" != "9.10.0 latest " ]; then
-			echo "FAIL: a retried promotion of the newest stable must still move latest (got: ${got})" >&2
-			failures=$((failures + 1))
-		fi
-		got="$(run_tag_step v9.12.0-rc.1 "${published_old}" || echo FAILED)"
+		got="$(run_tag_step v9.12.0-rc.1 true || echo FAILED)"
 		if [ "${got}" != "9.12.0-rc.1 " ]; then
 			echo "FAIL: a prerelease promotion must never move latest (got: ${got})" >&2
+			failures=$((failures + 1))
+		fi
+		if run_tag_step v9.9.1 "" >/dev/null; then
+			echo "FAIL: the tag step must fail when the publish step produced no latest decision" >&2
 			failures=$((failures + 1))
 		fi
 		rm -rf "${tag_fixture}"
