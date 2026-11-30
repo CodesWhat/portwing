@@ -37,6 +37,30 @@ type NonceLRU struct {
 	// now.Sub(seen), which is monotonic when both readings carry one. Tests
 	// replace it to simulate a wall-clock step with little monotonic elapsed.
 	elapsed func(seen, now time.Time) time.Duration
+	// started is when this cache, and so this process's replay memory, began.
+	// The cache holds nothing from before it, so a signed request that was
+	// admissible before started can be replayed once after a restart. A zero
+	// value disables the startup floor. See beforeStartFloor.
+	started time.Time
+}
+
+// startupFloorGrace is how far before the cache's start a signed timestamp may
+// still fall without being refused. It tolerates ordinary clock jitter between
+// a controller and this agent, so a request signed a moment before the restart
+// by a controller whose clock runs slightly behind is not turned away.
+const startupFloorGrace = time.Second
+
+// beforeStartFloor reports whether a signed timestamp is older than the startup
+// floor, start minus startupFloorGrace. The nonce cache is per process, so it
+// cannot catch a replay of a request accepted just before a restart. Refusing
+// any timestamp that was already admissible before the cache started closes
+// that window: a request that was acceptable to the previous process is
+// refused by this one, whatever the skew window says.
+func (l *NonceLRU) beforeStartFloor(ts time.Time) bool {
+	if l.started.IsZero() {
+		return false
+	}
+	return ts.Before(l.started.Add(-startupFloorGrace))
 }
 
 // NewNonceLRU returns a NonceLRU with the given capacity. windowSeconds is
@@ -61,6 +85,7 @@ func NewNonceLRU(maxSize int, windowSeconds int) *NonceLRU {
 		ttl:     2 * time.Duration(windowSeconds) * time.Second,
 		done:    make(chan struct{}),
 		now:     time.Now,
+		started: time.Now(),
 	}
 	go lru.cleanup()
 	return lru
