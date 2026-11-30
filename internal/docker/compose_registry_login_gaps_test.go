@@ -45,7 +45,7 @@ func TestRegistryLogin_PasswordViaStdinNeverArgv(t *testing.T) {
 			argvPath, stdinPath := fakeLoginDocker(t, tc.exit, "")
 			cm := &ComposeManager{stacksDir: t.TempDir()}
 
-			err := cm.registryLogin(t.Context(), &RegistryAuth{Server: "registry.example.com", Username: "alice", Password: password})
+			err := cm.registryLogin(t.Context(), &RegistryAuth{Server: "registry.example.com", Username: "alice", Password: password}, cm.buildEnv())
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("registryLogin error = %v, wantErr %v", err, tc.wantErr)
 			}
@@ -89,7 +89,7 @@ func TestRegistryLogin_FailureReportsStderrAndStopsExecute(t *testing.T) {
 	}
 	cm := &ComposeManager{stacksDir: dir, composeBin: "docker", isV2: true}
 
-	err := cm.registryLogin(t.Context(), &RegistryAuth{Server: "registry.example.com", Username: "alice", Password: password})
+	err := cm.registryLogin(t.Context(), &RegistryAuth{Server: "registry.example.com", Username: "alice", Password: password}, cm.buildEnv())
 	if err == nil || !strings.Contains(err.Error(), "docker login") || !strings.Contains(err.Error(), "unauthorized: bad credentials") {
 		t.Fatalf("registryLogin error = %v, want docker login failure carrying stderr", err)
 	}
@@ -127,7 +127,7 @@ func TestRegistryLoginChildEnvOmitsAgentCredentials(t *testing.T) {
 	t.Setenv("DD_AGENT_SECRET", "sentinel-secret")
 	cm := &ComposeManager{stacksDir: t.TempDir()}
 
-	if err := cm.registryLogin(t.Context(), &RegistryAuth{Server: "registry.example.com", Username: "alice", Password: "pw"}); err != nil {
+	if err := cm.registryLogin(t.Context(), &RegistryAuth{Server: "registry.example.com", Username: "alice", Password: "pw"}, cm.buildEnv()); err != nil {
 		t.Fatalf("registryLogin: %v", err)
 	}
 	raw, err := os.ReadFile(filepath.Join(filepath.Dir(argvPath), "env"))

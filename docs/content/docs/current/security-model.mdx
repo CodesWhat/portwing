@@ -162,7 +162,7 @@ made on the opened descriptor to prevent a path-swap race. Hot reload on
 `SIGHUP` adds or removes keys without restarting; the nonce LRU is preserved.
 
 The secret files named by `TOKEN_FILE`, `DD_AGENT_SECRET_FILE`,
-`ENROLLMENT_TOKEN_FILE` and `ENROLL_CODE_FILE` get a stricter startup check. A
+`ENROLLMENT_TOKEN_FILE`, `ENROLL_CODE_FILE` and `PORTWING_METRICS_AUTH_FILE` get a stricter startup check. A
 group- or world-readable file, a group/world-writable file or a path that isn't
 a regular file logs a warning and is still read. The next minor release refuses
 to start on them. `ALLOW_GROUP_READABLE_SECRETS=true` allows a group-readable
@@ -190,7 +190,7 @@ printf '%s' "$TOKEN" | portwing hash-token
 # $argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>
 ```
 
-At runtime Portwing compares the incoming token against the stored hash using Argon2id verification, still wrapped with `crypto/subtle` for the final byte comparison to prevent timing leakage. Cold verification is capped at two concurrent derivations across the agent; excess cold requests receive HTTP 429 before allocating Argon2 memory. Until the first successful verification, a locked-out source gets one cold recovery comparison per failure window, so a controller that shares an address with a noisy caller can still authenticate. At most one recovery derivation runs at a time, inside that cap of two; a failed comparison spends the opportunity without extending the window, and a refusal for capacity leaves it available. Another caller on the same source can use the opportunity first, and a configured Ed25519 key has an independent path. A successful verification caches only a fixed-size SHA-256 digest. A compromised environment variable dump or configuration file reveals only the hash.
+At runtime Portwing compares the incoming token against the stored hash using Argon2id verification, still wrapped with `crypto/subtle` for the final byte comparison to prevent timing leakage. Cold verification is capped at two concurrent derivations across the agent; excess cold requests receive HTTP 429 before allocating Argon2 memory. Until the first successful verification, a locked-out source gets one cold recovery comparison per failure window, so a controller that shares an address with a noisy caller can still recover while that comparison is unspent. At most one recovery derivation runs at a time, inside that cap of two; a failed comparison spends the opportunity without extending the window, and a refusal for capacity leaves it available. Another caller on the same source can use the opportunity first, and a configured Ed25519 key has an independent path. A successful verification caches only a fixed-size SHA-256 digest. A compromised environment variable dump or configuration file reveals only the hash.
 
 ---
 
@@ -259,6 +259,8 @@ the stacks directory.
 
 The denylist covers dynamic linker hijacking (`LD_*`), shell init-file injection (`BASH_ENV`, `ENV`), and Docker socket redirection (`DOCKER_HOST`, `DOCKER_CONTEXT`).
 
+**Registry login isolation.** A request that supplies `registryAuth` logs in and runs Compose against its own `DOCKER_CONFIG`: a private directory (`0700`, `config.json` `0600`) under the temp directory, removed when the request ends however it ends. It holds a copy of the operator's config with the supplied registry's `credHelpers` and `auths` entries dropped, so the request's login is the one Compose uses for that registry. That registry is also pinned to the file store, with or without an operator `credsStore`, so Docker never auto-selects a host credential helper for it. Other registries keep the operator's helpers and logins. When the operator's config has no credential state at all, the host helper the CLI would auto-detect (`osxkeychain`, `secretservice`, `pass` or `wincred`) is written into the copy's `credsStore`, so those registries still resolve through it. The config's credential fields are read the way the Docker CLI reads them, case-insensitively (`credhelpers` and `Auths` count), every spelling is merged and removed from the copy, and one canonical field of each is written. For Docker Hub the request's login is also written under `docker.io`, `index.docker.io`, `registry-1.docker.io` and `https://index.docker.io/v1/`, because Compose looks up the literal domain an image names. The registry is named once, the way `docker login` does (lowercased, scheme and path removed, Docker Hub's `index.docker.io`, `registry-1.docker.io` and `https://index.docker.io/v1/` all `docker.io`), and the login argument, the file-store pin and the entries removed from the copy all come from that one name. If the agent's environment sets `DOCKER_AUTH_CONFIG`, the Compose and `docker login` children get it with that registry removed (other registries stay, and the variable is dropped when none are left), so the environment can't hand Compose the operator's identity for it. Two overlapping deploys with different logins to the same registry can't replace each other's identity, and the login is never written to the operator's config. Requests without `registryAuth` use the operator's config as before.
+
 **Service-name flag-injection filter.** Service names in `ComposeRequest.Services` are rejected if they start with `-`. Docker Compose passes service names as positional arguments; a name like `--privileged` would be interpreted as a flag, potentially escalating privileges or altering Compose behaviour.
 
 These controls structurally prevent the class of root RCE via compose inputs demonstrated in Coolify (CVE-2025-64419 and CVE-2025-66209 through CVE-2025-66213).
@@ -267,16 +269,16 @@ These controls structurally prevent the class of root RCE via compose inputs dem
 
 ## Control 9 — Rate limiting
 
-Failed authentication attempts are tracked per remote source in a fixed one-minute window. A source is one IPv4 address (an IPv4-mapped IPv6 address counts as its IPv4 address) or one IPv6 /64 prefix, so rotating through the addresses of a /64 shares one budget. Credentials are checked first: a request that verifies is never refused by the lockout, and the lockout only decides whether a failed check is answered with 401 or 429. The window opens at the first failure and is not extended by later ones; once 60 seconds have passed since that first failure the counter resets:
+Failed authentication attempts are tracked per remote source in a fixed one-minute window. A source is one IPv4 address (an IPv4-mapped IPv6 address counts as its IPv4 address) or one IPv6 /64 prefix, so rotating through the addresses of a /64 shares one budget. Credentials are checked first, so a noisy caller's failures don't stop a valid credential from being checked, and the lockout decides whether a failed check is answered with 401 or 429. The 10-failure threshold is a response threshold, not a guessing budget: past it a wrong bearer is answered 429 but isn't counted again, so a separate allowance bounds the comparisons that still run. A locked-out source gets 10 further bearer comparisons (`TOKEN` or `TOKEN_HASH`) per window, reserved before each one runs; a correct credential returns its reservation, so only wrong guesses spend it. Once it is spent, every bearer request from that source is refused with 429 without being compared, correct or not, until the window ends. A configured Ed25519 signature is verified on a separate path and is never refused for a spent allowance. The window opens at the first failure and is not extended by later ones; once 60 seconds have passed since that first failure the counter resets:
 
 | Parameter | Value |
 |-----------|-------|
 | Failure threshold | 10 within 60 seconds |
-| Response | HTTP 401 for a failed check inside the budget; HTTP 429 for a failed check from a source that has used it, until the window expires. Valid credentials are never refused. |
-| Source table cap | 10,000 entries. Beyond the cap, a request from an untracked source with failing credentials gets HTTP 429 (fail closed); tracked sources and valid credentials are unaffected |
+| Response | HTTP 401 for a failed check inside the budget; HTTP 429 for a failed check from a source that has used it, until the window expires. A locked-out source's bearer is compared only while its allowance of 10 further comparisons per window lasts; after that it is refused without a comparison. Valid signatures are never refused. |
+| Source table cap | 10,000 entries. Beyond the cap, a request from an untracked source with failing credentials gets HTTP 429 (fail closed); tracked sources and valid signatures are unaffected; untracked sources share one allowance of 10 further bearer comparisons per window between them, then are refused without a comparison, so a valid bearer from an untracked source can get 429 while a flood of fresh addresses has exhausted that allowance, until the window ends |
 | Cleanup interval | Every 5 minutes (background goroutine) |
 | Per-source enrollment cap | 2 in-flight enrollment requests (32 agent-wide) |
-| Agent-wide cold Argon2 cap | 2 derivations; excess requests return HTTP 429 before allocation. A locked-out source gets one cold recovery comparison per window (one at a time agent-wide, inside the cap) until the first success |
+| Agent-wide cold Argon2 cap | 2 derivations; excess requests return HTTP 429 before allocation. A locked-out source gets one cold recovery comparison per window (one at a time agent-wide, inside the cap) until the first success; another caller on the same address can spend it first |
 
 Malformed and oversized enrollment bodies use a separate per-IP abuse window,
 while bad enrollment credentials use the authentication-failure window.
@@ -298,6 +300,7 @@ while bad enrollment credentials use the authentication-failure window.
 | Compose logs tail | 500 lines | Clamp the `logs` operation's `--tail`, which is otherwise unbounded |
 | Compose combined output | 10 MB | Bound buffered stdout+stderr from a compose subprocess |
 | Ed25519 signed-request body | 1 MiB (32 MiB for `POST /_portwing/compose`, at most 4 such bodies buffered at once, agent-wide) | Bound body buffering before signature verification |
+| Ed25519 unauthenticated body pool | 128 MiB agent-wide (`PREAUTH_BODY_BUDGET_BYTES`), at most 1/4 per source; each request is charged its full body allowance; non-positive disables | Stop unauthenticated sources from filling memory with buffered signed bodies. A request that would exceed its share or the pool's remaining bytes gets 429 before its body is read |
 | Ed25519 auth body read | 10 s deadline | Stop a slow-trickled body from holding a handler before authentication |
 | Enrollment request body | 64 KiB | Bound unauthenticated JSON parsing |
 | Cold Argon2id derivations | 2 | Bound memory-hard verification across the agent |

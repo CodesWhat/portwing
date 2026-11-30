@@ -35,6 +35,11 @@ import (
 )
 
 // hopByHopHeaders are headers that must not be forwarded by proxies.
+// nonceCacheStart is when the nonce cache's startup floor begins. A test that
+// signs requests older than the server's start overrides it to return the zero
+// time, which turns the floor off; the floor itself is covered in internal/auth.
+var nonceCacheStart = time.Now
+
 var hopByHopHeaders = map[string]bool{
 	"Connection":          true,
 	"Keep-Alive":          true,
@@ -151,6 +156,11 @@ type Server struct {
 	httpServer   *http.Server
 	startTime    time.Time
 
+	// metricsVerifier guards GET and HEAD /metrics only: it adds the optional
+	// read-only metrics credential to what the standard verifier accepts. Nil
+	// means the route uses verifier like every other.
+	metricsVerifier tokenVerifier
+
 	// readiness bounds the Docker ping the unauthenticated readiness routes
 	// perform. Its zero value is a working, empty cache, so Servers built as
 	// struct literals rather than through NewServer get the bound too.
@@ -236,6 +246,13 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		if err != nil {
 			return nil, fmt.Errorf("parsing TOKEN_HASH: %w", err)
 		}
+		// The read-only metrics credential must not also be the bearer behind
+		// TOKEN_HASH: a scraper holding it would control Docker. This is the
+		// one derivation the check costs, run once at startup; it leaves the
+		// verifier's cache cold either way.
+		if cfg.MetricsAuth != "" && params.Verify(cfg.MetricsAuth) {
+			return nil, fmt.Errorf("PORTWING_METRICS_AUTH_FILE must hold a different credential than TOKEN_HASH: a shared value would give the scraper full Docker access")
+		}
 		verifier = newArgon2Verifier(params)
 	}
 	// verifier == nil means no auth configured.
@@ -286,7 +303,7 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		}
 		ed25519Cfg = Ed25519Config{
 			Registry:       reg,
-			Nonces:         auth.NewNonceLRU(cfg.NonceLRUSize, cfg.MaxClockSkewSeconds),
+			Nonces:         auth.NewNonceLRUStartedAt(cfg.NonceLRUSize, cfg.MaxClockSkewSeconds, nonceCacheStart()),
 			MaxSkewSeconds: cfg.MaxClockSkewSeconds,
 		}
 	}
@@ -305,6 +322,15 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 			return nil, fmt.Errorf("refusing unauthenticated non-loopback bind %q: set authentication, bind to loopback, or additionally set ALLOW_UNAUTHENTICATED_REMOTE=true", cfg.BindAddress)
 		}
 		slog.Warn("no authentication configured: all requests will be accepted without credentials — set TOKEN, TOKEN_HASH, or AUTHORIZED_KEYS")
+	}
+
+	var metricsVerifier tokenVerifier
+	if cfg.MetricsAuth != "" {
+		if authDisabled(verifier, ed25519Cfg) {
+			slog.Warn("PORTWING_METRICS_AUTH_FILE is set but authentication is off: every route is open, so the metrics credential is ignored")
+		} else {
+			metricsVerifier = newMetricsCredentialVerifier(cfg.MetricsAuth, verifier)
+		}
 	}
 
 	// A shared secret on a plaintext listener that isn't loopback travels in the
@@ -349,6 +375,7 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		streamSem:    newConcurrencyLimiter(cfg.MaxStreamSessions),
 		execSem:      newConcurrencyLimiter(cfg.MaxExecSessions),
 	}
+	s.metricsVerifier = metricsVerifier
 	s.pollCtx, s.pollCancel = context.WithCancel(context.Background())
 	s.baseCtx, s.baseCancel = context.WithCancel(context.Background())
 	s.hijackIdle = hijackHalfCloseIdle
@@ -379,6 +406,10 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		}()
 	}
 
+	// Zero (a Config built without Load) keeps the limiter's default pool;
+	// Load turns a non-positive PREAUTH_BODY_BUDGET_BYTES into -1, which
+	// disables it.
+	s.rateLimiter.SetPreAuthBodyBudget(cfg.PreAuthBodyBudget)
 	if len(cfg.TrustedProxies) > 0 {
 		nets, err := ParseTrustedProxies(cfg.TrustedProxies)
 		if err != nil {
@@ -388,6 +419,9 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 	}
 	if s.enroller != nil {
 		s.enroller.ActorResolver = s.rateLimiter.clientIP
+		// Counted before the audit ring sees the denial, which folds or drops
+		// these under a flood, so the counter keeps the exact total.
+		s.enroller.OnDenied = s.metrics.IncAuthFailure
 	}
 
 	allowedOrigins, err := config.ParseOriginAllowlist(cfg.AllowedOrigins)
@@ -414,6 +448,9 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		Auditor:   s.auditor,
 		Requests:  s.metrics,
 		Actor:     s.rateLimiter.clientIP,
+	}
+	if s.metrics != nil {
+		guard.Denials = s.metrics
 	}
 	handler := RecoveryMiddleware(guard.Wrap(boundPreAuthBody(mux)))
 
@@ -500,8 +537,20 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// Every response behind it, denials included, is marked no-store: the
 	// credentials travel in custom headers, which a shared cache doesn't treat
 	// as making a response private the way it does for Authorization.
+	authWrapWith := func(v tokenVerifier, h http.HandlerFunc) http.Handler {
+		return noStoreResponses(s.rateLimiter.AuthMiddlewareWithEd25519(v, s.ed25519, s.auditor, s.metrics, http.HandlerFunc(h)))
+	}
 	authWrap := func(h http.HandlerFunc) http.Handler {
-		return noStoreResponses(s.rateLimiter.AuthMiddlewareWithEd25519(s.verifier, s.ed25519, s.auditor, s.metrics, http.HandlerFunc(h)))
+		return authWrapWith(s.verifier, h)
+	}
+	// The read-only metrics credential is accepted on GET and HEAD /metrics (the
+	// "GET /metrics" pattern serves both) and nowhere else, so
+	// /_portwing/metrics and every other route stay on authWrap.
+	metricsAuthWrap := authWrap
+	if s.metricsVerifier != nil {
+		metricsAuthWrap = func(h http.HandlerFunc) http.Handler {
+			return authWrapWith(s.metricsVerifier, h)
+		}
 	}
 
 	mux.Handle("GET /_portwing/info", authWrap(s.handleInfo))
@@ -509,7 +558,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.Handle("/_portwing/auth/rotation/", authWrap(s.handleKeyRotation))
 	mux.Handle("POST /_portwing/compose", authWrap(s.handleCompose))
 	mux.Handle("GET /_portwing/metrics", authWrap(s.handleMetrics))
-	mux.Handle("GET /metrics", authWrap(s.handleMetrics))
+	mux.Handle("GET /metrics", metricsAuthWrap(s.handleMetrics))
 	mux.Handle("GET /_portwing/audit", authWrap(s.handleAudit))
 	mux.Handle("GET /_portwing/audit/export", authWrap(s.handleAuditExport))
 	mcpHandler := authWrap(func(w http.ResponseWriter, r *http.Request) {

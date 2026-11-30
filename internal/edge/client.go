@@ -2945,6 +2945,7 @@ func (c *Client) originGuard() audit.OriginGuard {
 	// A nil *Registry stored in the interface would not compare equal to nil.
 	if c.metrics != nil {
 		guard.Requests = c.metrics
+		guard.Denials = c.metrics
 	}
 	return guard
 }

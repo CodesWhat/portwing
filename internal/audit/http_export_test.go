@@ -43,9 +43,9 @@ func TestServeExportHTTPCursorAndLimit(t *testing.T) {
 	t.Parallel()
 
 	logger := newExportTestLogger(t, 8)
-	logger.AuthFailure("a", http.MethodGet, "/1")
-	logger.AuthFailure("b", http.MethodGet, "/2")
-	logger.AuthFailure("c", http.MethodGet, "/3")
+	logger.APIRequest("a", http.MethodGet, "/1", OutcomeAllowed, 200, 0)
+	logger.APIRequest("b", http.MethodGet, "/2", OutcomeAllowed, 200, 0)
+	logger.APIRequest("c", http.MethodGet, "/3", OutcomeAllowed, 200, 0)
 	metrics := &exportMetricsRecorder{}
 
 	req := httptest.NewRequest(http.MethodGet, "/_portwing/audit/export?cursor="+FormatCursor(logger.Stats().Epoch, 1)+"&limit=1", nil)
@@ -129,9 +129,9 @@ func TestServeExportHTTPReportsCursorGenerationConflicts(t *testing.T) {
 	t.Run("overwritten", func(t *testing.T) {
 		t.Parallel()
 		logger := newExportTestLogger(t, 2)
-		logger.AuthFailure("a", http.MethodGet, "/1")
-		logger.AuthFailure("b", http.MethodGet, "/2")
-		logger.AuthFailure("c", http.MethodGet, "/3")
+		logger.APIRequest("a", http.MethodGet, "/1", OutcomeAllowed, 200, 0)
+		logger.APIRequest("b", http.MethodGet, "/2", OutcomeAllowed, 200, 0)
+		logger.APIRequest("c", http.MethodGet, "/3", OutcomeAllowed, 200, 0)
 		rr := httptest.NewRecorder()
 		ServeExportHTTP(rr, httptest.NewRequest(http.MethodGet, "/export?cursor="+FormatCursor(logger.Stats().Epoch, 0), nil), logger, nil)
 		if rr.Code != http.StatusConflict {
@@ -145,7 +145,7 @@ func TestServeExportHTTPReportsCursorGenerationConflicts(t *testing.T) {
 	t.Run("future", func(t *testing.T) {
 		t.Parallel()
 		logger := newExportTestLogger(t, 2)
-		logger.AuthFailure("a", http.MethodGet, "/1")
+		logger.APIRequest("a", http.MethodGet, "/1", OutcomeAllowed, 200, 0)
 		rr := httptest.NewRecorder()
 		ServeExportHTTP(rr, httptest.NewRequest(http.MethodGet, "/export?cursor="+FormatCursor(logger.Stats().Epoch, 99), nil), logger, nil)
 		if rr.Code != http.StatusConflict {
@@ -161,9 +161,9 @@ func TestServeExportHTTPBootstrapsWithoutCursor(t *testing.T) {
 	t.Parallel()
 
 	logger := newExportTestLogger(t, 2)
-	logger.AuthFailure("a", http.MethodGet, "/1")
-	logger.AuthFailure("b", http.MethodGet, "/2")
-	logger.AuthFailure("c", http.MethodGet, "/3")
+	logger.APIRequest("a", http.MethodGet, "/1", OutcomeAllowed, 200, 0)
+	logger.APIRequest("b", http.MethodGet, "/2", OutcomeAllowed, 200, 0)
+	logger.APIRequest("c", http.MethodGet, "/3", OutcomeAllowed, 200, 0)
 	rr := httptest.NewRecorder()
 	ServeExportHTTP(rr, httptest.NewRequest(http.MethodGet, "/export", nil), logger, nil)
 	if rr.Code != http.StatusOK {
@@ -198,7 +198,7 @@ func TestServeExportHTTPRejectsCursorFromPreviousGeneration(t *testing.T) {
 
 	fill := func(logger *Logger, n int) {
 		for i := 0; i < n; i++ {
-			logger.AuthFailure("a", http.MethodGet, "/x")
+			logger.APIRequest("a", http.MethodGet, "/x", OutcomeAllowed, 200, 0)
 		}
 	}
 
@@ -256,7 +256,7 @@ func TestServeExportHTTPSameGenerationCursorsPage(t *testing.T) {
 
 	logger := newExportTestLogger(t, 100)
 	for i := 0; i < 7; i++ {
-		logger.AuthFailure("a", http.MethodGet, "/x")
+		logger.APIRequest("a", http.MethodGet, "/x", OutcomeAllowed, 200, 0)
 	}
 	var seen []uint64
 	query := "?"

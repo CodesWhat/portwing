@@ -38,7 +38,7 @@ printf 'Portwing credential: ' >&2; read -rs TOKEN; echo >&2
 printf 'Authorization: Bearer %s\n' "$TOKEN" > "$AUTH_HEADER_FILE"; unset TOKEN
 ```
 
-**Rate limiting:** 10 failed auth attempts per source per fixed minute, where a source is an IPv4 address or an IPv6 /64. Credentials are checked first, so a request with valid credentials is never refused by this limit. A failed attempt from a source over the limit returns HTTP `429` until the window resets. With `TOKEN_HASH` and no verified request yet, a locked-out source still gets one cold comparison per window, so a correct token from a shared address is accepted once. Behind a reverse proxy, set `TRUSTED_PROXIES` so sources are real clients; see [Connection modes](/connection-modes#behind-a-reverse-proxy).
+**Rate limiting:** 10 failed auth attempts per source per fixed minute, where a source is an IPv4 address or an IPv6 /64. Credentials are checked first, so a noisy caller's failures don't stop a valid credential from being checked, though a bearer from a shared address can still get `429` once the allowance below is spent. A failed attempt from a source over the limit returns HTTP `429` until the window resets. A locked-out source gets 10 further bearer comparisons per window; once they are spent, bearer requests from it get `429` without being compared until the window resets, while Ed25519 signatures still verify. With `TOKEN_HASH` and no verified request yet, a locked-out source still gets one cold comparison per window, so a correct token from a shared address is accepted once. Behind a reverse proxy, set `TRUSTED_PROXIES` so sources are real clients; see [Connection modes](/connection-modes#behind-a-reverse-proxy).
 
 ---
 
@@ -154,7 +154,7 @@ Prometheus-format host and agent metrics. See [Observability](/observability) fo
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `GET` | `/_portwing/metrics` | Required | Agent metrics only, prefixed `portwing_`. Preferred for targeted scraping. |
-| `GET` | `/metrics` | Required | Alias for `/_portwing/metrics`. Provided for compatibility with default Prometheus scrape configs. |
+| `GET` | `/metrics` | Required | Alias for `/_portwing/metrics`. Provided for compatibility with default Prometheus scrape configs. Also accepts the read-only credential from `PORTWING_METRICS_AUTH_FILE`, which no other route accepts. |
 
 Both endpoints return `text/plain` in Prometheus exposition format 0.0.4.
 Standard mode requires auth. Edge mode exposes `/metrics` on its limited local
@@ -491,6 +491,14 @@ script that a build `RUN` or a container executes, or on a config file that a
 non-root container user must read.
 
 `operation` is required and must be one of: `up`, `down`, `pull`, `ps`, `logs`, `restart`, `stop`, `start`. `stackName` is required.
+
+`registryAuth` is optional. When present, the agent runs `docker login` and the
+Compose command against a private, request-scoped Docker config that is removed
+when the request ends. It's a copy of the agent's own Docker config minus any
+`credHelpers` or `auths` entry for `registryAuth.server`, so concurrent requests
+can't replace each other's registry login and the login is never written to the
+agent's config. Credential helpers and logins for other registries still work.
+Requests without `registryAuth` use the agent's Docker config unchanged.
 
 For the `logs` operation, `tail` defaults to 100 lines and is clamped to a
 maximum of 500 — the agent always passes an explicit `--tail`, so an unbounded

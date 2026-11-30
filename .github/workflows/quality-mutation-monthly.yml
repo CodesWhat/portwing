@@ -778,11 +778,16 @@ jobs:
             # Measured 92.86% in run 33901506579 (2026-09-04): killed 39,
             # lived 3 summed across portwing, banner, config, log, pool and
             # protocol.
+            #
+            # config needs the |40 coefficient too: run 46324624017 gathered
+            # its coverage in 160 ms, so the default budget (gather x 3) was
+            # under half a second and all 74 mutants TIMED OUT. That left the
+            # advisory entry unmeasured and the survivors record complete:false.
             floor: 90
             packages: |
               ./cmd/portwing|portwing|100
               ./internal/banner|banner|76.92
-              ./internal/config|config|97.75
+              ./internal/config|config|97.75|40
               ./internal/log|log|100
               ./internal/pool|pool|50.00|40
               ./internal/protocol|protocol|100|40

@@ -834,6 +834,16 @@ components:
             Why an edge request or compose operation was cancelled, as the
             controller gave it in a `dd:cancel` frame. Present only on
             `cancelled` records that carry one.
+        count:
+          type: integer
+          minimum: 2
+          description: >-
+            How many identical pre-auth denials this record stands for. Present
+            only on a coalesced `auth_failure`, `rate_limited` or pre-auth
+            denied `api_request` record; absent means 1. The same denial (event,
+            reason, source and route) within 10 seconds of the record's `ts` is
+            folded into it, so the count can rise after a consumer first reads
+            the record. `ts` is the first denial's.
 
     AuditResponse:
       type: object

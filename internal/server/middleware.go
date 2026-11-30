@@ -48,6 +48,14 @@ type coldTokenVerifier interface {
 	verifyRecovery(token string) (valid bool, attempted bool)
 }
 
+// cheapCredentialVerifier is implemented by a verifier that accepts a second
+// credential by a constant-time digest comparison of a high-entropy secret,
+// ahead of the one that may need a derivation. The middleware always compares
+// it first, with no allowance, and never reserves the cold recovery for it.
+type cheapCredentialVerifier interface {
+	verifyCheap(token string) bool
+}
+
 func verifyTokenWithCapacity(verifier tokenVerifier, token string) (bool, bool) {
 	if bounded, ok := verifier.(capacityTokenVerifier); ok {
 		return bounded.VerifyWithCapacity(token)
@@ -91,6 +99,12 @@ type RateLimiter struct {
 	maxFails int
 	window   time.Duration
 	maxIPs   int
+	// overflowCompares counts the bearer comparisons charged, in the window
+	// that began at overflowStart, to every source the full attempts table
+	// cannot track. They share one allowance of maxFails per window. Guarded
+	// by mu.
+	overflowCompares int
+	overflowStart    time.Time
 	// maxInFlight bounds concurrent credential checks from one source before
 	// any expensive verifier work begins.
 	maxInFlight int
@@ -114,6 +128,16 @@ type RateLimiter struct {
 	largeBodyMu sync.Mutex
 	largeBody   map[string]int
 	maxPreAuth  int
+
+	// bodyBudget is the agent-wide pool of bytes unauthenticated signed
+	// requests may have reserved for buffering their bodies: 0 means
+	// defaultPreAuthBodyBudget, negative disables the pool. bodyReserved and
+	// bodyBySource track what is held, in total and per limiter key. All three
+	// are guarded by bodyBudgetMu.
+	bodyBudgetMu sync.Mutex
+	bodyBudget   int64
+	bodyReserved int64
+	bodyBySource map[string]int64
 
 	trustedProxies []*net.IPNet
 
@@ -147,6 +171,12 @@ type ipAttempts struct {
 	// recoveryUsed is set while the window's one cold recovery comparison is
 	// reserved or spent. It resets whenever a new failure window starts.
 	recoveryUsed bool
+	// lockedCompares counts the bearer comparisons charged to the failure
+	// window whose firstFail equals lockedWindow, once the source is at the
+	// failure limit. A different firstFail means a newer window, so the count
+	// is stale and starts over.
+	lockedCompares int
+	lockedWindow   time.Time
 }
 
 // NewRateLimiter returns a RateLimiter that allows 10 failures per IP within
@@ -294,14 +324,15 @@ func (rl *RateLimiter) recordStall(ip string) bool {
 // within the window, without recording anything. Body admission consults it so
 // an over-budget source is held to the reduced read allowance instead of
 // holding a slot for a full read interval. A source the table has no room to
-// track is left to recordStall.
+// track counts as spent, the way recordStall treats it: otherwise a flood of
+// fresh sources would each get the full interval and only be refused after it.
 func (rl *RateLimiter) stallBudgetSpent(ip string) bool {
 	ip = limiterKey(ip)
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	a, ok := rl.stalls[ip]
 	if !ok {
-		return false
+		return len(rl.stalls) >= rl.maxIPs
 	}
 	return time.Since(a.firstFail) <= rl.window && a.count >= rl.maxFails
 }
@@ -647,6 +678,87 @@ func (rl *RateLimiter) releaseRecovery(ip string, window time.Time) {
 	}
 }
 
+// lockedComparison is a comparison reserved for a locked-out source, so it can
+// be handed back.
+type lockedComparison struct {
+	key    string
+	window time.Time
+	held   bool
+	// overflow marks a charge to the shared allowance of untracked sources,
+	// which window identifies by its start.
+	overflow bool
+}
+
+// overflowWindowOpen starts a fresh shared window for untracked sources when
+// the last one has run out, and reports the one in force. The caller holds
+// rl.mu.
+func (rl *RateLimiter) overflowWindowOpen(now time.Time) time.Time {
+	if rl.overflowStart.IsZero() || now.Sub(rl.overflowStart) > rl.window {
+		rl.overflowStart = now
+		rl.overflowCompares = 0
+	}
+	return rl.overflowStart
+}
+
+// reserveLockedComparison charges one bearer comparison to a locked-out
+// source before it runs. Past the failure limit, a wrong guess is answered 429
+// without being counted, so without a bound the source could keep testing
+// guesses all window. A locked-out source gets as many further comparisons per
+// window as its failure limit, reserved under the limiter mutex so concurrent
+// requests can't overshoot it. It reports false once those are spent, and the
+// caller must refuse the request without comparing anything. A source that is
+// not locked out holds no reservation and is not bounded here: its failures
+// are counted as they happen. A source the full table cannot track is treated
+// as locked out, and every such source draws from one shared allowance of the
+// same size per window, so a flood of fresh addresses can't test guesses
+// without limit either.
+func (rl *RateLimiter) reserveLockedComparison(ip string) (lockedComparison, bool) {
+	key := limiterKey(ip)
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	a, ok := rl.attempts[key]
+	if !ok && len(rl.attempts) >= rl.maxIPs {
+		window := rl.overflowWindowOpen(time.Now())
+		if rl.overflowCompares >= rl.maxFails {
+			return lockedComparison{}, false
+		}
+		rl.overflowCompares++
+		return lockedComparison{window: window, held: true, overflow: true}, true
+	}
+	if !ok || !rl.inLockedWindow(a) {
+		return lockedComparison{}, true
+	}
+	if !a.lockedWindow.Equal(a.firstFail) {
+		a.lockedWindow = a.firstFail
+		a.lockedCompares = 0
+	}
+	if a.lockedCompares >= rl.maxFails {
+		return lockedComparison{}, false
+	}
+	a.lockedCompares++
+	return lockedComparison{key: key, window: a.firstFail, held: true}, true
+}
+
+// releaseLockedComparison hands back a reservation whose comparison succeeded
+// or never ran, so a correct credential never spends the allowance. A
+// reservation from an earlier window is ignored; failures stay charged.
+func (rl *RateLimiter) releaseLockedComparison(c lockedComparison) {
+	if !c.held {
+		return
+	}
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if c.overflow {
+		if rl.overflowStart.Equal(c.window) && rl.overflowCompares > 0 {
+			rl.overflowCompares--
+		}
+		return
+	}
+	if a, ok := rl.attempts[c.key]; ok && a.lockedWindow.Equal(c.window) && a.lockedCompares > 0 {
+		a.lockedCompares--
+	}
+}
+
 // inLockedWindow reports whether a is at the failure limit inside its window.
 // The caller holds rl.mu.
 func (rl *RateLimiter) inLockedWindow(a *ipAttempts) bool {
@@ -788,6 +900,82 @@ func (rl *RateLimiter) tryAcquireLargeSignedBody(ip string) (func(), bool) {
 			defer rl.largeBodyMu.Unlock()
 			// The cap is one body per source, so releasing it clears the entry.
 			delete(rl.largeBody, key)
+		})
+	}, true
+}
+
+const (
+	// defaultPreAuthBodyBudget is the agent-wide pool for bodies buffered
+	// before a signed request is verified.
+	// It is sized so a source's quarter still holds one full 32 MiB compose
+	// upload.
+	defaultPreAuthBodyBudget int64 = 128 << 20
+	// preAuthBodyShareDivisor sets one source's cap on that pool: a source
+	// (an IPv4 address or an IPv6 /64) may hold at most 1/4 of it, so no
+	// single source can starve the others.
+	preAuthBodyShareDivisor = 4
+)
+
+// SetPreAuthBodyBudget sets the agent-wide pool of bytes that unauthenticated
+// signed requests may reserve for buffering their bodies. Zero keeps the
+// default (128 MiB) and a negative value disables the pool. Call it before the
+// limiter serves requests.
+func (rl *RateLimiter) SetPreAuthBodyBudget(n int64) {
+	rl.bodyBudgetMu.Lock()
+	defer rl.bodyBudgetMu.Unlock()
+	rl.bodyBudget = n
+}
+
+// preAuthBodyWant is how many bytes a signed request may buffer: its declared
+// length when that is known and under the cap, otherwise the cap it will be
+// read under.
+func preAuthBodyWant(r *http.Request) int64 {
+	limit := int64(maxSignedBodyBytes)
+	if wantsLargeSignedBody(r) {
+		limit = maxSignedComposeBodyBytes
+	}
+	if r.ContentLength > 0 && r.ContentLength < limit {
+		return r.ContentLength
+	}
+	return limit
+}
+
+// reservePreAuthBody takes the full want bytes from the agent-wide pool on
+// behalf of ip, without blocking. The charge is never clamped: it refuses a
+// request bigger than the per-source share, a source that would exceed its
+// share, and a pool without want bytes left, so the pool's total always bounds
+// what is buffered. The returned release is idempotent and must run on every
+// exit path.
+func (rl *RateLimiter) reservePreAuthBody(ip string, want int64) (func(), bool) {
+	rl.bodyBudgetMu.Lock()
+	defer rl.bodyBudgetMu.Unlock()
+	total := rl.bodyBudget
+	if total == 0 {
+		total = defaultPreAuthBodyBudget
+	}
+	if total < 0 {
+		return func() {}, true
+	}
+	share := max(total/preAuthBodyShareDivisor, 1)
+	n := max(want, 1)
+	key := limiterKey(ip)
+	if n > share || rl.bodyBySource[key]+n > share || rl.bodyReserved+n > total {
+		return nil, false
+	}
+	if rl.bodyBySource == nil {
+		rl.bodyBySource = make(map[string]int64)
+	}
+	rl.bodyBySource[key] += n
+	rl.bodyReserved += n
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			rl.bodyBudgetMu.Lock()
+			defer rl.bodyBudgetMu.Unlock()
+			rl.bodyReserved -= n
+			if rl.bodyBySource[key] -= n; rl.bodyBySource[key] <= 0 {
+				delete(rl.bodyBySource, key)
+			}
 		})
 	}, true
 }
@@ -967,11 +1155,15 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 
 		clientIP := rl.clientIP(r)
 
-		// Credentials are checked before any lockout applies. A request that
-		// verifies is never refused by the failed-auth limiter, so one noisy
-		// client behind a shared address can't lock out the controller. The
-		// limiter only decides how a failed check is answered (401, or 429
-		// once the source is locked out).
+		// Credentials are checked before the lockout applies, so one noisy
+		// client behind a shared address doesn't stop the controller's valid
+		// credential from being checked. That is bounded: a bearer is refused
+		// once the source's comparison allowance is spent, while signatures
+		// and the cold recovery still work. The limiter decides how a failed check is answered (401,
+		// or 429 once the source is locked out). For a bearer credential it
+		// also bounds how many further comparisons a locked-out source gets
+		// per window; a signature has no such bound, since it is verified
+		// against a public key and can't be guessed.
 
 		// If Ed25519 is configured and the request carries a signature, use
 		// that path exclusively. Reading the body first is required because
@@ -988,17 +1180,56 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			// shared address still verifies, but the source can't hold a slot
 			// for another full read interval. A second concurrent read is
 			// refused.
+			//
+			// The body is also reserved from the agent-wide pool, with each
+			// source held to a fraction of it, before anything is read. A
+			// source that can't get its share is refused like any other
+			// pre-auth overload. The reservation lasts until verification
+			// ends, the same as the per-source slot below. A large compose
+			// body reserves after it wins its large slot, so a second large
+			// body from one source is still turned away by that slot first.
+			releaseBytes := func() {}
+			defer func() { releaseBytes() }()
+			reserveBody := func() bool {
+				release, ok := rl.reservePreAuthBody(clientIP, preAuthBodyWant(r))
+				if ok {
+					releaseBytes = release
+				}
+				return ok
+			}
+			hasBody := r.Body != nil && r.Body != http.NoBody
+			if hasBody && !wantsLargeSignedBody(r) && !reserveBody() {
+				rejectLockedOut(w, r, clientIP, auditor, reg)
+				return
+			}
 			readDeadline := authBodyReadDeadline
 			var releaseOverBudget func()
-			if r.Body != nil && r.Body != http.NoBody && rl.stallBudgetSpent(clientIP) {
-				var ok bool
-				releaseOverBudget, ok = rl.tryAcquireOverBudgetRead(clientIP)
-				if !ok {
-					rejectLockedOut(w, r, clientIP, auditor, reg)
-					return
+			defer func() {
+				if releaseOverBudget != nil {
+					releaseOverBudget()
 				}
-				defer releaseOverBudget()
+			}()
+			// takeOverBudgetRead moves a source whose stall budget is spent
+			// onto the reduced read allowance, unless this request already
+			// holds one. It runs before admission and again after it, because
+			// admission can wait behind the source's other requests, and those
+			// can spend the budget meanwhile. It reports false when the
+			// source's one reduced read is taken.
+			takeOverBudgetRead := func() bool {
+				if releaseOverBudget != nil || !hasBody || !rl.stallBudgetSpent(clientIP) {
+					return true
+				}
+				release, ok := rl.tryAcquireOverBudgetRead(clientIP)
+				if !ok {
+					return false
+				}
+				releaseOverBudget = release
 				readDeadline = overBudgetReadDeadline()
+				return true
+			}
+			if !takeOverBudgetRead() {
+				rejectLockedOut(w, r, clientIP, auditor, reg)
+				return
 			}
 			releaseSlot, admitted := rl.admitPreAuth(w, r, clientIP, auditor, reg)
 			if !admitted {
@@ -1006,6 +1237,7 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			}
 			releasePreAuth := func() {
 				releaseSlot()
+				releaseBytes()
 				if releaseOverBudget != nil {
 					releaseOverBudget()
 				}
@@ -1036,9 +1268,22 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 						return
 					}
 					defer releaseLarge()
+					if !reserveBody() {
+						rejectLockedOut(w, r, clientIP, auditor, reg)
+						return
+					}
 					limit = maxSignedComposeBodyBytes
 				}
 				r.Body = http.MaxBytesReader(w, r.Body, limit)
+
+				// The stall table can have filled while this request waited for
+				// admission or its large slot. Check again before the read
+				// starts, so it doesn't get the full interval it would then
+				// be refused after.
+				if !takeOverBudgetRead() {
+					rejectLockedOut(w, r, clientIP, auditor, reg)
+					return
+				}
 
 				// Deadline the read itself, not just its size: a slow drip
 				// under the 1 MiB cap would otherwise pin this goroutine for
@@ -1135,17 +1380,27 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			return
 		}
 		// Credentials are verified before the lockout so a valid caller behind
-		// a shared address is never refused. That order must not let a
-		// locked-out source keep triggering cold Argon2 derivations, which
+		// a shared address is not refused out of hand. That order must not let
+		// a locked-out source keep triggering cold Argon2 derivations, which
 		// hold the agent-wide slots and starve other sources. So a locked-out
 		// source is only verified when the check is cheap (a raw compare, or
-		// a TOKEN_HASH whose derivation is already cached), or when it spends
+		// a TOKEN_HASH whose derivation is already cached) and its window's
+		// bounded allowance of such comparisons is unspent, or when it spends
 		// the one cold recovery comparison its failure window allows.
 		cold, isCold := verifier.(coldTokenVerifier)
+		// A verifier with a cheap credential (the metrics scrape secret) has it
+		// compared first, always. That comparison is a constant-time digest
+		// compare of a high-entropy file secret, so it needs no allowance, and
+		// a valid scrape never reaches the cold recovery. A value that doesn't
+		// match falls through to the control verifier under the ordinary rules.
+		cheapValid := false
+		if cheap, ok := verifier.(cheapCredentialVerifier); ok {
+			cheapValid = cheap.verifyCheap(provided)
+		}
 		lockedOutCold := func() bool {
 			return isCold && cold.wouldDerive() && rl.lockedOut(clientIP)
 		}
-		if lockedOutCold() && !rl.recoveryAvailable(clientIP) {
+		if !cheapValid && lockedOutCold() && !rl.recoveryAvailable(clientIP) {
 			rejectLockedOut(w, r, clientIP, auditor, reg)
 			return
 		}
@@ -1153,29 +1408,51 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 		if !admitted {
 			return
 		}
-		// Admission can wait for seconds behind the source's other requests,
-		// and those can push it into lockout or spend its recovery meanwhile.
-		// Without this recheck every queued request would still run a cold
-		// derivation. The reservation is atomic, so of several requests
-		// competing for one opportunity exactly one proceeds.
+		var lockedCmp lockedComparison
+		var valid, attempted bool
 		var recoveryWindow time.Time
 		recovering := false
-		if lockedOutCold() {
-			var ok bool
-			if recoveryWindow, ok = rl.reserveRecovery(clientIP); !ok {
-				releasePreAuth()
-				rejectLockedOut(w, r, clientIP, auditor, reg)
-				return
-			}
-			recovering = true
-		}
-		var valid, attempted bool
-		if recovering {
-			valid, attempted = cold.verifyRecovery(provided)
+		if cheapValid {
+			valid, attempted = true, true
 		} else {
-			valid, attempted = verifyTokenWithCapacity(verifier, provided)
+			// Admission can wait for seconds behind the source's other
+			// requests, and those can push it into lockout or spend its
+			// recovery meanwhile. Without this recheck every queued request
+			// would still run a cold derivation. The reservation is atomic, so
+			// of several requests competing for one opportunity exactly one
+			// proceeds. The one cold recovery is its own allowance, apart from
+			// the comparisons.
+			if lockedOutCold() {
+				var ok bool
+				if recoveryWindow, ok = rl.reserveRecovery(clientIP); !ok {
+					releasePreAuth()
+					rejectLockedOut(w, r, clientIP, auditor, reg)
+					return
+				}
+				recovering = true
+			}
+			if !recovering {
+				// A locked-out source's raw or cached comparisons are bounded:
+				// each draws from the source's post-lockout allowance before it
+				// runs, so a spent source is refused without comparing anything.
+				var cmpOK bool
+				lockedCmp, cmpOK = rl.reserveLockedComparison(clientIP)
+				if !cmpOK {
+					releasePreAuth()
+					rejectLockedOut(w, r, clientIP, auditor, reg)
+					return
+				}
+			}
+			if recovering {
+				valid, attempted = cold.verifyRecovery(provided)
+			} else {
+				valid, attempted = verifyTokenWithCapacity(verifier, provided)
+			}
 		}
 		releasePreAuth()
+		if valid || !attempted {
+			rl.releaseLockedComparison(lockedCmp)
+		}
 		if !attempted {
 			// The agent-wide cold Argon2 slots are full. That is the agent's
 			// own capacity limit, not a credential verdict, so it doesn't
@@ -1220,8 +1497,16 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			reg.IncInFlight()
 			defer reg.DecInFlight()
 		}
+		// A request that authenticated only with the read-only metrics
+		// credential is budgeted in the audit ring like a pre-auth denial, so a
+		// scrape flood can't displace control records. The sink and the
+		// counters see it as before.
+		var auditOpts []audit.Option
+		if cheapValid {
+			auditOpts = append(auditOpts, audit.WithBudgeted())
+		}
 		serveRecorded(next, rw, r, func() {
-			auditor.APIRequest(clientIP, r.Method, r.URL.Path, audit.OutcomeAllowed, rw.code, ms(start))
+			auditor.APIRequest(clientIP, r.Method, r.URL.Path, audit.OutcomeAllowed, rw.code, ms(start), auditOpts...)
 			if reg != nil {
 				reg.IncRequest(r.Method, rw.code)
 				reg.ObserveRequestDuration(time.Since(start).Seconds())

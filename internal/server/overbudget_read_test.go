@@ -160,6 +160,49 @@ func TestOverBudgetSourceReadUsesReducedDeadline(t *testing.T) {
 	}
 }
 
+// A request that checked the stall table while it had room, then waited behind
+// the source's other request for admission, must be held to the reduced read
+// if the budget filled while it waited, not get the full interval.
+// Not parallel: it shrinks authBodyReadDeadline.
+func TestOverBudgetRecheckedAfterAdmission(t *testing.T) {
+	shrinkAuthBodyReadDeadline(t, 10*time.Second)
+	ts, rl, priv, _ := newOverBudgetServer(t)
+	rl.maxPreAuth = 1
+
+	holder := dialSigned(t, ts, priv, []byte("hello"), false)
+	waitForPreAuthRefs(t, rl, overBudgetIP, 1)
+	waiter := dialSigned(t, ts, priv, []byte("hello"), false)
+	waitForPreAuthRefs(t, rl, overBudgetIP, 2)
+	if rl.stallBudgetSpent(overBudgetIP) {
+		t.Fatal("setup: the budget must still have room when the waiter queued")
+	}
+
+	spendStallBudget(rl, overBudgetIP)
+	_ = holder.Close()
+
+	start := time.Now()
+	if code := readStatus(t, waiter, 4*time.Second); code != http.StatusTooManyRequests {
+		t.Fatalf("waiter admitted after the budget filled: status %d, want 429 after the reduced read", code)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("waiter's read took %v, want about the reduced %v", elapsed, overBudgetReadDeadline())
+	}
+	if n := overBudgetReadsHeld(rl, overBudgetIP); n != 0 {
+		t.Fatalf("over-budget read still held after the request: %d", n)
+	}
+}
+
+func waitForPreAuthRefs(t *testing.T, rl *RateLimiter, ip string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for preAuthRefs(rl, limiterKey(ip)) != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("pre-auth refs for %s = %d, want %d", ip, preAuthRefs(rl, limiterKey(ip)), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // Not parallel: it shrinks authBodyReadDeadline.
 func TestOverBudgetReadDeadlineBounds(t *testing.T) {
 	for _, tc := range []struct {
@@ -175,4 +218,77 @@ func TestOverBudgetReadDeadlineBounds(t *testing.T) {
 			t.Errorf("interval %v: deadline %v, want %v", tc.interval, got, tc.want)
 		}
 	}
+}
+
+func TestStallBudgetSpentTreatsUntrackableSourceAsSpent(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	rl.maxIPs = 1
+
+	if rl.stallBudgetSpent("198.51.100.2") {
+		t.Fatal("an empty table has room: a new source must not be over budget")
+	}
+	rl.recordStall("198.51.100.1")
+	if rl.stallBudgetSpent("198.51.100.1") {
+		t.Fatal("a tracked source under its stall limit must not be over budget")
+	}
+	if !rl.stallBudgetSpent("198.51.100.2") {
+		t.Fatal("a source the full table can't track must be treated as over budget")
+	}
+}
+
+// With the stall table full, a new untracked source must get the reduced read
+// allowance, not the full interval, and its stall is still refused with 429.
+// Not parallel: it shrinks authBodyReadDeadline.
+func TestFullStallTableNewSourceTakesReducedReadDeadline(t *testing.T) {
+	shrinkAuthBodyReadDeadline(t, 5*time.Second)
+	ts, rl, priv, _ := newOverBudgetServer(t)
+	rl.maxIPs = 1
+	rl.recordStall("198.51.100.9")
+	if rl.stallBudgetSpent("198.51.100.9") {
+		t.Fatal("setup: the filler source should be under its own stall limit")
+	}
+
+	c := dialSigned(t, ts, priv, []byte("hello"), false)
+	start := time.Now()
+	code := readStatus(t, c, 3*time.Second)
+	elapsed := time.Since(start)
+	if code != http.StatusTooManyRequests {
+		t.Fatalf("stalled read from an untracked source: status %d, want 429", code)
+	}
+	if elapsed < 300*time.Millisecond || elapsed > 2500*time.Millisecond {
+		t.Fatalf("stalled read ended after %v, want about %v", elapsed, overBudgetReadDeadline())
+	}
+	if n := overBudgetReadsHeld(rl, overBudgetIP); n != 0 {
+		t.Fatalf("reduced read still held after the request: %d", n)
+	}
+}
+
+// A second concurrent read from an untracked source while the table is full is
+// refused at once, the same as for an over-budget tracked source.
+// Not parallel: it shrinks authBodyReadDeadline.
+func TestFullStallTableSecondConcurrentReadRefused(t *testing.T) {
+	shrinkAuthBodyReadDeadline(t, 10*time.Second)
+	ts, rl, priv, _ := newOverBudgetServer(t)
+	rl.maxIPs = 1
+	rl.recordStall("198.51.100.9")
+
+	stalled := dialSigned(t, ts, priv, []byte("hello"), false)
+	deadline := time.Now().Add(2 * time.Second)
+	for overBudgetReadsHeld(rl, overBudgetIP) != 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("stalled untracked request never took its reduced read")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	second := dialSigned(t, ts, priv, []byte("hello"), true)
+	start := time.Now()
+	if code := readStatus(t, second, 3*time.Second); code != http.StatusTooManyRequests {
+		t.Fatalf("second concurrent read: status %d, want 429", code)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("second read took %v to be refused", time.Since(start))
+	}
+	_ = stalled.Close()
 }

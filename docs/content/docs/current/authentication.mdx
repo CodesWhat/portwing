@@ -112,7 +112,12 @@ a timestamp skew greater than the allowed window (60 seconds by default, set by
 `MAX_CLOCK_SKEW_SECONDS`), and tracks nonces in an in-memory
 LRU to prevent replay. Each nonce is retained for at least twice the skew
 window before it can be evicted, so a nonce stays blocked for as long as its
-timestamp could still verify.
+timestamp could still verify. The cache doesn't survive a restart, so the agent
+refuses any request signed before it started (with one second of grace), which
+keeps a request the previous process accepted from being replayed once after
+the restart. That refusal is reported as `timestamp-skew`. A request signed
+after the agent came up verifies at once. A signature dated ahead of the
+controller's clock can outlast a restart, so use TLS and keep the clocks close.
 
 Version 2 signatures cover the method, request target, body hash, timestamp and
 nonce, but not which agent they're meant for, and each agent keeps its own
