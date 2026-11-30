@@ -329,9 +329,14 @@ with root-owned files that the agent cannot read after a restart.
 
 **Requiring v3 everywhere.** `SIGNATURE_MIN_VERSION=3` refuses version 2 and
 legacy signatures for all keys, locked or not, with
-`X-Portwing-Reason: signature-version-too-low`. `2` refuses only legacy. The
-default is `1`, which accepts everything. Like the lock, the minimum is only
-reported after the signature verified.
+`X-Portwing-Reason: signature-version-too-low`. `2` refuses a request with no
+version header and verifies the complete version 2 target, query included, but
+it cannot prove which format the signer used: for a query-free path that needs
+no escaping, legacy and version 2 sign the same bytes, so a signature made the
+legacy way verifies under the version 2 header. Use `3` where you need the
+formats kept apart; version 3 signs a domain tag and the audience. The default
+is `1`, which accepts everything. Like the lock, the minimum is only reported
+after the signature verified.
 
 **Persistence.** Container images prepare `/data/credentials`; mount a volume
 there, or set `STATE_DIR`. It defaults to `KEY_ROTATION_DIR` when that is set.
