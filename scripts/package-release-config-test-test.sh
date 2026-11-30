@@ -980,6 +980,21 @@ expect_release_contract_failure \
 	"the package release contract must reject a native-package check that ignores extra draft assets"
 restore_release_workflows
 
+sed 's/^      cancel-in-progress: false$/      cancel-in-progress: false\n      queue: max/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: release.yml must not use the concurrency queue key" \
+	"the package release contract must reject a queue key that actionlint does not accept"
+restore_release_workflows
+
+# shellcheck disable=SC2016 # sed pattern for the literal markdown backticks.
+sed 's/concurrency `queue: max`/concurrency queue/' "${fixture}/RELEASING.md" >"${fixture}/RELEASING.md.tmp"
+mv "${fixture}/RELEASING.md.tmp" "${fixture}/RELEASING.md"
+expect_release_contract_failure \
+	"FAIL: RELEASING.md must document why the stable promotion group does not use queue: max" \
+	"the package release contract must reject release docs that drop the queue decision"
+cp RELEASING.md "${fixture}/RELEASING.md"
+
 sed 's/^      - "staging-{{ .Version }}"$/      - "{{ .Version }}"/' "${fixture}/.goreleaser.yml" >"${fixture}/.goreleaser.yml.tmp"
 mv "${fixture}/.goreleaser.yml.tmp" "${fixture}/.goreleaser.yml"
 expect_release_contract_failure \

@@ -1211,6 +1211,16 @@ STUB
 	rm -rf "${stale_fixture}"
 fi
 
+# GitHub's concurrency `queue: max` would keep every waiting stable promotion,
+# but actionlint rejects the key and this workflow is a required check, so the
+# workflow must not carry it and RELEASING.md must say why.
+if active_lines ".github/workflows/release.yml" | grep -Eq '^[[:space:]]+queue:'; then
+	echo "FAIL: release.yml must not use the concurrency queue key while actionlint rejects it" >&2
+	failures=$((failures + 1))
+fi
+# shellcheck disable=SC2016 # literal backticks in the documented key, not a command substitution
+require_text "RELEASING.md" 'concurrency `queue: max`' "RELEASING.md must document why the stable promotion group does not use queue: max"
+
 # Run the publish step against a gh stub that serves one release from a state
 # file, so the by-id read, the PATCH and the already-published retry are
 # exercised for real.

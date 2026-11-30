@@ -710,7 +710,10 @@ jobs:
     # at the same time and the "is a newer stable already out" check below
     # reads a settled state. Prereleases never touch `latest` and keep a
     # per-ref group so they cannot displace a queued stable promotion. GitHub
-    # keeps one pending run per group: rerun a promotion that was displaced.
+    # keeps one pending run per group by default: rerun a promotion that was
+    # displaced. `queue: max` would keep them all, but actionlint 1.7.x rejects
+    # the key (this file is a required check), so it stays off until actionlint
+    # accepts it.
     concurrency:
       group: ${{ contains(github.ref_name, '-') && format('release-promote-{0}', github.ref) || 'release-promote-stable' }}
       cancel-in-progress: false
