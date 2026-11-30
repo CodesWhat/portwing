@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A controller sharing an address with a noisy caller is no longer locked out of a `TOKEN_HASH` agent that hasn't verified anything yet. Before the first success, a locked-out source was refused with 429 without its credential being compared at all. It now gets one cold comparison per failure window, at most one such comparison runs at a time inside the existing cap of two derivations, a refusal for capacity leaves the opportunity available, and a failed comparison doesn't extend the window. Another caller on the same address can use the opportunity first, and an Ed25519 key is unaffected.
 - `AGENTS.md` listed three direct dependencies when `go.mod` has six. The list now matches, and `scripts/go-direct-deps-test.sh` fails the release checks if `go.mod` or the `x/crypto` imports drift from it.
 - `AGENTS.md` said the fuzz smoke and the ClusterFuzzLite tier cover ten targets. There are eleven, and the counts now say so.
 - A new test builds the binary with the release `-X` version override and checks `portwing version` prints it, so a change that makes `AgentVersion` ignore the linker flag can't ship a release reporting `0.0.0-dev`.

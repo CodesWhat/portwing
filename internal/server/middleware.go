@@ -42,6 +42,10 @@ type capacityTokenVerifier interface {
 // would run one, so a locked-out source can be refused before any work starts.
 type coldTokenVerifier interface {
 	wouldDerive() bool
+	// verifyRecovery is the cold verification a locked-out source gets once
+	// per failure window. At most one runs at a time agent-wide, inside the
+	// verifier's own cold-derivation cap.
+	verifyRecovery(token string) (valid bool, attempted bool)
 }
 
 func verifyTokenWithCapacity(verifier tokenVerifier, token string) (bool, bool) {
@@ -133,6 +137,9 @@ type ipAttempts struct {
 	count     int
 	firstFail time.Time
 	inFlight  int
+	// recoveryUsed is set while the window's one cold recovery comparison is
+	// reserved or spent. It resets whenever a new failure window starts.
+	recoveryUsed bool
 }
 
 // NewRateLimiter returns a RateLimiter that allows 10 failures per IP within
@@ -465,6 +472,7 @@ func (rl *RateLimiter) recordAuthFailure(ip string) bool {
 	if a.firstFail.IsZero() || now.Sub(a.firstFail) > rl.window {
 		a.count = 1
 		a.firstFail = now
+		a.recoveryUsed = false
 		return false
 	}
 	if a.count >= rl.maxFails {
@@ -491,6 +499,47 @@ func (rl *RateLimiter) lockedOut(ip string) bool {
 	return a.count >= rl.maxFails
 }
 
+// recoveryAvailable reports, without changing state, whether ip is a tracked,
+// locked-out source whose window's cold recovery comparison is still unspent.
+// A source that can't be tracked (table full) never has one.
+func (rl *RateLimiter) recoveryAvailable(ip string) bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	a, ok := rl.attempts[limiterKey(ip)]
+	return ok && rl.inLockedWindow(a) && !a.recoveryUsed
+}
+
+// reserveRecovery atomically takes the one cold recovery comparison a tracked,
+// locked-out source gets per failure window. It returns the window the
+// reservation belongs to, which releaseRecovery needs to hand it back.
+func (rl *RateLimiter) reserveRecovery(ip string) (time.Time, bool) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	a, ok := rl.attempts[limiterKey(ip)]
+	if !ok || !rl.inLockedWindow(a) || a.recoveryUsed {
+		return time.Time{}, false
+	}
+	a.recoveryUsed = true
+	return a.firstFail, true
+}
+
+// releaseRecovery returns a reservation that never reached a credential
+// comparison (the agent's cold capacity was full). A reservation from an
+// earlier window is ignored.
+func (rl *RateLimiter) releaseRecovery(ip string, window time.Time) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if a, ok := rl.attempts[limiterKey(ip)]; ok && a.firstFail.Equal(window) {
+		a.recoveryUsed = false
+	}
+}
+
+// inLockedWindow reports whether a is at the failure limit inside its window.
+// The caller holds rl.mu.
+func (rl *RateLimiter) inLockedWindow(a *ipAttempts) bool {
+	return !a.firstFail.IsZero() && time.Since(a.firstFail) <= rl.window && a.count >= rl.maxFails
+}
+
 // RecordFailure records a failed authentication attempt for the given IP.
 // If the total number of tracked IPs exceeds the limit, the failure is silently
 // dropped to prevent memory exhaustion. The admission check refuses untracked
@@ -514,6 +563,7 @@ func (rl *RateLimiter) RecordFailure(ip string) {
 	if time.Since(a.firstFail) > rl.window {
 		a.count = 1
 		a.firstFail = time.Now()
+		a.recoveryUsed = false
 		return
 	}
 
@@ -949,12 +999,13 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 		// locked-out source keep triggering cold Argon2 derivations, which
 		// hold the agent-wide slots and starve other sources. So a locked-out
 		// source is only verified when the check is cheap (a raw compare, or
-		// a TOKEN_HASH whose derivation is already cached).
+		// a TOKEN_HASH whose derivation is already cached), or when it spends
+		// the one cold recovery comparison its failure window allows.
+		cold, isCold := verifier.(coldTokenVerifier)
 		lockedOutCold := func() bool {
-			cold, ok := verifier.(coldTokenVerifier)
-			return ok && cold.wouldDerive() && rl.lockedOut(clientIP)
+			return isCold && cold.wouldDerive() && rl.lockedOut(clientIP)
 		}
-		if lockedOutCold() {
+		if lockedOutCold() && !rl.recoveryAvailable(clientIP) {
 			rejectLockedOut(w, r, clientIP, auditor, reg)
 			return
 		}
@@ -963,25 +1014,48 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			return
 		}
 		// Admission can wait for seconds behind the source's other requests,
-		// and those can push it into lockout meanwhile. Without this recheck
-		// every queued request would still run a cold derivation.
+		// and those can push it into lockout or spend its recovery meanwhile.
+		// Without this recheck every queued request would still run a cold
+		// derivation. The reservation is atomic, so of several requests
+		// competing for one opportunity exactly one proceeds.
+		var recoveryWindow time.Time
+		recovering := false
 		if lockedOutCold() {
-			releasePreAuth()
-			rejectLockedOut(w, r, clientIP, auditor, reg)
-			return
+			var ok bool
+			if recoveryWindow, ok = rl.reserveRecovery(clientIP); !ok {
+				releasePreAuth()
+				rejectLockedOut(w, r, clientIP, auditor, reg)
+				return
+			}
+			recovering = true
 		}
-		valid, attempted := verifyTokenWithCapacity(verifier, provided)
+		var valid, attempted bool
+		if recovering {
+			valid, attempted = cold.verifyRecovery(provided)
+		} else {
+			valid, attempted = verifyTokenWithCapacity(verifier, provided)
+		}
 		releasePreAuth()
 		if !attempted {
 			// The agent-wide cold Argon2 slots are full. That is the agent's
 			// own capacity limit, not a credential verdict, so it doesn't
-			// touch the source's failure budget.
+			// touch the source's failure budget or spend its recovery.
+			if recovering {
+				rl.releaseRecovery(clientIP, recoveryWindow)
+			}
 			auditor.RateLimited(clientIP, r.Method, r.URL.Path)
 			if reg != nil {
 				reg.IncRequest(r.Method, http.StatusTooManyRequests)
 				reg.IncRateLimited()
 			}
 			rejectUnadmitted(w, r, "authentication verification capacity exceeded", http.StatusTooManyRequests)
+			return
+		}
+		if recovering && !valid {
+			// A failed recovery comparison keeps the opportunity spent and
+			// leaves the window alone: the source is already at its limit, so
+			// the failure isn't counted again.
+			rejectLockedOut(w, r, clientIP, auditor, reg)
 			return
 		}
 

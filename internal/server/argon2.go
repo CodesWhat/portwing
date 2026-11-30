@@ -185,6 +185,9 @@ type argon2Verifier struct {
 	cacheOnce  atomic.Pointer[[sha256.Size]byte]
 	slowVerify func(string) bool
 	slowSlots  chan struct{}
+	// recovering is set while a locked-out source's recovery derivation runs,
+	// so at most one of the two cold slots serves recovery at a time.
+	recovering atomic.Bool
 }
 
 func newArgon2Verifier(params *Argon2idParams) *argon2Verifier {
@@ -211,6 +214,18 @@ func (v *argon2Verifier) Verify(token string) bool {
 // derivation, which is the case until a first success has primed the cache.
 func (v *argon2Verifier) wouldDerive() bool {
 	return v.cacheOnce.Load() == nil
+}
+
+// verifyRecovery runs the cold verification a locked-out source gets once per
+// failure window. It takes at most one of the cold slots, and at most one
+// recovery runs at a time, so ordinary cold traffic always keeps a slot.
+// attempted is false when a recovery is already running or the slots are full.
+func (v *argon2Verifier) verifyRecovery(token string) (bool, bool) {
+	if !v.recovering.CompareAndSwap(false, true) {
+		return false, false
+	}
+	defer v.recovering.Store(false)
+	return v.VerifyWithCapacity(token)
 }
 
 // VerifyWithCapacity rejects excess cold Argon2 work before the derivation
