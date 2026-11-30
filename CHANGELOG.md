@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The two inputs that crashed the nightly Compose request fuzzer on 11-26 and 11-27 (a file path that is also a directory prefix of another file) are now committed as seed corpus entries, so the regression check runs them on every `go test`.
 - The quality-lane notifier now opens a tracking issue when a scheduled run is cancelled, not just when it fails, so a cron run that never finished no longer goes unnoticed. It also watches the ZAP Baseline, Grype & Gosec and OpenSSF Scorecard workflows. A cancelled manual run still does nothing.
 - `AGENTS.md` listed three direct dependencies when `go.mod` has six. The list now matches, and `scripts/go-direct-deps-test.sh` fails the release checks if `go.mod` or the `x/crypto` imports drift from it.
 - `AGENTS.md` said the fuzz smoke and the ClusterFuzzLite tier cover ten targets. There are eleven, and the counts now say so.
