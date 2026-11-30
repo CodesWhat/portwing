@@ -167,8 +167,13 @@ fi
 repo="$(new_repo scope-foreign)"
 printf 'package a\n\nvar X = 1\n' >"$repo/internal/a/a.go"
 git_q -C "$repo" commit -q -am "change a"
+printf 'package b\n\nvar Y = 1\n' >"$repo/internal/b/b.go"
+git_q -C "$repo" commit -q -am "change b"
 head_sha="$(git -C "$repo" rev-parse HEAD)"
+# A local commit no remote-tracking ref contains, and the base commit that
+# origin/dev/v1.0 already holds.
 other_sha="$(git -C "$repo" rev-parse HEAD~1)"
+remote_sha="$(git -C "$repo" rev-parse origin/dev/v1.0)"
 rm -f "$repo/.git/portwing-prepush-scope"
 # Prints only what the script writes to stderr; the exit status is the script's.
 push_scope() { (cd "$repo" && printf '%s\n' "$@" | { bash "$scope_script" >/dev/null; } 2>&1); }
@@ -188,6 +193,27 @@ if push_scope "refs/heads/ghost 0123456789abcdef0123456789abcdef01234567 refs/he
 fi
 if ! push_scope "refs/heads/feature $head_sha refs/heads/feature $zero" "(delete) $zero refs/heads/old $other_sha" >/dev/null; then
 	fail "prepush-scope refused a push of HEAD alongside a branch delete"
+fi
+
+# The runbook's "git push origin origin/main:dev/v1.0" sends a commit that is
+# not HEAD but is already on a remote-tracking ref. It adds no new code, so it
+# passes and, alone, skips the heavy checks like a delete-only push.
+git_q -C "$repo" update-ref refs/remotes/origin/main "$remote_sha"
+rm -f "$repo/.git/portwing-prepush-scope"
+if ! push_scope "refs/remotes/origin/main $remote_sha refs/heads/dev/v1.0 $remote_sha" >/dev/null; then
+	fail "prepush-scope refused a push of a commit already on a remote-tracking ref"
+elif [ "$(cat "$repo/.git/portwing-prepush-scope")" != "delete" ]; then
+	fail "prepush-scope remote-only push record: got [$(cat "$repo/.git/portwing-prepush-scope")]"
+fi
+# Mixed with HEAD, only HEAD is recorded and checked.
+if ! push_scope "refs/heads/feature $head_sha refs/heads/feature $zero" "refs/remotes/origin/main $remote_sha refs/heads/dev/v1.0 $remote_sha" >/dev/null; then
+	fail "prepush-scope refused HEAD pushed together with a commit already on a remote"
+elif [ "$(cat "$repo/.git/portwing-prepush-scope")" != "$(printf 'push\nsource %s' "$head_sha")" ]; then
+	fail "prepush-scope mixed push record: got [$(cat "$repo/.git/portwing-prepush-scope")]"
+fi
+# A local-only commit stays refused next to one that is on a remote.
+if push_scope "refs/remotes/origin/main $remote_sha refs/heads/dev/v1.0 $remote_sha" "refs/heads/other $other_sha refs/heads/other $zero" >/dev/null; then
+	fail "prepush-scope accepted a local-only commit pushed alongside a remote-reachable one"
 fi
 
 if [ "$failures" -ne 0 ]; then

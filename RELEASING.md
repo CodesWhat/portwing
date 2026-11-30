@@ -335,6 +335,10 @@ git push origin origin/main:dev/v1.0
 gh workflow run main-is-released.yml --ref main -f require_tree_parity=true
 ```
 
+The pre-push hook lets this push through from any checkout, because
+`origin/main` is already on a remote-tracking ref and adds no new code. A commit
+that exists only locally and is not `HEAD` is still refused.
+
 A promotion is a two-parent merge, so `main` gains a merge commit the dev
 branch doesn't have. The daily `Release: Main Is Released` run checks that every
 commit on `main` is an ancestor of the dev branch, and it stays red until dev
