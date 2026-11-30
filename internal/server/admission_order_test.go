@@ -3,13 +3,17 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -255,9 +259,16 @@ func TestRecordAuthFailureWindowAndCapacity(t *testing.T) {
 
 func signedComposeRequest(t *testing.T, priv ed25519.PrivateKey, size int) *http.Request {
 	t.Helper()
+	return signedComposeRequestFrom(t, priv, size, "203.0.113.20:1")
+}
+
+// signedComposeRequestFrom is signedComposeRequest from a chosen source, for
+// tests that need several distinct sources.
+func signedComposeRequestFrom(t *testing.T, priv ed25519.PrivateKey, size int, remoteAddr string) *http.Request {
+	t.Helper()
 	body := bytes.Repeat([]byte("a"), size)
 	req := httptest.NewRequest(http.MethodPost, composePath, bytes.NewReader(body))
-	req.RemoteAddr = "203.0.113.20:1"
+	req.RemoteAddr = remoteAddr
 	signEd25519Request(t, req, body, priv, time.Now().Unix(), freshNonce(t))
 	return req
 }
@@ -334,14 +345,15 @@ func TestEd25519ComposeLargeBodiesAreBoundedAgentWide(t *testing.T) {
 	var got atomic.Int64
 	h := rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, drainHandler(&got))
 
+	// One source can hold only one slot, so fill the pool from four distinct
+	// sources.
 	for i := 0; i < maxLargeSignedBodies; i++ {
-		largeSignedBodySlots <- struct{}{}
-	}
-	t.Cleanup(func() {
-		for len(largeSignedBodySlots) > 0 {
-			<-largeSignedBodySlots
+		release, ok := rl.tryAcquireLargeSignedBody(fmt.Sprintf("198.51.100.%d", i+1))
+		if !ok {
+			t.Fatalf("source %d could not take a large slot from an empty pool", i+1)
 		}
-	})
+		t.Cleanup(release)
+	}
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, signedComposeRequest(t, priv, 2<<20))
@@ -495,7 +507,9 @@ func TestEd25519ComposeLargeSlotHeldUntilHandlerReturns(t *testing.T) {
 	var wg sync.WaitGroup
 	codes := make(chan int, maxLargeSignedBodies)
 	for i := 0; i < maxLargeSignedBodies; i++ {
-		req := signedComposeRequest(t, priv, 20<<20)
+		// One source can hold only one large slot, so each request comes from
+		// its own address.
+		req := signedComposeRequestFrom(t, priv, 20<<20, fmt.Sprintf("203.0.113.%d:1", 30+i))
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -517,7 +531,7 @@ func TestEd25519ComposeLargeSlotHeldUntilHandlerReturns(t *testing.T) {
 	blocked := make(chan int, 1)
 	go func() {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, signedComposeRequest(t, priv, 20<<20))
+		h.ServeHTTP(rec, signedComposeRequestFrom(t, priv, 20<<20, "203.0.113.40:1"))
 		blocked <- rec.Code
 	}()
 	select {
@@ -546,7 +560,7 @@ func TestEd25519ComposeLargeSlotHeldUntilHandlerReturns(t *testing.T) {
 	fifth := make(chan int, 1)
 	go func() {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, signedComposeRequest(t, priv, 20<<20))
+		h.ServeHTTP(rec, signedComposeRequestFrom(t, priv, 20<<20, "203.0.113.40:1"))
 		fifth <- rec.Code
 	}()
 	select {
@@ -611,4 +625,175 @@ func TestAuthMiddlewareRechecksLockoutAfterPreAuthAdmission(t *testing.T) {
 		t.Fatalf("queued requests ran %d cold derivations after lockout, want 0", got)
 	}
 	waitFor(t, func() bool { return preAuthRefs(rl, ip) == 0 })
+}
+
+// Not parallel: it uses the package-level largeSignedBodySlots.
+func TestEd25519ComposeLargeBodyPerSourceCap(t *testing.T) {
+	ed, priv := setupEd25519(t)
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	var got atomic.Int64
+	h := rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, drainHandler(&got))
+	t.Cleanup(func() {
+		for len(largeSignedBodySlots) > 0 {
+			<-largeSignedBodySlots
+		}
+	})
+
+	// Source A opens a chunked compose upload and never finishes sending it.
+	pr, pw := io.Pipe()
+	stalled := httptest.NewRequest(http.MethodPost, composePath, pr)
+	stalled.ContentLength = -1
+	stalled.RemoteAddr = "203.0.113.50:1"
+	signEd25519Request(t, stalled, nil, priv, time.Now().Unix(), freshNonce(t))
+	stalledDone := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, stalled)
+		stalledDone <- rec.Code
+	}()
+	deadline := time.After(5 * time.Second)
+	for {
+		rl.largeBodyMu.Lock()
+		held := rl.largeBody[limiterKey("203.0.113.50")]
+		rl.largeBodyMu.Unlock()
+		if held == 1 {
+			break
+		}
+		select {
+		case <-deadline:
+			_ = pw.Close()
+			t.Fatal("stalled upload never took its large slot")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+
+	// A second large upload from A is turned away at once.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, signedComposeRequestFrom(t, priv, 2<<20, "203.0.113.50:2"))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("second large body from the same source: status %d, want 503", rec.Code)
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatal("503 must carry Retry-After")
+	}
+
+	// A different source still gets in, reads its body and verifies.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, signedComposeRequestFrom(t, priv, 2<<20, "203.0.113.51:1"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("large body from another source: status %d, want 200", rec.Code)
+	}
+
+	// Ending the stalled upload frees A's slot and the pool.
+	_ = pw.Close()
+	select {
+	case <-stalledDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stalled upload never returned")
+	}
+	rl.largeBodyMu.Lock()
+	remaining := len(rl.largeBody)
+	rl.largeBodyMu.Unlock()
+	if remaining != 0 || len(largeSignedBodySlots) != 0 {
+		t.Fatalf("slots leaked: %d source entries, %d pool slots", remaining, len(largeSignedBodySlots))
+	}
+}
+
+// Not parallel: it uses the package-level largeSignedBodySlots.
+func TestEd25519ComposeJunkSignatureMetadataTakesNoLargeSlot(t *testing.T) {
+	ed, priv := setupEd25519(t)
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	var got atomic.Int64
+	h := rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, drainHandler(&got))
+	t.Cleanup(func() {
+		for len(largeSignedBodySlots) > 0 {
+			<-largeSignedBodySlots
+		}
+	})
+	// Fill the pool so a request that reached the slot check would get 503.
+	for i := 0; i < maxLargeSignedBodies; i++ {
+		release, ok := rl.tryAcquireLargeSignedBody(fmt.Sprintf("198.51.100.%d", i+1))
+		if !ok {
+			t.Fatal("could not fill the pool")
+		}
+		t.Cleanup(release)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(*http.Request)
+		reason string
+	}{
+		{"unknown key", func(r *http.Request) { r.Header.Set(auth.HeaderKeyID, "0000000000000000") }, "unknown-key"},
+		{"short nonce", func(r *http.Request) { r.Header.Set(auth.HeaderNonce, "abc") }, "invalid-signature"},
+		{"missing timestamp", func(r *http.Request) { r.Header.Del(auth.HeaderTimestamp) }, "invalid-signature"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := signedComposeRequestFrom(t, priv, 2<<20, "203.0.113.60:1")
+			tc.mutate(req)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status %d, want 401 (not 503: junk metadata must be refused before the slot check)", rec.Code)
+			}
+			if got := rec.Header().Get("X-Portwing-Reason"); got != tc.reason {
+				t.Errorf("X-Portwing-Reason = %q, want %q", got, tc.reason)
+			}
+		})
+	}
+}
+
+// Not parallel: it shrinks authBodyReadDeadline.
+func TestEd25519BodyReadTimeoutSpendsFailureBudget(t *testing.T) {
+	shrinkAuthBodyReadDeadline(t, 100*time.Millisecond)
+	ed, priv := setupEd25519(t)
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	var got atomic.Int64
+	ts := httptest.NewServer(rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, drainHandler(&got)))
+	defer ts.Close()
+
+	send := func() (int, bool) {
+		req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader([]byte("hello")))
+		signEd25519Request(t, req, []byte("hello"), priv, time.Now().Unix(), freshNonce(t))
+		c, err := net.DialTimeout("tcp", strings.TrimPrefix(ts.URL, "http://"), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+		var raw strings.Builder
+		raw.WriteString("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n")
+		for name, values := range req.Header {
+			for _, v := range values {
+				raw.WriteString(name + ": " + v + "\r\n")
+			}
+		}
+		raw.WriteString("\r\n")
+		if _, err := c.Write([]byte(raw.String())); err != nil {
+			t.Fatal(err)
+		}
+		reader := bufio.NewReader(c)
+		resp, err := http.ReadResponse(reader, nil)
+		if err != nil {
+			t.Fatalf("response blocked: %v", err)
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_, readErr := reader.ReadByte()
+		return resp.StatusCode, readErr == io.EOF
+	}
+
+	for i := 0; i < rl.maxFails; i++ {
+		code, closed := send()
+		if code != http.StatusRequestTimeout || !closed {
+			t.Fatalf("timeout %d: status %d closed=%v, want 408 and a released connection", i+1, code, closed)
+		}
+	}
+	if code, _ := send(); code != http.StatusTooManyRequests {
+		t.Fatalf("timeout %d: status %d, want 429 once the failure budget is spent", rl.maxFails+1, code)
+	}
 }

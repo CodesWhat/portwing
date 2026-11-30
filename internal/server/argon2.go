@@ -24,11 +24,18 @@ type Argon2idParams struct {
 	Hash        []byte
 }
 
+// minArgon2HashLen is the shortest derived-key length ParsePHC accepts. The
+// shipped hash-token CLI emits 32 bytes.
+const minArgon2HashLen = 16
+
 // ParsePHC parses an Argon2id PHC string of the form:
 //
 //	$argon2id$v=19$m=<mem>,t=<time>,p=<par>$<base64salt>$<base64hash>
 //
-// It returns an error for any malformed input.
+// It returns an error for any malformed input, including a hash shorter than
+// minArgon2HashLen bytes: a verifier of one or two bytes matches a random
+// credential by chance, and the first chance match would be cached as the
+// credential.
 func ParsePHC(phc string) (*Argon2idParams, error) {
 	// Must start with $argon2id$
 	if !strings.HasPrefix(phc, "$argon2id$") {
@@ -74,6 +81,9 @@ func ParsePHC(phc string) (*Argon2idParams, error) {
 	}
 	if len(hash) == 0 {
 		return nil, fmt.Errorf("argon2id: hash must not be empty")
+	}
+	if len(hash) < minArgon2HashLen {
+		return nil, fmt.Errorf("argon2id: hash must be at least %d bytes, got %d", minArgon2HashLen, len(hash))
 	}
 
 	p.Salt = salt

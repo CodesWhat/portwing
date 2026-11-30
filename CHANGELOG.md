@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- One source can no longer fill every large signed Compose upload slot. Signed Compose bodies over 1 MiB (or of unknown length) are buffered before the signature is checked, and a single unauthenticated address could hold all four agent-wide slots and turn every other controller's large deploy away with 503. Each source now holds at most one, a request with an unknown key or malformed signature headers is refused before it takes a slot, and a signed body that stalls past the read deadline counts toward that source's failed-attempt limit (and is answered with a closing 408 instead of leaving the half-sent body to be drained).
+- A request that declares a body and never sends it can no longer hold a connection open without credentials. Replies that ServeMux or net/http produce before any Portwing handler runs (path-cleaning redirects, 404 and 405 replies, `OPTIONS *`) now time out the unsent body, answer, and close. `OPTIONS *` now gets a 400 instead of net/http's default reply. Authenticated requests are unaffected, so uploads and streams keep their current timing.
+- `TOKEN_HASH` now has to carry an Argon2id hash of at least 16 bytes, and a request that presents no credential is rejected as unauthenticated before any hash comparison. A hand-made hash of one or two bytes could match a random credential by chance (and then lock out the real one), and a hash of the empty string could authenticate a request with no credential. Hashes from `portwing hash-token` are 32 bytes and aren't affected.
+- Unversioned (legacy) request signatures are now refused when the request path needs percent-encoding. Before, `/containers/abc%2Fstop` verified against a signature made for `/containers/abc/stop`, and a version 2 signature over a path containing `%` could be replayed as legacy. Clients that percent-encode path segments need to sign with version 2 or later.
+
 ### Changed
 
 - Releases now include `checksums.txt.sigstore.json`, the same cosign keyless signature as `checksums.txt.bundle` under a name OpenSSF Scorecard's Signed-Releases check recognises (it ignores `*.bundle`). Nothing was renamed or removed, and `cosign verify-blob --bundle` works with either file.

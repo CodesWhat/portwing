@@ -67,7 +67,10 @@ printf '%s' "$TOKEN" | portwing hash-token
 ```
 
 Set the output as `TOKEN_HASH` (or write it to a file referenced by
-`TOKEN_HASH_FILE`). At runtime Portwing compares the incoming token against
+`TOKEN_HASH_FILE`). Startup refuses a hash shorter than 16 bytes (the CLI emits
+32), because a verifier that short matches a random credential by chance. A
+request that presents no credential is rejected as unauthenticated before any
+hash comparison, so a hash made from an empty string can't authenticate it. At runtime Portwing compares the incoming token against
 the stored hash using Argon2id verification, still wrapped with
 `crypto/subtle` for the final byte comparison to prevent timing leakage.
 
@@ -136,7 +139,17 @@ one-minute window that opens at the first failure and resets 60 seconds later:
   trade-off: a legitimate client reconnects after rejection, while a client
   that declares a body and never sends it cannot hold the handler in
   `net/http`'s post-response drain. HTTP/2 rejects only the affected stream
-  and keeps its shared connection available for other requests.
+  and keeps its shared connection available for other requests. Replies that
+  `ServeMux` or `net/http` produce before any handler runs (path-cleaning
+  redirects, 404 and 405 replies, `OPTIONS *`) get the same treatment: a
+  request that declares a body gets a 10-second read deadline before routing,
+  lifted once the request authenticates. A signed body that stalls past that
+  deadline counts as a failed attempt for its source.
+- **Large signed bodies:** signed compose bodies over 1 MiB (or of unknown
+  length) are buffered before the signature is checked, so they share four
+  agent-wide slots and one source can hold only one of them at a time. A
+  request with an unknown key or malformed signature headers is refused before
+  it takes a slot.
 - **Memory cap:** At most 10,000 IP entries are tracked simultaneously;
   new entries beyond the cap are silently dropped to prevent memory
   exhaustion (fail-open for tracking, not for auth).
@@ -226,7 +239,8 @@ headers (`X-Portwing-Key-ID`, `X-Portwing-Timestamp`, `X-Portwing-Nonce`,
 verifies the Ed25519 signature over
 `METHOD\nREQUEST-TARGET\nbody-sha256-hex\ntimestamp\nnonce`, where the request
 target is the escaped path plus the exact raw query string. Unversioned legacy
-signatures are accepted only for query-free requests. No new dependencies.
+signatures are accepted only for query-free requests whose path needs no
+percent-encoding. No new dependencies.
 
 **Audience-bound signatures (version 3):** `X-Portwing-Signature-Version: 3`
 signs `portwing-sig-v3\nAGENT-ID\nMETHOD\nREQUEST-TARGET\nbody-sha256-hex\ntimestamp\nnonce`,

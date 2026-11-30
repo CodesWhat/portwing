@@ -415,7 +415,7 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		Requests:  s.metrics,
 		Actor:     s.rateLimiter.clientIP,
 	}
-	handler := RecoveryMiddleware(guard.Wrap(mux))
+	handler := RecoveryMiddleware(guard.Wrap(boundPreAuthBody(mux)))
 
 	s.httpServer = &http.Server{
 		Addr:    config.ListenAddress(cfg.BindAddress, cfg.Port),
@@ -427,6 +427,10 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		// idle keep-alive connections.
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		// net/http answers "OPTIONS *" itself, before Handler runs, and reads
+		// a declared body for it with no deadline. Route it through
+		// boundPreAuthBody instead.
+		DisableGeneralOptionsHandler: true,
 		// BaseContext runs once, right after the listener binds, which is
 		// the only hook stdlib gives us to learn the bound address without
 		// owning the listener ourselves (see ListenAndServe below).

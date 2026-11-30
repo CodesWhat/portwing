@@ -19,6 +19,25 @@ import (
 	"github.com/codeswhat/portwing/internal/auth"
 )
 
+// TestServerRejectsShortTokenHashAtStartup checks that an imported PHC whose
+// derived key is one byte long is refused when the server is built.
+func TestServerRejectsShortTokenHashAtStartup(t *testing.T) {
+	client, stop := newStubDockerClient(t)
+	defer stop()
+	cfg := minimalConfig()
+	cfg.AllowUnauthenticated = false
+	cfg.TokenHash = "$argon2id$v=19$m=64,t=1,p=1$MDEyMzQ1Njc4OWFiY2RlZg$AA"
+
+	s, err := NewServer(cfg, client, &stubServerAdapter{})
+	if err == nil {
+		_ = s.Shutdown(context.Background())
+		t.Fatal("expected NewServer to reject a 1-byte TOKEN_HASH")
+	}
+	if !strings.Contains(err.Error(), "parsing TOKEN_HASH") {
+		t.Fatalf("error = %v, want it to name TOKEN_HASH", err)
+	}
+}
+
 func TestNewServerPlaintextEnrollmentWarning(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
