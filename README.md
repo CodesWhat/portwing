@@ -102,11 +102,12 @@ helps fund project upkeep; it doesn't cover your deployment's running costs.
 
 **Recommended: the hardened deployment.** It combines three controls: **sockguard** (socket-level request filtering so Portwing never touches the raw Docker socket), **Ed25519 authentication** (signed requests or the required signed edge hello, with replay protection and no shared secret), and a **hardened container runtime** (`read_only`, `cap_drop: ALL`, `no-new-privileges`, secrets-mounted credentials). The plaintext examples publish port 3000 only on host loopback. For remote access, either configure Portwing TLS before widening that bind, or keep the plaintext listener private behind a TLS-terminating reverse proxy. Use [edge mode](https://portwing.codeswhat.com/docs/connection-modes) when the host must dial out, and Drydock `v1.6.0-rc.11+` for the complete v0.9 watcher/update contract.
 
-**Step 1 — generate a token and pull the example:**
+**Step 1 — generate a token and pull the example.** The credential is created inside a fresh owner-only directory with `umask 077`, so no other local user can read it at any point, and the command stops instead of overwriting an existing one:
 
 ```bash
-openssl rand -hex 32 > portwing_token.txt
-sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
+mkdir -m 0700 portwing-creds && cd portwing-creds &&
+  (umask 077 && set -C && openssl rand -hex 32 > portwing_token.txt) &&
+  sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
 export DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)
 # Download the hardened compose file and its sockguard policy
 curl -fsSLO https://raw.githubusercontent.com/CodesWhat/portwing/main/examples/docker-compose.with-sockguard.yml
@@ -133,9 +134,11 @@ This runs sockguard and Portwing as separate containers sharing a filtered socke
 # a fully compromised agent is constrained to the explicit API allowlist in
 # sockguard.yaml.
 #
-# Generate a token first and make it readable by the container user:
-#   openssl rand -hex 32 > portwing_token.txt
-#   sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
+# Generate a token first, inside a fresh owner-only directory (umask 077 so
+# the file is never readable by other users), and hand it to the container user:
+#   mkdir -m 0700 portwing-creds && cd portwing-creds &&
+#     (umask 077 && set -C && openssl rand -hex 32 > portwing_token.txt) &&
+#     sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
 #
 # Both images run as UID 65532. Sockguard needs the numeric group ID of the
 # host Docker socket to open it:
@@ -215,10 +218,10 @@ For hosts behind NAT or a firewall, [`examples/docker-compose.edge.yml`](example
 Edge mode is Ed25519-only — generate a keypair first and register the public key with Drydock (`POST /api/v1/portwing/keys`):
 
 ```bash
-umask 077
-portwing keygen -comment "edge-host-01" > portwing_ed25519.pem
-portwing keygen -pub-from portwing_ed25519.pem
-sudo chown 65532:65532 portwing_ed25519.pem && sudo chmod 0400 portwing_ed25519.pem
+mkdir -m 0700 portwing-creds && cd portwing-creds &&
+  (umask 077 && set -C && portwing keygen -comment "edge-host-01" > portwing_ed25519.pem) &&
+  portwing keygen -pub-from portwing_ed25519.pem &&
+  sudo chown 65532:65532 portwing_ed25519.pem && sudo chmod 0400 portwing_ed25519.pem
 export DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)
 ```
 

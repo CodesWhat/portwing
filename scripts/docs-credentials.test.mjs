@@ -234,3 +234,179 @@ test("standalone guide runnable block keeps the credential out of docker argumen
   assert.deepEqual(lines(box, "first-write-modes.log"), ["600"], "created owner-only under umask 022");
 });
 
+// ---------------------------------------------------------------------------
+// Setup recipes restrict permissions before any credential byte is written.
+// ---------------------------------------------------------------------------
+
+const tokenSetupFiles = [
+  ["README.md", "openssl rand -hex 32 > portwing_token.txt"],
+  ["docs/content/docs/current/getting-started.mdx", "openssl rand -hex 32 > portwing_token.txt"],
+  ["docs/content/docs/current/index.mdx", "openssl rand -hex 32 > portwing_token.txt"],
+  ["examples/README.md", "openssl rand -hex 32 > portwing_token.txt"],
+];
+
+for (const [file, needle] of tokenSetupFiles) {
+  test(`${file} token setup creates the credential owner-only and refuses to overwrite`, (t) => {
+    const box = sandbox();
+    t.after(() => cleanup(box));
+    const block = blockContaining(file, needle);
+    const setup = block
+      .split("\n")
+      .filter((line) => !/^(curl|docker compose|export|#)/.test(line))
+      .join("\n");
+
+    const first = runBash(box, setup);
+    assert.equal(first.status, 0, first.stderr);
+    assert.deepEqual(lines(box, "first-write-modes.log"), ["600"], "mode at the first write");
+    const creds = join(box.work, "portwing-creds");
+    assert.equal(modeOf(creds), "700");
+    assert.equal(modeOf(join(creds, "portwing_token.txt")), "400");
+
+    // A rerun must fail without touching the existing credential.
+    chmodSync(join(creds, "portwing_token.txt"), 0o600);
+    writeFileSync(join(creds, "portwing_token.txt"), "existing-credential\n");
+    const second = runBash(box, setup);
+    assert.notEqual(second.status, 0, "a rerun must not succeed over existing credentials");
+    assert.equal(readFileSync(join(creds, "portwing_token.txt"), "utf8"), "existing-credential\n");
+  });
+}
+
+const edgeSetupFiles = [
+  ["README.md", 'portwing keygen -comment "edge-host-01" > portwing_ed25519.pem'],
+  ["docs/content/docs/current/getting-started.mdx", 'keygen -comment "edge-host-01" > portwing_ed25519.pem'],
+];
+
+for (const [file, needle] of edgeSetupFiles) {
+  test(`${file} edge key setup creates the key owner-only and refuses to overwrite`, (t) => {
+    const box = sandbox();
+    t.after(() => cleanup(box));
+    const block = blockContaining(file, needle);
+    const setup = block
+      .split("\n")
+      .filter((line) => !/^(curl|docker compose|export|#)/.test(line))
+      .join("\n");
+
+    const first = runBash(box, setup);
+    assert.equal(first.status, 0, first.stderr);
+    assert.deepEqual(lines(box, "first-write-modes.log"), ["600"], "mode at the first write");
+    const creds = join(box.work, "portwing-creds");
+    assert.equal(modeOf(creds), "700");
+    assert.equal(modeOf(join(creds, "portwing_ed25519.pem")), "400");
+
+    chmodSync(join(creds, "portwing_ed25519.pem"), 0o600);
+    writeFileSync(join(creds, "portwing_ed25519.pem"), "existing-key\n");
+    const second = runBash(box, setup);
+    assert.notEqual(second.status, 0);
+    assert.equal(readFileSync(join(creds, "portwing_ed25519.pem"), "utf8"), "existing-key\n");
+  });
+}
+
+for (const file of [
+  "examples/docker-compose.standard.yml",
+  "examples/docker-compose.with-sockguard.yml",
+  "examples/docker-compose.edge.yml",
+  "examples/docker-compose.edge-with-exec.yml",
+]) {
+  test(`${file} header setup restricts permissions before writing the credential`, () => {
+    const header = read(file).split("\n").filter((line) => line.startsWith("#")).join("\n");
+    assert.match(header, /mkdir -m 0700 portwing-creds/);
+    assert.match(header, /umask 077 && set -C/);
+    assert.doesNotMatch(header, /^#\s+(openssl rand|portwing keygen).*>.*\n#\s+sudo chown/m);
+  });
+}
+
+test("Compose secret sources match the files the setup recipes create", () => {
+  const created = {
+    "examples/docker-compose.standard.yml": ["./portwing_token.txt"],
+    "examples/docker-compose.with-sockguard.yml": ["./portwing_token.txt"],
+    "examples/docker-compose.edge.yml": ["./portwing_ed25519.pem"],
+    "examples/docker-compose.edge-with-exec.yml": ["./portwing_ed25519.pem"],
+    "examples/observability/docker-compose.yml": [
+      "../portwing_token.txt",
+      "../portwing_ed25519.pem",
+      "../tls/portwing.crt",
+      "../tls/portwing.key",
+    ],
+  };
+  for (const [file, sources] of Object.entries(created)) {
+    const text = read(file);
+    for (const source of sources) {
+      assert.ok(text.includes(`file: ${source}`), `${file} must source ${source}`);
+    }
+    for (const match of text.matchAll(/^\s+file:\s+(\S+)$/gm)) {
+      assert.ok(sources.includes(match[1]), `${file} has an unexpected secret source ${match[1]}`);
+    }
+  }
+});
+
+test("observability setup creates every credential under umask 077", (t) => {
+  const box = sandbox();
+  t.after(() => cleanup(box));
+  const block = blockContaining("examples/README.md", "-subj /CN=portwing-standard");
+  const setup = block
+    .split("\n")
+    .filter((line) => !/^(docker compose|export|DRYDOCK_URL|#|  docker compose)/.test(line))
+    .join("\n");
+  const result = runBash(box, setup);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(lines(box, "first-write-modes.log"), ["600", "600", "600"]);
+  assert.equal(modeOf(join(box.work, "portwing_token.txt")), "400");
+  assert.equal(modeOf(join(box.work, "portwing_ed25519.pem")), "400");
+  assert.equal(modeOf(join(box.work, "tls", "portwing.key")), "400");
+
+  // A rerun must not overwrite the credentials.
+  chmodSync(join(box.work, "portwing_token.txt"), 0o600);
+  writeFileSync(join(box.work, "portwing_token.txt"), "existing\n");
+  const again = runBash(box, setup);
+  assert.notEqual(again.status, 0);
+  assert.equal(readFileSync(join(box.work, "portwing_token.txt"), "utf8"), "existing\n");
+});
+
+const kubernetesRecipes = [
+  ["standard", "-subj /CN=portwing.portwing.svc", 3],
+  ["edge", 'portwing keygen -pub-from "$staging', 1],
+];
+
+for (const [name, needle, secrets] of kubernetesRecipes) {
+  const file = "examples/README.md";
+  const manifest = `examples/kubernetes/${name}.yaml`;
+
+  test(`kubernetes ${name} import stages credentials privately and removes them`, (t) => {
+    const box = sandbox();
+    t.after(() => cleanup(box));
+    const block = blockContaining(file, needle).split("\n").filter((line) => !line.startsWith("#")).join("\n");
+    assert.match(block, /mktemp -d/);
+
+    const ok = runBash(box, block);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.ok(lines(box, "staged-modes.log").length >= 1, "the import must read staged files");
+    for (const mode of lines(box, "staged-modes.log")) assert.equal(mode, "600");
+    for (const mode of lines(box, "first-write-modes.log")) assert.equal(mode, "600");
+    assert.deepEqual(readdirSync(box.staging), [], "staged credentials are removed on success");
+    assert.ok(!existsSync(join(box.work, "portwing_token.txt")));
+    assert.ok(!existsSync(join(box.work, "portwing_ed25519.pem")));
+    assert.ok(!existsSync(join(box.work, "portwing.key")));
+    assert.ok(
+      lines(box, "calls.log").some((line) => line.startsWith("kubectl -n portwing create secret")),
+      `the ${secrets} Secret import must run`,
+    );
+  });
+
+  test(`kubernetes ${name} import removes staged credentials when the import fails`, (t) => {
+    const box = sandbox();
+    t.after(() => cleanup(box));
+    const block = blockContaining(file, needle).split("\n").filter((line) => !line.startsWith("#")).join("\n");
+    const failed = runBash(box, block, { env: { KUBECTL_FAIL: "1" } });
+    assert.ok(lines(box, "staged-listing.log").length >= 1, "the failing import must have seen staged files");
+    assert.deepEqual(readdirSync(box.staging), [], `staged credentials survived a failed import: ${failed.stderr}`);
+  });
+
+  test(`${manifest} header uses the same private staging recipe`, () => {
+    const header = read(manifest).split("\n").filter((line) => line.startsWith("#")).join("\n");
+    assert.match(header, /mktemp -d/);
+    assert.match(header, /umask 077/);
+    assert.match(header, /rm -rf "\$staging"/);
+    assert.doesNotMatch(header, /^#\s+(openssl rand|portwing keygen) .*> portwing_/m);
+  });
+}
+
