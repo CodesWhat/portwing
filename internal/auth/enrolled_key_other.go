@@ -18,3 +18,6 @@ func checkPrivateRegularFile(*os.File, string, string) error { return nil }
 
 // checkEnrolledDirOwner is a no-op where POSIX owners do not apply.
 func checkEnrolledDirOwner(os.FileInfo, string) error { return nil }
+
+// checkManagedStateOwner is a no-op where POSIX owners do not apply.
+func checkManagedStateOwner(os.FileInfo, string, string) error { return nil }

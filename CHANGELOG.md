@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The edge-mode operations listener now has a read timeout (10s) and an idle timeout (120s), so a peer that sends one request and goes quiet can't hold a connection open indefinitely. There's no write timeout, so slow readers of the audit export aren't cut off.
 - A pending `ENROLL_CODE` no longer reaches the logs through other controller-supplied text. The compat-level warning, steady-state error frames, an unexpected welcome type and websocket close-frame text are redacted or dropped the way hello rejections already were. A close now logs only its status code.
 - `OPTIONS *` on the edge-mode operations listener now reaches Portwing's own handler chain and gets a 400 with the connection closed. net/http used to answer it before any handler ran and drain the request body with no deadline, so a peer that declared a body and never sent it could hold the connection open. The listener's read timeout now bounds that, and `POST /health` with an unsent body is closed inside the same timeout.
+- Single-use enrollment can no longer succeed twice when two agents share one `authorized_keys` file and the same bootstrap credential. The burn check and the key append now run under an exclusive lock on the file, re-read through the locked descriptor, so the second agent gets a 401 and disarms. If the lock can't be taken, enrollment fails with a 500 and writes nothing.
+- The agent ID and the signature-lock file in `STATE_DIR` are now opened without following a symlink, and on Linux and macOS a file owned by anyone but the agent's UID or root is refused at startup. A live reload that fails keeps the locks already in memory. The authentication and configuration guides no longer say group write on the state directory is always fine: provision it `0700` and agent-owned, and allow group write only when every writer is trusted to administer signing policy.
 
 ### Fixed
 
@@ -28,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An HTTP proxy that refuses the controller tunnel without a reason phrase (a bare `HTTP/1.1 403`) no longer crashes the agent. The CONNECT exchange moved out of the websocket library, which indexed into the missing text and panicked. A refusal is now a normal dial error and the agent keeps retrying with its health and metrics listener up.
 - The native package install and upgrade commands in the installation guide, the README and the website now run `cosign verify-blob` first and install only if it passes. They used to install as root and verify afterward, or not at all. The release contract check enforces the order.
 - The Kubernetes observability example now mounts only `tls.crt` from the `portwing-tls` secret into Prometheus. It used to mount the whole secret, which handed the scraper the server private key it never needed.
+- The guides now say what `SIGNATURE_MIN_VERSION=2` can and can't prove. It refuses a request with no version header and verifies the full version 2 target, but for a query-free path the legacy and version 2 messages are the same bytes, so it can't show which version the signer chose. Use `3` for that. A new table test pins the overlapping case at minimums 2 and 3.
 
 ### Changed
 

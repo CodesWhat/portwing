@@ -61,3 +61,21 @@ func checkPrivateRegularFile(f *os.File, path, what string) error {
 func checkEnrolledDirOwner(info os.FileInfo, dir string) error {
 	return checkOwnedByEuid(info, dir, "enrolled key directory")
 }
+
+// checkManagedStateOwner refuses a managed state file that is neither owned by
+// the agent's effective uid nor by root. Root is accepted because the
+// signature-lock command may run as root on a root-owned fsGroup volume; any
+// other uid is another principal who could write the group-writable directory.
+func checkManagedStateOwner(info os.FileInfo, path, what string) error {
+	uid, ok := fileOwnerUID(info)
+	if !ok {
+		return fmt.Errorf("%s %q: cannot determine its owner", what, path)
+	}
+	if uid == 0 {
+		return nil
+	}
+	if want := geteuid(); int64(uid) != int64(want) {
+		return fmt.Errorf("%s %q is owned by uid %d, not the agent's uid %d or root", what, path, uid, want)
+	}
+	return nil
+}
