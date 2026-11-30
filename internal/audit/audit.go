@@ -107,7 +107,10 @@ const (
 // Option adjusts an audit record before it is written.
 type Option func(*options)
 
-type options struct{ keyID, reason string }
+type options struct {
+	keyID, reason string
+	budgeted      bool
+}
 
 // WithReason records why an operation ended early, such as the reason a
 // controller gave when it cancelled an in-flight request. An empty reason
@@ -129,6 +132,20 @@ func reasonAttr(reason string, attrs []slog.Attr) []slog.Attr {
 		attrs = append(attrs, slog.String("reason", applog.Sanitize(reason)))
 	}
 	return attrs
+}
+
+// WithBudgeted marks a record for the ring's pre-auth budget and coalescing
+// even though it is not a denial, for a request that authenticated only with
+// the read-only metrics credential. The sink and the counters are unchanged.
+func WithBudgeted() Option { return func(o *options) { o.budgeted = true } }
+
+// budgetedOf reports whether WithBudgeted was set.
+func budgetedOf(opts []Option) bool {
+	var o options
+	for _, f := range opts {
+		f(&o)
+	}
+	return o.budgeted
 }
 
 // WithKeyID attributes a record to the Ed25519 key that authenticated the
@@ -268,6 +285,7 @@ func (l *Logger) Stats() Stats {
 func (l *Logger) APIRequest(actor, method, path, outcome string, status int, durationMs float64, opts ...Option) {
 	keyID := keyIDOf(opts)
 	reason := reasonOf(opts)
+	budgeted := budgetedOf(opts)
 	if l.log == nil && l.ring == nil {
 		return
 	}
@@ -295,6 +313,7 @@ func (l *Logger) APIRequest(actor, method, path, outcome string, status int, dur
 			DurationMs: durationMs,
 			KeyID:      keyID,
 			Reason:     reason,
+			Budgeted:   budgeted,
 		})
 	}
 }

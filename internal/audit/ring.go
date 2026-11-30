@@ -32,6 +32,11 @@ type Record struct {
 	// 1, and it is only written on a coalesced record, which always has 2 or
 	// more. Ts is the first of them. See ring.push.
 	Count int `json:"count,omitempty"`
+	// Budgeted marks a record the ring treats under the pre-auth budget even
+	// though it is not a denial: a request that authenticated only with the
+	// read-only metrics credential. It is never written to the sink or the
+	// export; it only decides ring admission.
+	Budgeted bool `json:"-"`
 }
 
 const (
@@ -49,8 +54,13 @@ const (
 // enrollment (wrong or spent credential, or a refused transport). Such records
 // are coalesced and budgeted so a flood of them can't push out the records that
 // describe what authenticated callers did. A successful enrollment stays
-// privileged.
+// privileged. A request that authenticated only with the read-only metrics
+// credential is budgeted the same way, so a scrape flood can't push control
+// records out either.
 func isPreAuthDenial(r Record) bool {
+	if r.Budgeted {
+		return true
+	}
 	switch r.Event {
 	case EventAuthFailure, EventRateLimited:
 		return true

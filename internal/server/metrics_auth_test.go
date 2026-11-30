@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/codeswhat/portwing/internal/audit"
+	"github.com/codeswhat/portwing/internal/metrics"
 )
 
 const (
@@ -286,4 +289,66 @@ func TestNewServerRefusesMetricsCredentialMatchingTokenHash(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = s.Shutdown(ctx)
+}
+
+// A scrape that authenticated only with the metrics credential is budgeted in
+// the audit ring, so a flood of scrapes can't push control records out. The
+// standard credential on /metrics is a control caller and keeps its record, and
+// the sink and counters still see every scrape.
+func TestMetricsOnlyScrapeFloodCannotEvictControlRecords(t *testing.T) {
+	t.Parallel()
+	const capacity = 256
+	auditor, cleanup, err := audit.New("", capacity)
+	if err != nil {
+		t.Fatalf("audit.New: %v", err)
+	}
+	defer cleanup()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	reg := metrics.NewRegistry()
+	h := rl.AuthMiddlewareWithEd25519(newMetricsCredentialVerifier(testMetricsBearer, newRawTokenVerifier(testStandardBearer)), Ed25519Config{}, auditor, reg, http.HandlerFunc(okHandler))
+
+	const control = 150
+	for i := 0; i < control; i++ {
+		auditor.APIRequest("10.0.0.1", http.MethodPost, fmt.Sprintf("/containers/%d/restart", i), audit.OutcomeAllowed, http.StatusNoContent, 1, audit.WithKeyID("key-1"))
+	}
+	const scrapes = 5000
+	for i := 0; i < scrapes; i++ {
+		// Distinct paths, so none of them coalesce into one another.
+		req := tokenRequest(fmt.Sprintf("192.0.2.%d", i%250+1), testMetricsBearer)
+		req.URL.Path = fmt.Sprintf("/metrics/%d", i)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("scrape %d: status %d, want 200", i, rec.Code)
+		}
+	}
+	// The standard credential is a control caller: its record is not budgeted.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest("192.0.2.9", testStandardBearer))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("standard credential: status %d, want 200", rec.Code)
+	}
+
+	records := auditor.Records(0)
+	scrape, controlKept := 0, 0
+	for _, r := range records {
+		if strings.HasPrefix(r.Path, "/metrics/") {
+			scrape++
+		} else {
+			controlKept++
+		}
+	}
+	if controlKept != control+1 {
+		t.Fatalf("control records kept = %d, want all %d plus the standard-credential request", controlKept, control+1)
+	}
+	if want := capacity / 4; scrape != want {
+		t.Fatalf("scrape records = %d, want exactly the pre-auth budget %d", scrape, want)
+	}
+	var out strings.Builder
+	reg.WritePrometheus(&out, metrics.EscapeLabelValue)
+	want := fmt.Sprintf(`portwing_http_requests_total{method="GET",code="200"} %d`, scrapes+1)
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("request counter missing %q, so scrapes were not all counted:\n%s", want, out.String())
+	}
 }

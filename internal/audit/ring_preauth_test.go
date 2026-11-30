@@ -396,6 +396,7 @@ func TestIsPreAuthDenial(t *testing.T) {
 		{"origin guard refusal", Record{Event: EventAPIRequest, Outcome: OutcomeDenied, Status: 403}, true},
 		{"authenticated denial", Record{Event: EventAPIRequest, Outcome: OutcomeDenied, KeyID: "k"}, false},
 		{"allowed request", Record{Event: EventAPIRequest, Outcome: OutcomeAllowed}, false},
+		{"metrics-only scrape", Record{Event: EventAPIRequest, Outcome: OutcomeAllowed, Status: 200, Budgeted: true}, true},
 		{"denied enrollment", Record{Event: EventEnrollment, Outcome: OutcomeDenied}, true},
 		{"successful enrollment", Record{Event: EventEnrollment, Outcome: OutcomeAllowed, KeyID: "k"}, false},
 		{"denied exec start", Record{Event: EventExecStart, Outcome: OutcomeDenied}, false},
@@ -405,5 +406,18 @@ func TestIsPreAuthDenial(t *testing.T) {
 		if got := isPreAuthDenial(tc.r); got != tc.want {
 			t.Errorf("%s: isPreAuthDenial = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// Budgeted decides ring admission only. It is not part of the record's wire
+// shape, so the export and the sink are unchanged.
+func TestBudgetedIsNotExported(t *testing.T) {
+	t.Parallel()
+	b, err := json.Marshal(Record{Event: EventAPIRequest, Outcome: OutcomeAllowed, Budgeted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(string(b)), "budget") {
+		t.Fatalf("record JSON exposes the budget flag: %s", b)
 	}
 }

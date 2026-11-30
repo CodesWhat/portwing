@@ -1518,8 +1518,16 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			reg.IncInFlight()
 			defer reg.DecInFlight()
 		}
+		// A request that authenticated only with the read-only metrics
+		// credential is budgeted in the audit ring like a pre-auth denial, so a
+		// scrape flood can't displace control records. The sink and the
+		// counters see it as before.
+		var auditOpts []audit.Option
+		if cheapValid {
+			auditOpts = append(auditOpts, audit.WithBudgeted())
+		}
 		serveRecorded(next, rw, r, func() {
-			auditor.APIRequest(clientIP, r.Method, r.URL.Path, audit.OutcomeAllowed, rw.code, ms(start))
+			auditor.APIRequest(clientIP, r.Method, r.URL.Path, audit.OutcomeAllowed, rw.code, ms(start), auditOpts...)
 			if reg != nil {
 				reg.IncRequest(r.Method, rw.code)
 				reg.ObserveRequestDuration(time.Since(start).Seconds())
