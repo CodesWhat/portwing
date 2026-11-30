@@ -1,0 +1,7 @@
+go test fuzz v1
+[]byte("name: web\nservices:\n  app:\n    image: nginx\n")
+string("KEY")
+string("value")
+string("stacks/web")
+string("\"0755\"")
+string("registry.example.com")

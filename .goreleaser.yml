@@ -3,9 +3,19 @@ version: 2
 project_name: portwing
 
 release:
+  # The release is created as a draft and stays one until release.yml's
+  # `promote` job has scanned and verified the pushed image and the assets.
+  # Nothing is public (release page, version tag, `latest`) before that.
+  draft: true
+  # Off on purpose: GoReleaser matches a draft to replace by release title,
+  # so it can delete a different tag's draft that shares it. release.yml's
+  # "Remove a stale draft for this tag" step deletes the draft whose tag_name
+  # is exactly this tag, by id, before GoReleaser runs, so verification still
+  # finds exactly one draft for the tag after a rerun.
+  replace_existing_draft: false
   # Mark rc/beta/alpha tags as GitHub prereleases so they don't surface as the
-  # "Latest release"; stable tags create a normal release. (The dockers_v2
-  # `:latest` tag is independently guarded by `not .Prerelease`.)
+  # "Latest release"; stable tags create a normal release. (`promote` makes the
+  # same stable-only call for the container `latest` tag.)
   prerelease: auto
 
 before:
@@ -169,10 +179,12 @@ dockers_v2:
       - portwing
     images:
       - "ghcr.io/codeswhat/portwing"
+    # Staging tag only. The public `{{ .Version }}` and `latest` tags are
+    # created by release.yml's `promote` job, by digest, after the Grype and
+    # verify jobs pass. A non-semver tag so no tag watcher mistakes it for a
+    # release.
     tags:
-      - "{{ .Version }}"
-      # Empty tags are ignored, so prereleases never move :latest.
-      - "{{ if not .Prerelease }}latest{{ end }}"
+      - "staging-{{ .Version }}"
     platforms:
       - linux/amd64
       - linux/arm64

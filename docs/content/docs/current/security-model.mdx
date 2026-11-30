@@ -161,6 +161,14 @@ world-readable and group/world-writable credential files are refused; mode
 made on the opened descriptor to prevent a path-swap race. Hot reload on
 `SIGHUP` adds or removes keys without restarting; the nonce LRU is preserved.
 
+The secret files named by `TOKEN_FILE`, `DD_AGENT_SECRET_FILE`,
+`ENROLLMENT_TOKEN_FILE` and `ENROLL_CODE_FILE` get a stricter startup check. A
+group- or world-readable file, a group/world-writable file or a path that isn't
+a regular file logs a warning and is still read. The next minor release refuses
+to start on them. `ALLOW_GROUP_READABLE_SECRETS=true` allows a group-readable
+file for mounts that can't be tightened; it never excuses a world-readable or
+writable one. See [Secret file permissions](/configuration#secret-file-permissions).
+
 See [Authentication](/authentication) for the full setup guide, header format, key rotation, and migration path from token auth.
 
 ---
@@ -182,7 +190,7 @@ printf '%s' "$TOKEN" | portwing hash-token
 # $argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>
 ```
 
-At runtime Portwing compares the incoming token against the stored hash using Argon2id verification, still wrapped with `crypto/subtle` for the final byte comparison to prevent timing leakage. Cold verification is capped at two concurrent derivations across the agent; excess cold requests receive HTTP 429 before allocating Argon2 memory. A successful verification caches only a fixed-size SHA-256 digest. A compromised environment variable dump or configuration file reveals only the hash.
+At runtime Portwing compares the incoming token against the stored hash using Argon2id verification, still wrapped with `crypto/subtle` for the final byte comparison to prevent timing leakage. Cold verification is capped at two concurrent derivations across the agent; excess cold requests receive HTTP 429 before allocating Argon2 memory. Until the first successful verification, a locked-out source gets one cold recovery comparison per failure window, so a controller that shares an address with a noisy caller can still authenticate. At most one recovery derivation runs at a time, inside that cap of two; a failed comparison spends the opportunity without extending the window, and a refusal for capacity leaves it available. Another caller on the same source can use the opportunity first, and a configured Ed25519 key has an independent path. A successful verification caches only a fixed-size SHA-256 digest. A compromised environment variable dump or configuration file reveals only the hash.
 
 ---
 
@@ -268,7 +276,7 @@ Failed authentication attempts are tracked per remote source in a fixed one-minu
 | Source table cap | 10,000 entries. Beyond the cap, a request from an untracked source with failing credentials gets HTTP 429 (fail closed); tracked sources and valid credentials are unaffected |
 | Cleanup interval | Every 5 minutes (background goroutine) |
 | Per-source enrollment cap | 2 in-flight enrollment requests (32 agent-wide) |
-| Agent-wide cold Argon2 cap | 2 derivations; excess requests return HTTP 429 before allocation |
+| Agent-wide cold Argon2 cap | 2 derivations; excess requests return HTTP 429 before allocation. A locked-out source gets one cold recovery comparison per window (one at a time agent-wide, inside the cap) until the first success |
 
 Malformed and oversized enrollment bodies use a separate per-IP abuse window,
 while bad enrollment credentials use the authentication-failure window.

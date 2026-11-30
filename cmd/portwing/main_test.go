@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -228,6 +229,30 @@ func TestRunHashToken_NoInput(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "no input provided") {
 		t.Fatalf("expected 'no input provided' in stderr, got %q", stderr.String())
+	}
+}
+
+// A pipe handed over as an *os.File isn't a character device, so it takes the
+// plain read path.
+func TestRunHashTokenNonTerminalFileUsesPlainRead(t *testing.T) {
+	t.Parallel()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if _, err := w.WriteString("mysecrettoken\n"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+
+	var stdout, stderr bytes.Buffer
+	code := runHashToken(r, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("want exit 0, got %d; stderr: %s", code, stderr.String())
+	}
+	if out := strings.TrimSpace(stdout.String()); !strings.HasPrefix(out, "$argon2id$") {
+		t.Fatalf("expected argon2id PHC, got %q", out)
 	}
 }
 
@@ -997,5 +1022,38 @@ func TestRun_StandardMode_DrainsInFlightRequestOnShutdown(t *testing.T) {
 	// finishes sleeping — this assertion catches that.
 	if runRes.returnedAt.Before(result.done) {
 		t.Fatalf("run() returned at %v, before the in-flight request finished at %v", runRes.returnedAt, result.done)
+	}
+}
+
+// The release build injects the version with -ldflags -X. Every other test
+// compares against protocol.AgentVersion itself, so a const, or a var set from
+// a non-constant expression (which -X also ignores), would pass them all and
+// ship a release that reports 0.0.0-dev. This builds the real binary with a
+// sentinel override and checks what `version` prints.
+func TestVersionHonoursReleaseLinkerOverride(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the binary")
+	}
+	const sentinel = "pw-ldflags-sentinel"
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skipf("no go tool on PATH: %v", err)
+	}
+	bin := filepath.Join(t.TempDir(), "portwing")
+
+	build := exec.CommandContext(t.Context(), goBin, "build", "-o", bin,
+		"-ldflags=-X github.com/codeswhat/portwing/internal/protocol.AgentVersion="+sentinel, ".")
+	build.Dir = "."
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+
+	out, err := exec.CommandContext(t.Context(), bin, "version").Output()
+	if err != nil {
+		t.Fatalf("running version: %v", err)
+	}
+	if got, want := string(out), sentinel+"\n"; got != want {
+		t.Fatalf("version output = %q, want %q (the -X override did not take effect)", got, want)
 	}
 }

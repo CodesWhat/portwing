@@ -26,6 +26,9 @@ expected_workflows=(
 	"Quality: Integration — Engine Matrix"
 	"Quality: ClusterFuzzLite (batch)"
 	"Quality: ClusterFuzzLite (prune)"
+	"Security: ZAP Baseline"
+	"Security: Grype & Gosec"
+	"Security: OpenSSF Scorecard"
 )
 
 # --- trigger list: on.workflow_run.workflows -------------------------------
@@ -155,8 +158,18 @@ fi
 # --- failure and success branches -------------------------------------------
 
 # shellcheck disable=SC2016 # Asserting the literal text of the workflow.
-grep -Fq 'case "${CONCLUSION}" in' "${workflow}" ||
-	fail "notify step must branch on the run conclusion"
+grep -Fq 'case "${EFFECTIVE_CONCLUSION}" in' "${workflow}" ||
+	fail "notify step must branch on the effective run conclusion"
+# A cancelled scheduled run has to take the failure arm, and only a scheduled
+# one: a cancelled manual dispatch is a human decision.
+# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+grep -Fq 'if [ "${CONCLUSION}" = "cancelled" ] && [ "${RUN_EVENT}" = "schedule" ]; then' "${workflow}" ||
+	fail "a cancelled scheduled run must be treated as a failure"
+grep -Fq 'EFFECTIVE_CONCLUSION="failure"' "${workflow}" ||
+	fail "the cancelled-schedule remap must resolve to failure"
+# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+grep -Fq 'RUN_EVENT: ${{ github.event.workflow_run.event }}' "${workflow}" ||
+	fail "notify step must read the triggering run's event"
 grep -Fq "failure)" "${workflow}" ||
 	fail "notify step must handle a failure conclusion"
 grep -Fq "success)" "${workflow}" ||

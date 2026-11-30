@@ -642,7 +642,7 @@ func requireBadGatewayResponse(t *testing.T, result <-chan hijackedRead) {
 	if read.err != nil {
 		t.Fatalf("read hijacked response: %v", read.err)
 	}
-	const want = "HTTP/1.1 502 Bad Gateway\r\n\r\n"
+	const want = "HTTP/1.1 502 Bad Gateway\r\nCache-Control: no-store\r\n\r\n"
 	if string(read.data) != want {
 		t.Fatalf("hijacked response = %q, want %q", read.data, want)
 	}

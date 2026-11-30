@@ -6,11 +6,14 @@
 # Everything downloaded is verified before any extraction or sudo call:
 #   1. checksums.txt must list the archive and its SHA-256 must match
 #      (sha256sum, or shasum -a 256). Always required.
-#   2. If cosign is on PATH, checksums.txt must verify against the release's
-#      keyless bundle (identity release.yml@refs/tags/<tag>, GitHub Actions
-#      OIDC issuer). A failed verification aborts the install.
-#      Without cosign the script warns and continues, unless
-#      PORTWING_REQUIRE_SIGNATURE=1 is set, which makes a missing cosign fatal.
+#   2. checksums.txt must verify against the release's keyless bundle
+#      (identity release.yml@refs/tags/<tag>, GitHub Actions OIDC issuer) with
+#      cosign. A missing cosign, a missing bundle or a rejected signature
+#      aborts the install. A checksum from the same release only proves the
+#      download wasn't corrupted, not who published it.
+#      To install without cosign anyway, set PORTWING_REQUIRE_SIGNATURE=0
+#      explicitly; the script warns and continues on the checksum alone. A
+#      cosign that rejects the bundle still aborts in that mode.
 # To verify by hand, see https://portwing.codeswhat.com/docs/verification.
 set -euo pipefail
 
@@ -85,11 +88,16 @@ verify_checksum() {
 verify_signature() {
 	local dir="$1" base_url="$2" version="$3"
 
+	case "${PORTWING_REQUIRE_SIGNATURE:-1}" in
+	0 | 1) ;;
+	*) error "PORTWING_REQUIRE_SIGNATURE must be 0 or 1 (got '${PORTWING_REQUIRE_SIGNATURE}'). Nothing was installed." ;;
+	esac
+
 	if ! command -v cosign >/dev/null 2>&1; then
-		if [ "${PORTWING_REQUIRE_SIGNATURE:-}" = "1" ]; then
-			error "cosign is not installed and PORTWING_REQUIRE_SIGNATURE=1 is set. Nothing was installed."
+		if [ "${PORTWING_REQUIRE_SIGNATURE:-1}" != "0" ]; then
+			error "cosign is not installed, so the release signature can't be verified. Install cosign (https://docs.sigstore.dev/cosign/system_config/installation/), or set PORTWING_REQUIRE_SIGNATURE=0 to install on the checksum alone. Nothing was installed."
 		fi
-		warn "cosign not found; skipping signature verification. Verify checksums.txt manually: https://portwing.codeswhat.com/docs/verification"
+		warn "cosign not found and PORTWING_REQUIRE_SIGNATURE=0 is set; installing without signature verification. Verify checksums.txt manually: https://portwing.codeswhat.com/docs/verification"
 		return 0
 	fi
 

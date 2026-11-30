@@ -3,6 +3,8 @@
 package edge
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -14,6 +16,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"net"
@@ -59,6 +62,182 @@ func TestHealthServerConfiguresReadHeaderTimeout(t *testing.T) {
 	}
 	if c.healthServer.ReadHeaderTimeout < 5*time.Second {
 		t.Fatalf("ReadHeaderTimeout = %s, want at least 5s", c.healthServer.ReadHeaderTimeout)
+	}
+	if c.healthServer.ReadTimeout <= 0 {
+		t.Fatalf("ReadTimeout = %s, want a positive bound", c.healthServer.ReadTimeout)
+	}
+	if c.healthServer.IdleTimeout <= 0 {
+		t.Fatalf("IdleTimeout = %s, want a positive bound", c.healthServer.IdleTimeout)
+	}
+}
+
+// startTestHealthServer starts the operations listener on a free loopback port
+// and returns its address.
+func startTestHealthServer(t *testing.T) string {
+	t.Helper()
+	c := &Client{cfg: &config.Config{BindAddress: "127.0.0.1", Port: "0"}}
+	c.startHealthServer()
+	t.Cleanup(func() { _ = c.healthServer.Close() })
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if addr := c.healthListenAddr.Load(); addr != nil {
+			return (*addr).String()
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("health server never bound")
+	return ""
+}
+
+// TestHealthServerClosesIdleConnection: a peer that finishes one request and
+// then goes quiet must not hold its socket past the idle timeout.
+// Not parallel: it shrinks a package var.
+func TestHealthServerClosesIdleConnection(t *testing.T) {
+	old := opsIdleTimeout
+	opsIdleTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { opsIdleTimeout = old })
+
+	conn, err := net.Dial("tcp", startTestHealthServer(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	if _, err := io.WriteString(conn, "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := br.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Fatalf("idle connection read = %v, want io.EOF", err)
+	}
+}
+
+// TestHealthServerBoundsUnreadBody: a request that promises a body and never
+// sends it is cut off by the read timeout instead of pinning the connection.
+// Not parallel: it shrinks a package var.
+func TestHealthServerBoundsUnreadBody(t *testing.T) {
+	old := opsReadTimeout
+	opsReadTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { opsReadTimeout = old })
+
+	conn, err := net.Dial("tcp", startTestHealthServer(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	if _, err := io.WriteString(conn, "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, err = io.Copy(io.Discard, conn)
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		t.Fatal("connection still open after the read timeout")
+	}
+}
+
+// TestHealthServerCutsAuditExportToAStalledReader: a peer that requests a large
+// audit export and stops reading must lose its connection once writes make no
+// progress, instead of keeping the socket, handler and record snapshot forever.
+// Not parallel: it shrinks a package var.
+func TestHealthServerCutsAuditExportToAStalledReader(t *testing.T) {
+	old := opsWriteIdleTimeout
+	opsWriteIdleTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { opsWriteIdleTimeout = old })
+
+	const records = 60000
+	auditor, closeAudit, err := audit.New("", records)
+	if err != nil {
+		t.Fatalf("audit.New: %v", err)
+	}
+	t.Cleanup(closeAudit)
+	path := "/" + strings.Repeat("p", 200)
+	for i := 0; i < records; i++ {
+		auditor.APIRequest("203.0.113.1", http.MethodGet, path, audit.OutcomeAllowed, http.StatusOK, 1)
+	}
+	c := &Client{cfg: &config.Config{BindAddress: "127.0.0.1", Port: "0"}, auditor: auditor, metrics: metrics.NewRegistry()}
+	c.startHealthServer()
+	t.Cleanup(func() { _ = c.healthServer.Close() })
+	var addr string
+	for deadline := time.Now().Add(2 * time.Second); addr == "" && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if a := c.healthListenAddr.Load(); a != nil {
+			addr = (*a).String()
+		}
+	}
+	if addr == "" {
+		t.Fatal("health server never bound")
+	}
+
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "GET /_portwing/audit/export HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	// Stop reading long enough for the socket buffers to fill and the write
+	// deadline to expire, then drain what is left.
+	time.Sleep(time.Second)
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	defer resp.Body.Close()
+	if _, err := io.Copy(io.Discard, resp.Body); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("export body read = %v, want io.ErrUnexpectedEOF from a connection cut mid-export", err)
+	}
+}
+
+// TestHealthServerReleasesRepliesSentBeforeTheBodyIsRead: net/http answers
+// OPTIONS * on its own and the mux answers a wrong method with a 405, both
+// without reading the body the request promised. Each must be answered or
+// closed inside the read timeout instead of draining the unsent body forever.
+// Not parallel: it shrinks a package var.
+func TestHealthServerReleasesRepliesSentBeforeTheBodyIsRead(t *testing.T) {
+	old := opsReadTimeout
+	opsReadTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { opsReadTimeout = old })
+	addr := startTestHealthServer(t)
+
+	cases := []struct {
+		name string
+		req  string
+		want string
+	}{
+		{"options-star", "OPTIONS * HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4096\r\n\r\n", "400"},
+		{"post-health", "POST /health HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10\r\n\r\n", "405"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if _, err := io.WriteString(conn, tc.req); err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			got, err := io.ReadAll(conn)
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				t.Fatal("connection still open after the read timeout")
+			}
+			if len(got) > 0 && !strings.HasPrefix(string(got), "HTTP/1.1 "+tc.want) {
+				t.Fatalf("reply = %q, want status %s", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -2871,5 +3050,51 @@ func TestWritePumpPollNotifiesInsideTheInventorySlot(t *testing.T) {
 				t.Errorf("slot-aware adapter used the plain path: outside=%v plain=%d", a.notifiedOutsideC.Load(), a.plainRefreshes.Load())
 			}
 		})
+	}
+}
+
+// deadlineRecorder is a ResponseWriter that supports write deadlines and notes
+// the order of deadline renewals and writes.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	ops []string
+}
+
+func (r *deadlineRecorder) SetWriteDeadline(time.Time) error {
+	r.ops = append(r.ops, "arm")
+	return nil
+}
+
+func (r *deadlineRecorder) Write(p []byte) (int, error) {
+	r.ops = append(r.ops, fmt.Sprintf("write:%d", len(p)))
+	return r.ResponseRecorder.Write(p)
+}
+
+// A large body handed over in one Write (a big /metrics scrape) must be cut
+// into chunks with the write deadline renewed before each, so a reader that
+// keeps draining is never cut for the total transfer time.
+func TestRenewWriteDeadlineChunksLargeWrites(t *testing.T) {
+	t.Parallel()
+	const size = 5*opsWriteChunk + 123
+	body := bytes.Repeat([]byte("m"), size)
+	rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	h := renewWriteDeadline(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n, err := w.Write(body)
+		if err != nil || n != size {
+			t.Errorf("Write = %d, %v; want %d, nil", n, err, size)
+		}
+	}), func() time.Duration { return time.Second })
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+
+	if rec.Body.Len() != size {
+		t.Fatalf("body = %d bytes, want %d", rec.Body.Len(), size)
+	}
+	// One arm on entry, then an arm before every chunk.
+	want := []string{"arm"}
+	for left := size; left > 0; left -= opsWriteChunk {
+		want = append(want, "arm", fmt.Sprintf("write:%d", min(left, opsWriteChunk)))
+	}
+	if strings.Join(rec.ops, ",") != strings.Join(want, ",") {
+		t.Fatalf("ops = %v\nwant %v", rec.ops, want)
 	}
 }

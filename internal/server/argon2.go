@@ -24,11 +24,18 @@ type Argon2idParams struct {
 	Hash        []byte
 }
 
+// minArgon2HashLen is the shortest derived-key length ParsePHC accepts. The
+// shipped hash-token CLI emits 32 bytes.
+const minArgon2HashLen = 16
+
 // ParsePHC parses an Argon2id PHC string of the form:
 //
 //	$argon2id$v=19$m=<mem>,t=<time>,p=<par>$<base64salt>$<base64hash>
 //
-// It returns an error for any malformed input.
+// It returns an error for any malformed input, including a hash shorter than
+// minArgon2HashLen bytes: a verifier of one or two bytes matches a random
+// credential by chance, and the first chance match would be cached as the
+// credential.
 func ParsePHC(phc string) (*Argon2idParams, error) {
 	// Must start with $argon2id$
 	if !strings.HasPrefix(phc, "$argon2id$") {
@@ -74,6 +81,9 @@ func ParsePHC(phc string) (*Argon2idParams, error) {
 	}
 	if len(hash) == 0 {
 		return nil, fmt.Errorf("argon2id: hash must not be empty")
+	}
+	if len(hash) < minArgon2HashLen {
+		return nil, fmt.Errorf("argon2id: hash must be at least %d bytes, got %d", minArgon2HashLen, len(hash))
 	}
 
 	p.Salt = salt
@@ -175,6 +185,9 @@ type argon2Verifier struct {
 	cacheOnce  atomic.Pointer[[sha256.Size]byte]
 	slowVerify func(string) bool
 	slowSlots  chan struct{}
+	// recovering is set while a locked-out source's recovery derivation runs,
+	// so at most one of the two cold slots serves recovery at a time.
+	recovering atomic.Bool
 }
 
 func newArgon2Verifier(params *Argon2idParams) *argon2Verifier {
@@ -201,6 +214,18 @@ func (v *argon2Verifier) Verify(token string) bool {
 // derivation, which is the case until a first success has primed the cache.
 func (v *argon2Verifier) wouldDerive() bool {
 	return v.cacheOnce.Load() == nil
+}
+
+// verifyRecovery runs the cold verification a locked-out source gets once per
+// failure window. It takes at most one of the cold slots, and at most one
+// recovery runs at a time, so ordinary cold traffic always keeps a slot.
+// attempted is false when a recovery is already running or the slots are full.
+func (v *argon2Verifier) verifyRecovery(token string) (bool, bool) {
+	if !v.recovering.CompareAndSwap(false, true) {
+		return false, false
+	}
+	defer v.recovering.Store(false)
+	return v.VerifyWithCapacity(token)
 }
 
 // VerifyWithCapacity rejects excess cold Argon2 work before the derivation

@@ -24,10 +24,16 @@ run-name: >-
 #   * conclusion == 'success' -> close that issue, if one is open, with a
 #     comment pointing at the green run.
 #
-# Anything else (`cancelled`, `skipped`, `timed_out`, `action_required`,
-# `stale`) does nothing. A cancel is a human decision and not ours to react
-# to, same reasoning quality-fuzz-monthly-rerun.yml uses for the identical
-# question.
+# One refinement to the first transition: a `cancelled` run whose event is
+# `schedule` counts as a failure. Nobody is at the keyboard to cancel a cron
+# run, so a cancelled scheduled run is a lane that never finished (the 11-01
+# mutation and monthly fuzz runs were cancelled and nothing said so). A
+# cancelled `workflow_dispatch` run is still a human decision and still does
+# nothing here.
+#
+# Anything else (`skipped`, `timed_out`, `action_required`, `stale`, and a
+# cancelled run from any other event) does nothing, same reasoning
+# quality-fuzz-monthly-rerun.yml uses for the identical question.
 #
 # `workflows:` below has to name every lane by its `name:` field verbatim —
 # GitHub's `workflow_run` trigger takes a literal list, not a `quality-*.yml`
@@ -83,6 +89,9 @@ on:
       - "Quality: Integration — Engine Matrix"
       - "Quality: ClusterFuzzLite (batch)"
       - "Quality: ClusterFuzzLite (prune)"
+      - "Security: ZAP Baseline"
+      - "Security: Grype & Gosec"
+      - "Security: OpenSSF Scorecard"
     types: [completed]
     # Case-sensitive branch filter; expression comparisons in `if:` ignore case.
     branches: [main, "dev/v**"]
@@ -196,6 +205,7 @@ jobs:
           REPO: ${{ github.repository }}
           WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
@@ -203,6 +213,13 @@ jobs:
           set -euo pipefail
 
           TITLE="[quality] ${WORKFLOW_NAME} is failing"
+
+          # A cancelled scheduled run is a lane that never finished, so it
+          # takes the failure arm. A cancelled manual dispatch stays a no-op.
+          EFFECTIVE_CONCLUSION="${CONCLUSION}"
+          if [ "${CONCLUSION}" = "cancelled" ] && [ "${RUN_EVENT}" = "schedule" ]; then
+            EFFECTIVE_CONCLUSION="failure"
+          fi
 
           find_open_issue() {
             gh issue list \
@@ -215,7 +232,7 @@ jobs:
               head -n1
           }
 
-          case "${CONCLUSION}" in
+          case "${EFFECTIVE_CONCLUSION}" in
           failure)
             # The job list is enrichment, not a precondition. Left as a bare
             # assignment, a transient 5xx here would abort the step under
@@ -225,12 +242,12 @@ jobs:
             if ! FAILED_JOBS="$(
               gh api --paginate \
                 "repos/${REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" \
-                --jq '[.jobs[] | select(.conclusion == "failure") | .name] | join(", ")'
+                --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name] | join(", ")'
             )"; then
               echo "::warning::Could not list jobs for run ${RUN_ID}; filing the tracking issue without the job list."
               FAILED_JOBS="(could not list the run's jobs; the Actions API call failed)"
             elif [ -z "${FAILED_JOBS}" ]; then
-              FAILED_JOBS="(no individual job reported failure; the run itself concluded failure)"
+              FAILED_JOBS="(no individual job reported failure or cancellation; the run itself concluded ${CONCLUSION})"
             fi
 
             BODY="$(printf 'Run: %s\nConclusion: %s\nFailed jobs: %s\n' \

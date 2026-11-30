@@ -3,13 +3,17 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -255,9 +259,16 @@ func TestRecordAuthFailureWindowAndCapacity(t *testing.T) {
 
 func signedComposeRequest(t *testing.T, priv ed25519.PrivateKey, size int) *http.Request {
 	t.Helper()
+	return signedComposeRequestFrom(t, priv, size, "203.0.113.20:1")
+}
+
+// signedComposeRequestFrom is signedComposeRequest from a chosen source, for
+// tests that need several distinct sources.
+func signedComposeRequestFrom(t *testing.T, priv ed25519.PrivateKey, size int, remoteAddr string) *http.Request {
+	t.Helper()
 	body := bytes.Repeat([]byte("a"), size)
 	req := httptest.NewRequest(http.MethodPost, composePath, bytes.NewReader(body))
-	req.RemoteAddr = "203.0.113.20:1"
+	req.RemoteAddr = remoteAddr
 	signEd25519Request(t, req, body, priv, time.Now().Unix(), freshNonce(t))
 	return req
 }
@@ -334,14 +345,15 @@ func TestEd25519ComposeLargeBodiesAreBoundedAgentWide(t *testing.T) {
 	var got atomic.Int64
 	h := rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, drainHandler(&got))
 
+	// One source can hold only one slot, so fill the pool from four distinct
+	// sources.
 	for i := 0; i < maxLargeSignedBodies; i++ {
-		largeSignedBodySlots <- struct{}{}
-	}
-	t.Cleanup(func() {
-		for len(largeSignedBodySlots) > 0 {
-			<-largeSignedBodySlots
+		release, ok := rl.tryAcquireLargeSignedBody(fmt.Sprintf("198.51.100.%d", i+1))
+		if !ok {
+			t.Fatalf("source %d could not take a large slot from an empty pool", i+1)
 		}
-	})
+		t.Cleanup(release)
+	}
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, signedComposeRequest(t, priv, 2<<20))
@@ -387,15 +399,17 @@ func TestAuthMiddlewareLockedOutSourceSkipsColdDerivation(t *testing.T) {
 	const locked = "203.0.113.30"
 	lockOut(rl, locked)
 
-	for _, token := range []string{"correct", "wrong"} {
+	// The window's one recovery comparison goes to the wrong token; with it
+	// spent, even the correct token is refused without a derivation.
+	for _, token := range []string{"wrong", "correct", "wrong"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, tokenRequest(locked, token))
 		if rec.Code != http.StatusTooManyRequests {
 			t.Fatalf("locked-out source, cold hash, token %q: status %d, want 429", token, rec.Code)
 		}
 	}
-	if got := derivations.Load(); got != 0 {
-		t.Fatalf("locked-out source ran %d cold derivations, want 0", got)
+	if got := derivations.Load(); got != 1 {
+		t.Fatalf("locked-out source ran %d cold derivations, want 1 (the recovery)", got)
 	}
 
 	// A source that isn't locked out still gets verify-first behaviour and
@@ -405,8 +419,8 @@ func TestAuthMiddlewareLockedOutSourceSkipsColdDerivation(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("clean source with valid token: status %d, want 200", rec.Code)
 	}
-	if got := derivations.Load(); got != 1 {
-		t.Fatalf("clean source ran %d derivations, want 1", got)
+	if got := derivations.Load(); got != 2 {
+		t.Fatalf("clean source ran %d derivations, want 2 (recovery + its own)", got)
 	}
 
 	// With the derivation cached the check is cheap, so the locked-out source
@@ -421,9 +435,223 @@ func TestAuthMiddlewareLockedOutSourceSkipsColdDerivation(t *testing.T) {
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("locked-out source with cached hash and bad token: status %d, want 429", rec.Code)
 	}
-	if got := derivations.Load(); got != 1 {
-		t.Fatalf("derivations after cache primed = %d, want 1", got)
+	if got := derivations.Load(); got != 2 {
+		t.Fatalf("derivations after cache primed = %d, want 2", got)
 	}
+}
+
+func TestAuthMiddlewareColdRecoveryAdmitsCorrectCredentialOnce(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	v, derivations := countingArgon2Verifier("correct")
+	h := rl.AuthMiddlewareWithEd25519(v, Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
+	const ip = "203.0.113.40"
+	lockOut(rl, ip)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "correct"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("locked-out source, cold hash, first correct token: status %d, want 200", rec.Code)
+	}
+	if got := derivations.Load(); got != 1 {
+		t.Fatalf("recovery ran %d derivations, want 1", got)
+	}
+	rl.mu.Lock()
+	count := rl.attempts[ip].count
+	rl.mu.Unlock()
+	if count != rl.maxFails {
+		t.Fatalf("recovery changed the failure count to %d, want %d", count, rl.maxFails)
+	}
+}
+
+func TestAuthMiddlewareFailedColdRecoverySpendsOpportunityWithoutExtendingWindow(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	v, derivations := countingArgon2Verifier("correct")
+	h := rl.AuthMiddlewareWithEd25519(v, Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
+	const ip = "203.0.113.41"
+	lockOut(rl, ip)
+	rl.mu.Lock()
+	windowStart := rl.attempts[ip].firstFail
+	rl.mu.Unlock()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "wrong"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("failed recovery: status %d, want 429", rec.Code)
+	}
+	rl.mu.Lock()
+	a := rl.attempts[ip]
+	gotStart, gotCount := a.firstFail, a.count
+	rl.mu.Unlock()
+	if !gotStart.Equal(windowStart) || gotCount != rl.maxFails {
+		t.Fatalf("failed recovery moved the window: start %v (was %v), count %d", gotStart, windowStart, gotCount)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "correct"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("correct token after the opportunity was spent: status %d, want 429", rec.Code)
+	}
+	if got := derivations.Load(); got != 1 {
+		t.Fatalf("derivations = %d, want 1", got)
+	}
+}
+
+func TestAuthMiddlewareColdRecoveryRenewsWithNewWindow(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	rl.window = 150 * time.Millisecond
+	v, derivations := countingArgon2Verifier("correct")
+	h := rl.AuthMiddlewareWithEd25519(v, Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
+	const ip = "203.0.113.42"
+	lockOut(rl, ip)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "wrong"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("failed recovery: status %d, want 429", rec.Code)
+	}
+	time.Sleep(rl.window + 50*time.Millisecond)
+	// The window has expired, so the source is no longer locked and a failure
+	// starts a fresh window.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "wrong"))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("first failure of a new window: status %d, want 401", rec.Code)
+	}
+	for i := 1; i < rl.maxFails; i++ {
+		rl.RecordFailure(ip)
+	}
+	if !rl.recoveryAvailable(ip) {
+		t.Fatal("a new locked window must offer a fresh recovery opportunity")
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "correct"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("recovery in the new window: status %d, want 200", rec.Code)
+	}
+	if got := derivations.Load(); got != 3 {
+		t.Fatalf("derivations = %d, want 3", got)
+	}
+}
+
+func TestAuthMiddlewareColdRecoveryOpportunityIsAtomic(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	rl.maxInFlight = 32
+	rl.maxPreAuth = 32
+	v, derivations := countingArgon2Verifier("correct")
+	h := rl.AuthMiddlewareWithEd25519(v, Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
+	const ip = "203.0.113.43"
+	lockOut(rl, ip)
+
+	const n = 12
+	codes := make(chan int, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, tokenRequest(ip, "wrong"))
+			codes <- rec.Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	for code := range codes {
+		if code != http.StatusTooManyRequests {
+			t.Fatalf("status %d, want 429", code)
+		}
+	}
+	if got := derivations.Load(); got != 1 {
+		t.Fatalf("%d concurrent requests from one locked source ran %d derivations, want 1", n, got)
+	}
+}
+
+func TestAuthMiddlewareColdRecoveryCapacityRejectionKeepsOpportunity(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	v, derivations := countingArgon2Verifier("correct")
+	h := rl.AuthMiddlewareWithEd25519(v, Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
+	const ip = "203.0.113.44"
+	lockOut(rl, ip)
+
+	for i := 0; i < cap(v.slowSlots); i++ {
+		v.slowSlots <- struct{}{}
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "correct"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("recovery with every cold slot taken: status %d, want 429", rec.Code)
+	}
+	for i := 0; i < cap(v.slowSlots); i++ {
+		<-v.slowSlots
+	}
+	if !rl.recoveryAvailable(ip) {
+		t.Fatal("a capacity rejection must leave the opportunity available")
+	}
+	if got := derivations.Load(); got != 0 {
+		t.Fatalf("capacity rejection ran %d derivations, want 0", got)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "correct"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("recovery once capacity frees: status %d, want 200", rec.Code)
+	}
+}
+
+func TestAuthMiddlewareColdRecoveryTakesOneSlotOrdinaryTrafficKeepsOther(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	v := newArgon2Verifier(&Argon2idParams{})
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+	v.slowVerify = func(token string) bool {
+		started <- struct{}{}
+		<-release
+		return token == "correct"
+	}
+	h := rl.AuthMiddlewareWithEd25519(v, Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
+	lockedA, lockedB := "203.0.113.45", "203.0.113.46"
+	lockOut(rl, lockedA)
+	lockOut(rl, lockedB)
+
+	var wg sync.WaitGroup
+	serve := func(ip, token string, want int) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, tokenRequest(ip, token))
+			if rec.Code != want {
+				t.Errorf("%s %q: status %d, want %d", ip, token, rec.Code, want)
+			}
+		}()
+	}
+	serve(lockedA, "wrong", http.StatusTooManyRequests)
+	<-started
+	// A second locked source can't run a second recovery while one is in flight.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(lockedB, "wrong"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("second concurrent recovery: status %d, want 429", rec.Code)
+	}
+	if !rl.recoveryAvailable(lockedB) {
+		t.Fatal("a recovery refused for capacity must leave the opportunity available")
+	}
+	// Ordinary cold traffic still gets the other slot.
+	serve("203.0.113.47", "wrong", http.StatusUnauthorized)
+	<-started
+	close(release)
+	wg.Wait()
 }
 
 func TestAuthMiddlewareLockedOutSourceEd25519SucceedsWithColdTokenHash(t *testing.T) {
@@ -495,7 +723,9 @@ func TestEd25519ComposeLargeSlotHeldUntilHandlerReturns(t *testing.T) {
 	var wg sync.WaitGroup
 	codes := make(chan int, maxLargeSignedBodies)
 	for i := 0; i < maxLargeSignedBodies; i++ {
-		req := signedComposeRequest(t, priv, 20<<20)
+		// One source can hold only one large slot, so each request comes from
+		// its own address.
+		req := signedComposeRequestFrom(t, priv, 20<<20, fmt.Sprintf("203.0.113.%d:1", 30+i))
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -517,7 +747,7 @@ func TestEd25519ComposeLargeSlotHeldUntilHandlerReturns(t *testing.T) {
 	blocked := make(chan int, 1)
 	go func() {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, signedComposeRequest(t, priv, 20<<20))
+		h.ServeHTTP(rec, signedComposeRequestFrom(t, priv, 20<<20, "203.0.113.40:1"))
 		blocked <- rec.Code
 	}()
 	select {
@@ -546,7 +776,7 @@ func TestEd25519ComposeLargeSlotHeldUntilHandlerReturns(t *testing.T) {
 	fifth := make(chan int, 1)
 	go func() {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, signedComposeRequest(t, priv, 20<<20))
+		h.ServeHTTP(rec, signedComposeRequestFrom(t, priv, 20<<20, "203.0.113.40:1"))
 		fifth <- rec.Code
 	}()
 	select {
@@ -607,8 +837,233 @@ func TestAuthMiddlewareRechecksLockoutAfterPreAuthAdmission(t *testing.T) {
 			t.Fatal("queued request never finished")
 		}
 	}
-	if got := derivations.Load(); got != 0 {
-		t.Fatalf("queued requests ran %d cold derivations after lockout, want 0", got)
+	if got := derivations.Load(); got != 1 {
+		t.Fatalf("queued requests ran %d cold derivations after lockout, want 1 (the window's recovery)", got)
 	}
 	waitFor(t, func() bool { return preAuthRefs(rl, ip) == 0 })
+}
+
+// Not parallel: it uses the package-level largeSignedBodySlots.
+func TestEd25519ComposeLargeBodyPerSourceCap(t *testing.T) {
+	ed, priv := setupEd25519(t)
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	var got atomic.Int64
+	h := rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, drainHandler(&got))
+	t.Cleanup(func() {
+		for len(largeSignedBodySlots) > 0 {
+			<-largeSignedBodySlots
+		}
+	})
+
+	// Source A opens a chunked compose upload and never finishes sending it.
+	pr, pw := io.Pipe()
+	stalled := httptest.NewRequest(http.MethodPost, composePath, pr)
+	stalled.ContentLength = -1
+	stalled.RemoteAddr = "203.0.113.50:1"
+	signEd25519Request(t, stalled, nil, priv, time.Now().Unix(), freshNonce(t))
+	stalledDone := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, stalled)
+		stalledDone <- rec.Code
+	}()
+	deadline := time.After(5 * time.Second)
+	for {
+		rl.largeBodyMu.Lock()
+		held := rl.largeBody[limiterKey("203.0.113.50")]
+		rl.largeBodyMu.Unlock()
+		if held == 1 {
+			break
+		}
+		select {
+		case <-deadline:
+			_ = pw.Close()
+			t.Fatal("stalled upload never took its large slot")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+
+	// A second large upload from A is turned away at once.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, signedComposeRequestFrom(t, priv, 2<<20, "203.0.113.50:2"))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("second large body from the same source: status %d, want 503", rec.Code)
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatal("503 must carry Retry-After")
+	}
+
+	// A different source still gets in, reads its body and verifies.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, signedComposeRequestFrom(t, priv, 2<<20, "203.0.113.51:1"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("large body from another source: status %d, want 200", rec.Code)
+	}
+
+	// Ending the stalled upload frees A's slot and the pool.
+	_ = pw.Close()
+	select {
+	case <-stalledDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stalled upload never returned")
+	}
+	rl.largeBodyMu.Lock()
+	remaining := len(rl.largeBody)
+	rl.largeBodyMu.Unlock()
+	if remaining != 0 || len(largeSignedBodySlots) != 0 {
+		t.Fatalf("slots leaked: %d source entries, %d pool slots", remaining, len(largeSignedBodySlots))
+	}
+}
+
+// Not parallel: it uses the package-level largeSignedBodySlots.
+func TestEd25519ComposeJunkSignatureMetadataTakesNoLargeSlot(t *testing.T) {
+	ed, priv := setupEd25519(t)
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	var got atomic.Int64
+	h := rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, drainHandler(&got))
+	t.Cleanup(func() {
+		for len(largeSignedBodySlots) > 0 {
+			<-largeSignedBodySlots
+		}
+	})
+	// Fill the pool so a request that reached the slot check would get 503.
+	for i := 0; i < maxLargeSignedBodies; i++ {
+		release, ok := rl.tryAcquireLargeSignedBody(fmt.Sprintf("198.51.100.%d", i+1))
+		if !ok {
+			t.Fatal("could not fill the pool")
+		}
+		t.Cleanup(release)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(*http.Request)
+		reason string
+	}{
+		{"unknown key", func(r *http.Request) { r.Header.Set(auth.HeaderKeyID, "0000000000000000") }, "unknown-key"},
+		{"short nonce", func(r *http.Request) { r.Header.Set(auth.HeaderNonce, "abc") }, "invalid-signature"},
+		{"missing timestamp", func(r *http.Request) { r.Header.Del(auth.HeaderTimestamp) }, "invalid-signature"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := signedComposeRequestFrom(t, priv, 2<<20, "203.0.113.60:1")
+			tc.mutate(req)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status %d, want 401 (not 503: junk metadata must be refused before the slot check)", rec.Code)
+			}
+			if got := rec.Header().Get("X-Portwing-Reason"); got != tc.reason {
+				t.Errorf("X-Portwing-Reason = %q, want %q", got, tc.reason)
+			}
+		})
+	}
+}
+
+// Stalled signed bodies spend their own budget, not the credential-failure one.
+// Not parallel: it shrinks authBodyReadDeadline.
+func TestEd25519BodyReadTimeoutUsesStallBudgetNotFailureBudget(t *testing.T) {
+	shrinkAuthBodyReadDeadline(t, 100*time.Millisecond)
+	ed, priv := setupEd25519(t)
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	var got atomic.Int64
+	ts := httptest.NewServer(rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, drainHandler(&got)))
+	defer ts.Close()
+
+	send := func() (int, bool) {
+		req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader([]byte("hello")))
+		signEd25519Request(t, req, []byte("hello"), priv, time.Now().Unix(), freshNonce(t))
+		c, err := net.DialTimeout("tcp", strings.TrimPrefix(ts.URL, "http://"), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+		var raw strings.Builder
+		raw.WriteString("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n")
+		for name, values := range req.Header {
+			for _, v := range values {
+				raw.WriteString(name + ": " + v + "\r\n")
+			}
+		}
+		raw.WriteString("\r\n")
+		if _, err := c.Write([]byte(raw.String())); err != nil {
+			t.Fatal(err)
+		}
+		reader := bufio.NewReader(c)
+		resp, err := http.ReadResponse(reader, nil)
+		if err != nil {
+			t.Fatalf("response blocked: %v", err)
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_, readErr := reader.ReadByte()
+		return resp.StatusCode, readErr == io.EOF
+	}
+
+	for i := 0; i < rl.maxFails; i++ {
+		code, closed := send()
+		if code != http.StatusRequestTimeout || !closed {
+			t.Fatalf("timeout %d: status %d closed=%v, want 408 and a released connection", i+1, code, closed)
+		}
+	}
+	if rl.IsRateLimited("127.0.0.1") || rl.lockedOut("127.0.0.1") {
+		t.Fatal("stalled bodies spent the credential-failure budget; a slow controller would lock itself out of enrollment and TOKEN_HASH")
+	}
+	if code, _ := send(); code != http.StatusTooManyRequests {
+		t.Fatalf("timeout %d: status %d, want 429 once the stall budget is spent", rl.maxFails+1, code)
+	}
+}
+
+// TestRecoveryOpportunityClearedWhenFailureWindowResets checks that every path
+// that starts a new failure window also hands back the window's cold recovery
+// comparison. Enrollment resets the window through tryBeginAuthLocked and
+// finishAuthLocked, so a spent opportunity must not carry into the next
+// lockout.
+func TestRecoveryOpportunityClearedWhenFailureWindowResets(t *testing.T) {
+	t.Parallel()
+	const ip = "203.0.113.60"
+	for _, tc := range []struct {
+		name  string
+		reset func(rl *RateLimiter)
+	}{
+		{"begin auth after expiry", func(rl *RateLimiter) {
+			if !rl.tryBeginAuth(ip) {
+				t.Fatal("expired window must admit")
+			}
+		}},
+		{"failure recorded after expiry", func(rl *RateLimiter) { rl.finishAuth(ip, false) }},
+		{"limiter check with a check in flight", func(rl *RateLimiter) {
+			rl.mu.Lock()
+			rl.attempts[limiterKey(ip)].inFlight = 1
+			rl.mu.Unlock()
+			if rl.IsRateLimited(ip) {
+				t.Fatal("expired window must not be limited")
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rl := NewRateLimiter()
+			defer rl.Stop()
+			rl.window = 100 * time.Millisecond
+			lockOut(rl, ip)
+			if _, ok := rl.reserveRecovery(ip); !ok {
+				t.Fatal("locked source must have a recovery opportunity")
+			}
+			time.Sleep(rl.window + 50*time.Millisecond)
+			tc.reset(rl)
+			// Lock it out again inside the new window.
+			rl.mu.Lock()
+			rl.attempts[limiterKey(ip)].count = rl.maxFails
+			rl.attempts[limiterKey(ip)].firstFail = time.Now()
+			rl.mu.Unlock()
+			if !rl.recoveryAvailable(ip) {
+				t.Fatal("a spent recovery from the previous window carried into the new one")
+			}
+		})
+	}
 }

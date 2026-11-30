@@ -22,6 +22,39 @@ func WriteStateFile(path string, data []byte) error {
 	})
 }
 
+// openManagedStateFile opens a file the agent itself manages under STATE_DIR
+// (the agent ID, the signature locks) for reading. Unlike openCredentialFile,
+// which also serves operator-provisioned mounts, it refuses a symlink at the
+// final component and, on Unix, a file owned by anyone but the agent's uid or
+// root. The checks run on the opened descriptor, so a swap after the open
+// cannot change what was validated. A state directory that other principals
+// can write to would otherwise let one of them substitute the audience
+// identity or the downgrade locks.
+func openManagedStateFile(path, kind string) (*os.File, error) {
+	f, err := openNoFollow(path, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("opening %s %q (symlinks are refused): %w", kind, path, err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("stat opened %s %q: %w", kind, path, err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s %q is not a regular file (mode %s)", kind, path, info.Mode())
+	}
+	if err := validateCredentialPermissions(path, kind, info.Mode()); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if err := checkManagedStateOwner(info, path, kind); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // publishedError wraps a failure after commit made the file visible at its
 // final path, so a caller can tell it from a failure with nothing published.
 type publishedError struct{ err error }

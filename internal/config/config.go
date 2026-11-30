@@ -11,22 +11,26 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/codeswhat/portwing/internal/auth"
 	applog "github.com/codeswhat/portwing/internal/log"
 )
 
 type Config struct {
 	// Connection
-	DrydockURL     string
-	Token          string
-	TokenHash      string
-	CACert         string
-	TLSSkipVerify  bool
-	Port           string
-	BindAddress    string
-	TLSCert        string
-	TLSClientCA    string
-	TLSKey         string
-	TrustedProxies []string
+	DrydockURL    string
+	Token         string
+	TokenHash     string
+	CACert        string
+	TLSSkipVerify bool
+	// AllowInsecureProxyAuth (ALLOW_INSECURE_PROXY_AUTH) lets Edge mode send
+	// proxy credentials over a plaintext http:// or socks5:// first hop.
+	AllowInsecureProxyAuth bool
+	Port                   string
+	BindAddress            string
+	TLSCert                string
+	TLSClientCA            string
+	TLSKey                 string
+	TrustedProxies         []string
 	// AllowedOrigins lists the browser Origin values the HTTP listeners accept
 	// (ALLOWED_ORIGINS). Empty by default: any request carrying an Origin
 	// header is rejected with 403, and requests without one are unaffected.
@@ -113,13 +117,13 @@ func Load() (*Config, error) {
 
 	// Support TOKEN_FILE / DD_AGENT_SECRET_FILE
 	if tokenFile := getEnv("TOKEN_FILE", ""); tokenFile != "" {
-		t, err := loadTokenFile(tokenFile)
+		t, err := loadSecretFile("TOKEN_FILE", tokenFile)
 		if err != nil {
 			return nil, fmt.Errorf("reading TOKEN_FILE: %w", err)
 		}
 		token = t
 	} else if tokenFile := getEnv("DD_AGENT_SECRET_FILE", ""); tokenFile != "" {
-		t, err := loadTokenFile(tokenFile)
+		t, err := loadSecretFile("DD_AGENT_SECRET_FILE", tokenFile)
 		if err != nil {
 			return nil, fmt.Errorf("reading DD_AGENT_SECRET_FILE: %w", err)
 		}
@@ -150,7 +154,7 @@ func Load() (*Config, error) {
 	enrollmentToken := getEnv("ENROLLMENT_TOKEN", "")
 	if enrollmentToken == "" {
 		if etFile := getEnv("ENROLLMENT_TOKEN_FILE", ""); etFile != "" {
-			t, err := loadTokenFile(etFile)
+			t, err := loadSecretFile("ENROLLMENT_TOKEN_FILE", etFile)
 			if err != nil {
 				return nil, fmt.Errorf("reading ENROLLMENT_TOKEN_FILE: %w", err)
 			}
@@ -298,6 +302,7 @@ func Load() (*Config, error) {
 		TokenHash:                  tokenHash,
 		CACert:                     getEnv("CA_CERT", ""),
 		TLSSkipVerify:              tlsSkipVerify,
+		AllowInsecureProxyAuth:     getEnvBool("ALLOW_INSECURE_PROXY_AUTH", false),
 		Port:                       getEnv("PORT", "3000"),
 		BindAddress:                getEnv("BIND_ADDRESS", bindAddressDefault),
 		TLSCert:                    tlsCert,
@@ -474,12 +479,13 @@ func (c *Config) IsEdgeMode() bool {
 	return c.Token != "" || c.AuthorizedKeysFile != "" || c.PrivateKeyFile != ""
 }
 
-func detectDockerSocket() string {
+// dockerSocketCandidates lists the well-known socket paths in probe order.
+// The HOME-derived ones are skipped when HOME is unset.
+func dockerSocketCandidates(home string) []string {
 	candidates := []string{
 		"/var/run/docker.sock",
 	}
 
-	home := os.Getenv("HOME")
 	if home != "" {
 		candidates = append(candidates,
 			home+"/.docker/run/docker.sock",
@@ -487,9 +493,11 @@ func detectDockerSocket() string {
 		)
 	}
 
-	candidates = append(candidates, "/run/docker.sock")
+	return append(candidates, "/run/docker.sock")
+}
 
-	for _, path := range candidates {
+func detectDockerSocket() string {
+	for _, path := range dockerSocketCandidates(os.Getenv("HOME")) {
 		// #nosec G703 -- candidates are fixed well-known Docker socket paths plus HOME-derived local Docker paths.
 		if _, err := os.Stat(path); err == nil {
 			return path
@@ -544,6 +552,20 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+// secretFilePermissionOverride is the opt-in for group-readable secret files,
+// for mounts that cannot be tightened (a shared Docker or Kubernetes group).
+const secretFilePermissionOverride = "ALLOW_GROUP_READABLE_SECRETS"
+
+// loadSecretFile reads a secret from the file named by the envName variable.
+// A group- or world-readable file, or one that is not a regular file, is
+// warned about but still read: the next minor release will refuse it.
+func loadSecretFile(envName, path string) (string, error) {
+	if problem := auth.SecretFilePermissionProblem(path, envName, getEnvBool(secretFilePermissionOverride, false)); problem != "" {
+		slog.Warn("secret file permissions are too open and the next minor release will refuse to start with them; restrict the file to 0600, or set "+secretFilePermissionOverride+"=true to allow a group-readable file", "env", envName, "problem", problem)
+	}
+	return loadTokenFile(path)
 }
 
 func loadTokenFile(path string) (string, error) {

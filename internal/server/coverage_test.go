@@ -1111,8 +1111,10 @@ func TestStatusRecorderFlush(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	sr := &statusRecorder{ResponseWriter: rec, code: http.StatusOK}
-	// httptest.ResponseRecorder implements http.Flusher; should not panic.
 	sr.Flush()
+	if !rec.Flushed {
+		t.Fatal("statusRecorder.Flush did not forward to the underlying writer")
+	}
 }
 
 func TestStatusRecorderHijackNotSupported(t *testing.T) {

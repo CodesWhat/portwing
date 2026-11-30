@@ -1,0 +1,7 @@
+go test fuzz v1
+[]byte("- not\n- a mapping\n")
+string("")
+string("")
+string("")
+string("{}")
+string("-flag")

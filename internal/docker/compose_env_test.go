@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT
+
+package docker
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Not parallel: t.Setenv.
+func TestBuildEnvStripsAgentCredentials(t *testing.T) {
+	sentinels := map[string]string{}
+	i := 0
+	for key := range agentCredentialEnv {
+		i++
+		val := "sentinel-" + strings.ToLower(key) + "-" + string(rune('a'+i))
+		sentinels[key] = val
+		t.Setenv(key, val)
+	}
+	t.Setenv("PORTWING_TEST_KEEP", "1")
+
+	env := (&ComposeManager{dockerSocket: "/x.sock", apiVersion: "v1.45"}).buildEnv()
+
+	have := map[string]bool{}
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if agentCredentialEnv[key] {
+			t.Errorf("env still carries %s", key)
+		}
+		for _, v := range sentinels {
+			if strings.Contains(entry, v) {
+				t.Errorf("env entry %q leaks a credential value", key)
+			}
+		}
+		have[entry] = true
+	}
+	for _, want := range []string{"PORTWING_TEST_KEEP=1", "DOCKER_HOST=unix:///x.sock", "DOCKER_API_VERSION=1.45"} {
+		if !have[want] {
+			t.Errorf("env is missing %s", want)
+		}
+	}
+}
+
+// Not parallel: t.Setenv and PATH.
+func TestExecuteChildEnvOmitsAgentCredentials(t *testing.T) {
+	dir := t.TempDir()
+	stackDir := filepath.Join(dir, "app")
+	if err := os.MkdirAll(stackDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const composeYAML = "services:\n  web:\n    image: nginx:stable\n"
+	if err := os.WriteFile(filepath.Join(stackDir, "docker-compose.yml"), []byte(composeYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	binDir := t.TempDir()
+	envPath := filepath.Join(binDir, "env")
+	fakeDocker := filepath.Join(binDir, "docker")
+	script := "#!/bin/sh\nenv > \"$PORTWING_TEST_ENV\"\n"
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PORTWING_TEST_ENV", envPath)
+	t.Setenv("PATH", binDir+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TOKEN", "sentinel-bearer")
+
+	cm := &ComposeManager{stacksDir: dir, composeBin: fakeDocker}
+	resp, err := cm.Execute(t.Context(), ComposeRequest{
+		StackName: "app",
+		Operation: "ps",
+		Files:     map[string]string{"docker-compose.yml": composeYAML},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !resp.Success {
+		t.Fatalf("Execute = %+v, want success", resp)
+	}
+	raw, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "sentinel-bearer") {
+		t.Errorf("compose child saw the agent credential:\n%s", raw)
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "TOKEN=") {
+			t.Errorf("compose child env has %q", line)
+		}
+	}
+}

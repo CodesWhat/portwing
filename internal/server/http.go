@@ -415,18 +415,31 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		Requests:  s.metrics,
 		Actor:     s.rateLimiter.clientIP,
 	}
-	handler := RecoveryMiddleware(guard.Wrap(mux))
+	handler := RecoveryMiddleware(guard.Wrap(boundPreAuthBody(mux)))
 
 	s.httpServer = &http.Server{
 		Addr:    config.ListenAddress(cfg.BindAddress, cfg.Port),
 		Handler: s.trackActiveHandler(handler),
 		// Bound the request-header read to mitigate slow-header (Slowloris)
-		// attacks. ReadTimeout/WriteTimeout are deliberately left zero so the
-		// streaming endpoints (logs, events, stats, exec) are not cut off;
+		// attacks. WriteTimeout is deliberately left zero so the streaming
+		// endpoints (logs, events, stats, exec) are not cut off;
 		// ReadHeaderTimeout covers only the header phase, IdleTimeout reaps
 		// idle keep-alive connections.
+		//
+		// ReadTimeout bounds the whole pre-auth request read. net/http answers
+		// an unsupported Expect header with 417 before Handler runs, and
+		// boundPreAuthBody never sees it, yet net/http still drains the
+		// declared body on close, with no deadline of its own. boundPreAuthBody
+		// replaces this deadline for requests that reach it, and the auth
+		// middleware clears it once a request is admitted, so authenticated
+		// uploads and streams keep their unbounded semantics.
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       authBodyReadDeadline,
 		IdleTimeout:       120 * time.Second,
+		// net/http answers "OPTIONS *" itself, before Handler runs, and reads
+		// a declared body for it with no deadline. Route it through
+		// boundPreAuthBody instead.
+		DisableGeneralOptionsHandler: true,
 		// BaseContext runs once, right after the listener binds, which is
 		// the only hook stdlib gives us to learn the bound address without
 		// owning the listener ourselves (see ListenAndServe below).
@@ -484,8 +497,11 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	}
 
 	// Auth required - wrap with audit-aware auth middleware (with Ed25519 support).
+	// Every response behind it, denials included, is marked no-store: the
+	// credentials travel in custom headers, which a shared cache doesn't treat
+	// as making a response private the way it does for Authorization.
 	authWrap := func(h http.HandlerFunc) http.Handler {
-		return s.rateLimiter.AuthMiddlewareWithEd25519(s.verifier, s.ed25519, s.auditor, s.metrics, http.HandlerFunc(h))
+		return noStoreResponses(s.rateLimiter.AuthMiddlewareWithEd25519(s.verifier, s.ed25519, s.auditor, s.metrics, http.HandlerFunc(h)))
 	}
 
 	mux.Handle("GET /_portwing/info", authWrap(s.handleInfo))
@@ -522,6 +538,15 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 
 	// Docker API proxy - catch-all (must be last).
 	mux.Handle("/", authWrap(s.handleDockerProxy))
+}
+
+// noStoreResponses sets Cache-Control: no-store before the wrapped handler
+// runs, so authentication denials and handler output both carry it.
+func noStoreResponses(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // handleHealth returns readiness including Docker connectivity. It is exposed
@@ -727,6 +752,8 @@ func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
 
 	// Copy response headers.
 	copyHeaders(w.Header(), resp.Header)
+	// Docker's own cache directives never apply to a protected response.
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(resp.StatusCode)
 
 	// Stream or copy body.
@@ -942,6 +969,7 @@ func (s *Server) handleDockerHijack(w http.ResponseWriter, r *http.Request) {
 
 	// Forward the response status to the client.
 	noteHijackStatus(w, resp.StatusCode)
+	resp.Header.Set("Cache-Control", "no-store")
 	if err := resp.Write(clientConn); err != nil {
 		return
 	}
@@ -1029,7 +1057,9 @@ func (d *idleDrainReader) Read(p []byte) (int, error) {
 // request's status, so the api_request record for the exec reads 502.
 func failHijack(w http.ResponseWriter, clientConn net.Conn) {
 	noteHijackStatus(w, http.StatusBadGateway)
-	_, _ = clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+	// Raw write, so the no-store marking authenticated responses carry has to be
+	// repeated here.
+	_, _ = clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nCache-Control: no-store\r\n\r\n"))
 }
 
 // noteHijackStatus sets the status the audit middleware records for a hijacked

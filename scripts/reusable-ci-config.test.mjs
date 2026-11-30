@@ -38,6 +38,10 @@ const FUZZERS = [
   ["FuzzComposeRequestValidate", "./internal/docker/"],
   ["FuzzParseKeyLine", "./internal/auth/"],
   ["FuzzEdgeRequestPath", "./internal/edge/"],
+  ["FuzzEdgeInboundFrames", "./internal/edge/"],
+  ["FuzzPrecheckSignatureHeaders", "./internal/auth/"],
+  ["FuzzDrydockPayloads", "./internal/adapter/drydock/"],
+  ["FuzzComposeStackInputs", "./internal/docker/"],
 ];
 
 // The X1 canary promoted; branch protection now requires only the reusable
@@ -264,7 +268,10 @@ test("reusable jobs invoke fixed repository-owned scripts", () => {
 
 test("the local lint gate uses the same isolated fixed adapter", () => {
   const lefthook = fs.readFileSync(LEFTHOOK, "utf8");
-  assert.match(lefthook, /^ {4}go-lint:\n {6}run: \.\/scripts\/ci\/go-lint\.sh$/mu);
+  assert.match(
+    lefthook,
+    /^ {4}go-lint:\n {6}run: \|\n(?: {8}.*\n)*? {8}\.\/scripts\/ci\/go-lint\.sh \$pkgs$/mu,
+  );
   assert.doesNotMatch(lefthook, /^ {6}run: golangci-lint run$/mu);
 });
 

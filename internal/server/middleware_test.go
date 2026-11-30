@@ -19,6 +19,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -895,6 +897,93 @@ func TestEd25519MiddlewareBadTimestamp(t *testing.T) {
 	}
 }
 
+// TestEd25519LegacyEncodedTargetNotDispatched checks that a legacy (no version
+// header) signature made over "/containers/abc/stop" is not accepted for the
+// raw target "/containers/abc%2Fstop", and that nothing reaches the handler.
+func TestEd25519LegacyEncodedTargetNotDispatched(t *testing.T) {
+	t.Parallel()
+	ed, priv := setupEd25519(t)
+	rl := NewRateLimiter()
+	t.Cleanup(rl.Stop)
+	var calls atomic.Int32
+	h := rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodPost, "/containers/abc%2Fstop", nil)
+	// Sign the decoded path, the way a legacy signer would.
+	tsUnix := time.Now().Unix()
+	nonce := freshNonce(t)
+	msg := auth.CanonicalMessage(http.MethodPost, "/containers/abc/stop", auth.BodyHashHex(nil), tsUnix, nonce)
+	pub := priv.Public().(ed25519.PublicKey)
+	keyID := sha256.Sum256(pub)
+	req.Header.Set(auth.HeaderKeyID, hex.EncodeToString(keyID[:8]))
+	req.Header.Set(auth.HeaderTimestamp, strconv.FormatInt(tsUnix, 10))
+	req.Header.Set(auth.HeaderNonce, nonce)
+	req.Header.Set(auth.HeaderSignature, base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, msg)))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rec.Code)
+	}
+	if got := rec.Header().Get("X-Portwing-Reason"); got != "invalid-signature" {
+		t.Errorf("X-Portwing-Reason: got %q want invalid-signature", got)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("handler ran %d times for an encoded legacy target, want 0", n)
+	}
+}
+
+// TestAuthMiddlewareEmptyCredentialNeverMatchesEmptyStringHash checks that a
+// TOKEN_HASH made from the empty string can't authenticate a request that
+// presents no credential, and that the request still counts as a failure.
+func TestAuthMiddlewareEmptyCredentialNeverMatchesEmptyStringHash(t *testing.T) {
+	t.Parallel()
+	phc, err := HashToken("")
+	if err != nil {
+		t.Fatalf("HashToken: %v", err)
+	}
+	params, err := ParsePHC(phc)
+	if err != nil {
+		t.Fatalf("ParsePHC: %v", err)
+	}
+	verifier := newArgon2Verifier(params)
+
+	rl := NewRateLimiter()
+	t.Cleanup(rl.Stop)
+	var calls atomic.Int32
+	h := rl.AuthMiddlewareWithEd25519(verifier, Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "192.0.2.40:12345"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for a credential-less request, got %d", rec.Code)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("next handler ran %d times, want 0", n)
+	}
+	rl.mu.Lock()
+	failures := 0
+	if a := rl.attempts["192.0.2.40"]; a != nil {
+		failures = a.count
+	}
+	rl.mu.Unlock()
+	if failures != 1 {
+		t.Fatalf("recorded failures = %d, want 1", failures)
+	}
+	if !verifier.wouldDerive() {
+		t.Fatal("verifier cache must stay cold after a credential-less request")
+	}
+}
+
 // TestEd25519MiddlewareReplayedNonce verifies replay protection.
 func TestEd25519MiddlewareReplayedNonce(t *testing.T) {
 	t.Parallel()
@@ -922,6 +1011,135 @@ func TestEd25519MiddlewareReplayedNonce(t *testing.T) {
 	}
 	if got := rec2.Header().Get(auth.HeaderReason); got != "replay" {
 		t.Errorf("X-Portwing-Reason: got %q want %q", got, "replay")
+	}
+}
+
+// TestEd25519MiddlewareConcurrentReplayReachesHandlerOnce sends two copies of
+// the same signed request at once and expects exactly one to reach the handler.
+func TestEd25519MiddlewareConcurrentReplayReachesHandlerOnce(t *testing.T) {
+	t.Parallel()
+	ed, priv := setupEd25519(t)
+	rl := NewRateLimiter()
+	t.Cleanup(rl.Stop)
+	var calls atomic.Int32
+	counting := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	})
+	h := rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, counting)
+
+	nonce := freshNonce(t)
+	tsUnix := time.Now().Unix()
+	recs := [2]*httptest.ResponseRecorder{httptest.NewRecorder(), httptest.NewRecorder()}
+	reqs := [2]*http.Request{}
+	for i := range reqs {
+		reqs[i] = httptest.NewRequest(http.MethodGet, "/path", nil)
+		signEd25519Request(t, reqs[i], nil, priv, tsUnix, nonce)
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range reqs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			h.ServeHTTP(recs[i], reqs[i])
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	var ok, replay int
+	for _, rec := range recs {
+		switch {
+		case rec.Code == http.StatusOK:
+			ok++
+		case rec.Code == http.StatusUnauthorized && rec.Header().Get("X-Portwing-Reason") == "replay":
+			replay++
+		default:
+			t.Fatalf("unexpected response: %d reason %q", rec.Code, rec.Header().Get("X-Portwing-Reason"))
+		}
+	}
+	if ok != 1 || replay != 1 {
+		t.Fatalf("got %d accepted and %d replay rejections, want 1 and 1", ok, replay)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("handler ran %d times, want 1", n)
+	}
+}
+
+// TestEd25519RejectionReasonWireLiterals pins the X-Portwing-Reason header name
+// and its values as the literal strings Drydock keys off, so renaming the
+// constants in the auth package can't pass unnoticed.
+func TestEd25519RejectionReasonWireLiterals(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		want string
+		do   func(t *testing.T, h http.Handler, ed Ed25519Config, priv ed25519.PrivateKey) *httptest.ResponseRecorder
+	}{
+		{"skewed timestamp", "timestamp-skew", func(t *testing.T, h http.Handler, ed Ed25519Config, priv ed25519.PrivateKey) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodGet, "/path", nil)
+			signEd25519Request(t, req, nil, priv, time.Now().Unix()-200, freshNonce(t))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			return rec
+		}},
+		{"replayed nonce", "replay", func(t *testing.T, h http.Handler, ed Ed25519Config, priv ed25519.PrivateKey) *httptest.ResponseRecorder {
+			nonce, ts := freshNonce(t), time.Now().Unix()
+			first := httptest.NewRequest(http.MethodGet, "/path", nil)
+			signEd25519Request(t, first, nil, priv, ts, nonce)
+			firstRec := httptest.NewRecorder()
+			h.ServeHTTP(firstRec, first)
+			if firstRec.Code != http.StatusOK {
+				t.Fatalf("first send of the nonce: expected 200, got %d", firstRec.Code)
+			}
+			second := httptest.NewRequest(http.MethodGet, "/path", nil)
+			signEd25519Request(t, second, nil, priv, ts, nonce)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, second)
+			return rec
+		}},
+		{"unregistered key", "unknown-key", func(t *testing.T, h http.Handler, ed Ed25519Config, priv ed25519.PrivateKey) *httptest.ResponseRecorder {
+			_, other, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatalf("GenerateKey: %v", err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "/path", nil)
+			signEd25519Request(t, req, nil, other, time.Now().Unix(), freshNonce(t))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			return rec
+		}},
+		{"corrupted signature", "invalid-signature", func(t *testing.T, h http.Handler, ed Ed25519Config, priv ed25519.PrivateKey) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodGet, "/path", nil)
+			signEd25519Request(t, req, nil, priv, time.Now().Unix(), freshNonce(t))
+			sig, err := base64.RawURLEncoding.DecodeString(req.Header.Get("X-Portwing-Signature"))
+			if err != nil {
+				t.Fatalf("decoding signature: %v", err)
+			}
+			sig[0] ^= 0xff
+			req.Header.Set("X-Portwing-Signature", base64.RawURLEncoding.EncodeToString(sig))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			return rec
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ed, priv := setupEd25519(t)
+			rl := NewRateLimiter()
+			t.Cleanup(rl.Stop)
+			h := rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, http.HandlerFunc(okHandler))
+			rec := tc.do(t, h, ed, priv)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401, got %d", rec.Code)
+			}
+			if got := rec.Header().Get("X-Portwing-Reason"); got != tc.want {
+				t.Errorf("X-Portwing-Reason: got %q want %q", got, tc.want)
+			}
+		})
 	}
 }
 

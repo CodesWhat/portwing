@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/codeswhat/portwing/internal/audit"
+	"github.com/codeswhat/portwing/internal/docker"
 )
 
 // routeTestServerOpts configures newRouteTestServer.
@@ -26,6 +27,8 @@ type routeTestServerOpts struct {
 	// /api/portwing/enroll route is registered.
 	enroll             bool
 	insecureEnrollment bool
+	// dockerClient, if set, replaces the default stub daemon client.
+	dockerClient *docker.Client
 }
 
 // newRouteTestServer builds a real *Server via NewServer — the same
@@ -48,8 +51,12 @@ type routeTestServerOpts struct {
 func newRouteTestServer(t *testing.T, opts routeTestServerOpts) (*Server, http.Handler) {
 	t.Helper()
 
-	client, cleanup := newDockerClientWithPing(t, true)
-	t.Cleanup(cleanup)
+	client := opts.dockerClient
+	if client == nil {
+		var cleanup func()
+		client, cleanup = newDockerClientWithPing(t, true)
+		t.Cleanup(cleanup)
+	}
 
 	cfg := minimalConfig()
 	if opts.token != "" {

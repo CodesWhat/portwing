@@ -45,7 +45,7 @@
 
 6. **No source version bump needed** — the binary's version is injected at build time via GoReleaser ldflags (`-X github.com/codeswhat/portwing/internal/protocol.AgentVersion={{.Version}}`). `AgentVersion` in `internal/protocol/version.go` must stay a `var`: `-X` silently does nothing to a `const`.
 
-7. **Lefthook pre-push** — runs automatically on `git push`. Sequence: clean-tree → release contract (`scripts/package-release-config-test.sh`) and docs archive contract (`scripts/docs-archive-config-test.sh`) → goreleaser snapshot → lint → Qlty → test (-race) → govulncheck → fuzz smoke → actionlint → zizmor → web (`npm run check:web`). The push is blocked if any step fails. The snapshot skips `docker`, so pre-push doesn't build the container image; see [Release build before tagging](#release-build-before-tagging).
+7. **Lefthook pre-push** — runs automatically on `git push`. Full suites run in CI, not here; the hook runs only what the push changed. Sequence: clean-tree → release contract (`scripts/package-release-config-test.sh`), docs archive contract (`scripts/docs-archive-config-test.sh`) and the changed-package helper test → lint and test (-race) on the changed Go packages only → Qlty → govulncheck (only when `go.mod` or `go.sum` changed) → actionlint → zizmor → web (`npm run check:web`, only when `website/`, `docs/`, `analytics/` or the npm manifests changed). GoReleaser, fuzz smoke and the full race run are left to CI. The push is blocked if any step fails. Pre-push runs no GoReleaser snapshot and builds no container image; see [Release build before tagging](#release-build-before-tagging).
 
 ---
 
@@ -197,12 +197,41 @@ already uploaded.
 
 ## Release build before tagging
 
-Run this on the promotion head (the `dev/v1.0` commit being promoted) before
-you dispatch `release-cut.yml`. A tag is permanent: on 2026-11-27 a patch was
-tagged, then GoReleaser failed in the Compose build stage of
-`Dockerfile.release` on missing `go.sum` entries, which left a tag with no
-GitHub release and no images. The lefthook pre-push snapshot above passes
-`--skip=sign,docker,publish,sbom`, so it never builds the image. This step does.
+A tag is permanent: on 2026-11-27 a patch was tagged, then GoReleaser failed in
+the Compose build stage of `Dockerfile.release` on missing `go.sum` entries,
+which left a tag with no GitHub release and no images. The lefthook pre-push
+hook runs no snapshot and builds no image, and the `Go CI / GoReleaser Config`
+check only validates config. The pre-tag build runs in CI, on the promotion PR
+(`dev/v1.0` into `main`), and the PR must be green on both jobs before you
+dispatch `release-cut.yml`:
+
+1. **`Image: Compose Stage Build`** (`ci-verify.yml`) builds the
+   `compose-builder` stage of `Dockerfile.release`, `Dockerfile` and
+   `Dockerfile.armv7` for all three platforms (`linux/amd64`, `linux/arm64`,
+   `linux/arm/v7`) in ONE `buildx` invocation each, on a freshly created
+   docker-container builder. That's how GoReleaser runs it: the stage runs on
+   `$BUILDPLATFORM`, so the three platform RUNs execute concurrently against
+   one cold module cache, and that is what broke the 2026-11-27 release. On a
+   PR into `main` the path gate is forced open, so it builds whatever the
+   promotion changes. On PRs into `dev/**` it still builds only when the
+   Dockerfiles, `go.mod`, `go.sum`, `.goreleaser.yml` or `ci-verify.yml`
+   change.
+2. **`Release: GoReleaser Snapshot`** (`ci-verify.yml`, PRs into `main` only)
+   runs `goreleaser release --snapshot --clean --skip=docker,sbom,sign,publish`
+   at the version `release.yml` pins: the before hooks, every build target,
+   archives, packages and checksums, against the `.goreleaser.yml` being
+   promoted. It skips the container image because the `rootfs` stage runs apk
+   on the target platform, which needs QEMU for arm64 and armv7, and the stage
+   that actually broke is covered by job 1. It also skips signing, publishing
+   and the archive SBOMs. The multi-arch image is only built by `release.yml`.
+
+Both are advisory, not required contexts, and must not be added to the ruleset:
+a required check that doesn't run on a PR shape blocks it forever. Read their
+results before you dispatch; a green promotion PR without them is not a green
+release build.
+
+The NAS is the fallback when CI is unavailable or you need the full
+snapshot including the image. Run it on the promotion head:
 
 1. Snapshot the full pipeline the way `release.yml` runs it, minus publish and
    signing:
@@ -211,31 +240,25 @@ GitHub release and no images. The lefthook pre-push snapshot above passes
    goreleaser release --snapshot --clean --skip=sign,publish,sbom
    ```
 
-2. Build the `compose-builder` stage of `Dockerfile.release` for all three
-   platforms (`linux/amd64`, `linux/arm64`, `linux/arm/v7`) in ONE `buildx`
-   invocation, on a freshly created docker-container builder. That's how
-   GoReleaser runs it: the stage runs on `$BUILDPLATFORM`, so the three
-   platform RUNs execute concurrently against one cold module cache, and that
-   is what broke the 2026-11-27 release. A sequential per-platform build, or any build on a
-   warm cache, passes even with that bug, and a repeat build can reuse the
-   cached RUN layer. Never `--no-cache`, and one build at a time on the NAS.
-   Create the builder inside `--exec`: a plain `nas-docker.sh buildx create`
-   binds to a relay socket that closes when the command ends.
+2. Build the `compose-builder` stage for all three platforms in ONE `buildx`
+   invocation on a freshly created docker-container builder. A sequential
+   per-platform build, or any build on a warm cache, passes even with the
+   2026-11-27 bug, and a repeat build can reuse the cached RUN layer. Never
+   `--no-cache`, and one build at a time on the NAS. Create the builder inside
+   `--exec`: a plain `nas-docker.sh buildx create` binds to a relay socket that
+   closes when the command ends.
 
    ```sh
    bash ~/scripts/nas-docker.sh --exec bash -c 'docker buildx create --name pw-pretag --driver docker-container && docker buildx build --builder pw-pretag --platform linux/amd64,linux/arm64,linux/arm/v7 --target compose-builder --output type=cacheonly -f Dockerfile.release .; rc=$?; docker buildx rm pw-pretag; exit $rc'
    ```
 
-   The NAS has no QEMU, so the full arm images can't be built there. The
-   stage-level build above is the accepted check for those arches. The
-   `Image: Compose Stage Build` job in `ci-verify.yml` runs the same command on
-   PRs that touch the Dockerfiles, `go.mod`, `go.sum` or `.goreleaser.yml`. It
-   is the PR-time equivalent and is advisory, not a required check.
+   The NAS has no QEMU, so the full arm images can't be built there either. The
+   stage-level build is the accepted check for those arches.
 3. If the NAS builder isn't available, build the `compose-builder` stage in a
-   fresh `golang` container for each architecture. That's the fallback, and it
-   misses the concurrent-cache condition from step 2.
+   fresh `golang` container for each architecture. That misses the
+   concurrent-cache condition from step 2.
 
-Dispatch `release-cut.yml` only after steps 1 and 2 pass. The release-cut workflow
+Dispatch `release-cut.yml` only after the CI jobs (or the NAS fallback) pass. The release-cut workflow
 doesn't build images, so a break in the image build only shows up after the tag.
 
 ## Cutting the tag
@@ -312,6 +335,10 @@ git push origin origin/main:dev/v1.0
 gh workflow run main-is-released.yml --ref main -f require_tree_parity=true
 ```
 
+The pre-push hook lets this push through from any checkout, because
+`origin/main` is already on a remote-tracking ref and adds no new code. A commit
+that exists only locally and is not `HEAD` is still refused.
+
 A promotion is a two-parent merge, so `main` gains a merge commit the dev
 branch doesn't have. The daily `Release: Main Is Released` run checks that every
 commit on `main` is an ancestor of the dev branch, and it stays red until dev
@@ -336,9 +363,20 @@ the Git-backed deployment or update its GitHub status.
 
 ### Published artifacts
 
-`release.yml` runs on the tag push:
+`release.yml` runs on the tag push. It publishes after verification, not before:
 
-1. **GoReleaser** — builds the Linux binaries, archives, native Linux packages, and checksums; keyless-signs each `deb`/`rpm` and the checksum manifest (`checksums.txt.bundle`, plus a `checksums.txt.sigstore.json` copy that OpenSSF Scorecard recognises); builds and pushes the multi-arch container image to `ghcr.io/codeswhat/portwing`; cosign keyless-signs the images (`docker_signs`); attaches everything to the GitHub release
+- GoReleaser creates the GitHub release as a **draft** and pushes the image only under a **staging tag** (`staging-<version>`, not a semver tag, so nothing watching tags picks it up). The release job reads the multi-arch index digest GoReleaser recorded for that push from `dist/artifacts.json` (it never re-resolves the mutable staging tag) and exposes it as the job output `digest`.
+- Every later job takes that digest from `needs.release.outputs.digest` and addresses the image as `ghcr.io/codeswhat/portwing@<digest>`. Nothing re-resolves a tag between the push and the promotion.
+- The last jobs, **promote** and **promote-latest**, run in the Production environment. **promote** `needs:` the release, `grype-published-image`, `verify-published` and `verify-native-packages` jobs. It adds the public `<version>` tag to the verified digest with `docker buildx imagetools create` and checks the tag resolves to that digest, and only then undrafts the release, so the version a release announces is always pullable. A stable release is undrafted with `make_latest=false`; a prerelease needs no override. The release it undrafts is the one `verify-native-packages` checked: that job exports the draft's id and promote reads and PATCHes that id. A rerun after the PATCH already landed finds the same id published under the same tag and treats it as success.
+- **promote-latest** runs after a successful stable promote only (a `-rc.N` version never reaches it) and owns both `latest` pointers. It looks at the newest *published* stable release (not a draft, not a prerelease, tag `vX.Y.Z`, highest by version sort), whichever version triggered the run, then sets GitHub's latest release to it with `make_latest=true` and copies that version's image digest to `ghcr.io/codeswhat/portwing:latest`, checking that each side resolves as intended. Because it converges on the newest published stable release instead of acting on its own version, an older patch published after a newer line never rolls `latest` back, an abandoned newer draft never keeps a verified patch off `latest`, and re-running the job after any failure repairs both GitHub and GHCR.
+- Each version promotes under its own per-ref concurrency group, so two versions never evict each other and a verified release is never stranded as a draft by a third promotion. Only `latest` is serialised, in the `release-latest` group. GitHub keeps one pending run per group, so a pending promote-latest run can be displaced; that is harmless because the surviving run converges on the newest published stable release and a retry repairs the rest. GitHub's concurrency `queue: max` is not used: actionlint 1.7.x rejects the key and `release.yml` is a required check (the contract test rejects an active `queue:` key so this is a decision, not an accident).
+- `verify-native-packages` rejects a draft carrying any `.deb`, `.rpm`, `.apk`, `.bundle` or similar package asset outside the expected set (the six packages, their six bundles and `checksums.txt.bundle`), because publishing exposes every draft asset.
+- The release job deletes a stale draft for the same tag by id before GoReleaser runs (`replace_existing_draft` is off because GoReleaser matches drafts by title). It deletes only a draft authored by `github-actions[bot]`, a previous workflow output. A same-tag draft by anyone else is a maintainer's prepared release: the job stops with an error telling you to remove or rename it. More than one workflow draft for the tag also fails.
+- cosign signatures and attestations are keyed to the digest, so they apply unchanged to the tags promote adds.
+- If a gate fails, the result is a draft release and a staging tag, and nothing a user could pull by version or `latest`. Fix forward with a new patch tag. To retry after a transient failure, re-run the failed jobs: promote is idempotent. If the version tag already moved but the undraft failed, re-run promote. If promote succeeded but `latest` is wrong on GitHub or GHCR, re-run promote-latest.
+- `scripts/package-release-config-test.sh` asserts `draft: true`, the staging-only image tag, that promote exists and needs every other job, that the version tag is created before the release is published, that promote-latest reconciles to the newest published stable release, that promote's `if` requires the success of the release, Grype, native-package and published-image jobs (the only tolerated skip is verify-published on a non-public repo), and that no job before promote names a public image tag. It also runs the digest, tag, publish and download steps against stubs.
+
+1. **GoReleaser** — builds the Linux binaries, archives, native Linux packages, and checksums; keyless-signs each `deb`/`rpm` and the checksum manifest (`checksums.txt.bundle`, plus a `checksums.txt.sigstore.json` copy that OpenSSF Scorecard recognises); builds and pushes the multi-arch container image to `ghcr.io/codeswhat/portwing` under the staging tag; cosign keyless-signs the images (`docker_signs`); attaches everything to the draft GitHub release
 2. **Attestations** — SLSA Build L2 provenance for every checksummed release asset (archives, native packages, and per-archive SBOMs) and for the container manifest (`gh attestation verify <asset> --repo CodesWhat/portwing`)
 3. **grype-published-image** — scans the pushed manifest by digest with Grype, once per published platform (`linux/amd64`, `linux/arm64`, `linux/arm/v7`), using `.grype.yaml` for suppressions. This checks what users actually pull at release time; `security-grype.yml` also rescans the latest published release and builds source images for all three platforms. Unlike `verify-published` this job is **not** gated on repository visibility; only its SARIF upload is, so the gate keeps working if the repo ever goes private.
 
@@ -369,12 +407,14 @@ the Git-backed deployment or update its GitHub status.
    The release job scans the actual published image and gates all three
    platforms equally. `scripts/package-release-config-test.sh` asserts the
    platform list and thresholds.
-4. **verify-published** — pulls the published image and runs the exact `cosign verify` / `gh attestation verify` commands an operator would run. Skipped while the repo is private (Sigstore public-ledger verification requires a public repo); it activates automatically when the repo goes public.
-5. **verify-native-packages** — verifies every package's Sigstore bundle, installs the `amd64` deb and rpm in digest-pinned clean distribution containers, checks the systemd unit, and runs `portwing version`.
+4. **verify-published** — pulls the image by digest and runs the exact `cosign verify` / `gh attestation verify` commands an operator would run. Skipped while the repo is private (Sigstore public-ledger verification requires a public repo); it activates automatically when the repo goes public.
+5. **verify-native-packages** — downloads the packages from the draft release (it fails unless all six packages, deb and rpm for `amd64`, `arm64` and `armv7`, and their six `.bundle` files are present), verifies every package's Sigstore bundle, installs the `amd64` deb and rpm in digest-pinned clean distribution containers, checks the systemd unit, and runs `portwing version`.
+6. **promote** — only after jobs 3 to 5 pass: tags the verified digest as `<version>`, then publishes the draft release. **promote-latest** (stable only) then moves `latest`.
 
 **Verify the release:**
 
 - GitHub Actions: the `release.yml` run is green
+- The `promote` job ran and the release is no longer a draft
 - GHCR image exists: `docker pull ghcr.io/codeswhat/portwing:<version>`
 - The release page has archives and native packages for every supported platform, each package has a `.bundle`, and `checksums.txt` lists them and has both `checksums.txt.bundle` and `checksums.txt.sigstore.json`
 - `portwing version` (or `GET /api/v1/version`) on the new image reports the tagged version, not `0.1.0` — this catches ldflags injection regressions

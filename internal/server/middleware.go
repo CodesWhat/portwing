@@ -42,6 +42,10 @@ type capacityTokenVerifier interface {
 // would run one, so a locked-out source can be refused before any work starts.
 type coldTokenVerifier interface {
 	wouldDerive() bool
+	// verifyRecovery is the cold verification a locked-out source gets once
+	// per failure window. At most one runs at a time agent-wide, inside the
+	// verifier's own cold-derivation cap.
+	verifyRecovery(token string) (valid bool, attempted bool)
 }
 
 func verifyTokenWithCapacity(verifier tokenVerifier, token string) (bool, bool) {
@@ -80,6 +84,10 @@ type RateLimiter struct {
 	mu       sync.Mutex
 	attempts map[string]*ipAttempts
 	abuse    map[string]*ipAttempts
+	// stalls counts signed requests whose body read hit the pre-auth
+	// deadline, apart from failed credentials: a slow controller's stalled
+	// uploads say nothing about whether its credentials are good.
+	stalls   map[string]*ipAttempts
 	maxFails int
 	window   time.Duration
 	maxIPs   int
@@ -94,9 +102,18 @@ type RateLimiter struct {
 	// preAuth bounds, per limiter key, how many requests are in the
 	// pre-verification phase (header/body read plus the credential check).
 	// Entries exist only while a request holds or waits for a slot.
-	preAuthMu  sync.Mutex
-	preAuth    map[string]*preAuthSem
-	maxPreAuth int
+	preAuthMu sync.Mutex
+	preAuth   map[string]*preAuthSem
+	// overBudgetReads counts, per limiter key, the reduced-allowance body
+	// reads an over-budget source has in progress. Guarded by preAuthMu.
+	overBudgetReads map[string]int
+	// largeBody counts, per limiter key, the large signed-body slots a
+	// source holds. It is guarded by largeBodyMu, which also covers the
+	// non-blocking take from largeSignedBodySlots so the count and the slot
+	// move together.
+	largeBodyMu sync.Mutex
+	largeBody   map[string]int
+	maxPreAuth  int
 
 	trustedProxies []*net.IPNet
 
@@ -127,6 +144,9 @@ type ipAttempts struct {
 	count     int
 	firstFail time.Time
 	inFlight  int
+	// recoveryUsed is set while the window's one cold recovery comparison is
+	// reserved or spent. It resets whenever a new failure window starts.
+	recoveryUsed bool
 }
 
 // NewRateLimiter returns a RateLimiter that allows 10 failures per IP within
@@ -136,6 +156,7 @@ func NewRateLimiter() *RateLimiter {
 	rl := &RateLimiter{
 		attempts:              make(map[string]*ipAttempts),
 		abuse:                 make(map[string]*ipAttempts),
+		stalls:                make(map[string]*ipAttempts),
 		maxFails:              10,
 		window:                time.Minute,
 		maxIPs:                10000,
@@ -189,6 +210,11 @@ func (rl *RateLimiter) sweepExpired(now time.Time) {
 			delete(rl.abuse, ip)
 		}
 	}
+	for ip, a := range rl.stalls {
+		if now.Sub(a.firstFail) > rl.window {
+			delete(rl.stalls, ip)
+		}
+	}
 }
 
 func (rl *RateLimiter) isAbuseRateLimited(ip string) bool {
@@ -230,6 +256,56 @@ func (rl *RateLimiter) recordAbuse(ip string) {
 	a.count++
 }
 
+// recordStall records a signed request whose body stalled past the pre-auth
+// read deadline and reports whether the source is already at its stall limit
+// within the window (or can't be tracked because the table is full). Stalls
+// have their own budget so they never spend the credential-failure budget that
+// gates enrollment and cold TOKEN_HASH recovery, yet one source still can't
+// keep re-opening stalled uploads indefinitely.
+func (rl *RateLimiter) recordStall(ip string) bool {
+	ip = limiterKey(ip)
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if rl.stalls == nil {
+		rl.stalls = make(map[string]*ipAttempts)
+	}
+	now := time.Now()
+	a, ok := rl.stalls[ip]
+	if !ok {
+		if len(rl.stalls) >= rl.maxIPs {
+			return true
+		}
+		rl.stalls[ip] = &ipAttempts{count: 1, firstFail: now}
+		return false
+	}
+	if now.Sub(a.firstFail) > rl.window {
+		a.count = 1
+		a.firstFail = now
+		return false
+	}
+	if a.count >= rl.maxFails {
+		return true
+	}
+	a.count++
+	return false
+}
+
+// stallBudgetSpent reports whether the source has already used its stall budget
+// within the window, without recording anything. Body admission consults it so
+// an over-budget source is held to the reduced read allowance instead of
+// holding a slot for a full read interval. A source the table has no room to
+// track is left to recordStall.
+func (rl *RateLimiter) stallBudgetSpent(ip string) bool {
+	ip = limiterKey(ip)
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	a, ok := rl.stalls[ip]
+	if !ok {
+		return false
+	}
+	return time.Since(a.firstFail) <= rl.window && a.count >= rl.maxFails
+}
+
 // IsRateLimited returns true if the given IP has exceeded the failure threshold
 // within the current window.
 func (rl *RateLimiter) IsRateLimited(ip string) bool {
@@ -254,6 +330,7 @@ func (rl *RateLimiter) IsRateLimited(ip string) bool {
 		} else {
 			a.count = 0
 			a.firstFail = time.Time{}
+			a.recoveryUsed = false
 		}
 		return false
 	}
@@ -276,6 +353,7 @@ func (rl *RateLimiter) tryBeginAuthLocked(ip string) bool {
 	if ok && !a.firstFail.IsZero() && time.Since(a.firstFail) > rl.window {
 		a.count = 0
 		a.firstFail = time.Time{}
+		a.recoveryUsed = false
 	}
 	if !ok {
 		if len(rl.attempts) >= rl.maxIPs {
@@ -328,6 +406,7 @@ func (rl *RateLimiter) finishAuthLocked(ip string, success bool) {
 	if a.firstFail.IsZero() || now.Sub(a.firstFail) > rl.window {
 		a.count = 1
 		a.firstFail = now
+		a.recoveryUsed = false
 		return
 	}
 	a.count++
@@ -412,6 +491,53 @@ func (rl *RateLimiter) acquirePreAuth(ctx context.Context, ip string) (func(), e
 	}, nil
 }
 
+// maxOverBudgetReads is how many pre-auth body reads one over-budget source may
+// have in progress at once.
+const maxOverBudgetReads = 1
+
+// overBudgetReadFloor and overBudgetReadCeil clamp the read deadline an
+// over-budget source gets. They are vars so tests can shrink them.
+var (
+	overBudgetReadFloor = 500 * time.Millisecond
+	overBudgetReadCeil  = 2 * time.Second
+)
+
+// overBudgetReadDeadline is the body read deadline for a source that has spent
+// its stall budget: a tenth of the normal interval, kept between the floor and
+// the ceiling, and never longer than the normal interval itself. A promptly
+// delivered request still fits; a stalled one frees its slot quickly.
+func overBudgetReadDeadline() time.Duration {
+	d := authBodyReadDeadline / 10
+	d = max(d, overBudgetReadFloor)
+	d = min(d, overBudgetReadCeil)
+	return min(d, authBodyReadDeadline)
+}
+
+// tryAcquireOverBudgetRead takes the source's single reduced-allowance read, or
+// reports false when it already has one in progress. The returned release is
+// idempotent.
+func (rl *RateLimiter) tryAcquireOverBudgetRead(ip string) (func(), bool) {
+	key := limiterKey(ip)
+	rl.preAuthMu.Lock()
+	defer rl.preAuthMu.Unlock()
+	if rl.overBudgetReads == nil {
+		rl.overBudgetReads = make(map[string]int)
+	}
+	if rl.overBudgetReads[key] >= maxOverBudgetReads {
+		return nil, false
+	}
+	rl.overBudgetReads[key]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			rl.preAuthMu.Lock()
+			defer rl.preAuthMu.Unlock()
+			// The cap is one read per source, so releasing it clears the entry.
+			delete(rl.overBudgetReads, key)
+		})
+	}, true
+}
+
 // admitPreAuth acquires the source's pre-verification slot, waiting up to
 // authBodyReadDeadline. If the wait times out it answers 503 with
 // Retry-After and counts it where the old in-flight cap's rejections were
@@ -459,6 +585,7 @@ func (rl *RateLimiter) recordAuthFailure(ip string) bool {
 	if a.firstFail.IsZero() || now.Sub(a.firstFail) > rl.window {
 		a.count = 1
 		a.firstFail = now
+		a.recoveryUsed = false
 		return false
 	}
 	if a.count >= rl.maxFails {
@@ -485,6 +612,47 @@ func (rl *RateLimiter) lockedOut(ip string) bool {
 	return a.count >= rl.maxFails
 }
 
+// recoveryAvailable reports, without changing state, whether ip is a tracked,
+// locked-out source whose window's cold recovery comparison is still unspent.
+// A source that can't be tracked (table full) never has one.
+func (rl *RateLimiter) recoveryAvailable(ip string) bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	a, ok := rl.attempts[limiterKey(ip)]
+	return ok && rl.inLockedWindow(a) && !a.recoveryUsed
+}
+
+// reserveRecovery atomically takes the one cold recovery comparison a tracked,
+// locked-out source gets per failure window. It returns the window the
+// reservation belongs to, which releaseRecovery needs to hand it back.
+func (rl *RateLimiter) reserveRecovery(ip string) (time.Time, bool) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	a, ok := rl.attempts[limiterKey(ip)]
+	if !ok || !rl.inLockedWindow(a) || a.recoveryUsed {
+		return time.Time{}, false
+	}
+	a.recoveryUsed = true
+	return a.firstFail, true
+}
+
+// releaseRecovery returns a reservation that never reached a credential
+// comparison (the agent's cold capacity was full). A reservation from an
+// earlier window is ignored.
+func (rl *RateLimiter) releaseRecovery(ip string, window time.Time) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if a, ok := rl.attempts[limiterKey(ip)]; ok && a.firstFail.Equal(window) {
+		a.recoveryUsed = false
+	}
+}
+
+// inLockedWindow reports whether a is at the failure limit inside its window.
+// The caller holds rl.mu.
+func (rl *RateLimiter) inLockedWindow(a *ipAttempts) bool {
+	return !a.firstFail.IsZero() && time.Since(a.firstFail) <= rl.window && a.count >= rl.maxFails
+}
+
 // RecordFailure records a failed authentication attempt for the given IP.
 // If the total number of tracked IPs exceeds the limit, the failure is silently
 // dropped to prevent memory exhaustion. The admission check refuses untracked
@@ -508,6 +676,7 @@ func (rl *RateLimiter) RecordFailure(ip string) {
 	if time.Since(a.firstFail) > rl.window {
 		a.count = 1
 		a.firstFail = time.Now()
+		a.recoveryUsed = false
 		return
 	}
 
@@ -570,7 +739,13 @@ const (
 	// at once, agent-wide. Buffering happens before the signature is checked,
 	// so without it unauthenticated callers could pin 32 MiB each.
 	maxLargeSignedBodies = 4
-	composePath          = "/_portwing/compose"
+	// maxLargeSignedBodiesPerSource caps how many of those slots one source
+	// can hold at once. The pool is agent-wide and each slot is held for as
+	// long as the body trickles in, so without a per-source cap one
+	// unauthenticated address could occupy every slot and turn every other
+	// controller's large compose upload away with 503.
+	maxLargeSignedBodiesPerSource = 1
+	composePath                   = "/_portwing/compose"
 )
 
 // largeSignedBodySlots holds one token per compose-sized signed body being
@@ -583,6 +758,38 @@ var largeSignedBodySlots = make(chan struct{}, maxLargeSignedBodies)
 func wantsLargeSignedBody(r *http.Request) bool {
 	return r.Method == http.MethodPost && r.URL.Path == composePath &&
 		(r.ContentLength > maxSignedBodyBytes || r.ContentLength < 0)
+}
+
+// tryAcquireLargeSignedBody takes one agent-wide large-body slot on behalf of
+// ip, without blocking. It refuses when the source already holds
+// maxLargeSignedBodiesPerSource slots or the pool is full. The returned func
+// frees the slot and is safe to call more than once.
+func (rl *RateLimiter) tryAcquireLargeSignedBody(ip string) (func(), bool) {
+	key := limiterKey(ip)
+	rl.largeBodyMu.Lock()
+	defer rl.largeBodyMu.Unlock()
+	if rl.largeBody[key] >= maxLargeSignedBodiesPerSource {
+		return nil, false
+	}
+	select {
+	case largeSignedBodySlots <- struct{}{}:
+	default:
+		return nil, false
+	}
+	if rl.largeBody == nil {
+		rl.largeBody = make(map[string]int)
+	}
+	rl.largeBody[key]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			<-largeSignedBodySlots
+			rl.largeBodyMu.Lock()
+			defer rl.largeBodyMu.Unlock()
+			// The cap is one body per source, so releasing it clears the entry.
+			delete(rl.largeBody, key)
+		})
+	}, true
 }
 
 // authBodyReadDeadline bounds how long the Ed25519 auth path may block
@@ -604,6 +811,23 @@ func isDeadlineExceeded(err error) bool {
 	return errors.Is(err, os.ErrDeadlineExceeded)
 }
 
+// rejectNoCredentials answers a request that presented no usable credential:
+// it counts toward the source's failure budget, is audited and metered, and
+// gets a 401 without any derivation having run.
+func rejectNoCredentials(w http.ResponseWriter, r *http.Request, rl *RateLimiter, clientIP string, auditor *audit.Logger, reg *metrics.Registry) {
+	if rl.recordAuthFailure(clientIP) {
+		rejectLockedOut(w, r, clientIP, auditor, reg)
+		return
+	}
+	slog.Warn("authentication failed: no credentials presented", "ip", applog.Sanitize(clientIP))
+	auditor.AuthFailure(clientIP, r.Method, r.URL.Path)
+	if reg != nil {
+		reg.IncRequest(r.Method, http.StatusUnauthorized)
+		reg.IncAuthFailure("no_credentials")
+	}
+	rejectUnadmitted(w, r, "unauthorized", http.StatusUnauthorized)
+}
+
 // rejectUnadmitted answers a request that was turned away before its body was
 // read. net/http drains an unread request body once the handler returns
 // (server.go's finishRequest, then transfer.go's body.Close), and that drain
@@ -622,6 +846,78 @@ func rejectUnadmitted(w http.ResponseWriter, r *http.Request, message string, st
 		w.Header().Set("Connection", "close")
 	}
 	http.Error(w, message, status)
+}
+
+// boundPreAuthBody gives every request that declares a body (including chunked,
+// ContentLength -1) a read deadline before any routing happens. ServeMux
+// answers path-cleaning and trailing-slash redirects, and 404/405 replies,
+// without running a Portwing handler, and net/http then discards the unsent
+// body with no deadline of its own. A peer that declares a body and never sends
+// it would pin the connection indefinitely without credentials. The deadline
+// makes that discard time out, and net/http closes the connection after the
+// reply.
+//
+// Handlers that read bodies on purpose replace or clear the deadline: the
+// signed path sets its own, enrollment sets its own, and an authenticated
+// request clears it (clearPreAuthDeadline) before the downstream handler runs,
+// so uploads, hijacked streams and compose keep their unbounded semantics.
+// It is not armed for bodyless requests: an expiring deadline during net/http's
+// background read would cancel the request context.
+//
+// "OPTIONS *" (any method with the asterisk-form target) is answered here with
+// the same bounded rejection. net/http's own handler for it reads a declared
+// body without a deadline, and ServeMux's 400 for it would still drain.
+func boundPreAuthBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.RequestURI == "*" {
+			rejectUnadmitted(w, r, "unsupported request target", http.StatusBadRequest)
+			return
+		}
+		if r.ContentLength != 0 {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(authBodyReadDeadline))
+		} else {
+			// The server's ReadTimeout covers the whole request. With no body
+			// to read it has nothing to bound, and left armed it would expire
+			// under a slow handler and cancel the request context.
+			clearPreAuthDeadline(w)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// clearPreAuthDeadline removes the deadline boundPreAuthBody armed, once a
+// request is authenticated and its handler may read the body at its own pace.
+func clearPreAuthDeadline(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+}
+
+// rejectSignatureFailure answers a request whose signature check failed with
+// 401 and its X-Portwing-Reason, or with the lockout 429 once the source has
+// spent its failure budget. bodyRead says whether the request body was
+// consumed: when it wasn't, the reply must not leave net/http draining it
+// without a deadline.
+func rejectSignatureFailure(w http.ResponseWriter, r *http.Request, rl *RateLimiter, clientIP string, auditor *audit.Logger, reg *metrics.Registry, err error, bodyRead bool) {
+	reason := auth.ReasonFor(err)
+	// A full nonce cache is the agent's own capacity limit, not a
+	// credential failure, so it must not spend the IP's failure
+	// budget or a busy controller would lock itself out with 429.
+	if !errors.Is(err, auth.ErrNonceCapacity) && rl.recordAuthFailure(clientIP) {
+		rejectLockedOut(w, r, clientIP, auditor, reg)
+		return
+	}
+	slog.Warn("ed25519 authentication failed",
+		"ip", applog.Sanitize(clientIP), "reason", applog.Sanitize(reason))
+	auditor.AuthFailure(clientIP, r.Method, r.URL.Path)
+	if reg != nil {
+		reg.IncRequest(r.Method, http.StatusUnauthorized)
+		reg.IncAuthFailure(reason)
+	}
+	setAuthReason(w.Header(), reason)
+	if bodyRead {
+		http.Error(w, auth.RejectionDetail(err), http.StatusUnauthorized)
+		return
+	}
+	rejectUnadmitted(w, r, auth.RejectionDetail(err), http.StatusUnauthorized)
 }
 
 // authDisabled is the one place the server decides authentication is off: no
@@ -653,6 +949,7 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 
 		// No authentication configured - pass through.
 		if authDisabled(verifier, ed) {
+			clearPreAuthDeadline(w)
 			rw := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
 			if reg != nil {
 				reg.IncInFlight()
@@ -685,9 +982,33 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			// compose request that declares more (bounded agent-wide by
 			// largeSignedBodySlots); MaxBytesReader also closes the connection
 			// on overflow, preventing slow-drip memory exhaustion.
-			releasePreAuth, admitted := rl.admitPreAuth(w, r, clientIP, auditor, reg)
+			// A source that has spent its stall budget gets a reduced
+			// allowance instead of a blanket refusal: one body read at a time,
+			// on a short deadline. A promptly delivered signed request from a
+			// shared address still verifies, but the source can't hold a slot
+			// for another full read interval. A second concurrent read is
+			// refused.
+			readDeadline := authBodyReadDeadline
+			var releaseOverBudget func()
+			if r.Body != nil && r.Body != http.NoBody && rl.stallBudgetSpent(clientIP) {
+				var ok bool
+				releaseOverBudget, ok = rl.tryAcquireOverBudgetRead(clientIP)
+				if !ok {
+					rejectLockedOut(w, r, clientIP, auditor, reg)
+					return
+				}
+				defer releaseOverBudget()
+				readDeadline = overBudgetReadDeadline()
+			}
+			releaseSlot, admitted := rl.admitPreAuth(w, r, clientIP, auditor, reg)
 			if !admitted {
 				return
+			}
+			releasePreAuth := func() {
+				releaseSlot()
+				if releaseOverBudget != nil {
+					releaseOverBudget()
+				}
 			}
 			// The per-source pre-auth slot covers only the read and verify
 			// phase, so it is released as soon as verification ends. The
@@ -700,15 +1021,22 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			if r.Body != nil {
 				limit := int64(maxSignedBodyBytes)
 				if wantsLargeSignedBody(r) {
-					select {
-					case largeSignedBodySlots <- struct{}{}:
-						defer func() { <-largeSignedBodySlots }()
-						limit = maxSignedComposeBodyBytes
-					default:
+					// Header-only checks first, so a request with an unknown
+					// key or malformed signature metadata is answered the way
+					// verification would answer it, without ever holding a
+					// large slot or buffering its body.
+					if err := auth.PrecheckSignatureHeaders(r, ed.Registry); err != nil {
+						rejectSignatureFailure(w, r, rl, clientIP, auditor, reg, err, false)
+						return
+					}
+					releaseLarge, ok := rl.tryAcquireLargeSignedBody(clientIP)
+					if !ok {
 						w.Header().Set("Retry-After", "1")
 						rejectUnadmitted(w, r, "too many large requests in progress", http.StatusServiceUnavailable)
 						return
 					}
+					defer releaseLarge()
+					limit = maxSignedComposeBodyBytes
 				}
 				r.Body = http.MaxBytesReader(w, r.Body, limit)
 
@@ -716,7 +1044,7 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 				// under the 1 MiB cap would otherwise pin this goroutine for
 				// as long as it liked, holding the slot reserved above.
 				rc := http.NewResponseController(w)
-				if err := rc.SetReadDeadline(time.Now().Add(authBodyReadDeadline)); err != nil {
+				if err := rc.SetReadDeadline(time.Now().Add(readDeadline)); err != nil {
 					slog.Warn("setting auth body read deadline", "error", err)
 				}
 				var err error
@@ -732,7 +1060,18 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 				}
 				if err != nil {
 					if isDeadlineExceeded(err) {
-						http.Error(w, "request body read timed out", http.StatusRequestTimeout)
+						// A stalled body is not a credential failure: it must
+						// not spend the failure budget, or a slow controller
+						// would lock itself out of enrollment and TOKEN_HASH
+						// recovery. It has its own budget so one source still
+						// can't keep re-opening stalled uploads indefinitely.
+						// The body is half-sent, so the reply must not wait on
+						// net/http draining it.
+						if rl.recordStall(clientIP) {
+							rejectLockedOut(w, r, clientIP, auditor, reg)
+							return
+						}
+						rejectUnadmitted(w, r, "request body read timed out", http.StatusRequestTimeout)
 						return
 					}
 					http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
@@ -750,23 +1089,7 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			releasePreAuth()
 			keyID := verified.KeyID
 			if err != nil {
-				reason := auth.ReasonFor(err)
-				// A full nonce cache is the agent's own capacity limit, not a
-				// credential failure, so it must not spend the IP's failure
-				// budget or a busy controller would lock itself out with 429.
-				if !errors.Is(err, auth.ErrNonceCapacity) && rl.recordAuthFailure(clientIP) {
-					rejectLockedOut(w, r, clientIP, auditor, reg)
-					return
-				}
-				slog.Warn("ed25519 authentication failed",
-					"ip", applog.Sanitize(clientIP), "reason", applog.Sanitize(reason))
-				auditor.AuthFailure(clientIP, r.Method, r.URL.Path)
-				if reg != nil {
-					reg.IncRequest(r.Method, http.StatusUnauthorized)
-					reg.IncAuthFailure(reason)
-				}
-				setAuthReason(w.Header(), reason)
-				http.Error(w, auth.RejectionDetail(err), http.StatusUnauthorized)
+				rejectSignatureFailure(w, r, rl, clientIP, auditor, reg, err, true)
 				return
 			}
 			if verified.NewlyLocked {
@@ -799,32 +1122,30 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 		if verifier == nil {
 			// Ed25519 was configured but request had no signature, and there
 			// is no token verifier — authentication required but none presented.
-			if rl.recordAuthFailure(clientIP) {
-				rejectLockedOut(w, r, clientIP, auditor, reg)
-				return
-			}
-			slog.Warn("authentication failed: no credentials presented", "ip", applog.Sanitize(clientIP))
-			auditor.AuthFailure(clientIP, r.Method, r.URL.Path)
-			if reg != nil {
-				reg.IncRequest(r.Method, http.StatusUnauthorized)
-				reg.IncAuthFailure("no_credentials")
-			}
-			rejectUnadmitted(w, r, "unauthorized", http.StatusUnauthorized)
+			rejectNoCredentials(w, r, rl, clientIP, auditor, reg)
 			return
 		}
 
 		provided := agentToken(r)
+		// An empty credential is never a candidate. A TOKEN_HASH built from
+		// the empty string would otherwise match a request that presents
+		// nothing, and the check has to come before any derivation.
+		if provided == "" {
+			rejectNoCredentials(w, r, rl, clientIP, auditor, reg)
+			return
+		}
 		// Credentials are verified before the lockout so a valid caller behind
 		// a shared address is never refused. That order must not let a
 		// locked-out source keep triggering cold Argon2 derivations, which
 		// hold the agent-wide slots and starve other sources. So a locked-out
 		// source is only verified when the check is cheap (a raw compare, or
-		// a TOKEN_HASH whose derivation is already cached).
+		// a TOKEN_HASH whose derivation is already cached), or when it spends
+		// the one cold recovery comparison its failure window allows.
+		cold, isCold := verifier.(coldTokenVerifier)
 		lockedOutCold := func() bool {
-			cold, ok := verifier.(coldTokenVerifier)
-			return ok && cold.wouldDerive() && rl.lockedOut(clientIP)
+			return isCold && cold.wouldDerive() && rl.lockedOut(clientIP)
 		}
-		if lockedOutCold() {
+		if lockedOutCold() && !rl.recoveryAvailable(clientIP) {
 			rejectLockedOut(w, r, clientIP, auditor, reg)
 			return
 		}
@@ -833,25 +1154,48 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			return
 		}
 		// Admission can wait for seconds behind the source's other requests,
-		// and those can push it into lockout meanwhile. Without this recheck
-		// every queued request would still run a cold derivation.
+		// and those can push it into lockout or spend its recovery meanwhile.
+		// Without this recheck every queued request would still run a cold
+		// derivation. The reservation is atomic, so of several requests
+		// competing for one opportunity exactly one proceeds.
+		var recoveryWindow time.Time
+		recovering := false
 		if lockedOutCold() {
-			releasePreAuth()
-			rejectLockedOut(w, r, clientIP, auditor, reg)
-			return
+			var ok bool
+			if recoveryWindow, ok = rl.reserveRecovery(clientIP); !ok {
+				releasePreAuth()
+				rejectLockedOut(w, r, clientIP, auditor, reg)
+				return
+			}
+			recovering = true
 		}
-		valid, attempted := verifyTokenWithCapacity(verifier, provided)
+		var valid, attempted bool
+		if recovering {
+			valid, attempted = cold.verifyRecovery(provided)
+		} else {
+			valid, attempted = verifyTokenWithCapacity(verifier, provided)
+		}
 		releasePreAuth()
 		if !attempted {
 			// The agent-wide cold Argon2 slots are full. That is the agent's
 			// own capacity limit, not a credential verdict, so it doesn't
-			// touch the source's failure budget.
+			// touch the source's failure budget or spend its recovery.
+			if recovering {
+				rl.releaseRecovery(clientIP, recoveryWindow)
+			}
 			auditor.RateLimited(clientIP, r.Method, r.URL.Path)
 			if reg != nil {
 				reg.IncRequest(r.Method, http.StatusTooManyRequests)
 				reg.IncRateLimited()
 			}
 			rejectUnadmitted(w, r, "authentication verification capacity exceeded", http.StatusTooManyRequests)
+			return
+		}
+		if recovering && !valid {
+			// A failed recovery comparison keeps the opportunity spent and
+			// leaves the window alone: the source is already at its limit, so
+			// the failure isn't counted again.
+			rejectLockedOut(w, r, clientIP, auditor, reg)
 			return
 		}
 
@@ -870,6 +1214,7 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			return
 		}
 
+		clearPreAuthDeadline(w)
 		rw := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
 		if reg != nil {
 			reg.IncInFlight()

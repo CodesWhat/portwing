@@ -12,7 +12,6 @@ seed_fixture() {
 	mkdir -p "${fixture}/scripts/ci" "${fixture}/.github/workflows" "${fixture}/.clusterfuzzlite"
 	cp scripts/fuzz-tier-config-test.sh "${fixture}/scripts/"
 	cp scripts/ci/go-fuzz.sh scripts/ci/fuzz-run.sh scripts/ci/fuzz-replay.sh "${fixture}/scripts/ci/"
-	cp lefthook.yml "${fixture}/"
 	cp .github/ci-fuzzers.json "${fixture}/.github/"
 	cp .github/workflows/quality-fuzz-nightly.yml "${fixture}/.github/workflows/"
 	cp .github/workflows/quality-fuzz-monthly.yml "${fixture}/.github/workflows/"
@@ -45,18 +44,6 @@ expect_fail() {
 
 seed_fixture
 expect_pass "valid fuzz tier fixture must pass"
-
-seed_fixture
-awk '
-	/FuzzEdgeRequestPath \.\/internal\/edge\/"; do/ {
-		print "        # \"FuzzEdgeRequestPath ./internal/edge/\""
-		print "          \"FuzzUnrelated ./internal/edge/\"; do"
-		next
-	}
-	{ print }
-' "${fixture}/lefthook.yml" >"${fixture}/lefthook.yml.tmp"
-mv "${fixture}/lefthook.yml.tmp" "${fixture}/lefthook.yml"
-expect_fail "a comment outside the Lefthook entry list must not satisfy the contract"
 
 seed_fixture
 sed 's|"pkg": "./internal/auth/"|"pkg": "X/internal/auth/"|' \
@@ -317,7 +304,6 @@ expect_fail "a merge step with no missing-leg kind=infra escalation must not sat
 # --- Crash classification lives in scripts/ci/fuzz-run.sh (PW-5.10) --------
 
 fuzz_run="${fixture}/scripts/ci/fuzz-run.sh"
-lefthook="${fixture}/lefthook.yml"
 go_fuzz="${fixture}/scripts/ci/go-fuzz.sh"
 
 seed_fixture
@@ -337,20 +323,6 @@ mv "${fuzz_run}.tmp" "${fuzz_run}"
 expect_fail "scripts/ci/fuzz-run.sh losing the first-discovery classifier phrase must not satisfy the contract"
 
 seed_fixture
-# A caller reimplementing the grep inline instead of calling the shared
-# script — exactly the duplication PW-5.10 removed. lefthook.yml still calls
-# fuzz-run.sh here too, so a bare "does this caller invoke the shared script"
-# check would miss the reintroduced duplicate classifier entirely.
-awk '
-	/FUZZ_RETRIES=2 FUZZ_TIMEOUT=1m/ {
-		print "          grep -q \"Failing input written to testdata\" /dev/null && true"
-	}
-	{ print }
-' "${lefthook}" >"${lefthook}.tmp"
-mv "${lefthook}.tmp" "${lefthook}"
-expect_fail "a caller reimplementing the crash-phrase grep inline must not satisfy the contract"
-
-seed_fixture
 # A caller dropping the retry env — the explicit FUZZ_RETRIES=2 that makes
 # the retry budget visible at the call site instead of relying silently on
 # fuzz-run.sh's own default.
@@ -367,22 +339,6 @@ mv "${go_fuzz}.tmp" "${go_fuzz}"
 expect_fail "scripts/ci/go-fuzz.sh dropping the FUZZ_RETRIES retry env must not satisfy the contract"
 
 seed_fixture
-# A caller commenting out its real call while leaving a comment that
-# mentions fuzz-run.sh's path — a bare "does the path appear in the file"
-# check (or "does FUZZ_RETRIES=2 appear in the file") is satisfiable by the
-# leftover comment alone once the actual invocation is gone.
-awk '
-	/FUZZ_RETRIES=2 FUZZ_TIMEOUT=1m/ {
-		print "        # was: calls scripts/ci/fuzz-run.sh with FUZZ_RETRIES=2"
-		print "        # " $0
-		next
-	}
-	{ print }
-' "${lefthook}" >"${lefthook}.tmp"
-mv "${lefthook}.tmp" "${lefthook}"
-expect_fail "a caller with its real call commented out, and a comment mentioning the script path in its place, must not satisfy the contract"
-
-seed_fixture
 # A caller reimplementing the crash-phrase grep inline with single quotes —
 # the same duplication as above, but in a quoting style the old classifier
 # check (anchored to a double-quoted grep only) would have missed.
@@ -393,20 +349,6 @@ awk -v ins="${inline_grep_line}" '
 ' "${go_fuzz}" >"${go_fuzz}.tmp"
 mv "${go_fuzz}.tmp" "${go_fuzz}"
 expect_fail "a caller reimplementing the crash-phrase grep inline with single quotes must not satisfy the contract"
-
-seed_fixture
-# A caller keeping the anchored FUZZ_RETRIES=2 prefix and the
-# bash .../fuzz-run.sh text on the same line, but as a trailing comment
-# after a real command that never runs it — strip_comments only dropped
-# full-line comments, so this line's non-comment prefix
-# (`FUZZ_RETRIES=2 true`) satisfied the anchored FUZZ_RETRIES check and the
-# whole line's text satisfied the invocation check, while `true` (not
-# fuzz-run.sh) is what actually runs.
-# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
-sed 's|FUZZ_RETRIES=2 FUZZ_TIMEOUT=1m FUZZ_PARALLEL="\$workers" bash scripts/ci/fuzz-run.sh "\$2" "\$1" 5s|FUZZ_RETRIES=2 true # bash scripts/ci/fuzz-run.sh "\$2" "\$1" 5s|' \
-	"${lefthook}" >"${lefthook}.tmp"
-mv "${lefthook}.tmp" "${lefthook}"
-expect_fail "a caller with the real call reduced to a trailing comment after an unrelated command must not satisfy the contract"
 
 # --- Monthly/nightly cron overlap (PW codex follow-up #2) -------------------
 

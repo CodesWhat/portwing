@@ -1,0 +1,4 @@
+go test fuzz v1
+string("event")
+[]byte("{\"Type\":\"container\",\"Action\":\"die\",\"Actor\":{\"ID\":\"abc\",\"Attributes\":{\"name\":\"/web\",\"exitCode\":\"137\"}},\"time\":1700000000,\"timeNano\":1700000000123456789}")
+string("")

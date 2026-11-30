@@ -546,7 +546,7 @@ func TestEnroller_AppendFailureAfterOpenDisarmsProcess(t *testing.T) {
 			e, _, path := setupEnroller(t, "secrettok")
 			previous := appendAuthorizedKey
 			t.Cleanup(func() { appendAuthorizedKey = previous })
-			appendAuthorizedKey = func(path string, _ string) error {
+			appendAuthorizedKey = func(path string, _ string, _ [sha256.Size]byte) error {
 				if err := os.WriteFile(path, []byte(prefix), 0o600); err != nil {
 					return err
 				}
@@ -659,5 +659,34 @@ func TestAppendKeyLineSyncsCreatedDirectoryEntry(t *testing.T) {
 	syncRotationDirectory = func(*os.File) error { return failure }
 	if err := appendKeyLine(filepath.Join(t.TempDir(), "authorized_keys"), "# initial"); !errors.Is(err, failure) {
 		t.Fatalf("creation returned %v, want directory sync failure", err)
+	}
+}
+
+// The process that wins the flock on a file another process just created is the
+// one that writes the first line, so it owns persisting the directory entry.
+// Not parallel: uses the existing directory-sync failure seam.
+func TestAppendLockedLineSyncsParentForFirstLineInPrecreatedEmptyFile(t *testing.T) {
+	realSync := syncRotationDirectory
+	t.Cleanup(func() { syncRotationDirectory = realSync })
+	calls := 0
+	syncRotationDirectory = func(dir *os.File) error {
+		calls++
+		return realSync(dir)
+	}
+	path := filepath.Join(t.TempDir(), "authorized_keys")
+	if err := os.WriteFile(path, nil, 0o600); err != nil { // another process created it
+		t.Fatal(err)
+	}
+	if err := appendKeyLine(path, "# first"); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("first line in an empty file: parent sync calls = %d, want 1", calls)
+	}
+	if err := appendKeyLine(path, "# second"); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("append to a non-empty file synced the parent; calls = %d", calls)
 	}
 }

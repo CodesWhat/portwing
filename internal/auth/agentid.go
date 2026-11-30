@@ -58,7 +58,10 @@ func GenerateAgentID() (string, error) {
 // real directory that other users cannot write to. Unlike the key rotation
 // directory it does not insist on exactly 0700: a Kubernetes fsGroup volume is
 // group-writable, and the state held here (agent ID, signature locks) is not
-// secret. Group write is accepted, world write is not.
+// secret. Group write is accepted, world write is not. Group write lets every
+// member of the group replace or remove state, so give a shared directory only
+// to principals trusted to administer signing policy; the agent still refuses
+// state files that another uid owns or that are symlinks.
 func PrepareStateDirectory(dir string) error {
 	if dir == "" {
 		return fmt.Errorf("state directory must not be empty")
@@ -100,7 +103,7 @@ func CheckStateWritable(dir string) error {
 // ErrStateUnavailable and a fresh unpersisted ID is returned alongside it.
 func LoadOrCreateAgentID(dir string) (string, error) {
 	path := filepath.Join(dir, AgentIDFileName)
-	f, err := openCredentialFile(path, "agent ID")
+	f, err := openManagedStateFile(path, "agent ID")
 	if err == nil {
 		defer f.Close()
 		data, readErr := readRotationState(io.LimitReader(f, MaxAgentIDLength+2))

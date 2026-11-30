@@ -45,6 +45,20 @@ func flockEnrolledLock(path string) (func(), error) {
 
 // lockOpened takes the exclusive lock on f, closing f on failure.
 func lockOpened(f *os.File) (func(), error) {
+	unlock, err := flockFile(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return func() {
+		unlock()
+		_ = f.Close()
+	}, nil
+}
+
+// flockFile takes an exclusive advisory lock on the open file f, blocking
+// until it is held, and leaves f open. The returned func releases the lock.
+func flockFile(f *os.File) (func(), error) {
 	var err error
 	for {
 		err = flockCall(int(f.Fd()), syscall.LOCK_EX)
@@ -53,11 +67,7 @@ func lockOpened(f *os.File) (func(), error) {
 		}
 	}
 	if err != nil {
-		_ = f.Close()
 		return nil, err
 	}
-	return func() {
-		_ = flockCall(int(f.Fd()), syscall.LOCK_UN)
-		_ = f.Close()
-	}, nil
+	return func() { _ = flockCall(int(f.Fd()), syscall.LOCK_UN) }, nil
 }

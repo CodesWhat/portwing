@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -444,5 +445,58 @@ func TestSetSignaturePolicy_ReplacesPolicy(t *testing.T) {
 	reg.SetSignaturePolicy(SignaturePolicy{AgentID: "a", MinVersion: 3, Locks: locks})
 	if p := reg.signaturePolicy(); p.AgentID != "a" || p.MinVersion != 3 || p.Locks != locks {
 		t.Fatalf("policy = %+v", p)
+	}
+}
+
+// A minimum of 2 cannot prove which version the signer chose. For a
+// query-free path that needs no escaping, the legacy and version 2 messages
+// are the same bytes, so a signature made the legacy way verifies under the
+// version 2 header. Version 3 signs a domain tag and the audience, which is
+// the only minimum that separates the formats.
+func TestVerifyRequest_MinVersionOverlapAtLegacyAndV2(t *testing.T) {
+	// legacySigned signs the legacy message for path (what an old client does)
+	// and sends it under header version (empty means no version header).
+	legacySigned := func(t *testing.T, target, signedPath, version string, priv ed25519.PrivateKey, pub ed25519.PublicKey) *http.Request {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		ts, nonce := time.Now().Unix(), randomNonce(t)
+		sig := ed25519.Sign(priv, CanonicalMessage(http.MethodGet, signedPath, BodyHashHex(nil), ts, nonce))
+		req.Header.Set(HeaderKeyID, mustKeyID(t, pub))
+		req.Header.Set(HeaderTimestamp, strconv.FormatInt(ts, 10))
+		req.Header.Set(HeaderNonce, nonce)
+		req.Header.Set(HeaderSignature, base64.RawURLEncoding.EncodeToString(sig))
+		if version != "" {
+			req.Header.Set(HeaderSignatureVersion, version)
+		}
+		return req
+	}
+
+	for _, tc := range []struct {
+		name       string
+		min        int
+		target     string
+		signedPath string
+		version    string
+		wantErr    error // nil means the request verifies
+	}{
+		{"min 2 accepts legacy-format bytes under the v2 header", 2, "/x", "/x", SignatureVersion2, nil},
+		{"min 2 rejects an unversioned request", 2, "/x", "/x", "", ErrSignatureVersionTooLow},
+		{"min 2 rejects a changed query", 2, "/x?a=1", "/x", SignatureVersion2, ErrBadSignature},
+		{"min 3 rejects the overlapping signature", 3, "/x", "/x", SignatureVersion2, ErrSignatureVersionTooLow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg, lru, pub, priv := v3Setup(t, SignaturePolicy{MinVersion: tc.min})
+			req := legacySigned(t, tc.target, tc.signedPath, tc.version, priv, pub)
+			_, err := verifyAt(t, req, nil, reg, lru)
+			if tc.wantErr == nil {
+				if err != nil {
+					t.Fatalf("err = %v, want success", err)
+				}
+				return
+			}
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+		})
 	}
 }

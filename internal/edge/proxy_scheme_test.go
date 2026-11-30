@@ -21,9 +21,9 @@ func TestProxyFuncRejectsUnsupportedSchemes(t *testing.T) {
 		wantErr bool
 	}{
 		{"http://proxy.example:3128", false},
-		{"http://user:pass@proxy.example:3128", false},
+		{"https://proxy.example:3128", false},
+		{"https://user:pass@proxy.example:3128", false},
 		{"socks5://proxy.example:1080", false},
-		{"https://proxy.example:3128", true},
 		{"socks4://proxy.example:1080", true},
 		{"ftp://proxy.example", true},
 	}
@@ -40,7 +40,7 @@ func TestProxyFuncRejectsUnsupportedSchemes(t *testing.T) {
 				if err == nil {
 					t.Fatalf("proxy %s: want an error, got none", tc.proxy)
 				}
-				if !strings.Contains(err.Error(), "use an http:// or socks5:// proxy URL") {
+				if !strings.Contains(err.Error(), "use an https://, http:// or socks5:// proxy URL") {
 					t.Fatalf("proxy %s: error %q does not say what to change", tc.proxy, err)
 				}
 				return

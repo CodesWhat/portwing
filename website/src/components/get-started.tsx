@@ -31,8 +31,9 @@ const INSTALL_CTA: Record<Tab, CtaId> = {
 const dockerCompose = `# Portwing — standard mode, hardened defaults.
 # The image runs as the non-root portwing user (UID 65532). Generate a token
 # it can read, and export the numeric group ID of your Docker socket:
-#   openssl rand -hex 32 > portwing_token.txt
-#   sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
+#   mkdir -m 0700 portwing-creds && cd portwing-creds &&
+#     (umask 077 && set -C && openssl rand -hex 32 > portwing_token.txt) &&
+#     sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
 #   export DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)
 #
 # This plaintext example publishes only on host loopback. For remote access,
@@ -199,14 +200,22 @@ export function GetStarted() {
               {`
 
 `}
-              <span className="y-c"># Debian / Ubuntu</span>
+              <span className="y-c"># Debian / Ubuntu: verify the publisher, then install</span>
               {`
-sudo apt install ./portwing_1.6.2_linux_amd64.deb
+cosign verify-blob \\
+  --certificate-identity=https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.6.2 \\
+  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\
+  --bundle=portwing_1.6.2_linux_amd64.deb.bundle portwing_1.6.2_linux_amd64.deb \\
+  && sudo apt install ./portwing_1.6.2_linux_amd64.deb
 
 `}
-              <span className="y-c"># Fedora / RHEL</span>
+              <span className="y-c"># Fedora / RHEL: same check, then install</span>
               {`
-sudo rpm --install ./portwing_1.6.2_linux_amd64.rpm`}
+cosign verify-blob \\
+  --certificate-identity=https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.6.2 \\
+  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\
+  --bundle=portwing_1.6.2_linux_amd64.rpm.bundle portwing_1.6.2_linux_amd64.rpm \\
+  && sudo rpm --install ./portwing_1.6.2_linux_amd64.rpm`}
             </code>
           </pre>
         </div>
