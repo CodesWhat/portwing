@@ -311,6 +311,7 @@ func (rl *RateLimiter) IsRateLimited(ip string) bool {
 		} else {
 			a.count = 0
 			a.firstFail = time.Time{}
+			a.recoveryUsed = false
 		}
 		return false
 	}
@@ -333,6 +334,7 @@ func (rl *RateLimiter) tryBeginAuthLocked(ip string) bool {
 	if ok && !a.firstFail.IsZero() && time.Since(a.firstFail) > rl.window {
 		a.count = 0
 		a.firstFail = time.Time{}
+		a.recoveryUsed = false
 	}
 	if !ok {
 		if len(rl.attempts) >= rl.maxIPs {
@@ -385,6 +387,7 @@ func (rl *RateLimiter) finishAuthLocked(ip string, success bool) {
 	if a.firstFail.IsZero() || now.Sub(a.firstFail) > rl.window {
 		a.count = 1
 		a.firstFail = now
+		a.recoveryUsed = false
 		return
 	}
 	a.count++
