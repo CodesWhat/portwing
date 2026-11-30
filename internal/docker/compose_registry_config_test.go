@@ -489,3 +489,121 @@ func TestExecute_NoCredsStoreStillForcesFileStore(t *testing.T) {
 		t.Errorf("request config dir left behind: %v", entries)
 	}
 }
+
+func TestNormalizeRegistryServer(t *testing.T) {
+	for in, want := range map[string]string{
+		"reg.example.com":                  "reg.example.com",
+		"REG.Example.COM":                  "reg.example.com",
+		"https://reg.example.com":          "reg.example.com",
+		"HTTPS://Reg.Example.Com":          "reg.example.com",
+		"https://Reg.Example.Com/":         "reg.example.com",
+		"https://reg.example.com:5000":     "reg.example.com:5000",
+		"Reg.Example.Com:5000/v2/":         "reg.example.com:5000",
+		"http://reg.example.com/some/path": "reg.example.com",
+		"docker.io":                        "docker.io",
+		"Docker.IO":                        "docker.io",
+		"index.docker.io":                  "docker.io",
+		"registry-1.docker.io":             "docker.io",
+		"https://index.docker.io":          "docker.io",
+		"https://index.docker.io/v1/":      "docker.io",
+		"HTTPS://Index.Docker.IO/V1/":      "docker.io",
+		"https://registry-1.docker.io/v2/": "docker.io",
+		"ghcr.io":                          "ghcr.io",
+	} {
+		if got := normalizeRegistryServer(in); got != want {
+			t.Errorf("normalizeRegistryServer(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Every spelling of one registry produces the same override keys and removes
+// the operator's entries under every other spelling.
+func TestNewRegistryConfigDir_OverrideKeysComeFromNormalizedServer(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	for _, tc := range []struct {
+		server       string
+		operatorBody string
+		wantKeys     []string
+		goneKeys     []string
+	}{
+		{
+			server:       "HTTPS://Reg.Example.COM",
+			operatorBody: `{"credsStore":"s","auths":{"Reg.Example.com":{"auth":"x"},"https://reg.example.com/":{"auth":"y"}},"credHelpers":{"REG.example.com":"h"}}`,
+			wantKeys:     []string{"reg.example.com", "https://reg.example.com", "http://reg.example.com"},
+			goneKeys:     []string{"HTTPS://Reg.Example.COM", "Reg.Example.COM"},
+		},
+		{
+			server:       "index.docker.io",
+			operatorBody: `{"credsStore":"s","auths":{"https://index.docker.io/v1/":{"auth":"x"}},"credHelpers":{"registry-1.docker.io":"h"}}`,
+			wantKeys:     []string{"docker.io", "https://docker.io", "https://index.docker.io/v1/"},
+			goneKeys:     []string{"index.docker.io"},
+		},
+		{
+			server:       "https://index.docker.io/v1/",
+			operatorBody: `{"auths":{"docker.io":{"auth":"x"}}}`,
+			wantKeys:     []string{"docker.io", "https://index.docker.io/v1/"},
+		},
+	} {
+		t.Run(tc.server, func(t *testing.T) {
+			opDir := writeOperatorConfig(t, tc.operatorBody)
+			dir, cleanup, err := newRegistryConfigDir(opDir, tc.server)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
+			for _, key := range tc.wantKeys {
+				if got, ok := cfg.CredHelpers[key]; !ok || got != "" {
+					t.Errorf("credHelpers[%q] = %q (present %v), want an empty override", key, got, ok)
+				}
+			}
+			for _, key := range tc.goneKeys {
+				if got, ok := cfg.CredHelpers[key]; ok {
+					t.Errorf("credHelpers has the unnormalized key %q = %q", key, got)
+				}
+			}
+			if len(cfg.Auths) != 0 {
+				t.Errorf("auths = %v, want every spelling of the supplied registry removed", cfg.Auths)
+			}
+		})
+	}
+}
+
+// docker login gets the normalized server, and Execute's override keys match
+// the key that login then writes under.
+func TestExecute_LoginArgIsNormalizedServer(t *testing.T) {
+	for in, want := range map[string]string{
+		"HTTPS://Reg.Example.COM": "reg.example.com",
+		"Reg.Example.COM:5000":    "reg.example.com:5000",
+		"https://Index.Docker.IO": "docker.io",
+		"registry-1.docker.io":    "docker.io",
+		"docker.io":               "docker.io",
+	} {
+		t.Run(in, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			opDir := writeOperatorConfig(t, `{}`)
+			t.Setenv("DOCKER_CONFIG", opDir)
+			binDir := t.TempDir()
+			argv := filepath.Join(binDir, "login-argv")
+			script := "#!/bin/sh\nif [ \"$1\" = login ]; then cat >/dev/null; printf '%s\\n' \"$@\" > \"$PORTWING_TEST_LOGIN_ARGV\"; fi\nexit 0\n"
+			if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PORTWING_TEST_LOGIN_ARGV", argv)
+			t.Setenv("PATH", binDir+string(filepath.ListSeparator)+os.Getenv("PATH"))
+			cm := newIsolationManager(t, "app")
+
+			resp, err := cm.Execute(t.Context(), ComposeRequest{
+				StackName: "app", Operation: "up", Files: composeFile(),
+				RegistryAuth: &RegistryAuth{Server: in, Username: "alice", Password: "pw"},
+			})
+			if err != nil || !resp.Success {
+				t.Fatalf("Execute = %+v, %v", resp, err)
+			}
+			lines := strings.Split(strings.TrimSpace(string(mustReadFile(t, argv))), "\n")
+			if got := lines[len(lines)-1]; got != want {
+				t.Errorf("docker login server argument = %q, want %q", got, want)
+			}
+		})
+	}
+}

@@ -21,27 +21,31 @@ var dockerHubAliases = map[string]bool{
 // dockerHubConfigKey is the key the Docker CLI uses for Docker Hub.
 const dockerHubConfigKey = "https://index.docker.io/v1/"
 
-// canonicalRegistryKey reduces a registry server or Docker config key to a
-// comparable host: no scheme, no trailing slash, no /v1 suffix, and every
-// Docker Hub alias folded together.
-func canonicalRegistryKey(key string) string {
-	k := strings.ToLower(strings.TrimSpace(key))
+// normalizeRegistryServer reduces a registry server or Docker config key to
+// the value everything else derives from: lowercased, with the scheme and
+// anything from the first slash on removed the way docker login does, and
+// every Docker Hub alias folded to docker.io. The login argument, the override
+// keys and the keys removed from the operator's config all come from this one
+// value, so they can't disagree about which registry a request means.
+func normalizeRegistryServer(server string) string {
+	k := strings.ToLower(strings.TrimSpace(server))
 	k = strings.TrimPrefix(k, "https://")
 	k = strings.TrimPrefix(k, "http://")
-	k = strings.TrimSuffix(k, "/")
-	k = strings.TrimSuffix(k, "/v1")
+	if host, _, ok := strings.Cut(k, "/"); ok {
+		k = host
+	}
 	if dockerHubAliases[k] {
 		return "docker.io"
 	}
 	return k
 }
 
-// registryConfigKeys lists the config keys a login for server can be stored or
-// looked up under, so a credHelpers override covers each of them.
+// registryConfigKeys lists the config keys a login for the normalized server
+// can be stored or looked up under, so a credHelpers override covers each of
+// them.
 func registryConfigKeys(server string) []string {
-	host := canonicalRegistryKey(server)
-	keys := []string{server, host, "https://" + host, "http://" + host}
-	if host == "docker.io" {
+	keys := []string{server, "https://" + server, "http://" + server}
+	if server == "docker.io" {
 		keys = append(keys, dockerHubConfigKey)
 	}
 	return keys
@@ -70,7 +74,7 @@ func operatorDockerConfigDir() string {
 // operator's own config is only read, never written.
 //
 // The caller must call the returned cleanup on every exit path.
-func newRegistryConfigDir(operatorDir, server string) (dir string, cleanup func(), err error) {
+func newRegistryConfigDir(operatorDir, rawServer string) (dir string, cleanup func(), err error) {
 	cfg := map[string]json.RawMessage{}
 	if operatorDir != "" {
 		raw, readErr := os.ReadFile(filepath.Join(operatorDir, "config.json")) // #nosec G304 -- operator-controlled Docker config path.
@@ -87,7 +91,7 @@ func newRegistryConfigDir(operatorDir, server string) (dir string, cleanup func(
 		}
 	}
 
-	supplied := canonicalRegistryKey(server)
+	supplied := normalizeRegistryServer(rawServer)
 
 	helpers := map[string]string{}
 	if raw, ok := cfg["credHelpers"]; ok {
@@ -101,7 +105,7 @@ func newRegistryConfigDir(operatorDir, server string) (dir string, cleanup func(
 		}
 	}
 	for key := range helpers {
-		if canonicalRegistryKey(key) == supplied {
+		if normalizeRegistryServer(key) == supplied {
 			delete(helpers, key)
 		}
 	}
@@ -113,7 +117,7 @@ func newRegistryConfigDir(operatorDir, server string) (dir string, cleanup func(
 		}
 	}
 	for key := range auths {
-		if canonicalRegistryKey(key) == supplied {
+		if normalizeRegistryServer(key) == supplied {
 			delete(auths, key)
 		}
 	}
@@ -125,7 +129,7 @@ func newRegistryConfigDir(operatorDir, server string) (dir string, cleanup func(
 	// say about credentials lets the CLI auto-select a host helper (the
 	// keychain, a desktop store) and the request login would land in it,
 	// outliving the request.
-	for _, key := range registryConfigKeys(server) {
+	for _, key := range registryConfigKeys(supplied) {
 		helpers[key] = ""
 	}
 
