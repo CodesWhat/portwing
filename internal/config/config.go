@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/codeswhat/portwing/internal/auth"
 	applog "github.com/codeswhat/portwing/internal/log"
 )
 
@@ -113,13 +114,13 @@ func Load() (*Config, error) {
 
 	// Support TOKEN_FILE / DD_AGENT_SECRET_FILE
 	if tokenFile := getEnv("TOKEN_FILE", ""); tokenFile != "" {
-		t, err := loadTokenFile(tokenFile)
+		t, err := loadSecretFile("TOKEN_FILE", tokenFile)
 		if err != nil {
 			return nil, fmt.Errorf("reading TOKEN_FILE: %w", err)
 		}
 		token = t
 	} else if tokenFile := getEnv("DD_AGENT_SECRET_FILE", ""); tokenFile != "" {
-		t, err := loadTokenFile(tokenFile)
+		t, err := loadSecretFile("DD_AGENT_SECRET_FILE", tokenFile)
 		if err != nil {
 			return nil, fmt.Errorf("reading DD_AGENT_SECRET_FILE: %w", err)
 		}
@@ -150,7 +151,7 @@ func Load() (*Config, error) {
 	enrollmentToken := getEnv("ENROLLMENT_TOKEN", "")
 	if enrollmentToken == "" {
 		if etFile := getEnv("ENROLLMENT_TOKEN_FILE", ""); etFile != "" {
-			t, err := loadTokenFile(etFile)
+			t, err := loadSecretFile("ENROLLMENT_TOKEN_FILE", etFile)
 			if err != nil {
 				return nil, fmt.Errorf("reading ENROLLMENT_TOKEN_FILE: %w", err)
 			}
@@ -547,6 +548,20 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+// secretFilePermissionOverride is the opt-in for group-readable secret files,
+// for mounts that cannot be tightened (a shared Docker or Kubernetes group).
+const secretFilePermissionOverride = "ALLOW_GROUP_READABLE_SECRETS"
+
+// loadSecretFile reads a secret from the file named by the envName variable.
+// A group- or world-readable file, or one that is not a regular file, is
+// warned about but still read: the next minor release will refuse it.
+func loadSecretFile(envName, path string) (string, error) {
+	if problem := auth.SecretFilePermissionProblem(path, envName, getEnvBool(secretFilePermissionOverride, false)); problem != "" {
+		slog.Warn("secret file permissions are too open and the next minor release will refuse to start with them; restrict the file to 0600, or set "+secretFilePermissionOverride+"=true to allow a group-readable file", "env", envName, "problem", problem)
+	}
+	return loadTokenFile(path)
 }
 
 func loadTokenFile(path string) (string, error) {

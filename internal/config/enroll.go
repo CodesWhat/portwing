@@ -27,7 +27,7 @@ func loadEnrollCode() (string, error) {
 		return "", fmt.Errorf("ENROLL_CODE and ENROLL_CODE_FILE are mutually exclusive: choose one")
 	}
 	if file != "" {
-		c, err := loadTokenFile(file)
+		c, err := loadSecretFile("ENROLL_CODE_FILE", file)
 		if err != nil {
 			return "", fmt.Errorf("reading ENROLL_CODE_FILE: %w", err)
 		}
