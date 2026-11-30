@@ -125,6 +125,9 @@ func parseOperatorConfig(raw []byte) (operatorConfig, error) {
 		return op, fmt.Errorf("parsing docker config: %w", err)
 	}
 	if tok == nil {
+		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+			return op, fmt.Errorf("parsing docker config: unexpected data after null")
+		}
 		return op, nil
 	}
 	if delim, ok := tok.(json.Delim); !ok || delim != '{' {

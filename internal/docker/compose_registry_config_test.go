@@ -808,12 +808,14 @@ func TestParseOperatorConfig_Shapes(t *testing.T) {
 		}
 	}
 	for name, body := range map[string]string{
-		"array":     `[]`,
-		"trailing":  `{} {}`,
-		"truncated": `{"auths":`,
-		"bad store": `{"credsStore":1}`,
-		"bad auths": `{"Auths":[]}`,
-		"bad helpr": `{"credhelpers":"x"}`,
+		"array":            `[]`,
+		"trailing":         `{} {}`,
+		"null then object": `null {"auths":{}}`,
+		"null then null":   `null null`,
+		"truncated":        `{"auths":`,
+		"bad store":        `{"credsStore":1}`,
+		"bad auths":        `{"Auths":[]}`,
+		"bad helpr":        `{"credhelpers":"x"}`,
 	} {
 		if _, err := parseOperatorConfig([]byte(body)); err == nil {
 			t.Errorf("%s: want an error", name)
