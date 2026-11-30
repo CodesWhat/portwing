@@ -126,6 +126,17 @@ The agent's own credential variables (`TOKEN`, `TOKEN_HASH`, `DD_AGENT_SECRET`,
 environment of the Compose and `docker login` child processes, so a stack can't
 interpolate them.
 
+A request that supplies `registryAuth` logs in and runs Compose against its own
+`DOCKER_CONFIG`: a private directory (`0700`, `config.json` `0600`) under the
+temp directory, removed when the request ends however it ends. It holds a copy
+of the operator's config with the supplied registry's `credHelpers` and `auths`
+entries dropped, so the request's login is the one Compose uses for that
+registry, even when the operator set a `credsStore`. Other registries keep the
+operator's helpers and logins. Two overlapping deploys with different logins to
+the same registry can't replace each other's identity, and the login is never
+written to the operator's config. Requests without `registryAuth` use the
+operator's config as before.
+
 ### 6. Compose Flag-Injection Filter
 
 Service names in `ComposeRequest.Services` are validated to not start with

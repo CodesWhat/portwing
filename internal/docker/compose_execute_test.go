@@ -725,7 +725,7 @@ func TestRegistryLogin_Success(t *testing.T) {
 		Password: "pass",
 	}
 
-	if err := cm.registryLogin(t.Context(), auth); err != nil {
+	if err := cm.registryLogin(t.Context(), auth, cm.buildEnv()); err != nil {
 		t.Fatalf("registryLogin: unexpected error %v", err)
 	}
 }

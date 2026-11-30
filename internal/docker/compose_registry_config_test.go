@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: MIT
+
+package docker
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const operatorConfigFixture = `{
+  "auths": {
+    "old.example.com": {"auth": "b3BlcjpwdzE="},
+    "reg.example.com": {"auth": "b3BlcjpvbGQ="}
+  },
+  "credsStore": "operator-store",
+  "credHelpers": {
+    "other.example.com": "operator-helper",
+    "https://reg.example.com/": "operator-helper"
+  },
+  "proxies": {"default": {"httpProxy": "http://proxy.internal:3128"}}
+}
+`
+
+func writeOperatorConfig(t *testing.T, body string) (dir string) {
+	t.Helper()
+	dir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func decodeConfig(t *testing.T, raw []byte) (cfg struct {
+	Auths       map[string]json.RawMessage `json:"auths"`
+	CredsStore  string                     `json:"credsStore"`
+	CredHelpers map[string]string          `json:"credHelpers"`
+	Proxies     json.RawMessage            `json:"proxies"`
+}) {
+	t.Helper()
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("config.json is not valid JSON: %v\n%s", err, raw)
+	}
+	return cfg
+}
+
+func TestNewRegistryConfigDir_KeepsOtherHelpersAndDropsSuppliedRegistry(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	opDir := writeOperatorConfig(t, operatorConfigFixture)
+	before := mustReadFile(t, filepath.Join(opDir, "config.json"))
+
+	dir, cleanup, err := newRegistryConfigDir(opDir, "https://reg.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Errorf("config dir mode = %v, want 0700", info.Mode().Perm())
+	}
+	cfgInfo, err := os.Stat(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfgInfo.Mode().Perm() != 0o600 {
+		t.Errorf("config.json mode = %v, want 0600", cfgInfo.Mode().Perm())
+	}
+
+	cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
+	if cfg.CredsStore != "operator-store" {
+		t.Errorf("credsStore = %q, want it copied", cfg.CredsStore)
+	}
+	if got := cfg.CredHelpers["other.example.com"]; got != "operator-helper" {
+		t.Errorf("credHelpers[other.example.com] = %q, want the operator helper kept", got)
+	}
+	if _, ok := cfg.CredHelpers["https://reg.example.com/"]; ok {
+		t.Error("operator credHelpers entry for the supplied registry was kept, it would win over the request login")
+	}
+	// With a credsStore set, an empty helper forces the file store for the
+	// supplied registry, in every form the CLI looks it up under.
+	for _, key := range []string{"https://reg.example.com", "reg.example.com"} {
+		if got, ok := cfg.CredHelpers[key]; !ok || got != "" {
+			t.Errorf("credHelpers[%q] = %q (present %v), want an empty override", key, got, ok)
+		}
+	}
+	if _, ok := cfg.Auths["old.example.com"]; !ok {
+		t.Error("operator auths for another registry were dropped")
+	}
+	if _, ok := cfg.Auths["reg.example.com"]; ok {
+		t.Error("operator auths for the supplied registry were kept")
+	}
+	if !strings.Contains(string(cfg.Proxies), "proxy.internal") {
+		t.Error("unrelated operator config keys were not carried over")
+	}
+
+	after := mustReadFile(t, filepath.Join(opDir, "config.json"))
+	if string(after) != string(before) {
+		t.Errorf("operator config changed:\nbefore %s\nafter  %s", before, after)
+	}
+
+	cleanup()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("config dir still exists after cleanup: %v", err)
+	}
+}
+
+func TestNewRegistryConfigDir_DockerHubAliasesAreOneRegistry(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	opDir := writeOperatorConfig(t, `{"credHelpers":{"https://index.docker.io/v1/":"hub-helper","ghcr.io":"gh-helper"}}`)
+
+	dir, cleanup, err := newRegistryConfigDir(opDir, "docker.io")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
+	if _, ok := cfg.CredHelpers["https://index.docker.io/v1/"]; ok {
+		t.Error("Docker Hub helper survived a request that supplied docker.io")
+	}
+	if cfg.CredHelpers["ghcr.io"] != "gh-helper" {
+		t.Errorf("credHelpers[ghcr.io] = %q, want kept", cfg.CredHelpers["ghcr.io"])
+	}
+	if cfg.CredsStore != "" {
+		t.Errorf("credsStore = %q, want none (operator had none)", cfg.CredsStore)
+	}
+}
+
+func TestNewRegistryConfigDir_NoOperatorConfig(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	dir, cleanup, err := newRegistryConfigDir(filepath.Join(t.TempDir(), "absent"), "reg.example.com")
+	if err != nil {
+		t.Fatalf("missing operator config must not be an error: %v", err)
+	}
+	defer cleanup()
+	cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
+	if len(cfg.Auths) != 0 || len(cfg.CredHelpers) != 0 || cfg.CredsStore != "" {
+		t.Errorf("config = %+v, want an empty config", cfg)
+	}
+}
+
+func TestNewRegistryConfigDir_MalformedOperatorConfigLeavesNothingBehind(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	opDir := writeOperatorConfig(t, `{"credHelpers": [`)
+
+	if _, _, err := newRegistryConfigDir(opDir, "reg.example.com"); err == nil {
+		t.Fatal("expected an error for a malformed operator config")
+	}
+	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+		t.Errorf("temp dir not empty after failure: %v", entries)
+	}
+}
+
+func TestNewRegistryConfigDir_LinksOperatorCLIPlugins(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	opDir := writeOperatorConfig(t, `{}`)
+	if err := os.Mkdir(filepath.Join(opDir, "cli-plugins"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if _, err := os.Stat(filepath.Join(dir, "cli-plugins")); err != nil {
+		t.Errorf("cli-plugins not visible from the request config dir: %v", err)
+	}
+}
+
+func TestWithDockerConfig_ReplacesExistingEntry(t *testing.T) {
+	got := withDockerConfig([]string{"A=1", "DOCKER_CONFIG=/operator", "B=2"}, "/req")
+	want := []string{"A=1", "B=2", "DOCKER_CONFIG=/req"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("env = %q, want %q", got, want)
+	}
+}
+
+// fakeIsolationDocker installs a docker that behaves like a file-store login:
+// "login" appends the password from stdin to $DOCKER_CONFIG/logins, then waits
+// until $PORTWING_TEST_LOGINS logins have happened anywhere, so overlapping
+// requests have all logged in before any pulls. "compose" records, per stack
+// directory, the DOCKER_CONFIG it ran with, the logins visible in it and its
+// config.json. Not for parallel tests: it goes through PATH and TMPDIR.
+func fakeIsolationDocker(t *testing.T, loginExit string, composeExit string, overlap int) (out string) {
+	t.Helper()
+	out = t.TempDir()
+	script := `#!/bin/sh
+if [ "$1" = "login" ]; then
+  pw=$(cat)
+  if [ "` + loginExit + `" != "0" ]; then echo "unauthorized" >&2; exit ` + loginExit + `; fi
+  echo "$pw" >> "$DOCKER_CONFIG/logins"
+  echo "$DOCKER_CONFIG" > "$PORTWING_TEST_OUT/cfgdir-$pw"
+  : > "$PORTWING_TEST_OUT/logged-$$"
+  i=0
+  while [ "$(ls "$PORTWING_TEST_OUT" | grep -c '^logged-')" -lt "$PORTWING_TEST_LOGINS" ] && [ $i -lt 200 ]; do
+    sleep 0.05; i=$((i+1))
+  done
+  exit 0
+fi
+stack=$(basename "$PWD")
+echo "$DOCKER_CONFIG" > "$PORTWING_TEST_OUT/compose-cfgdir-$stack"
+cat "$DOCKER_CONFIG/logins" > "$PORTWING_TEST_OUT/compose-logins-$stack" 2>/dev/null
+cat "$DOCKER_CONFIG/config.json" > "$PORTWING_TEST_OUT/compose-config-$stack" 2>/dev/null
+exit ` + composeExit + `
+`
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PORTWING_TEST_OUT", out)
+	t.Setenv("PORTWING_TEST_LOGINS", string(rune('0'+overlap)))
+	t.Setenv("PATH", binDir+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	return out
+}
+
+func newIsolationManager(t *testing.T, stacks ...string) *ComposeManager {
+	t.Helper()
+	dir := t.TempDir()
+	for _, s := range stacks {
+		if err := os.MkdirAll(filepath.Join(dir, s), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &ComposeManager{stacksDir: dir, composeBin: "docker", isV2: true}
+}
+
+func composeFile() map[string]string {
+	return map[string]string{"compose.yaml": "name: app\nservices: {}\n"}
+}
+
+func TestExecute_ConcurrentRegistryLoginsAreIsolated(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	opDir := writeOperatorConfig(t, operatorConfigFixture)
+	t.Setenv("DOCKER_CONFIG", opDir)
+	before := mustReadFile(t, filepath.Join(opDir, "config.json"))
+	out := fakeIsolationDocker(t, "0", "0", 2)
+	cm := newIsolationManager(t, "alpha", "beta")
+
+	var wg sync.WaitGroup
+	results := make([]*ComposeResponse, 2)
+	for i, c := range []struct{ stack, user, pw string }{
+		{"alpha", "alice", "pw-alpha"},
+		{"beta", "bob", "pw-beta"},
+	} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := cm.Execute(t.Context(), ComposeRequest{
+				StackName: c.stack, Operation: "up", Files: composeFile(),
+				RegistryAuth: &RegistryAuth{Server: "reg.example.com", Username: c.user, Password: c.pw},
+			})
+			if err != nil {
+				t.Errorf("Execute %s: %v", c.stack, err)
+			}
+			results[i] = resp
+		}()
+	}
+	wg.Wait()
+	for i, resp := range results {
+		if resp == nil || !resp.Success {
+			t.Fatalf("request %d = %+v, want success", i, resp)
+		}
+	}
+
+	for _, c := range []struct{ stack, own, other string }{
+		{"alpha", "pw-alpha", "pw-beta"},
+		{"beta", "pw-beta", "pw-alpha"},
+	} {
+		logins := string(mustReadFile(t, filepath.Join(out, "compose-logins-"+c.stack)))
+		if strings.TrimSpace(logins) != c.own {
+			t.Errorf("compose for %s saw logins %q, want only %q", c.stack, logins, c.own)
+		}
+		if strings.Contains(logins, c.other) {
+			t.Errorf("compose for %s saw the other request's login", c.stack)
+		}
+		cfgDir := strings.TrimSpace(string(mustReadFile(t, filepath.Join(out, "compose-cfgdir-"+c.stack))))
+		if cfgDir == opDir {
+			t.Errorf("compose for %s ran with the operator's DOCKER_CONFIG", c.stack)
+		}
+		// Helpers for registries the request didn't supply still work.
+		cfg := decodeConfig(t, mustReadFile(t, filepath.Join(out, "compose-config-"+c.stack)))
+		if cfg.CredHelpers["other.example.com"] != "operator-helper" || cfg.CredsStore != "operator-store" {
+			t.Errorf("compose for %s lost the operator's helpers: %+v", c.stack, cfg)
+		}
+	}
+	a := strings.TrimSpace(string(mustReadFile(t, filepath.Join(out, "compose-cfgdir-alpha"))))
+	b := strings.TrimSpace(string(mustReadFile(t, filepath.Join(out, "compose-cfgdir-beta"))))
+	if a == b {
+		t.Errorf("both requests shared one DOCKER_CONFIG %q", a)
+	}
+
+	after := mustReadFile(t, filepath.Join(opDir, "config.json"))
+	if string(after) != string(before) {
+		t.Errorf("operator config changed:\nbefore %s\nafter  %s", before, after)
+	}
+	if _, err := os.Stat(filepath.Join(opDir, "logins")); !os.IsNotExist(err) {
+		t.Errorf("a login was written into the operator's config dir (err %v)", err)
+	}
+	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+		t.Errorf("request config dirs left behind: %v", entries)
+	}
+}
+
+func TestExecute_RegistryConfigRemovedOnEveryExit(t *testing.T) {
+	for _, tc := range []struct {
+		name, loginExit, composeExit string
+	}{
+		{"login fails", "1", "0"},
+		{"compose fails", "0", "1"},
+		{"success", "0", "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			t.Setenv("TMPDIR", tmp)
+			opDir := writeOperatorConfig(t, operatorConfigFixture)
+			t.Setenv("DOCKER_CONFIG", opDir)
+			fakeIsolationDocker(t, tc.loginExit, tc.composeExit, 1)
+			cm := newIsolationManager(t, "app")
+
+			resp, err := cm.Execute(t.Context(), ComposeRequest{
+				StackName: "app", Operation: "up", Files: composeFile(),
+				RegistryAuth: &RegistryAuth{Server: "reg.example.com", Username: "alice", Password: "pw"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if wantOK := tc.loginExit == "0" && tc.composeExit == "0"; resp.Success != wantOK {
+				t.Fatalf("response = %+v, want success=%v", resp, wantOK)
+			}
+			if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+				t.Errorf("request config dir left behind: %v", entries)
+			}
+		})
+	}
+}
+
+// A request cancelled while docker login is still running leaves no config
+// directory behind.
+func TestExecute_RegistryConfigRemovedOnCancel(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("DOCKER_CONFIG", writeOperatorConfig(t, operatorConfigFixture))
+	// Two logins are awaited but only one happens, so login blocks until the
+	// request is cancelled.
+	fakeIsolationDocker(t, "0", "0", 2)
+	cm := newIsolationManager(t, "app")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	resp, err := cm.Execute(ctx, ComposeRequest{
+		StackName: "app", Operation: "up", Files: composeFile(),
+		RegistryAuth: &RegistryAuth{Server: "reg.example.com", Username: "alice", Password: "pw"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Success {
+		t.Fatalf("response = %+v, want a cancelled request to fail", resp)
+	}
+	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+		t.Errorf("request config dir left behind: %v", entries)
+	}
+}
+
+func TestExecute_WithoutRegistryAuthUsesOperatorConfigUntouched(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	opDir := writeOperatorConfig(t, operatorConfigFixture)
+	t.Setenv("DOCKER_CONFIG", opDir)
+	before := mustReadFile(t, filepath.Join(opDir, "config.json"))
+	out := fakeIsolationDocker(t, "0", "0", 1)
+	cm := newIsolationManager(t, "app")
+
+	resp, err := cm.Execute(t.Context(), ComposeRequest{StackName: "app", Operation: "up", Files: composeFile()})
+	if err != nil || !resp.Success {
+		t.Fatalf("Execute = %+v, %v", resp, err)
+	}
+	cfgDir := strings.TrimSpace(string(mustReadFile(t, filepath.Join(out, "compose-cfgdir-app"))))
+	if cfgDir != opDir {
+		t.Errorf("DOCKER_CONFIG = %q, want the operator's %q", cfgDir, opDir)
+	}
+	if string(mustReadFile(t, filepath.Join(opDir, "config.json"))) != string(before) {
+		t.Error("operator config changed")
+	}
+	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+		t.Errorf("a request config dir was created without credentials: %v", entries)
+	}
+}
