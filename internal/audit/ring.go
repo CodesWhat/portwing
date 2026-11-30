@@ -44,14 +44,18 @@ const (
 )
 
 // isPreAuthDenial reports whether r is a refusal an unauthenticated caller can
-// trigger at will: a failed credential, a rate-limit block, or a request the
-// origin or host guard turned away before authentication ran. Such records are
-// coalesced and budgeted so a flood of them can't push out the records that
-// describe what authenticated callers did.
+// trigger at will: a failed credential, a rate-limit block, a request the
+// origin or host guard turned away before authentication ran, or a denied
+// enrollment (wrong or spent credential, or a refused transport). Such records
+// are coalesced and budgeted so a flood of them can't push out the records that
+// describe what authenticated callers did. A successful enrollment stays
+// privileged.
 func isPreAuthDenial(r Record) bool {
 	switch r.Event {
 	case EventAuthFailure, EventRateLimited:
 		return true
+	case EventEnrollment:
+		return r.Outcome == OutcomeDenied
 	case EventAPIRequest:
 		return r.Outcome == OutcomeDenied && r.KeyID == ""
 	}

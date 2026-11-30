@@ -209,7 +209,7 @@ Set `AUDIT_BUFFER_SIZE=0` to disable the in-memory buffer entirely. This does no
 
 ### Pre-auth denials in the buffer
 
-Anyone who can reach the port can write `auth_failure` and `rate_limited` records, and requests the origin or host guard refuses before authentication (a denied `api_request` with no `key_id`). So the buffer admits those pre-auth denials under two rules, which keep a flood of them from pushing out the records that describe what authenticated callers did:
+Anyone who can reach the port can write `auth_failure` and `rate_limited` records, denied `enrollment` records (a wrong or already used enrollment credential, or an attempt over a transport enrollment refuses), and requests the origin or host guard refuses before authentication (a denied `api_request` with no `key_id`). A successful enrollment is a privileged record and isn't budgeted. So the buffer admits those pre-auth denials under two rules, which keep a flood of them from pushing out the records that describe what authenticated callers did:
 
 - **Coalescing.** A denial with the same event, reason, source and route (`method` and `path`) as a pre-auth record at most 10 seconds old is folded into that record instead of taking a slot. The record gets a `count` field and keeps the first denial's `ts` and its cursor.
 - **Budget.** Pre-auth records never hold more than a quarter of the buffer (64 of the default 256). Past that, the oldest pre-auth record is dropped to make room, so a flood costs the privileged records at most that quarter, and only once the buffer is full.
