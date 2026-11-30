@@ -688,14 +688,14 @@ jobs:
               grep -Fq "ExecStart=/usr/bin/portwing" /usr/lib/systemd/system/portwing.service
             '
 
-  # The only job that makes anything public. Runs in the Production
-  # environment and only after the source check, the Grype gate on every
-  # platform, the signature and attestation check, and the native-package
-  # check all passed on the digest the release job pushed. It undrafts the
-  # release first (deciding there whether this version may take `latest`),
-  # then adds the public tags to that exact digest (no tag is re-resolved).
-  # A failure anywhere earlier leaves a draft release and a staging
-  # tag only; nothing a user could pull by version or `latest`.
+  # Makes a release public. Runs in the Production environment and only after
+  # the source check, the Grype gate on every platform, the signature and
+  # attestation check, and the native-package check all passed on the digest
+  # the release job pushed. It adds the public version tag to that exact digest
+  # (no tag is re-resolved) and verifies it, then undrafts the release, so the
+  # announced version is always pullable. A failure anywhere earlier leaves a
+  # draft release and a staging tag only; nothing a user could pull by version.
+  # `latest` is promote-latest's job, below.
   promote:
     name: "Promote Release"
     needs:
@@ -716,17 +716,13 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment: Production
-    # Stable promotions are serialised across tags, not per ref like the
-    # workflow-level group, so two stable versions can never write `latest`
-    # at the same time and the "is a newer stable already out" check in the
-    # publish step reads a settled state. Prereleases never touch `latest` and
-    # keep a per-ref group so they cannot displace a queued stable promotion.
-    # GitHub keeps one pending run per group by default: rerun a promotion
-    # that was displaced. `queue: max` would keep them all, but actionlint
-    # 1.7.x rejects the key (this file is a required check), so it stays off
-    # until actionlint accepts it.
+    # One group per ref, for every tag, so two distinct versions never evict
+    # each other: GitHub keeps a single pending run per group, and a shared
+    # group would let a third promotion displace a waiting one and strand its
+    # verified release as a draft. Only the shared `latest` move is serialised,
+    # in promote-latest below.
     concurrency:
-      group: ${{ contains(github.ref_name, '-') && format('release-promote-{0}', github.ref) || 'release-promote-stable' }}
+      group: ${{ format('release-promote-{0}', github.ref) }}
       cancel-in-progress: false
     permissions:
       contents: write
@@ -750,19 +746,36 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Publishes the draft that verify-native-packages checked, by id, and
-      # decides whether this version may take `latest`. Both happen before the
-      # registry write below and inside the same promote concurrency group: a
-      # stable version moves `latest` (GitHub's and GHCR's) only when no other
-      # stable release, published or still a draft, is the same version or
-      # newer. Counting drafts matters: if v1.7.1 already moved GHCR `latest`
-      # and then failed before undrafting, v1.7.0 must still see it. An older
-      # stable is published with make_latest=false so GitHub's default cannot
-      # point installer users at it. Safe to rerun: if an earlier attempt's
-      # PATCH landed but its read-back failed, the release is already published
-      # under the same id and tag, which is success, not a missing draft.
+      # `imagetools create` copies the index server-side from the digest, so
+      # the public version tag points at the verified bytes and the cosign
+      # signature and attestation (both keyed to the digest) apply to it
+      # unchanged. It goes first: the release below announces this tag, so the
+      # image must already resolve to the verified digest when the release
+      # becomes public. `latest` is not touched here; promote-latest owns it.
+      - name: Tag the verified version
+        env:
+          DIGEST: ${{ needs.release.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::No release digest (got '${DIGEST}')."; exit 1; }
+          image="ghcr.io/codeswhat/portwing"
+          VERSION="${GITHUB_REF_NAME#v}"
+          docker buildx imagetools create --tag "${image}:${VERSION}" "${image}@${DIGEST}"
+          got="$(docker buildx imagetools inspect "${image}:${VERSION}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          if [ "${got}" != "${DIGEST}" ]; then
+            echo "::error::${image}:${VERSION} resolves to ${got}, not the verified ${DIGEST}."
+            exit 1
+          fi
+
+      # Publishes the draft that verify-native-packages checked, by id, once
+      # its version tag exists. A stable release is always published with
+      # make_latest=false: which release is "latest" is promote-latest's
+      # decision, so GitHub's default cannot point installer users at a patch
+      # of an older line. A prerelease needs no override. Safe to rerun: if an
+      # earlier attempt's PATCH landed but its read-back failed, the release is
+      # already published under the same id and tag, which is success, not a
+      # missing draft.
       - name: Publish the GitHub release
-        id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.verify-native-packages.outputs.release-id }}
@@ -776,31 +789,15 @@ jobs:
             echo "::error::Verified release ${RELEASE_ID} is tagged '${tag}', not ${GITHUB_REF_NAME}."
             exit 1
           fi
-          stable=false
-          move_latest=false
-          case "${GITHUB_REF_NAME#v}" in
-            *-*) ;;
-            *)
-              stable=true
-              others="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
-                jq -r --argjson id "${RELEASE_ID}" '.[] | select(.id != $id and (.prerelease | not) and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | .tag_name')"
-              highest="$(printf '%s\n%s\n' "${GITHUB_REF_NAME}" "${others}" | sed '/^$/d' | sort -V | tail -n 1)"
-              if [ "${highest}" = "${GITHUB_REF_NAME}" ] && ! grep -Fxq -- "${GITHUB_REF_NAME}" <<<"${others}"; then
-                move_latest=true
-              else
-                echo "::notice::${highest} is already published or drafted; leaving latest alone for ${GITHUB_REF_NAME}."
-              fi
-              ;;
-          esac
-          echo "move-latest=${move_latest}" >> "$GITHUB_OUTPUT"
           if [ "$(jq -r '.draft' <<<"${release}")" = "false" ]; then
             echo "Release ${RELEASE_ID} (${GITHUB_REF_NAME}) is already published."
             exit 0
           fi
           patch_args=(-F draft=false)
-          if [ "${stable}" = "true" ] && [ "${move_latest}" = "false" ]; then
-            patch_args+=(-f make_latest=false)
-          fi
+          case "${GITHUB_REF_NAME#v}" in
+            *-*) ;;
+            *) patch_args+=(-f make_latest=false) ;;
+          esac
           gh api --method PATCH "${endpoint}" "${patch_args[@]}" >/dev/null
           release="$(gh api "${endpoint}")"
           if [ "$(jq -r '.draft' <<<"${release}")" != "false" ] || [ "$(jq -r '.tag_name' <<<"${release}")" != "${GITHUB_REF_NAME}" ]; then
@@ -808,41 +805,80 @@ jobs:
             exit 1
           fi
 
-      # `imagetools create` copies the index server-side from the digest, so
-      # the public tags point at the verified bytes and the cosign signature
-      # and attestation (both keyed to the digest) apply to them unchanged.
-      # `latest` is stable-only and follows the decision the publish step made
-      # under the same concurrency group: a version with a prerelease part
-      # (-rc.1) never moves it, and neither does a stable version when an equal
-      # or newer stable release is published or drafted.
-      - name: Tag the verified digest
+  # Moves GitHub's "latest" release and the GHCR `latest` tag, for stable
+  # versions only, and always to the newest PUBLISHED stable release (never a
+  # draft), whichever version triggered this run. Because it converges on that
+  # state instead of acting on its own version, the group below can safely keep
+  # one pending run: an evicted run is harmless, and re-running this job after
+  # any failure repairs both GitHub and GHCR, including after a newer draft was
+  # abandoned or a promotion ran out of order.
+  promote-latest:
+    name: "Promote Latest"
+    needs:
+      - promote
+    if: ${{ !cancelled() && needs.promote.result == 'success' && !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    environment: Production
+    concurrency:
+      group: release-latest
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      packages: write
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            ghcr.io:443
+            github.com:443
+            pkg-containers.githubusercontent.com:443
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Point GitHub latest at the newest published stable release
+        id: newest
         env:
-          DIGEST: ${{ needs.release.outputs.digest }}
-          MOVE_LATEST: ${{ steps.publish.outputs.move-latest }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::No release digest (got '${DIGEST}')."; exit 1; }
-          [[ "${MOVE_LATEST}" =~ ^(true|false)$ ]] || { echo "::error::No latest decision from the publish step (got '${MOVE_LATEST}')."; exit 1; }
+          newest="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
+            jq -r '.[] | select((.draft | not) and (.prerelease | not) and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | "\(.tag_name) \(.id)"' |
+            sort -V | tail -n 1)"
+          read -r tag id <<<"${newest}"
+          [[ "${tag:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "${id:-}" =~ ^[0-9]+$ ]] || { echo "::error::No published stable release found (got '${newest}')."; exit 1; }
+          echo "Newest published stable release is ${tag} (id ${id}); this run was triggered by ${GITHUB_REF_NAME}."
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${id}" -f make_latest=true >/dev/null
+          got="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name')"
+          if [ "${got}" != "${tag}" ]; then
+            echo "::error::GitHub's latest release is ${got}, not ${tag}."
+            exit 1
+          fi
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      # Copies the version tag's index server-side, so `latest` points at the
+      # bytes promote verified and tagged for that release.
+      - name: Point the latest image tag at that release
+        env:
+          VERSION: ${{ steps.newest.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::No stable version from the previous step (got '${VERSION}')."; exit 1; }
           image="ghcr.io/codeswhat/portwing"
-          VERSION="${GITHUB_REF_NAME#v}"
-          tags=("${VERSION}")
-          case "${VERSION}" in
-            *-*) ;;
-            *)
-              if [ "${MOVE_LATEST}" = "true" ]; then
-                tags+=("latest")
-              fi
-              ;;
-          esac
-          create_args=()
-          for tag in "${tags[@]}"; do
-            create_args+=(--tag "${image}:${tag}")
-          done
-          docker buildx imagetools create "${create_args[@]}" "${image}@${DIGEST}"
-          for tag in "${tags[@]}"; do
-            got="$(docker buildx imagetools inspect "${image}:${tag}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
-            if [ "${got}" != "${DIGEST}" ]; then
-              echo "::error::${image}:${tag} resolves to ${got}, not the verified ${DIGEST}."
-              exit 1
-            fi
-          done
+          digest="$(docker buildx imagetools inspect "${image}:${VERSION}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::${image}:${VERSION} does not resolve to a digest (got '${digest}')."; exit 1; }
+          docker buildx imagetools create --tag "${image}:latest" "${image}@${digest}"
+          got="$(docker buildx imagetools inspect "${image}:latest" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          if [ "${got}" != "${digest}" ]; then
+            echo "::error::${image}:latest resolves to ${got}, not ${digest} (${VERSION})."
+            exit 1
+          fi
