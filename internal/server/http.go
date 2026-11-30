@@ -36,8 +36,8 @@ import (
 
 // hopByHopHeaders are headers that must not be forwarded by proxies.
 // nonceCacheStart is when the nonce cache's startup floor begins. A test that
-// signs requests near the present overrides it to return the zero time, which
-// turns the floor off; the floor itself is covered in internal/auth.
+// signs requests older than the server's start overrides it to return the zero
+// time, which turns the floor off; the floor itself is covered in internal/auth.
 var nonceCacheStart = time.Now
 
 var hopByHopHeaders = map[string]bool{
@@ -419,6 +419,9 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 	}
 	if s.enroller != nil {
 		s.enroller.ActorResolver = s.rateLimiter.clientIP
+		// Counted before the audit ring sees the denial, which folds or drops
+		// these under a flood, so the counter keeps the exact total.
+		s.enroller.OnDenied = s.metrics.IncAuthFailure
 	}
 
 	allowedOrigins, err := config.ParseOriginAllowlist(cfg.AllowedOrigins)

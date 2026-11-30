@@ -353,14 +353,26 @@ func TestMetricsOnlyScrapeFloodCannotEvictControlRecords(t *testing.T) {
 	}
 }
 
-// A scrape from a locked-out source whose cheap comparison allowance is spent
-// gets the existing 429 and never reaches the cold recovery. Before, the failed
-// reservation skipped the cheap check and the scrape's value was tried against
-// the control hash, spending the one recovery the control credential needs.
-func TestMetricsScrapeWithSpentAllowanceDoesNotSpendColdRecovery(t *testing.T) {
+// The metrics comparison is a digest compare of a high-entropy secret, so it
+// needs no comparison allowance. With every cheap slot held by concurrent
+// requests, a valid scrape from a locked-out source still succeeds without
+// spending the cold recovery, and a valid control bearer still gets that
+// recovery, exactly as without a metrics credential.
+func TestMetricsScrapeWithHeldComparisonSlots(t *testing.T) {
 	t.Parallel()
-	for _, credential := range []string{testMetricsBearer, "wrong-guess"} {
-		t.Run(credential, func(t *testing.T) {
+	tests := []struct {
+		name           string
+		credential     string
+		wantStatus     int
+		wantDerive     int64
+		wantRecoveryOK bool
+	}{
+		{name: "valid scrape", credential: testMetricsBearer, wantStatus: http.StatusOK, wantDerive: 0, wantRecoveryOK: true},
+		{name: "valid control bearer recovers", credential: testStandardBearer, wantStatus: http.StatusOK, wantDerive: 1, wantRecoveryOK: false},
+		{name: "wrong guess spends the recovery", credential: "wrong-guess", wantStatus: http.StatusTooManyRequests, wantDerive: 1, wantRecoveryOK: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			rl := NewRateLimiter()
 			defer rl.Stop()
@@ -376,15 +388,15 @@ func TestMetricsScrapeWithSpentAllowanceDoesNotSpendColdRecovery(t *testing.T) {
 			}
 
 			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, tokenRequest(ip, credential))
-			if rec.Code != http.StatusTooManyRequests {
-				t.Fatalf("status %d, want 429", rec.Code)
+			h.ServeHTTP(rec, tokenRequest(ip, tt.credential))
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status %d, want %d", rec.Code, tt.wantStatus)
 			}
-			if got := derivations.Load(); got != 0 {
-				t.Fatalf("%d cold derivations ran, want 0", got)
+			if got := derivations.Load(); got != tt.wantDerive {
+				t.Fatalf("%d cold derivations ran, want %d", got, tt.wantDerive)
 			}
-			if !rl.recoveryAvailable(ip) {
-				t.Fatal("the refused request spent the cold recovery")
+			if got := rl.recoveryAvailable(ip); got != tt.wantRecoveryOK {
+				t.Fatalf("recoveryAvailable = %v, want %v", got, tt.wantRecoveryOK)
 			}
 		})
 	}

@@ -44,28 +44,23 @@ type NonceLRU struct {
 	started time.Time
 }
 
-// beforeStartFloor reports whether a signed timestamp is one the previous
-// process could have accepted. The nonce cache is per process, so it cannot
-// catch a replay of a request accepted just before a restart. The previous
-// process accepted any timestamp up to maxSkew in the future, so a request
-// signed by a controller whose clock runs ahead stays valid for maxSkew past
-// the restart. The floor is therefore start+maxSkew: every timestamp at or
-// below it was admissible before the cache started and is refused. A timestamp
-// is admissible when it is at most maxSkew past the clock, and the clock was at
-// most start before the restart, so nothing above the floor was.
+// beforeStartFloor reports whether a signed timestamp predates this process.
+// The nonce cache is per process, so it cannot catch a replay of a request the
+// previous process accepted just before a restart. Such a request was signed
+// before the restart, so refusing every timestamp older than the start closes
+// that replay without a startup refusal window: a request signed after the
+// process came up is accepted at once. The comparison is in whole Unix seconds,
+// the resolution of a signed timestamp, with one second of grace so a request
+// signed in the same second as the start, or just before it by a controller
+// whose clock is a hair behind, still verifies.
 //
-// maxSkew is the verifier's own parameter, so it is applied here rather than
-// stored. The cost is that a fresh signature is refused for one skew window
-// after startup.
-func (l *NonceLRU) beforeStartFloor(ts time.Time, maxSkew time.Duration) bool {
+// A request signed with a timestamp ahead of the clock can stay admissible past
+// a restart; that forward-dated residual is on the roadmap.
+func (l *NonceLRU) beforeStartFloor(ts time.Time) bool {
 	if l.started.IsZero() {
 		return false
 	}
-	// Signed timestamps are whole Unix seconds, and the previous process
-	// admitted a whole-second timestamp when it was at or below the clock plus
-	// maxSkew. The largest such second is the floor of start+maxSkew, so refuse
-	// up to and including it.
-	return ts.Unix() <= l.started.Add(maxSkew).Unix()
+	return ts.Unix() < l.started.Unix()-1
 }
 
 // NewNonceLRU returns a NonceLRU with the given capacity. windowSeconds is
