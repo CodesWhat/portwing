@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An HTTP proxy that refuses the controller tunnel without a reason phrase (a bare `HTTP/1.1 403`) no longer crashes the agent. The CONNECT exchange moved out of the websocket library, which indexed into the missing text and panicked. A refusal is now a normal dial error and the agent keeps retrying with its health and metrics listener up.
 - The native package install and upgrade commands in the installation guide, the README and the website now run `cosign verify-blob` first and install only if it passes. They used to install as root and verify afterward, or not at all. The release contract check enforces the order.
 - The Kubernetes observability example now mounts only `tls.crt` from the `portwing-tls` secret into Prometheus. It used to mount the whole secret, which handed the scraper the server private key it never needed.
+- The config package's mutation-testing gaps around first-start enrollment, the Docker socket probe and the `TLS_CLIENT_CA` guard are covered with boundary and negation tests, so the config efficacy and mutator-coverage gates can pass again. The enrollment-code character check moved into a small helper, and the bracketed-host parse uses `strings.Cut`, with the same behaviour, so each comparison is covered and none is an equivalent mutant.
 
 ### Changed
 

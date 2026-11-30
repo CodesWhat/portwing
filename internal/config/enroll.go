@@ -41,13 +41,16 @@ func loadEnrollCode() (string, error) {
 		return "", fmt.Errorf("the enrollment code must be %d to %d characters", enrollCodeMinLen, enrollCodeMaxLen)
 	}
 	for _, r := range code {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
-		default:
+		if !isEnrollCodeRune(r) {
 			return "", fmt.Errorf("the enrollment code may only contain letters, digits, '_' and '-'")
 		}
 	}
 	return code, nil
+}
+
+// isEnrollCodeRune reports whether r is allowed in an enrollment code.
+func isEnrollCodeRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-'
 }
 
 // enrolledKey is the outcome of first-start enrollment key resolution.

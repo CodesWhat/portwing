@@ -474,12 +474,13 @@ func (c *Config) IsEdgeMode() bool {
 	return c.Token != "" || c.AuthorizedKeysFile != "" || c.PrivateKeyFile != ""
 }
 
-func detectDockerSocket() string {
+// dockerSocketCandidates lists the well-known socket paths in probe order.
+// The HOME-derived ones are skipped when HOME is unset.
+func dockerSocketCandidates(home string) []string {
 	candidates := []string{
 		"/var/run/docker.sock",
 	}
 
-	home := os.Getenv("HOME")
 	if home != "" {
 		candidates = append(candidates,
 			home+"/.docker/run/docker.sock",
@@ -487,9 +488,11 @@ func detectDockerSocket() string {
 		)
 	}
 
-	candidates = append(candidates, "/run/docker.sock")
+	return append(candidates, "/run/docker.sock")
+}
 
-	for _, path := range candidates {
+func detectDockerSocket() string {
+	for _, path := range dockerSocketCandidates(os.Getenv("HOME")) {
 		// #nosec G703 -- candidates are fixed well-known Docker socket paths plus HOME-derived local Docker paths.
 		if _, err := os.Stat(path); err == nil {
 			return path
