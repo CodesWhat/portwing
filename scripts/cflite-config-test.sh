@@ -342,7 +342,7 @@ fi
 assert_shared_concurrency() {
 	local workflow="$1"
 	local job="$2"
-	local block
+	local block job_text
 
 	block="$(
 		awk '
@@ -364,7 +364,7 @@ assert_shared_concurrency() {
 
 	# A job-level group overrides the workflow-level one while the block above
 	# still reads correct.
-	if job_block "${workflow}" "${job}" | grep -Eq '^    concurrency:$'; then
+	if job_text="$(job_block "${workflow}" "${job}")" && grep -Eq '^    concurrency:$' <<<"${job_text}"; then
 		fail "${workflow}: job '${job}' must not override the shared concurrency group"
 	fi
 }

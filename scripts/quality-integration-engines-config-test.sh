@@ -176,10 +176,9 @@ done <<<"${matrix_versions}"
 # fallback without extending the matrix downward and this fires, which is the
 # entire point: the claim in the docs and the thing CI actually proves have to
 # move together.
-fallback_api="$(
-	sed -nE 's/^[[:space:]]*c\.apiVersion = "v([0-9]+\.[0-9]+)".*$/\1/p' "${client_source}" |
-		sort -V | head -n1
-)"
+fallback_versions="$(sed -nE 's/^[[:space:]]*c\.apiVersion = "v([0-9]+\.[0-9]+)".*$/\1/p' "${client_source}")"
+fallback_sorted="$(sort -V <<<"${fallback_versions}")"
+fallback_api="${fallback_sorted%%$'\n'*}"
 
 if [ -z "${fallback_api}" ]; then
 	fail "could not read the negotiation fallback API version from ${client_source}"
@@ -213,7 +212,8 @@ else
 	if [ -z "${floor_engine}" ]; then
 		fail "API v${fallback_api} is not in this script's API-to-Engine table; extend the table with the Engine release that shipped it"
 	else
-		oldest_matrix="$(awk '{ sub(/^v/, ""); print }' <<<"${matrix_versions}" | grep . | sort -V | head -n1)"
+		matrix_sorted="$(awk '{ sub(/^v/, ""); print }' <<<"${matrix_versions}" | grep . | sort -V)"
+		oldest_matrix="${matrix_sorted%%$'\n'*}"
 		oldest_minor="$(cut -d. -f1,2 <<<"${oldest_matrix}")"
 		# Equality, not "at least as old as". Too new leaves the documented
 		# floor untested, which is the obvious half. Too OLD is also wrong and

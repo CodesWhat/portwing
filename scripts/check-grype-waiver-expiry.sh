@@ -30,7 +30,7 @@ if [ "$#" -eq 0 ]; then
 	set -- .grype.yaml
 fi
 
-if ! command -v yq >/dev/null 2>&1 || ! yq --version 2>&1 | grep -Eq 'mikefarah/yq.* v?4\.'; then
+if ! command -v yq >/dev/null 2>&1 || ! yq_version="$(yq --version 2>&1)" || ! grep -Eq 'mikefarah/yq.* v?4\.' <<<"${yq_version}"; then
 	echo "error: mikefarah yq v4 is required to read the Grype config and was not found on PATH" >&2
 	exit 2
 fi

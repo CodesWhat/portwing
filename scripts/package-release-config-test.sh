@@ -425,7 +425,7 @@ require_text ".goreleaser.yml" "dst: /usr/lib/systemd/system/portwing.service" "
 reject_text ".goreleaser.yml" "homebrew_casks:" "GoReleaser must not publish a Homebrew cask"
 reject_text ".goreleaser.yml" "brews:" "GoReleaser must not publish a Homebrew formula"
 reject_text ".goreleaser.yml" "HOMEBREW_TAP_TOKEN" "GoReleaser must not use the Homebrew tap credential"
-if active_lines ".goreleaser.yml" | grep -qiE '^[[:space:]]+- (darwin|windows)$'; then
+if goreleaser_active="$(active_lines ".goreleaser.yml")" && grep -qiE '^[[:space:]]+- (darwin|windows)$' <<<"${goreleaser_active}"; then
 	echo "FAIL: GoReleaser must build linux binaries only (.goreleaser.yml has an active darwin or windows goos entry)" >&2
 	failures=$((failures + 1))
 fi
@@ -470,19 +470,19 @@ while IFS= read -r allow_rule; do
 	fi
 done < <(active_lines .dockerignore | grep -E '^!' || true)
 while IFS= read -r allow_rule; do
-	if ! active_lines .dockerignore | grep -Fxq -- "${allow_rule}"; then
+	if ! dockerignore_active="$(active_lines .dockerignore)" || ! grep -Fxq -- "${allow_rule}" <<<"${dockerignore_active}"; then
 		echo "FAIL: .dockerignore must allow ${allow_rule#!} for the image builds" >&2
 		failures=$((failures + 1))
 	fi
 done <<<"${dockerignore_allowed}"
 for secret_rule in '**/.env' '**/.env.*' '**/*.pem' '**/*.key' '**/authorized_keys' '**/.planning' '**/.claude' '**/.roadmap'; do
-	if ! active_lines .dockerignore | grep -Fxq -- "${secret_rule}"; then
+	if ! dockerignore_active="$(active_lines .dockerignore)" || ! grep -Fxq -- "${secret_rule}" <<<"${dockerignore_active}"; then
 		echo "FAIL: .dockerignore must re-exclude local credential and state files (${secret_rule})" >&2
 		failures=$((failures + 1))
 	fi
 done
 for dockerfile in Dockerfile Dockerfile.armv7 Dockerfile.dev; do
-	if active_lines "${dockerfile}" | grep -Eq '^COPY[[:space:]]+\.[[:space:]]+\.'; then
+	if dockerfile_active="$(active_lines "${dockerfile}")" && grep -Eq '^COPY[[:space:]]+\.[[:space:]]+\.' <<<"${dockerfile_active}"; then
 		echo "FAIL: ${dockerfile} must not copy the whole build context (COPY . .)" >&2
 		failures=$((failures + 1))
 	fi
@@ -509,7 +509,7 @@ done
 
 # Every supported runtime must use static clients and omit glibc packages.
 for dockerfile in Dockerfile Dockerfile.release; do
-	if active_lines "${dockerfile}" | grep -Eq 'wolfi-base|packages[.]wolfi[.]dev'; then
+	if dockerfile_active="$(active_lines "${dockerfile}")" && grep -Eq 'wolfi-base|packages[.]wolfi[.]dev' <<<"${dockerfile_active}"; then
 		echo "FAIL: ${dockerfile} runtime must not depend on glibc packages" >&2
 		failures=$((failures + 1))
 	fi
@@ -584,9 +584,9 @@ release_version="$(printf '%s\n' "${release_heading}" | sed -E 's/^## \[v([^]]+)
 release_date="$(printf '%s\n' "${release_heading}" | sed -E 's/.*- ([0-9-]+)$/\1/')"
 previous_version="$(printf '%s\n' "${previous_heading}" | sed -E 's/^## \[v([^]]+)\].*/\1/')"
 
-if ! echo "${release_version}" | grep -qE "^${release_version_pattern}$" ||
-	! echo "${release_date}" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' ||
-	! echo "${previous_version}" | grep -qE "^${release_version_pattern}$"; then
+if ! grep -qE "^${release_version_pattern}$" <<<"${release_version}" ||
+	! grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' <<<"${release_date}" ||
+	! grep -qE "^${release_version_pattern}$" <<<"${previous_version}"; then
 	echo "FAIL: could not derive release_version, release_date, and previous_version from CHANGELOG.md's two newest dated stable or RC headings" >&2
 	failures=$((failures + 1))
 	release_version="unresolved"
@@ -1017,7 +1017,7 @@ require_in_grype_command() {
 	local text="$1"
 	local description="$2"
 
-	if ! printf '%s\n' "${grype_invocation}" | grep -Fq -- "$text"; then
+	if ! grep -Fq -- "$text" <<<"${grype_invocation}"; then
 		echo "FAIL: ${description} (the grype invocation in .github/workflows/release.yml must contain: ${text})" >&2
 		failures=$((failures + 1))
 	fi
@@ -1074,13 +1074,14 @@ require_exactly_one_active ".goreleaser.yml" \
 	'  replace_existing_draft: false' \
 	"GoReleaser must not replace drafts by title (it can delete another tag's draft); release.yml removes the same-tag draft by id"
 
-goreleaser_image_tags="$(active_lines ".goreleaser.yml" | awk '
+goreleaser_active="$(active_lines ".goreleaser.yml")"
+goreleaser_image_tags="$(awk '
 	/^dockers_v2:/ { in_images = 1; next }
 	in_images && /^[^[:space:]]/ { exit }
 	in_images && /^    tags:/ { in_tags = 1; next }
 	in_images && in_tags && /^      - / { print; next }
 	in_images && in_tags { exit }
-')"
+' <<<"${goreleaser_active}")"
 if [ "${goreleaser_image_tags}" != '      - "staging-{{ .Version }}"' ]; then
 	echo "FAIL: dockers_v2 must push only the staging-{{ .Version }} tag; the public version and latest tags belong to the promote job (got: ${goreleaser_image_tags:-none})" >&2
 	failures=$((failures + 1))
@@ -1236,7 +1237,7 @@ fi
 # is grouped per ref so versions never evict each other, and promote-latest
 # converges on the newest published stable release, so an evicted pending run
 # there is harmless. RELEASING.md must say so.
-if active_lines ".github/workflows/release.yml" | grep -Eq '^[[:space:]]+queue:'; then
+if release_active="$(active_lines ".github/workflows/release.yml")" && grep -Eq '^[[:space:]]+queue:' <<<"${release_active}"; then
 	echo "FAIL: release.yml must not use the concurrency queue key while actionlint rejects it" >&2
 	failures=$((failures + 1))
 fi
@@ -1783,26 +1784,26 @@ chart_url='https://api\.star-history\.com/chart\?repos=CodesWhat/portwing&type=d
 dark_source_pattern="<source[^>]*[[:space:]]media=\"\(prefers-color-scheme:[[:space:]]*dark\)\"[^>]*[[:space:]]srcset=\"${chart_url}&theme=dark\""
 light_source_pattern="<source[^>]*[[:space:]]media=\"\(prefers-color-scheme:[[:space:]]*light\)\"[^>]*[[:space:]]srcset=\"${chart_url}\""
 img_pattern="<img([[:space:]][^>]*)?[[:space:]]src=\"${chart_url}\""
-if ! printf '%s\n' "${picture_block}" | grep -Eq "${dark_source_pattern}"; then
+if ! grep -Eq "${dark_source_pattern}" <<<"${picture_block}"; then
 	echo "FAIL: the star-history <picture> needs a dark <source> (media prefers-color-scheme: dark) whose srcset is the api.star-history.com/chart URL for CodesWhat/portwing with theme=dark" >&2
 	failures=$((failures + 1))
 fi
-if ! printf '%s\n' "${picture_block}" | grep -Eq "${light_source_pattern}"; then
+if ! grep -Eq "${light_source_pattern}" <<<"${picture_block}"; then
 	echo "FAIL: the star-history <picture> needs a light <source> (media prefers-color-scheme: light) whose srcset is the api.star-history.com/chart URL for CodesWhat/portwing" >&2
 	failures=$((failures + 1))
 fi
-if ! printf '%s\n' "${picture_block}" | grep -Eq "${img_pattern}"; then
+if ! grep -Eq "${img_pattern}" <<<"${picture_block}"; then
 	echo "FAIL: the star-history <picture> needs an <img> whose src is the api.star-history.com/chart URL for CodesWhat/portwing" >&2
 	failures=$((failures + 1))
 fi
-if ! printf '%s\n' "${star_flat}" | grep -Eq '<a[[:space:]][^>]*href="https://www\.star-history\.com/\?repos=CodesWhat%2Fportwing[^"]*"'; then
+if ! grep -Eq '<a[[:space:]][^>]*href="https://www\.star-history\.com/\?repos=CodesWhat%2Fportwing[^"]*"' <<<"${star_flat}"; then
 	echo "FAIL: the star-history chart must link to its star-history.com chart page" >&2
 	failures=$((failures + 1))
 fi
 # A chart snippet generated for a private or authenticated setup carries a sealed
 # or raw credential parameter; the anonymous form needs none, and a README is
 # public. Matched on the parameter names rather than any one value.
-if printf '%s\n' "${star_section}" | grep -Eiq '(sealed_token|[?&](access_)?token|github_pat_|ghp_|gho_)'; then
+if grep -Eiq '(sealed_token|[?&](access_)?token|github_pat_|ghp_|gho_)' <<<"${star_section}"; then
 	echo "FAIL: the star-history section must not carry a credential parameter (the anonymous /chart URL needs none)" >&2
 	failures=$((failures + 1))
 fi
