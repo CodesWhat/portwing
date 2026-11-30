@@ -1029,6 +1029,22 @@ expect_release_contract_failure \
 	"the package release contract must reject a publish step that fails a rerun after the release was already published"
 restore_release_workflows
 
+sed 's#release-promote-stable#release-promote-${{ github.ref }}#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote job must serialise stable promotions across tags" \
+	"the package release contract must reject a promote concurrency group that is per ref"
+restore_release_workflows
+
+sed 's#\[ "${highest}" = "${GITHUB_REF_NAME}" \]#true#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: a stable promotion must not move latest when a newer stable" \
+	"the package release contract must reject a promotion that can roll latest back to an older stable"
+restore_release_workflows
+
 release_major="${release_version%%.*}"
 rc_version="$((10#${release_major} + 1)).0.0-rc.1"
 python3 - "${fixture}" "${release_version}" "${rc_version}" <<'PY'

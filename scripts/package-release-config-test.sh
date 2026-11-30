@@ -1216,6 +1216,74 @@ STUB
 	fi
 fi
 
+# Stable promotions are serialised across tags and `latest` never rolls back to
+# an older stable. Run the tag step against stubs: gh serves the published
+# release list, docker records the tags imagetools is asked to create.
+if [ -n "${promote_job}" ]; then
+	require_block_text "${promote_job}" "release-promote-stable" \
+		"the promote job must serialise stable promotions across tags with one shared concurrency group"
+	require_block_text "${promote_job}" "cancel-in-progress: false" \
+		"the promote job's concurrency group must queue, not cancel, a running promotion"
+	tag_run="$(workflow_step_run "${promote_job}" "Tag the verified digest")"
+	if [ -z "${tag_run}" ]; then
+		echo 'FAIL: the promote job must have a "Tag the verified digest" step with a run script' >&2
+		failures=$((failures + 1))
+	else
+		tag_fixture="$(mktemp -d)"
+		mkdir -p "${tag_fixture}/bin"
+		printf '%s\n' "${tag_run}" >"${tag_fixture}/step.sh"
+		cat >"${tag_fixture}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+# `gh api --paginate .../releases` stub: serves the fixture release list.
+[ "$1" = "api" ] || exit 98
+cat "${STUB_RELEASES}"
+STUB
+		cat >"${tag_fixture}/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+# Records `imagetools create` arguments; `imagetools inspect` echoes the digest.
+case "$3" in
+create) shift 3; printf '%s\n' "$*" >>"${STUB_LOG}" ;;
+inspect) printf '"%s"\n' "${DIGEST}" ;;
+*) exit 98 ;;
+esac
+STUB
+		chmod +x "${tag_fixture}/bin/gh" "${tag_fixture}/bin/docker"
+		tag_digest="sha256:$(printf 'c%.0s' {1..64})"
+		# run_tag_step <ref name> <releases json>: prints the tags requested.
+		run_tag_step() {
+			printf '%s\n' "$2" >"${tag_fixture}/releases.json"
+			: >"${tag_fixture}/log"
+			(cd "${tag_fixture}" && PATH="${tag_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
+				GITHUB_REF_NAME="$1" DIGEST="${tag_digest}" STUB_RELEASES="${tag_fixture}/releases.json" \
+				STUB_LOG="${tag_fixture}/log" bash step.sh >/dev/null 2>&1) || return 1
+			grep -o -- '--tag [^ ]*' "${tag_fixture}/log" | sed 's#--tag ghcr.io/codeswhat/portwing:##' | tr '\n' ' '
+		}
+		published_old='[{"tag_name":"v9.9.0","draft":false,"prerelease":false},{"tag_name":"v9.10.0-rc.1","draft":false,"prerelease":true},{"tag_name":"v9.11.0","draft":true,"prerelease":false}]'
+		published_newer='[{"tag_name":"v9.9.0","draft":false,"prerelease":false},{"tag_name":"v9.10.0","draft":false,"prerelease":false}]'
+		got="$(run_tag_step v9.9.1 "${published_old}" || echo FAILED)"
+		if [ "${got}" != "9.9.1 latest " ]; then
+			echo "FAIL: a stable promotion must move latest when no newer stable is published (older stables, prereleases and drafts do not count; got: ${got})" >&2
+			failures=$((failures + 1))
+		fi
+		got="$(run_tag_step v9.9.1 "${published_newer}" || echo FAILED)"
+		if [ "${got}" != "9.9.1 " ]; then
+			echo "FAIL: a stable promotion must not move latest when a newer stable (9.10.0) is already published (got: ${got})" >&2
+			failures=$((failures + 1))
+		fi
+		got="$(run_tag_step v9.10.0 "${published_newer}" || echo FAILED)"
+		if [ "${got}" != "9.10.0 latest " ]; then
+			echo "FAIL: a retried promotion of the newest stable must still move latest (got: ${got})" >&2
+			failures=$((failures + 1))
+		fi
+		got="$(run_tag_step v9.12.0-rc.1 "${published_old}" || echo FAILED)"
+		if [ "${got}" != "9.12.0-rc.1 " ]; then
+			echo "FAIL: a prerelease promotion must never move latest (got: ${got})" >&2
+			failures=$((failures + 1))
+		fi
+		rm -rf "${tag_fixture}"
+	fi
+fi
+
 # release.yml must also not trigger an earlier job on promote's output, which
 # would be a cycle and a way to publish before verifying.
 release_job_block="$(workflow_job_block ".github/workflows/release.yml" "release")"

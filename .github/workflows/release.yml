@@ -653,6 +653,15 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     environment: Production
+    # Stable promotions are serialised across tags, not per ref like the
+    # workflow-level group, so two stable versions can never write `latest`
+    # at the same time and the "is a newer stable already out" check below
+    # reads a settled state. Prereleases never touch `latest` and keep a
+    # per-ref group so they cannot displace a queued stable promotion. GitHub
+    # keeps one pending run per group: rerun a promotion that was displaced.
+    concurrency:
+      group: ${{ contains(github.ref_name, '-') && format('release-promote-{0}', github.ref) || 'release-promote-stable' }}
+      cancel-in-progress: false
     permissions:
       contents: write
       packages: write
@@ -679,9 +688,13 @@ jobs:
       # the public tags point at the verified bytes and the cosign signature
       # and attestation (both keyed to the digest) apply to them unchanged.
       # `latest` is stable-only: a version with a prerelease part (-rc.1) never
-      # moves it.
+      # moves it, and neither does a stable version when a newer stable release
+      # is already published (an older run retried after its successor went
+      # out must not roll `latest` back). The promote concurrency group makes
+      # that check and the write below one critical section.
       - name: Tag the verified digest
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DIGEST: ${{ needs.release.outputs.digest }}
         run: |
           set -euo pipefail
@@ -691,7 +704,16 @@ jobs:
           tags=("${VERSION}")
           case "${VERSION}" in
             *-*) ;;
-            *) tags+=("latest") ;;
+            *)
+              published="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
+                jq -r --arg tag "${GITHUB_REF_NAME}" '.[] | select((.draft | not) and (.prerelease | not) and .tag_name != $tag and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | .tag_name')"
+              highest="$(printf '%s\n%s\n' "${GITHUB_REF_NAME}" "${published}" | sed '/^$/d' | sort -V | tail -n 1)"
+              if [ "${highest}" = "${GITHUB_REF_NAME}" ]; then
+                tags+=("latest")
+              else
+                echo "::notice::${highest} is already published; leaving latest alone for ${GITHUB_REF_NAME}."
+              fi
+              ;;
           esac
           create_args=()
           for tag in "${tags[@]}"; do
