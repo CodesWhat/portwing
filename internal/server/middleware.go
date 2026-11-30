@@ -1217,15 +1217,32 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			}
 			readDeadline := authBodyReadDeadline
 			var releaseOverBudget func()
-			if r.Body != nil && r.Body != http.NoBody && rl.stallBudgetSpent(clientIP) {
-				var ok bool
-				releaseOverBudget, ok = rl.tryAcquireOverBudgetRead(clientIP)
-				if !ok {
-					rejectLockedOut(w, r, clientIP, auditor, reg)
-					return
+			defer func() {
+				if releaseOverBudget != nil {
+					releaseOverBudget()
 				}
-				defer releaseOverBudget()
+			}()
+			// takeOverBudgetRead moves a source whose stall budget is spent
+			// onto the reduced read allowance, unless this request already
+			// holds one. It runs before admission and again after it, because
+			// admission can wait behind the source's other requests, and those
+			// can spend the budget meanwhile. It reports false when the
+			// source's one reduced read is taken.
+			takeOverBudgetRead := func() bool {
+				if releaseOverBudget != nil || !hasBody || !rl.stallBudgetSpent(clientIP) {
+					return true
+				}
+				release, ok := rl.tryAcquireOverBudgetRead(clientIP)
+				if !ok {
+					return false
+				}
+				releaseOverBudget = release
 				readDeadline = overBudgetReadDeadline()
+				return true
+			}
+			if !takeOverBudgetRead() {
+				rejectLockedOut(w, r, clientIP, auditor, reg)
+				return
 			}
 			releaseSlot, admitted := rl.admitPreAuth(w, r, clientIP, auditor, reg)
 			if !admitted {
@@ -1271,6 +1288,15 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 					limit = maxSignedComposeBodyBytes
 				}
 				r.Body = http.MaxBytesReader(w, r.Body, limit)
+
+				// The stall table can have filled while this request waited for
+				// admission or its large slot. Check again before the read
+				// starts, so it doesn't get the full interval it would then
+				// be refused after.
+				if !takeOverBudgetRead() {
+					rejectLockedOut(w, r, clientIP, auditor, reg)
+					return
+				}
 
 				// Deadline the read itself, not just its size: a slow drip
 				// under the 1 MiB cap would otherwise pin this goroutine for

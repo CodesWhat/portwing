@@ -40,7 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- While the table of sources with stalled signed uploads is full, a new source that isn't in it now gets the same shortened body-read deadline and single concurrent read as an over-budget source. Before, it held its pre-auth slot for the full 10-second read interval and was only refused with 429 afterwards.
+- While the table of sources with stalled signed uploads is full, a new source that isn't in it now gets the same shortened body-read deadline and single concurrent read as an over-budget source. Before, it held its pre-auth slot for the full 10-second read interval and was only refused with 429 afterwards. The check is repeated after the request is admitted, so a request that queued while the table was filling gets the shortened deadline too.
 - A source that has used up its failed-attempt budget no longer gets a blanket 429 on every request. It gets one concurrent pre-auth body read on a shortened deadline, so a valid signed upload from a shared address still goes through while a stalled body is still cut off quickly. A second concurrent read from the same source is refused with 429.
 - The `latest` image tag and GitHub `latest` release now reconcile to the newest published stable release in a separate job after the version is tagged and published, so an out-of-order or retried release can't move `latest` backwards. A same-tag draft is only deleted when the release workflow created it.
 - `portwing hash-token` now registers its signal handler before turning echo off, so an interrupt in that window still restores the terminal. The `examples/README.md` edge walkthrough prints the public key before the `chown` that makes the key file unreadable.
