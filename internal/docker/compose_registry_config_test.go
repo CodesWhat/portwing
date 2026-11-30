@@ -722,3 +722,98 @@ func TestExecute_DockerAuthConfigDropsSuppliedRegistry(t *testing.T) {
 		})
 	}
 }
+
+// Docker decodes config.json case-insensitively, so credential fields under
+// another spelling are credential fields. Each variant must be merged, removed
+// from the passthrough, and replaced by one canonical field.
+func TestNewRegistryConfigDir_CredentialFieldVariantsAreMergedAndCanonical(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	opDir := writeOperatorConfig(t, `{
+  "credhelpers": {"reg.example.com": "operator-helper", "other.example.com": "other-helper"},
+  "credHelpers": {"https://reg.example.com/": "operator-helper"},
+  "Auths": {"reg.example.com": {"auth": "b3BlcjpvbGQ="}, "kept.example.com": {"auth": "a2VwdA=="}},
+  "auths": {"old.example.com": {"auth": "b3BlcjpwdzE="}},
+  "CREDSSTORE": "operator-store",
+  "Proxies": {"default": {"httpProxy": "http://proxy.internal:3128"}}
+}`)
+
+	dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	body := mustReadFile(t, filepath.Join(dir, "config.json"))
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(body, &top); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]int{}
+	for key := range top {
+		for _, canon := range []string{"auths", "credhelpers", "credsstore"} {
+			if strings.EqualFold(key, canon) {
+				seen[canon]++
+				if key != map[string]string{"auths": "auths", "credhelpers": "credHelpers", "credsstore": "credsStore"}[canon] {
+					t.Errorf("credential field emitted as %q, want the canonical spelling", key)
+				}
+			}
+		}
+	}
+	for _, canon := range []string{"auths", "credhelpers", "credsstore"} {
+		if seen[canon] != 1 {
+			t.Errorf("config has %d spellings of %s, want exactly 1:\n%s", seen[canon], canon, body)
+		}
+	}
+
+	cfg := decodeConfig(t, body)
+	if cfg.CredsStore != "operator-store" {
+		t.Errorf("credsStore = %q, want the variant's value kept", cfg.CredsStore)
+	}
+	if got := cfg.CredHelpers["other.example.com"]; got != "other-helper" {
+		t.Errorf("credHelpers[other.example.com] = %q, want the lower-case variant's entry merged", got)
+	}
+	for _, key := range []string{"reg.example.com", "https://reg.example.com"} {
+		if got, ok := cfg.CredHelpers[key]; !ok || got != "" {
+			t.Errorf("credHelpers[%q] = %q (present %v), want the file-store override, not the operator helper", key, got, ok)
+		}
+	}
+	if _, ok := cfg.CredHelpers["https://reg.example.com/"]; ok {
+		t.Error("operator helper for the supplied registry survived through the credHelpers variant")
+	}
+	if _, ok := cfg.Auths["reg.example.com"]; ok {
+		t.Error("operator credentials for the supplied registry came back through the Auths variant")
+	}
+	for _, key := range []string{"kept.example.com", "old.example.com"} {
+		if _, ok := cfg.Auths[key]; !ok {
+			t.Errorf("auths[%q] dropped, want other registries merged from every variant", key)
+		}
+	}
+	if !strings.Contains(string(top["Proxies"]), "proxy.internal") {
+		t.Error("an unknown field was not kept verbatim")
+	}
+}
+
+func TestParseOperatorConfig_Shapes(t *testing.T) {
+	for name, body := range map[string]string{
+		"null":           `null`,
+		"empty object":   `{}`,
+		"null fields":    `{"Auths":null,"CredHelpers":null,"credsstore":null}`,
+		"null then real": `{"auths":null,"Auths":{"a.example.com":{}}}`,
+	} {
+		if _, err := parseOperatorConfig([]byte(body)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, body := range map[string]string{
+		"array":     `[]`,
+		"trailing":  `{} {}`,
+		"truncated": `{"auths":`,
+		"bad store": `{"credsStore":1}`,
+		"bad auths": `{"Auths":[]}`,
+		"bad helpr": `{"credhelpers":"x"}`,
+	} {
+		if _, err := parseOperatorConfig([]byte(body)); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}

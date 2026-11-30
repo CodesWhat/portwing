@@ -1,9 +1,11 @@
 package docker
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,6 +53,88 @@ func registryConfigKeys(server string) []string {
 	return keys
 }
 
+// operatorConfig is the operator's Docker config with its credential fields
+// pulled out of the passthrough. The Docker CLI decodes config.json with
+// encoding/json into a struct, which matches field names case-insensitively
+// and merges repeated map fields, so `credhelpers` or `Auths` are credential
+// fields to it. They are decoded the same way here, so no spelling of one can
+// slip past the filtering and sit beside the canonical field Portwing writes.
+type operatorConfig struct {
+	// passthrough holds every other field, kept verbatim.
+	passthrough map[string]json.RawMessage
+	auths       map[string]json.RawMessage
+	credHelpers map[string]string
+	credsStore  string
+}
+
+func newOperatorConfig() operatorConfig {
+	return operatorConfig{
+		passthrough: map[string]json.RawMessage{},
+		auths:       map[string]json.RawMessage{},
+		credHelpers: map[string]string{},
+	}
+}
+
+// parseOperatorConfig decodes a Docker config.json. Variants of auths and
+// credHelpers are merged, later entries winning like Docker's decoder, and a
+// later non-null credsStore replaces an earlier one.
+func parseOperatorConfig(raw []byte) (operatorConfig, error) {
+	op := newOperatorConfig()
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return op, fmt.Errorf("parsing docker config: %w", err)
+	}
+	if tok == nil {
+		return op, nil
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return op, fmt.Errorf("parsing docker config: expected a JSON object")
+	}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return op, fmt.Errorf("parsing docker config: %w", err)
+		}
+		key, _ := keyTok.(string)
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return op, fmt.Errorf("parsing docker config: %w", err)
+		}
+		switch {
+		case strings.EqualFold(key, "auths"):
+			if err := json.Unmarshal(value, &op.auths); err != nil {
+				return op, fmt.Errorf("parsing docker config auths: %w", err)
+			}
+		case strings.EqualFold(key, "credHelpers"):
+			if err := json.Unmarshal(value, &op.credHelpers); err != nil {
+				return op, fmt.Errorf("parsing docker config credHelpers: %w", err)
+			}
+		case strings.EqualFold(key, "credsStore"):
+			if err := json.Unmarshal(value, &op.credsStore); err != nil {
+				return op, fmt.Errorf("parsing docker config credsStore: %w", err)
+			}
+		default:
+			op.passthrough[key] = value
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return op, fmt.Errorf("parsing docker config: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return op, fmt.Errorf("parsing docker config: unexpected data after the JSON object")
+	}
+	// A JSON null decodes to a nil map, which the override assigned later
+	// would panic on.
+	if op.auths == nil {
+		op.auths = map[string]json.RawMessage{}
+	}
+	if op.credHelpers == nil {
+		op.credHelpers = map[string]string{}
+	}
+	return op, nil
+}
+
 // operatorDockerConfigDir returns the directory the Docker CLI reads its
 // config from in the agent's own environment.
 func operatorDockerConfigDir() string {
@@ -75,45 +159,27 @@ func operatorDockerConfigDir() string {
 //
 // The caller must call the returned cleanup on every exit path.
 func newRegistryConfigDir(operatorDir, rawServer string) (dir string, cleanup func(), err error) {
-	cfg := map[string]json.RawMessage{}
+	op := newOperatorConfig()
 	if operatorDir != "" {
 		raw, readErr := os.ReadFile(filepath.Join(operatorDir, "config.json")) // #nosec G304 -- operator-controlled Docker config path.
 		switch {
 		case readErr == nil:
-			if jsonErr := json.Unmarshal(raw, &cfg); jsonErr != nil {
-				return "", nil, fmt.Errorf("parsing docker config: %w", jsonErr)
+			parsed, parseErr := parseOperatorConfig(raw)
+			if parseErr != nil {
+				return "", nil, parseErr
 			}
-			if cfg == nil {
-				cfg = map[string]json.RawMessage{}
-			}
+			op = parsed
 		case !errors.Is(readErr, os.ErrNotExist):
 			return "", nil, fmt.Errorf("reading docker config: %w", readErr)
 		}
 	}
 
 	supplied := normalizeRegistryServer(rawServer)
+	cfg, helpers, auths := op.passthrough, op.credHelpers, op.auths
 
-	helpers := map[string]string{}
-	if raw, ok := cfg["credHelpers"]; ok {
-		if err := json.Unmarshal(raw, &helpers); err != nil {
-			return "", nil, fmt.Errorf("parsing docker config credHelpers: %w", err)
-		}
-		// A JSON null decodes to a nil map, which the override below would
-		// panic assigning to.
-		if helpers == nil {
-			helpers = map[string]string{}
-		}
-	}
 	for key := range helpers {
 		if normalizeRegistryServer(key) == supplied {
 			delete(helpers, key)
-		}
-	}
-
-	auths := map[string]json.RawMessage{}
-	if raw, ok := cfg["auths"]; ok {
-		if err := json.Unmarshal(raw, &auths); err != nil {
-			return "", nil, fmt.Errorf("parsing docker config auths: %w", err)
 		}
 	}
 	for key := range auths {
@@ -138,6 +204,13 @@ func newRegistryConfigDir(operatorDir, rawServer string) (dir string, cleanup fu
 		return "", nil, err
 	}
 	cfg["credHelpers"] = rawHelpers
+	if op.credsStore != "" {
+		rawStore, err := json.Marshal(op.credsStore)
+		if err != nil {
+			return "", nil, err
+		}
+		cfg["credsStore"] = rawStore
+	}
 	rawAuths, err := json.Marshal(auths)
 	if err != nil {
 		return "", nil, err
