@@ -310,14 +310,15 @@ func (rl *RateLimiter) recordStall(ip string) bool {
 // within the window, without recording anything. Body admission consults it so
 // an over-budget source is held to the reduced read allowance instead of
 // holding a slot for a full read interval. A source the table has no room to
-// track is left to recordStall.
+// track counts as spent, the way recordStall treats it: otherwise a flood of
+// fresh sources would each get the full interval and only be refused after it.
 func (rl *RateLimiter) stallBudgetSpent(ip string) bool {
 	ip = limiterKey(ip)
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	a, ok := rl.stalls[ip]
 	if !ok {
-		return false
+		return len(rl.stalls) >= rl.maxIPs
 	}
 	return time.Since(a.firstFail) <= rl.window && a.count >= rl.maxFails
 }
