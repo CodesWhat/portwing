@@ -2808,12 +2808,14 @@ func (c *Client) startHealthServer() {
 	})
 	c.healthServer = &http.Server{
 		Addr:              config.ListenAddress(c.cfg.BindAddress, c.cfg.Port),
-		Handler:           c.originGuard().Wrap(mux),
+		Handler:           renewWriteDeadline(c.originGuard().Wrap(mux), func() time.Duration { return opsWriteIdleTimeout }),
 		ReadHeaderTimeout: 5 * time.Second,
 		// Every route here is a bounded GET, so the whole request must arrive
 		// promptly and an idle keep-alive connection is dropped instead of
 		// held open by a peer that goes quiet. WriteTimeout stays unset so a
-		// slow reader of the audit export isn't cut mid-stream.
+		// slow reader of the audit export isn't cut at a fixed point; instead
+		// renewWriteDeadline cuts a peer that stops reading, and a reader that
+		// keeps draining keeps extending its deadline.
 		ReadTimeout: opsReadTimeout,
 		IdleTimeout: opsIdleTimeout,
 		// net/http answers OPTIONS * itself and drains its body before any
@@ -2845,7 +2847,61 @@ func (c *Client) startHealthServer() {
 var (
 	opsReadTimeout = 10 * time.Second
 	opsIdleTimeout = 120 * time.Second
+	// opsWriteIdleTimeout is how long one response write may block before the
+	// connection is cut.
+	opsWriteIdleTimeout = 30 * time.Second
 )
+
+// renewWriteDeadline arms a write deadline of idle() before every write to the
+// response, so it measures write inactivity rather than total response time.
+// A client that stops reading a large audit export otherwise keeps its socket,
+// handler goroutine and record snapshot indefinitely: ReadTimeout covers only
+// incoming bytes and IdleTimeout only the gap between requests.
+func renewWriteDeadline(next http.Handler, idle func() time.Duration) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dw := &deadlineResponseWriter{
+			ResponseWriter: w,
+			rc:             http.NewResponseController(w),
+			idle:           idle(),
+		}
+		// With WriteTimeout unset net/http never resets the write deadline, so
+		// the one left by the previous request on this keep-alive connection
+		// would already have expired. Arming here replaces it and also bounds
+		// the final flush net/http performs after the handler returns.
+		dw.arm()
+		next.ServeHTTP(dw, r)
+	})
+}
+
+type deadlineResponseWriter struct {
+	http.ResponseWriter
+	rc   *http.ResponseController
+	idle time.Duration
+}
+
+func (d *deadlineResponseWriter) arm() {
+	// Best effort: a writer with no connection to bound reports
+	// ErrNotSupported and has nothing to cut.
+	_ = d.rc.SetWriteDeadline(time.Now().Add(d.idle))
+}
+
+func (d *deadlineResponseWriter) WriteHeader(code int) {
+	d.arm()
+	d.ResponseWriter.WriteHeader(code)
+}
+
+func (d *deadlineResponseWriter) Write(p []byte) (int, error) {
+	d.arm()
+	return d.ResponseWriter.Write(p)
+}
+
+func (d *deadlineResponseWriter) Flush() {
+	d.arm()
+	_ = d.rc.Flush()
+}
+
+// Unwrap supports http.ResponseController.
+func (d *deadlineResponseWriter) Unwrap() http.ResponseWriter { return d.ResponseWriter }
 
 // originGuard builds the Origin and Host checks for the operations listener.
 // The listener has no authentication, so the Host check is always on, and every

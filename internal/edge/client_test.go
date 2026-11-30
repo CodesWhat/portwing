@@ -144,6 +144,60 @@ func TestHealthServerBoundsUnreadBody(t *testing.T) {
 	}
 }
 
+// TestHealthServerCutsAuditExportToAStalledReader: a peer that requests a large
+// audit export and stops reading must lose its connection once writes make no
+// progress, instead of keeping the socket, handler and record snapshot forever.
+// Not parallel: it shrinks a package var.
+func TestHealthServerCutsAuditExportToAStalledReader(t *testing.T) {
+	old := opsWriteIdleTimeout
+	opsWriteIdleTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { opsWriteIdleTimeout = old })
+
+	const records = 60000
+	auditor, closeAudit, err := audit.New("", records)
+	if err != nil {
+		t.Fatalf("audit.New: %v", err)
+	}
+	t.Cleanup(closeAudit)
+	path := "/" + strings.Repeat("p", 200)
+	for i := 0; i < records; i++ {
+		auditor.APIRequest("203.0.113.1", http.MethodGet, path, audit.OutcomeAllowed, http.StatusOK, 1)
+	}
+	c := &Client{cfg: &config.Config{BindAddress: "127.0.0.1", Port: "0"}, auditor: auditor, metrics: metrics.NewRegistry()}
+	c.startHealthServer()
+	t.Cleanup(func() { _ = c.healthServer.Close() })
+	var addr string
+	for deadline := time.Now().Add(2 * time.Second); addr == "" && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if a := c.healthListenAddr.Load(); a != nil {
+			addr = (*a).String()
+		}
+	}
+	if addr == "" {
+		t.Fatal("health server never bound")
+	}
+
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "GET /_portwing/audit/export HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	// Stop reading long enough for the socket buffers to fill and the write
+	// deadline to expire, then drain what is left.
+	time.Sleep(time.Second)
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	defer resp.Body.Close()
+	if _, err := io.Copy(io.Discard, resp.Body); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("export body read = %v, want io.ErrUnexpectedEOF from a connection cut mid-export", err)
+	}
+}
+
 // TestHealthServerReleasesRepliesSentBeforeTheBodyIsRead: net/http answers
 // OPTIONS * on its own and the mux answers a wrong method with a 405, both
 // without reading the body the request promised. Each must be answered or
