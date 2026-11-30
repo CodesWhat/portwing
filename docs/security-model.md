@@ -131,8 +131,9 @@ A request that supplies `registryAuth` logs in and runs Compose against its own
 temp directory, removed when the request ends however it ends. It holds a copy
 of the operator's config with the supplied registry's `credHelpers` and `auths`
 entries dropped, so the request's login is the one Compose uses for that
-registry, even when the operator set a `credsStore`. Other registries keep the
-operator's helpers and logins. Two overlapping deploys with different logins to
+registry. That registry is also pinned to the file store, with or without an
+operator `credsStore`, so Docker never auto-selects a host credential helper for
+it. Other registries keep the operator's helpers and logins. Two overlapping deploys with different logins to
 the same registry can't replace each other's identity, and the login is never
 written to the operator's config. Requests without `registryAuth` use the
 operator's config as before.

@@ -64,8 +64,9 @@ func operatorDockerConfigDir() string {
 // is a copy of the operator's config with the credential state replaced: the
 // operator's credsStore is kept and so are the credHelpers and auths for every
 // other registry, but entries for the registry the request supplied are
-// dropped, and a credsStore is overridden for that registry so the request's
-// login lands in this directory's config.json rather than a shared store. The
+// dropped, and the file store is forced for that registry (whether or not the
+// operator has a credsStore) so the request's login lands in this directory's
+// config.json rather than a shared store. The
 // operator's own config is only read, never written.
 //
 // The caller must call the returned cleanup on every exit path.
@@ -119,28 +120,20 @@ func newRegistryConfigDir(operatorDir, server string) (dir string, cleanup func(
 
 	// An empty helper name makes the CLI use the file store for that registry
 	// even when a credsStore is set. Without it the credsStore would win over
-	// the login written to this directory's config.json.
-	var credsStore string
-	if raw, ok := cfg["credsStore"]; ok {
-		if err := json.Unmarshal(raw, &credsStore); err != nil {
-			return "", nil, fmt.Errorf("parsing docker config credsStore: %w", err)
-		}
-	}
-	if credsStore != "" {
-		for _, key := range registryConfigKeys(server) {
-			helpers[key] = ""
-		}
+	// the login written to this directory's config.json. It is installed even
+	// when the operator has no credsStore or helpers: a config with nothing to
+	// say about credentials lets the CLI auto-select a host helper (the
+	// keychain, a desktop store) and the request login would land in it,
+	// outliving the request.
+	for _, key := range registryConfigKeys(server) {
+		helpers[key] = ""
 	}
 
-	if len(helpers) > 0 {
-		raw, err := json.Marshal(helpers)
-		if err != nil {
-			return "", nil, err
-		}
-		cfg["credHelpers"] = raw
-	} else {
-		delete(cfg, "credHelpers")
+	rawHelpers, err := json.Marshal(helpers)
+	if err != nil {
+		return "", nil, err
 	}
+	cfg["credHelpers"] = rawHelpers
 	rawAuths, err := json.Marshal(auths)
 	if err != nil {
 		return "", nil, err

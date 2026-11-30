@@ -133,8 +133,8 @@ func TestNewRegistryConfigDir_DockerHubAliasesAreOneRegistry(t *testing.T) {
 	defer cleanup()
 
 	cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
-	if _, ok := cfg.CredHelpers["https://index.docker.io/v1/"]; ok {
-		t.Error("Docker Hub helper survived a request that supplied docker.io")
+	if got := cfg.CredHelpers["https://index.docker.io/v1/"]; got != "" {
+		t.Errorf("Docker Hub helper %q survived a request that supplied docker.io", got)
 	}
 	if cfg.CredHelpers["ghcr.io"] != "gh-helper" {
 		t.Errorf("credHelpers[ghcr.io] = %q, want kept", cfg.CredHelpers["ghcr.io"])
@@ -168,8 +168,45 @@ func TestNewRegistryConfigDir_NoOperatorConfig(t *testing.T) {
 	}
 	defer cleanup()
 	cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
-	if len(cfg.Auths) != 0 || len(cfg.CredHelpers) != 0 || cfg.CredsStore != "" {
-		t.Errorf("config = %+v, want an empty config", cfg)
+	if len(cfg.Auths) != 0 || cfg.CredsStore != "" {
+		t.Errorf("config = %+v, want no auths and no credsStore", cfg)
+	}
+	for _, key := range []string{"reg.example.com", "https://reg.example.com"} {
+		if got, ok := cfg.CredHelpers[key]; !ok || got != "" {
+			t.Errorf("credHelpers[%q] = %q (present %v), want an empty file-store override", key, got, ok)
+		}
+	}
+}
+
+// With no credsStore and nothing left after the supplied registry is removed,
+// the CLI would auto-select a host helper. The override must still be there.
+func TestNewRegistryConfigDir_FileStoreOverrideWithoutCredsStore(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	for name, body := range map[string]string{
+		"only the target in auths": `{"auths":{"reg.example.com":{"auth":"b3BlcjpvbGQ="}}}`,
+		"empty operator config":    `{}`,
+		"other registry only":      `{"auths":{"old.example.com":{"auth":"b3BlcjpwdzE="}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			opDir := writeOperatorConfig(t, body)
+			dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
+			if cfg.CredsStore != "" {
+				t.Errorf("credsStore = %q, want none", cfg.CredsStore)
+			}
+			for _, key := range []string{"reg.example.com", "https://reg.example.com"} {
+				if got, ok := cfg.CredHelpers[key]; !ok || got != "" {
+					t.Errorf("credHelpers[%q] = %q (present %v), want an empty file-store override", key, got, ok)
+				}
+			}
+			cleanup()
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Errorf("config dir still exists after cleanup: %v", err)
+			}
+		})
 	}
 }
 
@@ -420,5 +457,35 @@ func TestExecute_WithoutRegistryAuthUsesOperatorConfigUntouched(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
 		t.Errorf("a request config dir was created without credentials: %v", entries)
+	}
+}
+
+// An operator with no credsStore still gets the file-store override in the
+// config Compose runs with, so Docker never picks a host helper for the
+// request's login, and nothing is left behind afterward.
+func TestExecute_NoCredsStoreStillForcesFileStore(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	opDir := writeOperatorConfig(t, `{"auths":{"old.example.com":{"auth":"b3BlcjpwdzE="}}}`)
+	t.Setenv("DOCKER_CONFIG", opDir)
+	out := fakeIsolationDocker(t, "0", "0", 1)
+	cm := newIsolationManager(t, "app")
+
+	resp, err := cm.Execute(t.Context(), ComposeRequest{
+		StackName: "app", Operation: "up", Files: composeFile(),
+		RegistryAuth: &RegistryAuth{Server: "reg.example.com", Username: "alice", Password: "pw"},
+	})
+	if err != nil || !resp.Success {
+		t.Fatalf("Execute = %+v, %v", resp, err)
+	}
+	cfg := decodeConfig(t, mustReadFile(t, filepath.Join(out, "compose-config-app")))
+	if cfg.CredsStore != "" {
+		t.Errorf("credsStore = %q, want none", cfg.CredsStore)
+	}
+	if got, ok := cfg.CredHelpers["reg.example.com"]; !ok || got != "" {
+		t.Errorf("credHelpers[reg.example.com] = %q (present %v), want an empty file-store override", got, ok)
+	}
+	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+		t.Errorf("request config dir left behind: %v", entries)
 	}
 }
