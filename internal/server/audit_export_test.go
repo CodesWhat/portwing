@@ -271,9 +271,9 @@ func TestHandleAuditExportReportsCursorGap(t *testing.T) {
 
 	s := makeAuditTestServer(t, 2)
 	s.metrics = metrics.NewRegistry()
-	s.auditor.AuthFailure("a", "GET", "/1")
-	s.auditor.AuthFailure("b", "GET", "/2")
-	s.auditor.AuthFailure("c", "GET", "/3")
+	s.auditor.APIRequest("a", "GET", "/1", audit.OutcomeAllowed, 200, 0)
+	s.auditor.APIRequest("b", "GET", "/2", audit.OutcomeAllowed, 200, 0)
+	s.auditor.APIRequest("c", "GET", "/3", audit.OutcomeAllowed, 200, 0)
 
 	req := httptest.NewRequest(http.MethodGet, "/_portwing/audit/export?cursor="+audit.FormatCursor(s.auditor.Stats().Epoch, 0), nil)
 	rr := httptest.NewRecorder()
@@ -291,9 +291,9 @@ func TestHandleAuditExportWithoutCursorBootstrapsAtOldestRetainedRecord(t *testi
 	t.Parallel()
 
 	s := makeAuditTestServer(t, 2)
-	s.auditor.AuthFailure("a", "GET", "/1")
-	s.auditor.AuthFailure("b", "GET", "/2")
-	s.auditor.AuthFailure("c", "GET", "/3")
+	s.auditor.APIRequest("a", "GET", "/1", audit.OutcomeAllowed, 200, 0)
+	s.auditor.APIRequest("b", "GET", "/2", audit.OutcomeAllowed, 200, 0)
+	s.auditor.APIRequest("c", "GET", "/3", audit.OutcomeAllowed, 200, 0)
 
 	req := httptest.NewRequest(http.MethodGet, "/_portwing/audit/export", nil)
 	rr := httptest.NewRecorder()

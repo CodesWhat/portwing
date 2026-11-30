@@ -12,13 +12,14 @@ import (
 	"time"
 
 	"github.com/codeswhat/portwing/internal/audit"
+	"github.com/codeswhat/portwing/internal/metrics"
 )
 
 func TestAuditMiddlewareBoundsRequestLineRetention(t *testing.T) {
 	t.Parallel()
 	for _, blocked := range []bool{false, true} {
 		t.Run(fmt.Sprintf("rate-limited=%t", blocked), func(t *testing.T) {
-			logger, cleanup, err := audit.New("", 4)
+			logger, cleanup, err := audit.New("", 16) // pre-auth records hold a quarter of the ring, enough for the four requests below
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -80,5 +81,44 @@ func TestAuditMiddlewareBoundsRequestLineRetention(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Folding identical denials in the audit ring must not touch the counters:
+// every denial still increments the auth-failure metric, and the folded
+// record's count adds up to the same total.
+func TestAuditRingCoalescingKeepsAuthFailureMetricExact(t *testing.T) {
+	t.Parallel()
+	logger, cleanup, err := audit.New("", 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	rl := NewRateLimiter()
+	t.Cleanup(rl.Stop)
+	reg := metrics.NewRegistry()
+	handler := rl.AuthMiddlewareWithEd25519(newRawTokenVerifier("correct"), Ed25519Config{}, logger, reg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("unauthenticated request reached downstream handler")
+	}))
+
+	const denials = 5
+	for i := 0; i < denials; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/_portwing/info", nil)
+		req.RemoteAddr = "198.51.100.7:4000"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("request %d: status = %d, want 401", i, rec.Code)
+		}
+	}
+
+	var output strings.Builder
+	reg.WritePrometheus(&output, metrics.EscapeLabelValue)
+	if want := fmt.Sprintf(`portwing_auth_failures_total{reason="no_credentials"} %d`, denials); !strings.Contains(output.String(), want) {
+		t.Fatalf("metric missing %q in:\n%s", want, output.String())
+	}
+	records := logger.Records(0)
+	if len(records) != 1 || records[0].Event != audit.EventAuthFailure || records[0].Count != denials {
+		t.Fatalf("ring = %+v, want one auth_failure record with count %d", records, denials)
 	}
 }

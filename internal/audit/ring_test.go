@@ -141,7 +141,7 @@ func TestRingRecordsAfterAndStatsEmpty(t *testing.T) {
 func TestLoggerBufferWithoutSink(t *testing.T) {
 	t.Parallel()
 
-	l, cleanup, err := New("", 4)
+	l, cleanup, err := New("", 16)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
