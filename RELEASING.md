@@ -401,7 +401,7 @@ the Git-backed deployment or update its GitHub status.
    platforms equally. `scripts/package-release-config-test.sh` asserts the
    platform list and thresholds.
 4. **verify-published** — pulls the image by digest and runs the exact `cosign verify` / `gh attestation verify` commands an operator would run. Skipped while the repo is private (Sigstore public-ledger verification requires a public repo); it activates automatically when the repo goes public.
-5. **verify-native-packages** — downloads the packages from the draft release, verifies every package's Sigstore bundle, installs the `amd64` deb and rpm in digest-pinned clean distribution containers, checks the systemd unit, and runs `portwing version`.
+5. **verify-native-packages** — downloads the packages from the draft release (it fails unless all six packages, deb and rpm for `amd64`, `arm64` and `armv7`, and their six `.bundle` files are present), verifies every package's Sigstore bundle, installs the `amd64` deb and rpm in digest-pinned clean distribution containers, checks the systemd unit, and runs `portwing version`.
 6. **promote** — only after jobs 3 to 5 pass: tags the verified digest as `<version>` (and `latest` for stable versions) and publishes the draft release.
 
 **Verify the release:**

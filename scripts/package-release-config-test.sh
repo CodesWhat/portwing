@@ -1284,6 +1284,77 @@ STUB
 	fi
 fi
 
+# The native-package check must see all six packages and their six bundles
+# before it verifies anything. Run the download step against a gh stub that
+# serves a draft with a configurable asset list.
+native_job="$(workflow_job_block ".github/workflows/release.yml" "verify-native-packages")"
+native_run="$(workflow_step_run "${native_job}" "Download native packages and signatures")"
+if [ -z "${native_run}" ]; then
+	echo 'FAIL: verify-native-packages must have a "Download native packages and signatures" step with a run script' >&2
+	failures=$((failures + 1))
+else
+	native_fixture="$(mktemp -d)"
+	mkdir -p "${native_fixture}/bin"
+	printf '%s\n' "${native_run}" >"${native_fixture}/step.sh"
+	cat >"${native_fixture}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+# `gh api` stub: one draft release (id 42) whose asset names come from $STUB_ASSETS.
+[ "$1" = "api" ] || exit 98
+expr=
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+	[ "${args[i]}" = "--jq" ] && expr="${args[i + 1]}"
+done
+path=
+for arg in "${args[@]}"; do
+	case "${arg}" in repos/*) path="${arg}" ;; esac
+done
+case "${path}" in
+*"/releases?per_page=100") echo '[{"id":42,"tag_name":"v9.9.9","draft":true}]' ;;
+*"/releases/42")
+	release="$(jq -Rn '[inputs | select(length > 0)] | to_entries | {id: 42, assets: map({id: (.key + 100), name: .value})}' <"${STUB_ASSETS}")"
+	if [ -n "${expr}" ]; then jq -r "${expr}" <<<"${release}"; else echo "${release}"; fi ;;
+*"/releases/assets/"*) echo "asset ${path##*/}" ;;
+*) exit 97 ;;
+esac
+STUB
+	chmod +x "${native_fixture}/bin/gh"
+	# run_native_step <names to omit, space separated>: serves the full asset list minus those.
+	run_native_step() {
+		local omit=" $1 " format arch name
+		: >"${native_fixture}/assets"
+		for format in deb rpm; do
+			for arch in amd64 arm64 armv7; do
+				for name in "portwing_9.9.9_linux_${arch}.${format}" "portwing_9.9.9_linux_${arch}.${format}.bundle"; do
+					case "${omit}" in *" ${name} "*) continue ;; esac
+					echo "${name}" >>"${native_fixture}/assets"
+				done
+			done
+		done
+		echo "checksums.txt" >>"${native_fixture}/assets"
+		rm -rf "${native_fixture}/packages"
+		: >"${native_fixture}/out"
+		(cd "${native_fixture}" && PATH="${native_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
+			GITHUB_REF_NAME="v9.9.9" GITHUB_OUTPUT="${native_fixture}/out" STUB_ASSETS="${native_fixture}/assets" \
+			bash step.sh >/dev/null 2>&1)
+	}
+	if ! run_native_step "" ||
+		[ "$(find "${native_fixture}/packages" -type f | wc -l | tr -d ' ')" -ne 12 ] ||
+		[ "$(cat "${native_fixture}/out")" != "release-id=42" ]; then
+		echo "FAIL: the native-package download must fetch all twelve packages and bundles and export the release id" >&2
+		failures=$((failures + 1))
+	fi
+	if run_native_step "portwing_9.9.9_linux_arm64.deb"; then
+		echo "FAIL: the native-package download must fail when the arm64 deb is missing" >&2
+		failures=$((failures + 1))
+	fi
+	if run_native_step "portwing_9.9.9_linux_armv7.rpm.bundle"; then
+		echo "FAIL: the native-package download must fail when a package's .bundle is missing" >&2
+		failures=$((failures + 1))
+	fi
+	rm -rf "${native_fixture}"
+fi
+
 # release.yml must also not trigger an earlier job on promote's output, which
 # would be a cycle and a way to publish before verifying.
 release_job_block="$(workflow_job_block ".github/workflows/release.yml" "release")"

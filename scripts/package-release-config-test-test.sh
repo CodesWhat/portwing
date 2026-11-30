@@ -1045,6 +1045,14 @@ expect_release_contract_failure \
 	"the package release contract must reject a promotion that can roll latest back to an older stable"
 restore_release_workflows
 
+sed 's#for arch in amd64 arm64 armv7; do#for arch in amd64; do#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the native-package download must fail when the arm64 deb is missing" \
+	"the package release contract must reject a package check that stops requiring the arm packages"
+restore_release_workflows
+
 release_major="${release_version%%.*}"
 rc_version="$((10#${release_major} + 1)).0.0-rc.1"
 python3 - "${fixture}" "${release_version}" "${rc_version}" <<'PY'

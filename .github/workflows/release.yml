@@ -551,7 +551,10 @@ jobs:
         uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
 
       # The release is a draft until `promote`, and the tag API does not serve
-      # drafts, so find the one draft for this tag and fetch assets by id.
+      # drafts, so find the one draft for this tag and fetch assets by id. All
+      # six packages (deb and rpm for amd64, arm64 and armv7) and their six
+      # Sigstore bundles must be there: a draft missing an arm package would
+      # otherwise pass and arm users would find out after publication.
       - name: Download native packages and signatures
         id: draft
         env:
@@ -566,13 +569,24 @@ jobs:
             exit 1
           fi
           echo "release-id=${release_ids}" >> "$GITHUB_OUTPUT"
-          gh api "repos/${GITHUB_REPOSITORY}/releases/${release_ids}" \
-            --jq '.assets[] | select(.name | test("\\.(deb|rpm)(\\.bundle)?$")) | "\(.id) \(.name)"' |
-            while read -r asset_id asset_name; do
-              gh api -H "Accept: application/octet-stream" \
-                "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" >"packages/${asset_name}"
+          release="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${release_ids}")"
+          VERSION="${GITHUB_REF_NAME#v}"
+          missing=0
+          for format in deb rpm; do
+            for arch in amd64 arm64 armv7; do
+              for name in "portwing_${VERSION}_linux_${arch}.${format}" "portwing_${VERSION}_linux_${arch}.${format}.bundle"; do
+                asset_id="$(jq -r --arg name "${name}" '[.assets[] | select(.name == $name) | .id] | if length == 1 then .[0] else empty end' <<<"${release}")"
+                if [ -z "${asset_id}" ]; then
+                  echo "::error::Draft release ${GITHUB_REF_NAME} has no unique asset named ${name}."
+                  missing=1
+                  continue
+                fi
+                gh api -H "Accept: application/octet-stream" \
+                  "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" >"packages/${name}"
+              done
             done
-          ls packages/*.deb packages/*.rpm >/dev/null
+          done
+          [ "${missing}" -eq 0 ]
 
       - name: Verify native package signatures
         run: |
