@@ -2,3 +2,11 @@ title = "Portwing Gitleaks configuration"
 
 [extend]
 useDefault = true
+
+# The registry-config tests use base64("oper:pw1") as a fake operator login.
+# Scoped to that one value in that one file so a squash merge stays clean.
+[[allowlists]]
+description = "fake registry auth fixture in compose registry-config tests"
+condition = "AND"
+paths = ['''^internal/docker/compose_registry_config_test\.go$''']
+regexes = ['''b3BlcjpwdzE=''']
