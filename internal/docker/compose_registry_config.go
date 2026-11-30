@@ -93,6 +93,11 @@ func newRegistryConfigDir(operatorDir, server string) (dir string, cleanup func(
 		if err := json.Unmarshal(raw, &helpers); err != nil {
 			return "", nil, fmt.Errorf("parsing docker config credHelpers: %w", err)
 		}
+		// A JSON null decodes to a nil map, which the override below would
+		// panic assigning to.
+		if helpers == nil {
+			helpers = map[string]string{}
+		}
 	}
 	for key := range helpers {
 		if canonicalRegistryKey(key) == supplied {

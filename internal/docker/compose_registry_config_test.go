@@ -144,6 +144,22 @@ func TestNewRegistryConfigDir_DockerHubAliasesAreOneRegistry(t *testing.T) {
 	}
 }
 
+func TestNewRegistryConfigDir_NullCredHelpersWithCredsStore(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	opDir := writeOperatorConfig(t, `{"credsStore":"operator-store","credHelpers":null,"auths":null}`)
+
+	dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
+	if got, ok := cfg.CredHelpers["reg.example.com"]; !ok || got != "" {
+		t.Errorf("credHelpers[reg.example.com] = %q (present %v), want an empty override", got, ok)
+	}
+}
+
 func TestNewRegistryConfigDir_NoOperatorConfig(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	dir, cleanup, err := newRegistryConfigDir(filepath.Join(t.TempDir(), "absent"), "reg.example.com")
