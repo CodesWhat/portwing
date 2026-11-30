@@ -44,18 +44,6 @@ function blockContaining(path, needle, lang = "bash") {
   return block;
 }
 
-// Comment lines of a file with the leading "#   " removed.
-function commentedBlock(path, startNeedle) {
-  const lines = read(path).split("\n");
-  const start = lines.findIndex((line) => line.includes(startNeedle));
-  assert.ok(start >= 0, `${path} must contain: ${startNeedle}`);
-  const out = [];
-  for (let i = start; i < lines.length && /^#( |$)/.test(lines[i]); i += 1) {
-    out.push(lines[i].replace(/^#( {1,3})?/, ""));
-  }
-  return out.join("\n");
-}
-
 // A sandbox with stub tools on PATH. Every stub appends its argument list to
 // calls.log and, when it writes a credential through stdout, records the file
 // mode at that moment (the mode at the first write).
