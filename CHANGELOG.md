@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The edge-mode operations listener now has a read timeout (10s) and an idle timeout (120s), so a peer that sends one request and goes quiet can't hold a connection open indefinitely. There's no write timeout, so slow readers of the audit export aren't cut off.
 - A pending `ENROLL_CODE` no longer reaches the logs through other controller-supplied text. The compat-level warning, steady-state error frames, an unexpected welcome type and websocket close-frame text are redacted or dropped the way hello rejections already were. A close now logs only its status code.
 - `OPTIONS *` on the edge-mode operations listener now reaches Portwing's own handler chain and gets a 400 with the connection closed. net/http used to answer it before any handler ran and drain the request body with no deadline, so a peer that declared a body and never sent it could hold the connection open. The listener's read timeout now bounds that, and `POST /health` with an unsent body is closed inside the same timeout.
+- Single-use enrollment can no longer succeed twice when two agents share one `authorized_keys` file and the same bootstrap credential. The burn check and the key append now run under an exclusive lock on the file, re-read through the locked descriptor, so the second agent gets a 401 and disarms. If the lock can't be taken, enrollment fails with a 500 and writes nothing.
 
 ### Fixed
 

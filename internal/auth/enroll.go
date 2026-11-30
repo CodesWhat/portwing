@@ -155,7 +155,14 @@ func alreadyEnrolled(digest [sha256.Size]byte, authorizedFile string) bool {
 		slog.Error("reading authorized_keys for enrollment state; treating token as used", "file", authorizedFile, "error", err)
 		return true
 	}
-	scan := scanAuthorizedKeysForBurn(string(data), digest)
+	return enrollmentSpent(string(data), digest, authorizedFile)
+}
+
+// enrollmentSpent applies the burn rules to the contents of authorized_keys.
+// NewEnroller feeds it a plain read; the enrollment write feeds it a read of
+// the locked descriptor, so both agree on what counts as used.
+func enrollmentSpent(data string, digest [sha256.Size]byte, authorizedFile string) bool {
+	scan := scanAuthorizedKeysForBurn(data, digest)
 	if scan.matched {
 		return true
 	}
@@ -292,7 +299,17 @@ func (e *Enroller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Append the burn comment and the key in one write, burn first, so the
 	// two land together. Only the keys file is written, never its directory.
 	burnLine := enrollmentBurnLine(e.tokenDigest)
-	if err := appendAuthorizedKey(e.authorizedFile, burnLine+"\n"+line); err != nil {
+	if err := appendAuthorizedKey(e.authorizedFile, burnLine+"\n"+line, e.tokenDigest); err != nil {
+		if errors.Is(err, errEnrollmentSpent) {
+			// Another process burned this credential after this one armed.
+			e.tokenDigest = [sha256.Size]byte{}
+			e.tokenAvailable = false
+			e.burned = true
+			slog.Warn("enrollment attempt after token burned by another process", "actor", actor)
+			e.notify(actor, "", "denied")
+			http.Error(w, "enrollment token already used", http.StatusUnauthorized)
+			return
+		}
 		if errors.Is(err, errAppendNotStarted) {
 			slog.Error("enrollment failed: cannot write authorized_keys", "error", err)
 			http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -368,13 +385,46 @@ func remoteHost(r *http.Request) string {
 // authorized_keys, so the token can safely stay armed.
 var errAppendNotStarted = errors.New("authorized_keys was not opened")
 
+// errEnrollmentSpent marks an append refused because authorized_keys, read
+// under the lock, already shows the credential as used.
+var errEnrollmentSpent = errors.New("enrollment credential already used")
+
 // appendAuthorizedKey is a seam so tests can force a failure after the key
 // file was opened.
-var appendAuthorizedKey = appendKeyLine
+var appendAuthorizedKey = appendEnrollmentLine
+
+// appendEnrollmentLine appends the burn and key lines under an exclusive lock
+// on authorized_keys itself, after re-reading the file through the locked
+// descriptor. Two processes armed with the same credential therefore cannot
+// both enroll: the loser sees the winner's burn and gets errEnrollmentSpent.
+func appendEnrollmentLine(path, line string, digest [sha256.Size]byte) error {
+	return appendLockedLine(path, line, func(f *os.File) error {
+		info, err := f.Stat()
+		if err != nil {
+			return fmt.Errorf("checking authorized_keys before enrollment: %w: %w", errAppendNotStarted, err)
+		}
+		data, err := io.ReadAll(io.NewSectionReader(f, 0, info.Size()))
+		if err != nil {
+			return fmt.Errorf("reading authorized_keys before enrollment: %w: %w", errAppendNotStarted, err)
+		}
+		if enrollmentSpent(string(data), digest, path) {
+			return errEnrollmentSpent
+		}
+		return nil
+	})
+}
 
 // appendKeyLine appends text plus a newline to the authorized_keys file in one
 // write, creating it (mode 0600) if it does not exist.
-func appendKeyLine(path, line string) (err error) {
+func appendKeyLine(path, line string) error {
+	return appendLockedLine(path, line, nil)
+}
+
+// appendLockedLine opens authorized_keys, takes an exclusive cross-process
+// lock on the descriptor, runs check (when non-nil) while holding it, then
+// appends line in one write and syncs. A lock that cannot be taken fails
+// before any byte is written.
+func appendLockedLine(path, line string, check func(*os.File) error) (err error) {
 	// #nosec G304 -- authorized_keys path is explicit operator configuration.
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	created := err == nil
@@ -385,11 +435,13 @@ func appendKeyLine(path, line string) (err error) {
 	if err != nil {
 		return fmt.Errorf("opening authorized_keys for append: %w: %w", errAppendNotStarted, err)
 	}
-	if needsLeadingNewline(f) {
-		// Never glue the new lines onto an unterminated last line.
-		line = "\n" + line
+	unlock, lockErr := flockFile(f)
+	if lockErr != nil {
+		_ = f.Close()
+		return fmt.Errorf("locking authorized_keys: %w: %w", errAppendNotStarted, lockErr)
 	}
 	defer func() {
+		unlock()
 		// Surface a deferred close error (e.g. a flush failure on the write)
 		// so a partially written key line isn't reported as success.
 		if cerr := f.Close(); cerr != nil && err == nil {
@@ -401,6 +453,15 @@ func appendKeyLine(path, line string) (err error) {
 			}
 		}
 	}()
+	if check != nil {
+		if err := check(f); err != nil {
+			return err
+		}
+	}
+	if needsLeadingNewline(f) {
+		// Never glue the new lines onto an unterminated last line.
+		line = "\n" + line
+	}
 	// Sync before reporting success: a burn lost to a crash would re-arm the
 	// token on the next start.
 	_, err = fmt.Fprintln(f, line)

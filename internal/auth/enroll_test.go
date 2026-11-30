@@ -546,7 +546,7 @@ func TestEnroller_AppendFailureAfterOpenDisarmsProcess(t *testing.T) {
 			e, _, path := setupEnroller(t, "secrettok")
 			previous := appendAuthorizedKey
 			t.Cleanup(func() { appendAuthorizedKey = previous })
-			appendAuthorizedKey = func(path string, _ string) error {
+			appendAuthorizedKey = func(path string, _ string, _ [sha256.Size]byte) error {
 				if err := os.WriteFile(path, []byte(prefix), 0o600); err != nil {
 					return err
 				}
