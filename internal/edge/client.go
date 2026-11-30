@@ -2890,9 +2890,26 @@ func (d *deadlineResponseWriter) WriteHeader(code int) {
 	d.ResponseWriter.WriteHeader(code)
 }
 
+// opsWriteChunk bounds one write on the operations listener. A response handed
+// over in a single Write (a large /metrics scrape, say) would otherwise have
+// one deadline for the whole body, so a reader that keeps making progress could
+// still be cut. Each chunk gets a fresh deadline instead.
+const opsWriteChunk = 16 << 10
+
 func (d *deadlineResponseWriter) Write(p []byte) (int, error) {
-	d.arm()
-	return d.ResponseWriter.Write(p)
+	written := 0
+	for {
+		d.arm()
+		chunk := p[written:]
+		if len(chunk) > opsWriteChunk {
+			chunk = chunk[:opsWriteChunk]
+		}
+		n, err := d.ResponseWriter.Write(chunk)
+		written += n
+		if err != nil || written >= len(p) {
+			return written, err
+		}
+	}
 }
 
 func (d *deadlineResponseWriter) Flush() {

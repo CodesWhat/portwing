@@ -4,6 +4,7 @@ package edge
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -3049,5 +3050,51 @@ func TestWritePumpPollNotifiesInsideTheInventorySlot(t *testing.T) {
 				t.Errorf("slot-aware adapter used the plain path: outside=%v plain=%d", a.notifiedOutsideC.Load(), a.plainRefreshes.Load())
 			}
 		})
+	}
+}
+
+// deadlineRecorder is a ResponseWriter that supports write deadlines and notes
+// the order of deadline renewals and writes.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	ops []string
+}
+
+func (r *deadlineRecorder) SetWriteDeadline(time.Time) error {
+	r.ops = append(r.ops, "arm")
+	return nil
+}
+
+func (r *deadlineRecorder) Write(p []byte) (int, error) {
+	r.ops = append(r.ops, fmt.Sprintf("write:%d", len(p)))
+	return r.ResponseRecorder.Write(p)
+}
+
+// A large body handed over in one Write (a big /metrics scrape) must be cut
+// into chunks with the write deadline renewed before each, so a reader that
+// keeps draining is never cut for the total transfer time.
+func TestRenewWriteDeadlineChunksLargeWrites(t *testing.T) {
+	t.Parallel()
+	const size = 5*opsWriteChunk + 123
+	body := bytes.Repeat([]byte("m"), size)
+	rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	h := renewWriteDeadline(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n, err := w.Write(body)
+		if err != nil || n != size {
+			t.Errorf("Write = %d, %v; want %d, nil", n, err, size)
+		}
+	}), func() time.Duration { return time.Second })
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+
+	if rec.Body.Len() != size {
+		t.Fatalf("body = %d bytes, want %d", rec.Body.Len(), size)
+	}
+	// One arm on entry, then an arm before every chunk.
+	want := []string{"arm"}
+	for left := size; left > 0; left -= opsWriteChunk {
+		want = append(want, "arm", fmt.Sprintf("write:%d", min(left, opsWriteChunk)))
+	}
+	if strings.Join(rec.ops, ",") != strings.Join(want, ",") {
+		t.Fatalf("ops = %v\nwant %v", rec.ops, want)
 	}
 }
