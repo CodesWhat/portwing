@@ -43,6 +43,17 @@ func TestBuildEnvStripsAgentCredentials(t *testing.T) {
 	}
 }
 
+// Not parallel: t.Setenv.
+func TestBuildEnvStripsMetricsCredentialFile(t *testing.T) {
+	t.Setenv("PORTWING_METRICS_AUTH_FILE", "/run/secrets/portwing_metrics_auth")
+
+	for _, entry := range (&ComposeManager{apiVersion: "v1.45"}).buildEnv() {
+		if strings.HasPrefix(entry, "PORTWING_METRICS_AUTH_FILE=") {
+			t.Fatalf("env still carries %q", entry)
+		}
+	}
+}
+
 // Not parallel: t.Setenv and PATH.
 func TestExecuteChildEnvOmitsAgentCredentials(t *testing.T) {
 	dir := t.TempDir()

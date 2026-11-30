@@ -1200,16 +1200,17 @@ func pathWithin(base, target string) bool {
 // internal/config/config.go Load and internal/config/enroll.go. The *_FILE
 // entries are paths, not secrets, but stay aligned with the config names.
 var agentCredentialEnv = map[string]bool{
-	"TOKEN":                 true,
-	"DD_AGENT_SECRET":       true,
-	"TOKEN_HASH":            true,
-	"ENROLLMENT_TOKEN":      true,
-	"ENROLL_CODE":           true,
-	"TOKEN_FILE":            true,
-	"DD_AGENT_SECRET_FILE":  true,
-	"TOKEN_HASH_FILE":       true,
-	"ENROLLMENT_TOKEN_FILE": true,
-	"ENROLL_CODE_FILE":      true,
+	"TOKEN":                      true,
+	"DD_AGENT_SECRET":            true,
+	"TOKEN_HASH":                 true,
+	"ENROLLMENT_TOKEN":           true,
+	"ENROLL_CODE":                true,
+	"TOKEN_FILE":                 true,
+	"DD_AGENT_SECRET_FILE":       true,
+	"TOKEN_HASH_FILE":            true,
+	"ENROLLMENT_TOKEN_FILE":      true,
+	"ENROLL_CODE_FILE":           true,
+	"PORTWING_METRICS_AUTH_FILE": true,
 }
 
 // buildEnv constructs the subprocess environment: the process environment

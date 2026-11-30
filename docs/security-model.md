@@ -302,8 +302,8 @@ credential files while permitting group-readable mode `0640`. Validation uses
 the already-open file descriptor, eliminating the stat-then-open race while
 remaining compatible with symlinked secret mounts.
 
-**Secret files:** `TOKEN_FILE`, `DD_AGENT_SECRET_FILE`, `ENROLLMENT_TOKEN_FILE` and
-`ENROLL_CODE_FILE` get the same check at startup, but stricter on group read.
+**Secret files:** `TOKEN_FILE`, `DD_AGENT_SECRET_FILE`, `ENROLLMENT_TOKEN_FILE`,
+`ENROLL_CODE_FILE` and `PORTWING_METRICS_AUTH_FILE` get the same check at startup, but stricter on group read.
 A group- or world-readable file, a group/world-writable file or a path that
 isn't a regular file logs a warning and is still read. The next minor release
 refuses to start on them. `ALLOW_GROUP_READABLE_SECRETS=true` allows a
