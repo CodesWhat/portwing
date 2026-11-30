@@ -137,8 +137,11 @@ func proxyConnectExchange(conn net.Conn, proxyURL *url.URL, addr string) error {
 		// Proxy-Authorization header. Report a fixed description instead.
 		return fmt.Errorf("proxy CONNECT to %s: malformed or unreadable response", addr)
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		// Return on the response head. Closing resp.Body would drain the
+		// proxy's declared body, which a proxy can withhold until the
+		// handshake deadline, hiding the status we already have. The caller
+		// closes the connection on any error here.
 		// Numeric code only: the reason phrase is proxy-controlled text.
 		return fmt.Errorf("proxy refused CONNECT to %s: status %d", addr, resp.StatusCode)
 	}
