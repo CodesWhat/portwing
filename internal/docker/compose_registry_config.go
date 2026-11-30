@@ -21,27 +21,31 @@ var dockerHubAliases = map[string]bool{
 // dockerHubConfigKey is the key the Docker CLI uses for Docker Hub.
 const dockerHubConfigKey = "https://index.docker.io/v1/"
 
-// canonicalRegistryKey reduces a registry server or Docker config key to a
-// comparable host: no scheme, no trailing slash, no /v1 suffix, and every
-// Docker Hub alias folded together.
-func canonicalRegistryKey(key string) string {
-	k := strings.ToLower(strings.TrimSpace(key))
+// normalizeRegistryServer reduces a registry server or Docker config key to
+// the value everything else derives from: lowercased, with the scheme and
+// anything from the first slash on removed the way docker login does, and
+// every Docker Hub alias folded to docker.io. The login argument, the override
+// keys and the keys removed from the operator's config all come from this one
+// value, so they can't disagree about which registry a request means.
+func normalizeRegistryServer(server string) string {
+	k := strings.ToLower(strings.TrimSpace(server))
 	k = strings.TrimPrefix(k, "https://")
 	k = strings.TrimPrefix(k, "http://")
-	k = strings.TrimSuffix(k, "/")
-	k = strings.TrimSuffix(k, "/v1")
+	if host, _, ok := strings.Cut(k, "/"); ok {
+		k = host
+	}
 	if dockerHubAliases[k] {
 		return "docker.io"
 	}
 	return k
 }
 
-// registryConfigKeys lists the config keys a login for server can be stored or
-// looked up under, so a credHelpers override covers each of them.
+// registryConfigKeys lists the config keys a login for the normalized server
+// can be stored or looked up under, so a credHelpers override covers each of
+// them.
 func registryConfigKeys(server string) []string {
-	host := canonicalRegistryKey(server)
-	keys := []string{server, host, "https://" + host, "http://" + host}
-	if host == "docker.io" {
+	keys := []string{server, "https://" + server, "http://" + server}
+	if server == "docker.io" {
 		keys = append(keys, dockerHubConfigKey)
 	}
 	return keys
@@ -64,12 +68,13 @@ func operatorDockerConfigDir() string {
 // is a copy of the operator's config with the credential state replaced: the
 // operator's credsStore is kept and so are the credHelpers and auths for every
 // other registry, but entries for the registry the request supplied are
-// dropped, and a credsStore is overridden for that registry so the request's
-// login lands in this directory's config.json rather than a shared store. The
+// dropped, and the file store is forced for that registry (whether or not the
+// operator has a credsStore) so the request's login lands in this directory's
+// config.json rather than a shared store. The
 // operator's own config is only read, never written.
 //
 // The caller must call the returned cleanup on every exit path.
-func newRegistryConfigDir(operatorDir, server string) (dir string, cleanup func(), err error) {
+func newRegistryConfigDir(operatorDir, rawServer string) (dir string, cleanup func(), err error) {
 	cfg := map[string]json.RawMessage{}
 	if operatorDir != "" {
 		raw, readErr := os.ReadFile(filepath.Join(operatorDir, "config.json")) // #nosec G304 -- operator-controlled Docker config path.
@@ -86,16 +91,21 @@ func newRegistryConfigDir(operatorDir, server string) (dir string, cleanup func(
 		}
 	}
 
-	supplied := canonicalRegistryKey(server)
+	supplied := normalizeRegistryServer(rawServer)
 
 	helpers := map[string]string{}
 	if raw, ok := cfg["credHelpers"]; ok {
 		if err := json.Unmarshal(raw, &helpers); err != nil {
 			return "", nil, fmt.Errorf("parsing docker config credHelpers: %w", err)
 		}
+		// A JSON null decodes to a nil map, which the override below would
+		// panic assigning to.
+		if helpers == nil {
+			helpers = map[string]string{}
+		}
 	}
 	for key := range helpers {
-		if canonicalRegistryKey(key) == supplied {
+		if normalizeRegistryServer(key) == supplied {
 			delete(helpers, key)
 		}
 	}
@@ -107,35 +117,27 @@ func newRegistryConfigDir(operatorDir, server string) (dir string, cleanup func(
 		}
 	}
 	for key := range auths {
-		if canonicalRegistryKey(key) == supplied {
+		if normalizeRegistryServer(key) == supplied {
 			delete(auths, key)
 		}
 	}
 
 	// An empty helper name makes the CLI use the file store for that registry
 	// even when a credsStore is set. Without it the credsStore would win over
-	// the login written to this directory's config.json.
-	var credsStore string
-	if raw, ok := cfg["credsStore"]; ok {
-		if err := json.Unmarshal(raw, &credsStore); err != nil {
-			return "", nil, fmt.Errorf("parsing docker config credsStore: %w", err)
-		}
-	}
-	if credsStore != "" {
-		for _, key := range registryConfigKeys(server) {
-			helpers[key] = ""
-		}
+	// the login written to this directory's config.json. It is installed even
+	// when the operator has no credsStore or helpers: a config with nothing to
+	// say about credentials lets the CLI auto-select a host helper (the
+	// keychain, a desktop store) and the request login would land in it,
+	// outliving the request.
+	for _, key := range registryConfigKeys(supplied) {
+		helpers[key] = ""
 	}
 
-	if len(helpers) > 0 {
-		raw, err := json.Marshal(helpers)
-		if err != nil {
-			return "", nil, err
-		}
-		cfg["credHelpers"] = raw
-	} else {
-		delete(cfg, "credHelpers")
+	rawHelpers, err := json.Marshal(helpers)
+	if err != nil {
+		return "", nil, err
 	}
+	cfg["credHelpers"] = rawHelpers
 	rawAuths, err := json.Marshal(auths)
 	if err != nil {
 		return "", nil, err
@@ -187,4 +189,60 @@ func withDockerConfig(env []string, dir string) []string {
 		out = append(out, entry)
 	}
 	return append(out, "DOCKER_CONFIG="+dir)
+}
+
+// withoutRegistryAuthConfig returns env with the registry named by server (and
+// every alias of it) removed from DOCKER_AUTH_CONFIG, so the operator's
+// environment can't supply credentials for the registry the request logged in
+// to. Entries for other registries are kept. When no registry is left, or the
+// value isn't a Docker config object the CLI could read either, the variable
+// is dropped. server is normalized here, so a raw or normalized value both work.
+func withoutRegistryAuthConfig(env []string, server string) []string {
+	const prefix = "DOCKER_AUTH_CONFIG="
+	supplied := normalizeRegistryServer(server)
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		value, ok := strings.CutPrefix(entry, prefix)
+		if !ok {
+			out = append(out, entry)
+			continue
+		}
+		if filtered, keep := filterAuthConfig(value, supplied); keep {
+			out = append(out, prefix+filtered)
+		}
+	}
+	return out
+}
+
+// filterAuthConfig drops the supplied registry from a DOCKER_AUTH_CONFIG value
+// and reports whether anything is left worth keeping.
+func filterAuthConfig(value, supplied string) (string, bool) {
+	cfg := map[string]json.RawMessage{}
+	if err := json.Unmarshal([]byte(value), &cfg); err != nil || cfg == nil {
+		return "", false
+	}
+	auths := map[string]json.RawMessage{}
+	if raw, ok := cfg["auths"]; ok {
+		if err := json.Unmarshal(raw, &auths); err != nil {
+			return "", false
+		}
+	}
+	for key := range auths {
+		if normalizeRegistryServer(key) == supplied {
+			delete(auths, key)
+		}
+	}
+	if len(auths) == 0 {
+		return "", false
+	}
+	rawAuths, err := json.Marshal(auths)
+	if err != nil {
+		return "", false
+	}
+	cfg["auths"] = rawAuths
+	body, err := json.Marshal(cfg)
+	if err != nil {
+		return "", false
+	}
+	return string(body), true
 }

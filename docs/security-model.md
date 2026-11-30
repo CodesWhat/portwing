@@ -131,8 +131,16 @@ A request that supplies `registryAuth` logs in and runs Compose against its own
 temp directory, removed when the request ends however it ends. It holds a copy
 of the operator's config with the supplied registry's `credHelpers` and `auths`
 entries dropped, so the request's login is the one Compose uses for that
-registry, even when the operator set a `credsStore`. Other registries keep the
-operator's helpers and logins. Two overlapping deploys with different logins to
+registry. That registry is also pinned to the file store, with or without an
+operator `credsStore`, so Docker never auto-selects a host credential helper for
+it. Other registries keep the operator's helpers and logins. The registry is named once, the way `docker login`
+does (lowercased, scheme and path removed, Docker Hub's `index.docker.io`,
+`registry-1.docker.io` and `https://index.docker.io/v1/` all `docker.io`), and
+the login argument, the file-store pin and the entries removed from the copy all
+come from that one name. If the agent's environment sets `DOCKER_AUTH_CONFIG`,
+the Compose and `docker login` children get it with that registry removed
+(other registries stay, and the variable is dropped when none are left), so the
+environment can't hand Compose the operator's identity for it. Two overlapping deploys with different logins to
 the same registry can't replace each other's identity, and the login is never
 written to the operator's config. Requests without `registryAuth` use the
 operator's config as before.

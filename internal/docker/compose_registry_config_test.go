@@ -133,14 +133,30 @@ func TestNewRegistryConfigDir_DockerHubAliasesAreOneRegistry(t *testing.T) {
 	defer cleanup()
 
 	cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
-	if _, ok := cfg.CredHelpers["https://index.docker.io/v1/"]; ok {
-		t.Error("Docker Hub helper survived a request that supplied docker.io")
+	if got := cfg.CredHelpers["https://index.docker.io/v1/"]; got != "" {
+		t.Errorf("Docker Hub helper %q survived a request that supplied docker.io", got)
 	}
 	if cfg.CredHelpers["ghcr.io"] != "gh-helper" {
 		t.Errorf("credHelpers[ghcr.io] = %q, want kept", cfg.CredHelpers["ghcr.io"])
 	}
 	if cfg.CredsStore != "" {
 		t.Errorf("credsStore = %q, want none (operator had none)", cfg.CredsStore)
+	}
+}
+
+func TestNewRegistryConfigDir_NullCredHelpersWithCredsStore(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	opDir := writeOperatorConfig(t, `{"credsStore":"operator-store","credHelpers":null,"auths":null}`)
+
+	dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
+	if got, ok := cfg.CredHelpers["reg.example.com"]; !ok || got != "" {
+		t.Errorf("credHelpers[reg.example.com] = %q (present %v), want an empty override", got, ok)
 	}
 }
 
@@ -152,8 +168,45 @@ func TestNewRegistryConfigDir_NoOperatorConfig(t *testing.T) {
 	}
 	defer cleanup()
 	cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
-	if len(cfg.Auths) != 0 || len(cfg.CredHelpers) != 0 || cfg.CredsStore != "" {
-		t.Errorf("config = %+v, want an empty config", cfg)
+	if len(cfg.Auths) != 0 || cfg.CredsStore != "" {
+		t.Errorf("config = %+v, want no auths and no credsStore", cfg)
+	}
+	for _, key := range []string{"reg.example.com", "https://reg.example.com"} {
+		if got, ok := cfg.CredHelpers[key]; !ok || got != "" {
+			t.Errorf("credHelpers[%q] = %q (present %v), want an empty file-store override", key, got, ok)
+		}
+	}
+}
+
+// With no credsStore and nothing left after the supplied registry is removed,
+// the CLI would auto-select a host helper. The override must still be there.
+func TestNewRegistryConfigDir_FileStoreOverrideWithoutCredsStore(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	for name, body := range map[string]string{
+		"only the target in auths": `{"auths":{"reg.example.com":{"auth":"b3BlcjpvbGQ="}}}`,
+		"empty operator config":    `{}`,
+		"other registry only":      `{"auths":{"old.example.com":{"auth":"b3BlcjpwdzE="}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			opDir := writeOperatorConfig(t, body)
+			dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
+			if cfg.CredsStore != "" {
+				t.Errorf("credsStore = %q, want none", cfg.CredsStore)
+			}
+			for _, key := range []string{"reg.example.com", "https://reg.example.com"} {
+				if got, ok := cfg.CredHelpers[key]; !ok || got != "" {
+					t.Errorf("credHelpers[%q] = %q (present %v), want an empty file-store override", key, got, ok)
+				}
+			}
+			cleanup()
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Errorf("config dir still exists after cleanup: %v", err)
+			}
+		})
 	}
 }
 
@@ -404,5 +457,268 @@ func TestExecute_WithoutRegistryAuthUsesOperatorConfigUntouched(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
 		t.Errorf("a request config dir was created without credentials: %v", entries)
+	}
+}
+
+// An operator with no credsStore still gets the file-store override in the
+// config Compose runs with, so Docker never picks a host helper for the
+// request's login, and nothing is left behind afterward.
+func TestExecute_NoCredsStoreStillForcesFileStore(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	opDir := writeOperatorConfig(t, `{"auths":{"old.example.com":{"auth":"b3BlcjpwdzE="}}}`)
+	t.Setenv("DOCKER_CONFIG", opDir)
+	out := fakeIsolationDocker(t, "0", "0", 1)
+	cm := newIsolationManager(t, "app")
+
+	resp, err := cm.Execute(t.Context(), ComposeRequest{
+		StackName: "app", Operation: "up", Files: composeFile(),
+		RegistryAuth: &RegistryAuth{Server: "reg.example.com", Username: "alice", Password: "pw"},
+	})
+	if err != nil || !resp.Success {
+		t.Fatalf("Execute = %+v, %v", resp, err)
+	}
+	cfg := decodeConfig(t, mustReadFile(t, filepath.Join(out, "compose-config-app")))
+	if cfg.CredsStore != "" {
+		t.Errorf("credsStore = %q, want none", cfg.CredsStore)
+	}
+	if got, ok := cfg.CredHelpers["reg.example.com"]; !ok || got != "" {
+		t.Errorf("credHelpers[reg.example.com] = %q (present %v), want an empty file-store override", got, ok)
+	}
+	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+		t.Errorf("request config dir left behind: %v", entries)
+	}
+}
+
+func TestNormalizeRegistryServer(t *testing.T) {
+	for in, want := range map[string]string{
+		"reg.example.com":                  "reg.example.com",
+		"REG.Example.COM":                  "reg.example.com",
+		"https://reg.example.com":          "reg.example.com",
+		"HTTPS://Reg.Example.Com":          "reg.example.com",
+		"https://Reg.Example.Com/":         "reg.example.com",
+		"https://reg.example.com:5000":     "reg.example.com:5000",
+		"Reg.Example.Com:5000/v2/":         "reg.example.com:5000",
+		"http://reg.example.com/some/path": "reg.example.com",
+		"docker.io":                        "docker.io",
+		"Docker.IO":                        "docker.io",
+		"index.docker.io":                  "docker.io",
+		"registry-1.docker.io":             "docker.io",
+		"https://index.docker.io":          "docker.io",
+		"https://index.docker.io/v1/":      "docker.io",
+		"HTTPS://Index.Docker.IO/V1/":      "docker.io",
+		"https://registry-1.docker.io/v2/": "docker.io",
+		"ghcr.io":                          "ghcr.io",
+	} {
+		if got := normalizeRegistryServer(in); got != want {
+			t.Errorf("normalizeRegistryServer(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Every spelling of one registry produces the same override keys and removes
+// the operator's entries under every other spelling.
+func TestNewRegistryConfigDir_OverrideKeysComeFromNormalizedServer(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	for _, tc := range []struct {
+		server       string
+		operatorBody string
+		wantKeys     []string
+		goneKeys     []string
+	}{
+		{
+			server:       "HTTPS://Reg.Example.COM",
+			operatorBody: `{"credsStore":"s","auths":{"Reg.Example.com":{"auth":"x"},"https://reg.example.com/":{"auth":"y"}},"credHelpers":{"REG.example.com":"h"}}`,
+			wantKeys:     []string{"reg.example.com", "https://reg.example.com", "http://reg.example.com"},
+			goneKeys:     []string{"HTTPS://Reg.Example.COM", "Reg.Example.COM"},
+		},
+		{
+			server:       "index.docker.io",
+			operatorBody: `{"credsStore":"s","auths":{"https://index.docker.io/v1/":{"auth":"x"}},"credHelpers":{"registry-1.docker.io":"h"}}`,
+			wantKeys:     []string{"docker.io", "https://docker.io", "https://index.docker.io/v1/"},
+			goneKeys:     []string{"index.docker.io"},
+		},
+		{
+			server:       "https://index.docker.io/v1/",
+			operatorBody: `{"auths":{"docker.io":{"auth":"x"}}}`,
+			wantKeys:     []string{"docker.io", "https://index.docker.io/v1/"},
+		},
+	} {
+		t.Run(tc.server, func(t *testing.T) {
+			opDir := writeOperatorConfig(t, tc.operatorBody)
+			dir, cleanup, err := newRegistryConfigDir(opDir, tc.server)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
+			for _, key := range tc.wantKeys {
+				if got, ok := cfg.CredHelpers[key]; !ok || got != "" {
+					t.Errorf("credHelpers[%q] = %q (present %v), want an empty override", key, got, ok)
+				}
+			}
+			for _, key := range tc.goneKeys {
+				if got, ok := cfg.CredHelpers[key]; ok {
+					t.Errorf("credHelpers has the unnormalized key %q = %q", key, got)
+				}
+			}
+			if len(cfg.Auths) != 0 {
+				t.Errorf("auths = %v, want every spelling of the supplied registry removed", cfg.Auths)
+			}
+		})
+	}
+}
+
+// docker login gets the normalized server, and Execute's override keys match
+// the key that login then writes under.
+func TestExecute_LoginArgIsNormalizedServer(t *testing.T) {
+	for in, want := range map[string]string{
+		"HTTPS://Reg.Example.COM": "reg.example.com",
+		"Reg.Example.COM:5000":    "reg.example.com:5000",
+		"https://Index.Docker.IO": "docker.io",
+		"registry-1.docker.io":    "docker.io",
+		"docker.io":               "docker.io",
+	} {
+		t.Run(in, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			opDir := writeOperatorConfig(t, `{}`)
+			t.Setenv("DOCKER_CONFIG", opDir)
+			binDir := t.TempDir()
+			argv := filepath.Join(binDir, "login-argv")
+			script := "#!/bin/sh\nif [ \"$1\" = login ]; then cat >/dev/null; printf '%s\\n' \"$@\" > \"$PORTWING_TEST_LOGIN_ARGV\"; fi\nexit 0\n"
+			if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PORTWING_TEST_LOGIN_ARGV", argv)
+			t.Setenv("PATH", binDir+string(filepath.ListSeparator)+os.Getenv("PATH"))
+			cm := newIsolationManager(t, "app")
+
+			resp, err := cm.Execute(t.Context(), ComposeRequest{
+				StackName: "app", Operation: "up", Files: composeFile(),
+				RegistryAuth: &RegistryAuth{Server: in, Username: "alice", Password: "pw"},
+			})
+			if err != nil || !resp.Success {
+				t.Fatalf("Execute = %+v, %v", resp, err)
+			}
+			lines := strings.Split(strings.TrimSpace(string(mustReadFile(t, argv))), "\n")
+			if got := lines[len(lines)-1]; got != want {
+				t.Errorf("docker login server argument = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func authConfigValue(env []string) (string, bool) {
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, "DOCKER_AUTH_CONFIG="); ok {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func TestWithoutRegistryAuthConfig(t *testing.T) {
+	const both = `{"auths":{"Reg.Example.com":{"auth":"eA=="},"https://index.docker.io/v1/":{"auth":"eQ=="},"ghcr.io":{"auth":"eg=="}},"proxies":{"default":{}}}`
+	for _, tc := range []struct {
+		name, server, in string
+		wantKeys         []string
+		wantDropped      bool
+	}{
+		{name: "target removed other kept", server: "https://REG.example.com", in: both, wantKeys: []string{"https://index.docker.io/v1/", "ghcr.io"}},
+		{name: "hub alias removes legacy key", server: "index.docker.io", in: both, wantKeys: []string{"Reg.Example.com", "ghcr.io"}},
+		{name: "nothing left drops the variable", server: "ghcr.io", in: `{"auths":{"GHCR.io":{"auth":"eg=="}}}`, wantDropped: true},
+		{name: "no auths drops the variable", server: "ghcr.io", in: `{}`, wantDropped: true},
+		{name: "unparseable drops the variable", server: "ghcr.io", in: `not json`, wantDropped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := []string{"PATH=/bin", "DOCKER_AUTH_CONFIG=" + tc.in, "HOME=/h"}
+			got := withoutRegistryAuthConfig(env, tc.server)
+			if len(got) < 2 || got[0] != "PATH=/bin" || got[len(got)-1] != "HOME=/h" {
+				t.Fatalf("other entries not preserved in order: %q", got)
+			}
+			v, ok := authConfigValue(got)
+			if tc.wantDropped {
+				if ok {
+					t.Fatalf("DOCKER_AUTH_CONFIG = %q, want it dropped", v)
+				}
+				return
+			}
+			if !ok {
+				t.Fatal("DOCKER_AUTH_CONFIG was dropped, want the other registries kept")
+			}
+			var cfg struct {
+				Auths   map[string]json.RawMessage `json:"auths"`
+				Proxies json.RawMessage            `json:"proxies"`
+			}
+			if err := json.Unmarshal([]byte(v), &cfg); err != nil {
+				t.Fatalf("rewritten value is not valid JSON: %v\n%s", err, v)
+			}
+			if len(cfg.Auths) != len(tc.wantKeys) {
+				t.Errorf("auths = %v, want keys %v", cfg.Auths, tc.wantKeys)
+			}
+			for _, k := range tc.wantKeys {
+				if _, ok := cfg.Auths[k]; !ok {
+					t.Errorf("auths[%q] was dropped", k)
+				}
+			}
+			if cfg.Proxies == nil {
+				t.Error("unrelated keys were dropped")
+			}
+		})
+	}
+}
+
+func TestWithoutRegistryAuthConfig_AbsentIsUntouched(t *testing.T) {
+	env := []string{"PATH=/bin"}
+	if got := withoutRegistryAuthConfig(env, "reg.example.com"); strings.Join(got, "|") != "PATH=/bin" {
+		t.Errorf("env = %q, want unchanged", got)
+	}
+}
+
+// The login and the Compose child see DOCKER_AUTH_CONFIG without the supplied
+// registry, and a request with no credentials sees it untouched.
+func TestExecute_DockerAuthConfigDropsSuppliedRegistry(t *testing.T) {
+	const operatorAuth = `{"auths":{"reg.example.com":{"auth":"eA=="},"ghcr.io":{"auth":"eg=="}}}`
+	for _, tc := range []struct {
+		name         string
+		registryAuth *RegistryAuth
+		wantReg      bool
+	}{
+		{"with credentials", &RegistryAuth{Server: "HTTPS://Reg.Example.com", Username: "alice", Password: "pw"}, false},
+		{"without credentials", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			t.Setenv("DOCKER_CONFIG", writeOperatorConfig(t, `{}`))
+			t.Setenv("DOCKER_AUTH_CONFIG", operatorAuth)
+			out := t.TempDir()
+			binDir := t.TempDir()
+			script := "#!/bin/sh\nif [ \"$1\" = login ]; then cat >/dev/null; printf '%s' \"$DOCKER_AUTH_CONFIG\" > \"$PORTWING_TEST_OUT/login-auth\"; exit 0; fi\nprintf '%s' \"$DOCKER_AUTH_CONFIG\" > \"$PORTWING_TEST_OUT/compose-auth\"\nexit 0\n"
+			if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PORTWING_TEST_OUT", out)
+			t.Setenv("PATH", binDir+string(filepath.ListSeparator)+os.Getenv("PATH"))
+			cm := newIsolationManager(t, "app")
+
+			resp, err := cm.Execute(t.Context(), ComposeRequest{StackName: "app", Operation: "up", Files: composeFile(), RegistryAuth: tc.registryAuth})
+			if err != nil || !resp.Success {
+				t.Fatalf("Execute = %+v, %v", resp, err)
+			}
+			seen := []string{"compose-auth"}
+			if tc.registryAuth != nil {
+				seen = append(seen, "login-auth")
+			}
+			for _, name := range seen {
+				got := string(mustReadFile(t, filepath.Join(out, name)))
+				if !tc.wantReg {
+					if strings.Contains(got, "reg.example.com") || !strings.Contains(got, "ghcr.io") {
+						t.Errorf("%s DOCKER_AUTH_CONFIG = %s, want the supplied registry gone and ghcr.io kept", name, got)
+					}
+				} else if got != operatorAuth {
+					t.Errorf("%s DOCKER_AUTH_CONFIG = %s, want it untouched", name, got)
+				}
+			}
+		})
 	}
 }

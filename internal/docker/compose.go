@@ -430,13 +430,15 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		// Compose against its own Docker config, removed on every exit, so it
 		// can't replace or inherit another request's registry identity or
 		// touch the operator's config.
-		configDir, cleanupConfig, err := newRegistryConfigDir(operatorDockerConfigDir(), req.RegistryAuth.Server)
+		login := *req.RegistryAuth
+		login.Server = normalizeRegistryServer(login.Server)
+		configDir, cleanupConfig, err := newRegistryConfigDir(operatorDockerConfigDir(), login.Server)
 		if err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 		}
 		defer cleanupConfig()
-		env = withDockerConfig(env, configDir)
-		if err := cm.registryLogin(ctx, req.RegistryAuth, env); err != nil {
+		env = withoutRegistryAuthConfig(withDockerConfig(env, configDir), login.Server)
+		if err := cm.registryLogin(ctx, &login, env); err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 		}
 	}
