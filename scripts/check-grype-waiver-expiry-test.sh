@@ -153,7 +153,7 @@ expect pass 2026-11-18 .grype.yaml "real .grype.yaml today"
 expect pass 2099-01-01 .grype.yaml "real .grype.yaml far in the future"
 expect pass 2026-11-18 .grype-shipped.yaml "real .grype-shipped.yaml today"
 expect pass 2099-01-01 .grype-shipped.yaml "real .grype-shipped.yaml far in the future"
-if grep -v '^[[:space:]]*#' .grype.yaml | grep -Fq 'GHSA-fc5q-39xc-vjpf'; then
+if grype_active="$(grep -v '^[[:space:]]*#' .grype.yaml)" && grep -Fq 'GHSA-fc5q-39xc-vjpf' <<<"${grype_active}"; then
 	echo "FAIL: real .grype.yaml must not carry the withdrawn GHSA-fc5q-39xc-vjpf waiver" >&2
 	failures=$((failures + 1))
 fi
