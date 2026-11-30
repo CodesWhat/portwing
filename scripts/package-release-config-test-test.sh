@@ -1053,6 +1053,38 @@ expect_release_contract_failure \
 	"the package release contract must reject a package check that stops requiring the arm packages"
 restore_release_workflows
 
+# Each success condition in promote.if is load-bearing: with !cancelled() present,
+# `needs` alone would let promote run after a failed need.
+for required_result in release grype-published-image verify-native-packages verify-published; do
+	if [ "${required_result}" = "verify-published" ]; then
+		sed "/^      (needs.verify-published.result == 'success' ||\$/d" \
+			"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+	else
+		sed "/^      needs.${required_result}.result == 'success' &&\$/d" \
+			"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+	fi
+	mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+	expect_release_contract_failure \
+		"FAIL: the promote condition must require needs.${required_result}.result == 'success'" \
+		"the package release contract must reject a promote condition that no longer requires ${required_result} to succeed"
+	restore_release_workflows
+done
+
+sed 's/\${{ !cancelled() &&$/${{ /' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote condition must keep !cancelled()" \
+	"the package release contract must reject a promote condition without !cancelled()"
+restore_release_workflows
+
+sed "s/(needs.verify-published.result == 'skipped' && github.event.repository.visibility != 'public')/(needs.verify-published.result == 'skipped' || needs.grype-published-image.result == 'skipped')/" \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote condition must keep the private-repository skip exception, limited to verify-published" \
+	"the package release contract must reject a promote condition that tolerates a skipped scan"
+restore_release_workflows
+
 release_major="${release_version%%.*}"
 rc_version="$((10#${release_major} + 1)).0.0-rc.1"
 python3 - "${fixture}" "${release_version}" "${rc_version}" <<'PY'

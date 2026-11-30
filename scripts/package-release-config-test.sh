@@ -1355,6 +1355,32 @@ STUB
 	rm -rf "${native_fixture}"
 fi
 
+# `needs` alone does not stop promote: with !cancelled() in `if`, a job runs
+# after a failed need unless the condition names that need's success. Every
+# required result must be checked there, and the one tolerated skip is
+# verify-published on a non-public repository.
+if [ -n "${promote_job}" ]; then
+	promote_if="$(awk '
+		/^    if:/ { in_if = 1 }
+		in_if && !/^    if:/ && /^    [A-Za-z0-9_-]+:/ { exit }
+		in_if { print }
+	' <<<"${promote_job}" | tr '\n' ' ' | tr -s ' ')"
+	require_block_text "${promote_if}" '!cancelled()' \
+		"the promote condition must keep !cancelled() so a cancelled run never publishes"
+	for required_result in release grype-published-image verify-native-packages verify-published; do
+		require_block_text "${promote_if}" "needs.${required_result}.result == 'success'" \
+			"the promote condition must require needs.${required_result}.result == 'success' (needs alone does not stop promote after a failed scan)"
+	done
+	require_block_text "${promote_if}" "(needs.verify-published.result == 'skipped' && github.event.repository.visibility != 'public')" \
+		"the promote condition must keep the private-repository skip exception, limited to verify-published on a non-public repository"
+	skip_count="$(grep -o "== 'skipped'" <<<"${promote_if}" | grep -c . || true)"
+	alternative_count="$(grep -o '||' <<<"${promote_if}" | grep -c . || true)"
+	if [ "${skip_count}" -ne 1 ] || [ "${alternative_count}" -ne 1 ]; then
+		echo "FAIL: the promote condition's skip exception must stay specific to verify-published (found ${skip_count} skipped checks and ${alternative_count} alternatives, want 1 and 1)" >&2
+		failures=$((failures + 1))
+	fi
+fi
+
 # release.yml must also not trigger an earlier job on promote's output, which
 # would be a cycle and a way to publish before verifying.
 release_job_block="$(workflow_job_block ".github/workflows/release.yml" "release")"
