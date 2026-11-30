@@ -10,7 +10,9 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -134,4 +136,98 @@ func TestReadSecretFallsBackToPlainInputOnlyForNonTerminals(t *testing.T) {
 	if rest, _ := io.ReadAll(f); string(rest) != "typed-secret\n" {
 		t.Fatal("input was consumed after a failed terminal query")
 	}
+}
+
+// blockingWriter stalls every write until unblock is closed, like a stderr
+// whose reader has stopped.
+type blockingWriter struct {
+	entered chan struct{}
+	unblock chan struct{}
+	once    sync.Once
+}
+
+func (w *blockingWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.entered) })
+	<-w.unblock
+	return len(p), nil
+}
+
+// An interrupt that lands while the prompt write is stuck must still restore
+// echo and exit, so the signal handler has to be installed before echo goes off
+// and before the prompt is written. Not parallel: it swaps the signal seams.
+func TestReadSecretInterruptDuringBlockedPromptRestoresEcho(t *testing.T) {
+	origNotify, origStop, origExit := notifySignals, stopSignals, exitProcess
+	t.Cleanup(func() { notifySignals, stopSignals, exitProcess = origNotify, origStop, origExit })
+
+	var mu sync.Mutex
+	var events []string
+	record := func(e string) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, e)
+	}
+	notified := make(chan chan<- os.Signal, 1)
+	exited := make(chan int, 1)
+	notifySignals = func(c chan<- os.Signal, _ ...os.Signal) {
+		record("notify")
+		notified <- c
+	}
+	stopSignals = func(chan<- os.Signal) {}
+	exitProcess = func(code int) { exited <- code }
+
+	get := func(int) (*unix.Termios, error) {
+		return &unix.Termios{Lflag: unix.ECHO | unix.ICANON}, nil
+	}
+	set := func(_ int, term *unix.Termios) error {
+		if term.Lflag&unix.ECHO == 0 {
+			record("echo-off")
+		} else {
+			record("restore")
+		}
+		return nil
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+	bw := &blockingWriter{entered: make(chan struct{}), unblock: make(chan struct{})}
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		_, _ = readSecret(r, bw, "Enter token: ", get, set)
+	}()
+
+	var sigs chan<- os.Signal
+	select {
+	case sigs = <-notified:
+	case <-time.After(2 * time.Second):
+		t.Fatal("signal handling was not installed before the prompt write blocked")
+	}
+	select {
+	case <-bw.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("prompt was never written")
+	}
+	sigs <- os.Interrupt
+	select {
+	case code := <-exited:
+		if code != 130 {
+			t.Errorf("exit code = %d, want 130", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("an interrupt during a blocked prompt did not exit")
+	}
+
+	mu.Lock()
+	got := strings.Join(events, ",")
+	mu.Unlock()
+	if got != "notify,echo-off,restore" {
+		t.Errorf("events = %s, want notify,echo-off,restore", got)
+	}
+
+	close(bw.unblock)
+	_ = w.Close()
+	<-finished
 }
