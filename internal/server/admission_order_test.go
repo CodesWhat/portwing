@@ -962,8 +962,9 @@ func TestEd25519ComposeJunkSignatureMetadataTakesNoLargeSlot(t *testing.T) {
 	}
 }
 
+// Stalled signed bodies spend their own budget, not the credential-failure one.
 // Not parallel: it shrinks authBodyReadDeadline.
-func TestEd25519BodyReadTimeoutSpendsFailureBudget(t *testing.T) {
+func TestEd25519BodyReadTimeoutUsesStallBudgetNotFailureBudget(t *testing.T) {
 	shrinkAuthBodyReadDeadline(t, 100*time.Millisecond)
 	ed, priv := setupEd25519(t)
 	rl := NewRateLimiter()
@@ -1009,7 +1010,10 @@ func TestEd25519BodyReadTimeoutSpendsFailureBudget(t *testing.T) {
 			t.Fatalf("timeout %d: status %d closed=%v, want 408 and a released connection", i+1, code, closed)
 		}
 	}
+	if rl.IsRateLimited("127.0.0.1") || rl.lockedOut("127.0.0.1") {
+		t.Fatal("stalled bodies spent the credential-failure budget; a slow controller would lock itself out of enrollment and TOKEN_HASH")
+	}
 	if code, _ := send(); code != http.StatusTooManyRequests {
-		t.Fatalf("timeout %d: status %d, want 429 once the failure budget is spent", rl.maxFails+1, code)
+		t.Fatalf("timeout %d: status %d, want 429 once the stall budget is spent", rl.maxFails+1, code)
 	}
 }
