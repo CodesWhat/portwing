@@ -1208,7 +1208,7 @@ func (c *Client) readPump(ctx context.Context) error {
 					c.serveRegistered(tr, req, target, release)
 				}()
 			default:
-				slog.Warn("concurrent request limit reached, rejecting", "max", maxStreams, "request_id", applog.Sanitize(req.RequestID))
+				slog.Warn("concurrent request limit reached, rejecting", "max", maxStreams, "request_id", c.logControllerText(req.RequestID))
 				c.auditRefusedRawExecStart(req.Method, req.Path, c.auditKeyID())
 				_ = c.sendTypedMessage(protocol.TypeError, protocol.ErrorMessage{
 					Message:   "agent busy: too many concurrent requests",
@@ -1266,7 +1266,7 @@ func (c *Client) readPump(ctx context.Context) error {
 				continue
 			}
 			if !c.adapter.HandleMessage(ctx, sender, env.Type, env.Data) {
-				slog.Debug("unhandled message type", "type", applog.Sanitize(env.Type))
+				slog.Debug("unhandled message type", "type", c.logControllerText(env.Type))
 			}
 
 		case protocol.TypeStreamEnd:
@@ -1289,7 +1289,7 @@ func (c *Client) readPump(ctx context.Context) error {
 				continue
 			}
 			if !c.adapter.HandleMessage(ctx, sender, env.Type, env.Data) {
-				slog.Debug("unhandled message type", "type", applog.Sanitize(env.Type))
+				slog.Debug("unhandled message type", "type", c.logControllerText(env.Type))
 			}
 
 		case protocol.TypeDDCancel:
@@ -1322,7 +1322,7 @@ func (c *Client) readPump(ctx context.Context) error {
 		default:
 			// Delegate to adapter for unrecognized message types.
 			if !c.adapter.HandleMessage(ctx, sender, env.Type, env.Data) {
-				slog.Debug("unhandled message type", "type", applog.Sanitize(env.Type))
+				slog.Debug("unhandled message type", "type", c.logControllerText(env.Type))
 			}
 		}
 	}
@@ -1350,7 +1350,7 @@ func (c *Client) registerPendingBody(req protocol.RequestMessage, target outboun
 	}
 	if _, exists := c.pendingBodies[req.RequestID]; exists {
 		c.pendingBodiesMu.Unlock()
-		slog.Warn("duplicate requestId for streamed request body, rejecting", "request_id", applog.Sanitize(req.RequestID))
+		slog.Warn("duplicate requestId for streamed request body, rejecting", "request_id", c.logControllerText(req.RequestID))
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   "duplicate requestId for streamed request body",
 			RequestID: req.RequestID,
@@ -1359,7 +1359,7 @@ func (c *Client) registerPendingBody(req protocol.RequestMessage, target outboun
 	}
 	if len(c.pendingBodies) >= maxPendingRequestBodies {
 		c.pendingBodiesMu.Unlock()
-		slog.Warn("concurrent streamed request body limit reached, rejecting", "max", maxPendingRequestBodies, "request_id", applog.Sanitize(req.RequestID))
+		slog.Warn("concurrent streamed request body limit reached, rejecting", "max", maxPendingRequestBodies, "request_id", c.logControllerText(req.RequestID))
 		c.auditRefusedRawExecStart(req.Method, req.Path, target.auditKeyID())
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   "agent busy: too many concurrent streamed request bodies",
@@ -1658,7 +1658,7 @@ func (c *Client) dispatchRegisteredBody(ctx context.Context, tr *trackedRequest,
 		defer release()
 		c.serveRegistered(tr, req, target, release)
 	default:
-		slog.Warn("concurrent request limit reached, rejecting", "max", maxStreams, "request_id", applog.Sanitize(req.RequestID))
+		slog.Warn("concurrent request limit reached, rejecting", "max", maxStreams, "request_id", c.logControllerText(req.RequestID))
 		c.auditRefusedRawExecStart(req.Method, req.Path, target.auditKeyID())
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   "agent busy: too many concurrent requests",
@@ -1747,7 +1747,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 
 	isExec, admitted := c.admitRawExecStartAs(req.Method, req.Path, target.auditKeyID())
 	if !admitted {
-		slog.Warn("exec session limit reached, rejecting", "max", maxExecSessions, "request_id", applog.Sanitize(req.RequestID))
+		slog.Warn("exec session limit reached, rejecting", "max", maxExecSessions, "request_id", c.logControllerText(req.RequestID))
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   "agent busy: exec session limit reached",
 			RequestID: req.RequestID,
@@ -1847,7 +1847,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 						return
 					}
 					slog.Warn("abandoning docker response stream: send failed",
-						"requestId", applog.Sanitize(req.RequestID),
+						"requestId", c.logControllerText(req.RequestID),
 						"path", applog.Sanitize(auditPath(req.Path)),
 						"error", applog.Sanitize(sendErr.Error()))
 					c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeError, resp.StatusCode, msEdge(start), target.auditKeyID())
@@ -1881,7 +1881,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 			reason = "error"
 			outcome = audit.OutcomeError
 			slog.Warn("docker response stream ended early",
-				"requestId", applog.Sanitize(req.RequestID),
+				"requestId", c.logControllerText(req.RequestID),
 				"path", applog.Sanitize(auditPath(req.Path)),
 				"error", applog.Sanitize(streamErr.Error()))
 		}
@@ -1955,7 +1955,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 		}
 
 		if err := c.sendTypedMessageTo(target, protocol.TypeResponse, respMsg); err != nil {
-			slog.Warn("failed to encode Docker response envelope", "requestId", applog.Sanitize(req.RequestID), "path", applog.Sanitize(auditPath(req.Path)), "error", err)
+			slog.Warn("failed to encode Docker response envelope", "requestId", c.logControllerText(req.RequestID), "path", applog.Sanitize(auditPath(req.Path)), "error", err)
 			// Best-effort error reply; connection loss will surface on the read pump.
 			_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 				Message:   fmt.Sprintf("encoding response: %v", err),
@@ -2678,7 +2678,7 @@ func (c *Client) failAllPendingBodies() {
 	for requestID, pb := range dropped {
 		pb.timer.Stop()
 		slog.Debug("dropping streamed request body: controller connection lost",
-			"request_id", applog.Sanitize(requestID))
+			"request_id", c.logControllerText(requestID))
 	}
 	slog.Warn("controller connection lost with streamed request bodies in flight",
 		"count", len(dropped))

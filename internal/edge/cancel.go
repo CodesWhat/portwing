@@ -11,7 +11,6 @@ import (
 
 	"github.com/codeswhat/portwing/internal/adapter"
 	"github.com/codeswhat/portwing/internal/audit"
-	applog "github.com/codeswhat/portwing/internal/log"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
 
@@ -184,17 +183,17 @@ func (c *Client) handleCancelFrame(ctx context.Context, sender adapter.MessageSe
 	// A pending upload is the existing request-cancelled behavior, with no
 	// frame, so dd:cancel is a strict superset of it.
 	if c.cancelPendingBody(msg.RequestID) {
-		slog.Debug("cancelled pending request body", "requestId", applog.Sanitize(msg.RequestID), "reason", applog.Sanitize(reason))
+		slog.Debug("cancelled pending request body", "requestId", c.logControllerText(msg.RequestID), "reason", c.logControllerText(reason))
 		return
 	}
 	if c.cancelInflight(msg.RequestID, reason) {
-		slog.Debug("cancelled in-flight request", "requestId", applog.Sanitize(msg.RequestID), "reason", applog.Sanitize(reason))
+		slog.Debug("cancelled in-flight request", "requestId", c.logControllerText(msg.RequestID), "reason", c.logControllerText(reason))
 		return
 	}
 	// Not ours: the adapter owns container log stream ids. An unknown id is
 	// a silent no-op there too.
 	if !c.adapter.HandleMessage(ctx, sender, env.Type, env.Data) {
-		slog.Debug("unhandled message type", "type", applog.Sanitize(env.Type))
+		slog.Debug("unhandled message type", "type", c.logControllerText(env.Type))
 	}
 }
 
