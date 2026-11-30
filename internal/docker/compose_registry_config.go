@@ -180,7 +180,11 @@ func parseOperatorConfig(raw []byte) (operatorConfig, error) {
 // marshal renders the config with the credential fields written back under
 // their canonical names. credHelpers is always written, credsStore only when
 // set.
-func (op operatorConfig) marshal() ([]byte, error) {
+// marshal encodes the config. Every RawMessage in it came out of a JSON
+// decoder (parseOperatorConfig, or an entry docker login saved and that was
+// parsed back), so encoding can't fail; a failure means that invariant broke,
+// and marshal panics rather than write a truncated config.
+func (op operatorConfig) marshal() []byte {
 	cfg := make(map[string]json.RawMessage, len(op.passthrough)+3)
 	for k, v := range op.passthrough {
 		cfg[k] = v
@@ -193,12 +197,16 @@ func (op operatorConfig) marshal() ([]byte, error) {
 		rawStore, _ := json.Marshal(op.credsStore)
 		cfg["credsStore"] = rawStore
 	}
-	rawAuths, err := json.Marshal(op.auths)
+	cfg["auths"] = mustMarshalDecoded(op.auths)
+	return mustMarshalDecoded(cfg)
+}
+
+func mustMarshalDecoded(v any) []byte {
+	b, err := json.Marshal(v)
 	if err != nil {
-		return nil, err
+		panic("docker config holds a value that did not come from a JSON decoder: " + err.Error())
 	}
-	cfg["auths"] = rawAuths
-	return json.Marshal(cfg)
+	return b
 }
 
 // operatorDockerConfigDir returns the directory the Docker CLI reads its
@@ -276,10 +284,7 @@ func newRegistryConfigDir(operatorDir, rawServer string) (dir string, cleanup fu
 	}
 
 	op.credHelpers, op.auths = helpers, auths
-	body, err := op.marshal()
-	if err != nil {
-		return "", nil, err
-	}
+	body := op.marshal()
 
 	// MkdirTemp creates the directory 0700.
 	dir, err = os.MkdirTemp("", "portwing-docker-config-")
@@ -343,10 +348,7 @@ func copyHubLogin(dir string) error {
 	for _, key := range dockerHubAuthKeys {
 		op.auths[key] = append(json.RawMessage(nil), entry...)
 	}
-	body, err := op.marshal()
-	if err != nil {
-		return err
-	}
+	body := op.marshal()
 	if err := os.WriteFile(path, body, 0o600); err != nil {
 		return fmt.Errorf("writing request docker config: %w", err)
 	}
@@ -406,9 +408,6 @@ func filterAuthConfig(value, supplied string) (string, bool) {
 	if len(op.auths) == 0 {
 		return "", false
 	}
-	body, err := op.marshal()
-	if err != nil {
-		return "", false
-	}
+	body := op.marshal()
 	return string(body), true
 }
