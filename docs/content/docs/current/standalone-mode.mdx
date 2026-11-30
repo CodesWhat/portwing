@@ -20,16 +20,28 @@ The generic adapter exposes a clean REST and SSE surface under `/api/v1/*`, back
 
 Pass `ADAPTER=generic` when starting the container. You must also configure at least one auth mechanism unless you are on an isolated private network.
 
+Generate a credential that only you know. Anyone who can reach the loopback listener and has the credential controls the Docker daemon, so never use a fixed or published value. This creates an owner-only directory, a random credential for the agent, and a matching header file for your own `curl` clients. The agent reads its copy from a read-only mounted file, so the value never appears in `docker run` arguments or `docker inspect`:
+
 ```bash
+mkdir -m 0700 portwing-creds && cd portwing-creds &&
+  (umask 077 && set -C &&
+    openssl rand -hex 32 > portwing_token.txt &&
+    printf 'Authorization: Bearer %s\n' "$(cat portwing_token.txt)" > auth_header.txt) &&
+  sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
+export AUTH_HEADER_FILE="$PWD/auth_header.txt"
+
 docker run -d \
   --name portwing \
   --group-add $(stat -c '%g' /var/run/docker.sock) \
   -v /var/run/docker.sock:/var/run/docker.sock \
+  -v "$PWD/portwing_token.txt:/run/secrets/portwing_token:ro" \
   -e ADAPTER=generic \
-  -e TOKEN=my-secret \
+  -e TOKEN_FILE=/run/secrets/portwing_token \
   -p 127.0.0.1:3000:3000 \
   ghcr.io/codeswhat/portwing:1.6.2
 ```
+
+`auth_header.txt` stays owner-only (`0600`) in your directory, and every client example below reads it with `curl -H "Authorization: Bearer $TOKEN"`.
 
 <Callout type="warn">
 Never expose Portwing directly on a public interface without TLS. Run it behind a reverse proxy that terminates TLS, or supply `TLS_CERT` and `TLS_KEY` to enable the built-in TLS listener. See [Configuration](/configuration).
