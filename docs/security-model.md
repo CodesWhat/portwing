@@ -146,6 +146,14 @@ one-minute window that opens at the first failure and resets 60 seconds later:
 
 - **Threshold:** 10 failures within 60 seconds triggers a block.
 - **Response:** HTTP 429 (`Too Many Requests`) until the window expires.
+- **Comparisons after lockout:** the threshold decides the response, not how
+  many guesses run. A locked-out source gets 10 further bearer comparisons per
+  window, reserved before each runs. A correct credential gives its
+  reservation back, so only wrong guesses spend it. Once it is spent, every
+  bearer request from that source is refused with 429 without a comparison,
+  correct or not, until the window ends. Ed25519 signatures use a separate
+  path and are not refused for it. An untracked source (table full) has no
+  window to charge and is still compared.
 - **Connection reuse:** auth failures and admission rejections before body reads close the
   HTTP/1 connection and expire its read deadline. This is the permanent
   trade-off: a legitimate client reconnects after rejection, while a client

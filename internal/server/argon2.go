@@ -203,8 +203,9 @@ func newArgon2Verifier(params *Argon2idParams) *argon2Verifier {
 // Verify returns true if the presented token matches the stored hash.
 // After the first successful verification the SHA-256 of the token is cached;
 // subsequent calls compare only the SHA-256 sum, keeping per-request cost flat.
-// Failed attempts always run through the rate limiter before this function is
-// called, so the cache does not weaken the brute-force protection path.
+// A locked-out source reaches this only while its window's bounded allowance
+// of comparisons lasts (or for its one cold recovery), so the cache does not
+// give it an unbounded number of guesses.
 func (v *argon2Verifier) Verify(token string) bool {
 	valid, attempted := v.VerifyWithCapacity(token)
 	return attempted && valid

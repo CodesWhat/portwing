@@ -157,6 +157,12 @@ type ipAttempts struct {
 	// recoveryUsed is set while the window's one cold recovery comparison is
 	// reserved or spent. It resets whenever a new failure window starts.
 	recoveryUsed bool
+	// lockedCompares counts the bearer comparisons charged to the failure
+	// window whose firstFail equals lockedWindow, once the source is at the
+	// failure limit. A different firstFail means a newer window, so the count
+	// is stale and starts over.
+	lockedCompares int
+	lockedWindow   time.Time
 }
 
 // NewRateLimiter returns a RateLimiter that allows 10 failures per IP within
@@ -657,6 +663,57 @@ func (rl *RateLimiter) releaseRecovery(ip string, window time.Time) {
 	}
 }
 
+// lockedComparison is a comparison reserved for a locked-out source, so it can
+// be handed back.
+type lockedComparison struct {
+	key    string
+	window time.Time
+	held   bool
+}
+
+// reserveLockedComparison charges one bearer comparison to a locked-out
+// source before it runs. Past the failure limit, a wrong guess is answered 429
+// without being counted, so without a bound the source could keep testing
+// guesses all window. A locked-out source gets as many further comparisons per
+// window as its failure limit, reserved under the limiter mutex so concurrent
+// requests can't overshoot it. It reports false once those are spent, and the
+// caller must refuse the request without comparing anything. A source that is
+// not locked out, or that the table has no room to track, holds no
+// reservation and is not bounded here: its failures are counted as they
+// happen, or the table is already refusing it.
+func (rl *RateLimiter) reserveLockedComparison(ip string) (lockedComparison, bool) {
+	key := limiterKey(ip)
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	a, ok := rl.attempts[key]
+	if !ok || !rl.inLockedWindow(a) {
+		return lockedComparison{}, true
+	}
+	if !a.lockedWindow.Equal(a.firstFail) {
+		a.lockedWindow = a.firstFail
+		a.lockedCompares = 0
+	}
+	if a.lockedCompares >= rl.maxFails {
+		return lockedComparison{}, false
+	}
+	a.lockedCompares++
+	return lockedComparison{key: key, window: a.firstFail, held: true}, true
+}
+
+// releaseLockedComparison hands back a reservation whose comparison succeeded
+// or never ran, so a correct credential never spends the allowance. A
+// reservation from an earlier window is ignored; failures stay charged.
+func (rl *RateLimiter) releaseLockedComparison(c lockedComparison) {
+	if !c.held {
+		return
+	}
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if a, ok := rl.attempts[c.key]; ok && a.lockedWindow.Equal(c.window) && a.lockedCompares > 0 {
+		a.lockedCompares--
+	}
+}
+
 // inLockedWindow reports whether a is at the failure limit inside its window.
 // The caller holds rl.mu.
 func (rl *RateLimiter) inLockedWindow(a *ipAttempts) bool {
@@ -1050,11 +1107,13 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 
 		clientIP := rl.clientIP(r)
 
-		// Credentials are checked before any lockout applies. A request that
-		// verifies is never refused by the failed-auth limiter, so one noisy
-		// client behind a shared address can't lock out the controller. The
-		// limiter only decides how a failed check is answered (401, or 429
-		// once the source is locked out).
+		// Credentials are checked before the lockout applies, so one noisy
+		// client behind a shared address can't lock out the controller by
+		// failing. The limiter decides how a failed check is answered (401,
+		// or 429 once the source is locked out). For a bearer credential it
+		// also bounds how many further comparisons a locked-out source gets
+		// per window; a signature has no such bound, since it is verified
+		// against a public key and can't be guessed.
 
 		// If Ed25519 is configured and the request carries a signature, use
 		// that path exclusively. Reading the body first is required because
@@ -1245,11 +1304,12 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			return
 		}
 		// Credentials are verified before the lockout so a valid caller behind
-		// a shared address is never refused. That order must not let a
-		// locked-out source keep triggering cold Argon2 derivations, which
+		// a shared address is not refused out of hand. That order must not let
+		// a locked-out source keep triggering cold Argon2 derivations, which
 		// hold the agent-wide slots and starve other sources. So a locked-out
 		// source is only verified when the check is cheap (a raw compare, or
-		// a TOKEN_HASH whose derivation is already cached), or when it spends
+		// a TOKEN_HASH whose derivation is already cached) and its window's
+		// bounded allowance of such comparisons is unspent, or when it spends
 		// the one cold recovery comparison its failure window allows.
 		cold, isCold := verifier.(coldTokenVerifier)
 		lockedOutCold := func() bool {
@@ -1279,6 +1339,19 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			}
 			recovering = true
 		}
+		// A locked-out source's raw or cached comparisons are bounded too:
+		// the one cold recovery above is its own allowance, and every other
+		// comparison draws from the source's post-lockout allowance before
+		// it runs, so a spent source is refused without comparing anything.
+		var lockedCmp lockedComparison
+		if !recovering {
+			var ok bool
+			if lockedCmp, ok = rl.reserveLockedComparison(clientIP); !ok {
+				releasePreAuth()
+				rejectLockedOut(w, r, clientIP, auditor, reg)
+				return
+			}
+		}
 		var valid, attempted bool
 		if recovering {
 			valid, attempted = cold.verifyRecovery(provided)
@@ -1286,6 +1359,9 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			valid, attempted = verifyTokenWithCapacity(verifier, provided)
 		}
 		releasePreAuth()
+		if valid || !attempted {
+			rl.releaseLockedComparison(lockedCmp)
+		}
 		if !attempted {
 			// The agent-wide cold Argon2 slots are full. That is the agent's
 			// own capacity limit, not a credential verdict, so it doesn't
