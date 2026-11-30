@@ -224,11 +224,18 @@ authentication.
   cluster-wide Service without an authenticating proxy in front.
 </Callout>
 
-For the first poll, omit `cursor`:
+For the first poll, omit `cursor`. The examples read the credential from an owner-only header file instead of putting it in curl's arguments, where other local users can see it in process listings:
 
 ```bash
+# Build an owner-only header file so the credential never appears in curl's
+# argument list, where other local users can read it with ps. mktemp creates the
+# file 0600 and printf is a shell builtin, so no process receives the value.
+AUTH_HEADER_FILE="$(mktemp)" && trap 'rm -f "$AUTH_HEADER_FILE"' EXIT
+printf 'Portwing credential: ' >&2; read -rs TOKEN; echo >&2
+printf 'Authorization: Bearer %s\n' "$TOKEN" > "$AUTH_HEADER_FILE"; unset TOKEN
+
 curl -sS -D audit-headers.txt \
-  -H "Authorization: Bearer $TOKEN" \
+  -H "@$AUTH_HEADER_FILE" \
   https://portwing.example.com/_portwing/audit/export
 ```
 
@@ -239,7 +246,7 @@ zero or omission returns every retained match.
 
 ```bash
 curl -sS -D audit-headers.txt \
-  -H "Authorization: Bearer $TOKEN" \
+  -H "@$AUTH_HEADER_FILE" \
   "https://portwing.example.com/_portwing/audit/export?cursor=9f2c41d07ab3e815.42&limit=500"
 ```
 

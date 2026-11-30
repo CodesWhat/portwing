@@ -15,8 +15,9 @@
 # bypassing the filter.
 #
 # Generate a token first and make it readable by the container user:
-#   openssl rand -hex 32 > portwing_token.txt
-#   sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
+#   mkdir -m 0700 portwing-creds && cd portwing-creds &&
+#     (umask 077 && set -C && openssl rand -hex 32 > portwing_token.txt) &&
+#     sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
 #
 # Both images run as UID 65532. Sockguard needs the numeric group ID of the
 # host Docker socket to open it:

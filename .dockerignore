@@ -1,30 +1,41 @@
 # SPDX-License-Identifier: MIT
-# Keep the build context to what the Dockerfile actually needs:
-# Go sources and go.mod/go.sum.
-.git/
-.github/
-.claude/
-.planning/
-.turbo/
-.vercel/
-.lighthouseci/
-.playwright-mcp/
-.mockups/
-portwing
-.idea/
-.vscode/
-dist/
-docs/
-website/
-node_modules/
-examples/
-scripts/
-api/
-*.md
-LICENSE
-Dockerfile
-.dockerignore
-.goreleaser.yml
-.golangci.yml
-zizmor.yml
-lefthook.yml
+# Deny by default: the build context is only what the from-source Dockerfiles,
+# Dockerfile.release and the ClusterFuzzLite builder actually copy. A local
+# credential (.env*, *.pem, *.key, bearer files, state directories) sitting in
+# the checkout can then never reach an image layer or a shared builder cache.
+*
+
+# Go module and the source trees the Dockerfiles copy.
+!go.mod
+!go.sum
+!cmd/**/*.go
+!internal/**/*.go
+# Embedded asset (internal/banner/banner.go go:embed).
+!internal/banner/portwing.ans
+
+# ClusterFuzzLite builds with the whole repository as context.
+!.clusterfuzzlite/
+
+# Dockerfile.release copies the per-platform binaries GoReleaser stages.
+!linux/amd64/portwing
+!linux/arm64/portwing
+!linux/arm/v7/portwing
+
+# Re-exclude local credential and state files at any depth, including inside
+# the allowed trees. Later patterns win.
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/authorized_keys
+**/*_token.txt
+**/*-token.txt
+**/*.token
+**/id_ed25519*
+**/id_rsa*
+**/.roadmap
+**/.planning
+**/.claude
+**/.git

@@ -31,8 +31,9 @@ const INSTALL_CTA: Record<Tab, CtaId> = {
 const dockerCompose = `# Portwing — standard mode, hardened defaults.
 # The image runs as the non-root portwing user (UID 65532). Generate a token
 # it can read, and export the numeric group ID of your Docker socket:
-#   openssl rand -hex 32 > portwing_token.txt
-#   sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
+#   mkdir -m 0700 portwing-creds && cd portwing-creds &&
+#     (umask 077 && set -C && openssl rand -hex 32 > portwing_token.txt) &&
+#     sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
 #   export DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)
 #
 # This plaintext example publishes only on host loopback. For remote access,
