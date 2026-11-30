@@ -448,6 +448,7 @@ func TestVerifyRequest_FutureTimestamp(t *testing.T) {
 func TestVerifyRequest_ClockSkewWarningPath(t *testing.T) {
 	t.Parallel()
 	reg, lru, pub, priv := testSetup(t)
+	lru.started = time.Time{} // the timestamp is 40s old, so the startup floor would refuse it
 	defer lru.Close()
 
 	req := httptest.NewRequest(http.MethodGet, "/path", nil)
