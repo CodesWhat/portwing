@@ -197,12 +197,41 @@ already uploaded.
 
 ## Release build before tagging
 
-Run this on the promotion head (the `dev/v1.0` commit being promoted) before
-you dispatch `release-cut.yml`. A tag is permanent: on 2026-11-27 a patch was
-tagged, then GoReleaser failed in the Compose build stage of
-`Dockerfile.release` on missing `go.sum` entries, which left a tag with no
-GitHub release and no images. The lefthook pre-push hook no longer runs a snapshot, and the PR
-GoReleaser check only validates config, so neither builds the image. This step does.
+A tag is permanent: on 2026-11-27 a patch was tagged, then GoReleaser failed in
+the Compose build stage of `Dockerfile.release` on missing `go.sum` entries,
+which left a tag with no GitHub release and no images. The lefthook pre-push
+hook runs no snapshot and builds no image, and the `Go CI / GoReleaser Config`
+check only validates config. The pre-tag build runs in CI, on the promotion PR
+(`dev/v1.0` into `main`), and the PR must be green on both jobs before you
+dispatch `release-cut.yml`:
+
+1. **`Image: Compose Stage Build`** (`ci-verify.yml`) builds the
+   `compose-builder` stage of `Dockerfile.release`, `Dockerfile` and
+   `Dockerfile.armv7` for all three platforms (`linux/amd64`, `linux/arm64`,
+   `linux/arm/v7`) in ONE `buildx` invocation each, on a freshly created
+   docker-container builder. That's how GoReleaser runs it: the stage runs on
+   `$BUILDPLATFORM`, so the three platform RUNs execute concurrently against
+   one cold module cache, and that is what broke the 2026-11-27 release. On a
+   PR into `main` the path gate is forced open, so it builds whatever the
+   promotion changes. On PRs into `dev/**` it still builds only when the
+   Dockerfiles, `go.mod`, `go.sum`, `.goreleaser.yml` or `ci-verify.yml`
+   change.
+2. **`Release: GoReleaser Snapshot`** (`ci-verify.yml`, PRs into `main` only)
+   runs `goreleaser release --snapshot --clean --skip=docker,sbom,sign,publish`
+   at the version `release.yml` pins: the before hooks, every build target,
+   archives, packages and checksums, against the `.goreleaser.yml` being
+   promoted. It skips the container image because the `rootfs` stage runs apk
+   on the target platform, which needs QEMU for arm64 and armv7, and the stage
+   that actually broke is covered by job 1. It also skips signing, publishing
+   and the archive SBOMs. The multi-arch image is only built by `release.yml`.
+
+Both are advisory, not required contexts, and must not be added to the ruleset:
+a required check that doesn't run on a PR shape blocks it forever. Read their
+results before you dispatch; a green promotion PR without them is not a green
+release build.
+
+The NAS is the fallback when CI is unavailable or you need the full
+snapshot including the image. Run it on the promotion head:
 
 1. Snapshot the full pipeline the way `release.yml` runs it, minus publish and
    signing:
@@ -211,31 +240,25 @@ GoReleaser check only validates config, so neither builds the image. This step d
    goreleaser release --snapshot --clean --skip=sign,publish,sbom
    ```
 
-2. Build the `compose-builder` stage of `Dockerfile.release` for all three
-   platforms (`linux/amd64`, `linux/arm64`, `linux/arm/v7`) in ONE `buildx`
-   invocation, on a freshly created docker-container builder. That's how
-   GoReleaser runs it: the stage runs on `$BUILDPLATFORM`, so the three
-   platform RUNs execute concurrently against one cold module cache, and that
-   is what broke the 2026-11-27 release. A sequential per-platform build, or any build on a
-   warm cache, passes even with that bug, and a repeat build can reuse the
-   cached RUN layer. Never `--no-cache`, and one build at a time on the NAS.
-   Create the builder inside `--exec`: a plain `nas-docker.sh buildx create`
-   binds to a relay socket that closes when the command ends.
+2. Build the `compose-builder` stage for all three platforms in ONE `buildx`
+   invocation on a freshly created docker-container builder. A sequential
+   per-platform build, or any build on a warm cache, passes even with the
+   2026-11-27 bug, and a repeat build can reuse the cached RUN layer. Never
+   `--no-cache`, and one build at a time on the NAS. Create the builder inside
+   `--exec`: a plain `nas-docker.sh buildx create` binds to a relay socket that
+   closes when the command ends.
 
    ```sh
    bash ~/scripts/nas-docker.sh --exec bash -c 'docker buildx create --name pw-pretag --driver docker-container && docker buildx build --builder pw-pretag --platform linux/amd64,linux/arm64,linux/arm/v7 --target compose-builder --output type=cacheonly -f Dockerfile.release .; rc=$?; docker buildx rm pw-pretag; exit $rc'
    ```
 
-   The NAS has no QEMU, so the full arm images can't be built there. The
-   stage-level build above is the accepted check for those arches. The
-   `Image: Compose Stage Build` job in `ci-verify.yml` runs the same command on
-   PRs that touch the Dockerfiles, `go.mod`, `go.sum` or `.goreleaser.yml`. It
-   is the PR-time equivalent and is advisory, not a required check.
+   The NAS has no QEMU, so the full arm images can't be built there either. The
+   stage-level build is the accepted check for those arches.
 3. If the NAS builder isn't available, build the `compose-builder` stage in a
-   fresh `golang` container for each architecture. That's the fallback, and it
-   misses the concurrent-cache condition from step 2.
+   fresh `golang` container for each architecture. That misses the
+   concurrent-cache condition from step 2.
 
-Dispatch `release-cut.yml` only after steps 1 and 2 pass. The release-cut workflow
+Dispatch `release-cut.yml` only after the CI jobs (or the NAS fallback) pass. The release-cut workflow
 doesn't build images, so a break in the image build only shows up after the tag.
 
 ## Cutting the tag

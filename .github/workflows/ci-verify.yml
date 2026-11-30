@@ -527,7 +527,9 @@ jobs:
   #
   # Advisory: not a required context, and not to be added to the ruleset. It
   # reports on every PR shape; the build steps are gated on the paths that can
-  # affect the stage, never the workflow trigger.
+  # affect the stage, never the workflow trigger. On a PR whose base is main (the
+  # promotion PR) the gate is forced open: the tag that follows is permanent, and
+  # lefthook pre-push no longer builds anything, so this is the pre-tag build.
   image-compose-stage:
     name: "Image: Compose Stage Build"
     if: github.event_name == 'pull_request'
@@ -564,11 +566,16 @@ jobs:
 
       - name: Do the changes touch the image build
         id: paths
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
           set -uo pipefail
           # No `-e`: when the diff can't be read, build anyway.
           build=true
-          if changed="$(git diff --name-only HEAD^1 HEAD 2>/dev/null)"; then
+          if [ "${BASE_REF}" = "main" ]; then
+            # The promotion PR builds unconditionally, whatever it changes.
+            echo "Base is main: build forced."
+          elif changed="$(git diff --name-only HEAD^1 HEAD 2>/dev/null)"; then
             if ! grep -Eq '^(Dockerfile[^/]*|go\.mod|go\.sum|\.goreleaser\.yml|\.github/workflows/ci-verify\.yml)$' <<<"${changed}"; then
               build=false
             fi
@@ -605,6 +612,72 @@ jobs:
           --platform linux/amd64,linux/arm64,linux/arm/v7
           --target compose-builder --output type=cacheonly
           -f Dockerfile.armv7 .
+
+  # The pre-tag GoReleaser build, run where the tag will be cut from: on the
+  # promotion PR (base main) only. It runs the same pipeline release.yml does
+  # (before hooks, cross-compiled builds, archives, nfpm packages, checksums)
+  # against this repo's .goreleaser.yml, minus signing, publishing and the
+  # archive SBOMs, so a break in the build config surfaces here instead of
+  # after a permanent tag.
+  #
+  # The container image is skipped (--skip=docker): the rootfs stage of
+  # Dockerfile.release runs apk and install on the TARGET platform, so the
+  # arm64 and armv7 halves need QEMU emulation on an amd64 runner, and this job
+  # deliberately runs without it. The stage that broke the 2026-11-27 release,
+  # compose-builder, runs on $BUILDPLATFORM and is built for all three
+  # platforms in one buildx run by "Image: Compose Stage Build" above, which
+  # is forced open on the same PRs. The multi-arch image itself is only built
+  # by release.yml.
+  #
+  # Advisory: not a required context. It reports on every PR to main and does
+  # not exist on feature PRs into dev/**, so it must never be required.
+  release-snapshot:
+    name: "Release: GoReleaser Snapshot"
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            codeload.github.com:443
+            dl.google.com:443
+            github.com:443
+            go.dev:443
+            goreleaser.com:443
+            proxy.golang.org:443
+            raw.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            storage.googleapis.com:443
+            sum.golang.org:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # GoReleaser derives the snapshot version and changelog from tags and
+          # history.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: go.mod
+          # Hermetic like release.yml: no restored cache, fresh module fetch.
+          cache: false
+
+      - name: Run GoReleaser snapshot
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de  # v7.3.0
+        with:
+          # Kept equal to the version release.yml runs.
+          version: "v2.20.2"
+          args: release --snapshot --clean --skip=docker,sbom,sign,publish
 
   codecov:
     name: "Coverage: Codecov Upload"
