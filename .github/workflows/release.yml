@@ -180,15 +180,25 @@ jobs:
       # and must not leave two drafts for the tag. GoReleaser's own
       # `replace_existing_draft` matches on the release title, so it can delete
       # an unrelated draft that happens to share it; it is off, and this step
-      # removes only the draft whose tag_name is exactly this tag, by id. More
-      # than one such draft is ambiguous, so it fails instead of guessing.
+      # removes only the draft whose tag_name is exactly this tag, by id. A
+      # draft is a previous workflow output only when github-actions[bot]
+      # authored it. A same-tag draft by anyone else is a maintainer's prepared
+      # release, with notes and assets this job must not destroy, so it stops
+      # the run. More than one workflow draft is ambiguous, so it fails instead
+      # of guessing.
       - name: Remove a stale draft for this tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          draft_ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
-            jq -r --arg tag "${GITHUB_REF_NAME}" '.[] | select(.draft and .tag_name == $tag) | .id')"
+          drafts="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
+            jq -r --arg tag "${GITHUB_REF_NAME}" '.[] | select(.draft and .tag_name == $tag) | "\(.id)\t\(.author.login // "")"')"
+          foreign="$(awk -F'\t' 'NF && $2 != "github-actions[bot]" { print $1 " (" $2 ")" }' <<<"${drafts}")"
+          if [ -n "${foreign}" ]; then
+            echo "::error::Found a draft release for ${GITHUB_REF_NAME} that github-actions[bot] did not create (${foreign//$'\n'/, }); remove or rename it by hand and rerun."
+            exit 1
+          fi
+          draft_ids="$(cut -f1 <<<"${drafts}")"
           count="$(printf '%s\n' "${draft_ids}" | grep -c . || true)"
           if [ "${count}" -gt 1 ]; then
             echo "::error::Found ${count} draft releases for ${GITHUB_REF_NAME} (${draft_ids//$'\n'/, }); remove the extras by hand and rerun."

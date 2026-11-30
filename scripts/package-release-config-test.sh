@@ -1193,19 +1193,39 @@ STUB
 			GITHUB_REF_NAME="v9.9.9" STUB_RELEASES="${stale_fixture}/releases.json" STUB_LOG="${stale_fixture}/log" \
 			bash step.sh >/dev/null 2>&1)
 	}
-	other_tags='{"id":7,"tag_name":"v9.9.8","name":"v9.9.9","draft":true},{"id":8,"tag_name":"v9.9.9","name":"v9.9.9","draft":false}'
+	bot='"author":{"login":"github-actions[bot]"}'
+	other_tags="{\"id\":7,\"tag_name\":\"v9.9.8\",\"name\":\"v9.9.9\",\"draft\":true,${bot}},{\"id\":8,\"tag_name\":\"v9.9.9\",\"name\":\"v9.9.9\",\"draft\":false,${bot}}"
 	if ! run_stale_step "[${other_tags}]" || [ -s "${stale_fixture}/log" ]; then
 		echo "FAIL: the stale-draft cleanup must delete nothing when no draft carries this tag (another tag's draft sharing the title, and a published release, must survive)" >&2
 		failures=$((failures + 1))
 	fi
-	if ! run_stale_step "[${other_tags},{\"id\":9,\"tag_name\":\"v9.9.9\",\"name\":\"v9.9.9\",\"draft\":true}]" ||
+	if ! run_stale_step "[${other_tags},{\"id\":9,\"tag_name\":\"v9.9.9\",\"name\":\"v9.9.9\",\"draft\":true,${bot}}]" ||
 		[ "$(cat "${stale_fixture}/log")" != "DELETE repos/CodesWhat/portwing/releases/9" ]; then
 		echo "FAIL: the stale-draft cleanup must delete exactly the same-tag draft, by id" >&2
 		failures=$((failures + 1))
 	fi
-	if run_stale_step '[{"id":9,"tag_name":"v9.9.9","draft":true},{"id":10,"tag_name":"v9.9.9","draft":true}]' ||
+	if run_stale_step "[{\"id\":9,\"tag_name\":\"v9.9.9\",\"draft\":true,${bot}},{\"id\":10,\"tag_name\":\"v9.9.9\",\"draft\":true,${bot}}]" ||
 		[ -s "${stale_fixture}/log" ]; then
 		echo "FAIL: the stale-draft cleanup must fail without deleting anything when more than one draft carries this tag" >&2
+		failures=$((failures + 1))
+	fi
+	# A same-tag draft that github-actions[bot] did not author is a maintainer's
+	# prepared release: stop the run and leave it, whether it stands alone or
+	# next to a workflow draft.
+	user='"author":{"login":"scttbnsn"}'
+	if run_stale_step "[{\"id\":11,\"tag_name\":\"v9.9.9\",\"name\":\"Custom title\",\"draft\":true,${user}}]" ||
+		[ -s "${stale_fixture}/log" ]; then
+		echo "FAIL: the stale-draft cleanup must fail without deleting a same-tag draft that github-actions[bot] did not author" >&2
+		failures=$((failures + 1))
+	fi
+	if run_stale_step "[{\"id\":9,\"tag_name\":\"v9.9.9\",\"draft\":true,${bot}},{\"id\":11,\"tag_name\":\"v9.9.9\",\"draft\":true,${user}}]" ||
+		[ -s "${stale_fixture}/log" ]; then
+		echo "FAIL: the stale-draft cleanup must delete nothing when a same-tag draft by another author sits next to a workflow draft" >&2
+		failures=$((failures + 1))
+	fi
+	if run_stale_step '[{"id":11,"tag_name":"v9.9.9","draft":true}]' ||
+		[ -s "${stale_fixture}/log" ]; then
+		echo "FAIL: the stale-draft cleanup must treat a same-tag draft with no author as not its own" >&2
 		failures=$((failures + 1))
 	fi
 	rm -rf "${stale_fixture}"

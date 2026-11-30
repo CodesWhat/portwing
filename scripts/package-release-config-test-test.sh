@@ -965,6 +965,14 @@ expect_release_contract_failure \
 	"the package release contract must reject a cleanup that deletes another tag's draft"
 restore_release_workflows
 
+# shellcheck disable=SC2016 # sed pattern for the literal workflow awk program.
+sed '/Remove a stale draft for this tag/,/Run GoReleaser/ s/NF \&\& \$2 != "github-actions\[bot\]"/0/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the stale-draft cleanup must fail without deleting a same-tag draft that github-actions[bot] did not author" \
+	"the package release contract must reject a cleanup that deletes a maintainer's same-tag draft"
+restore_release_workflows
+
 sed '/Remove a stale draft for this tag/,/Run GoReleaser/ s/-gt 1 \]/-gt 5 ]/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
 mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
 expect_release_contract_failure \
