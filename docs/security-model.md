@@ -114,6 +114,11 @@ The denylist covers dynamic linker hijacking (`LD_*`), shell init-file
 injection (`BASH_ENV`, `ENV`), and Docker socket redirection (`DOCKER_HOST`,
 `DOCKER_CONTEXT`).
 
+The agent's own credential variables (`TOKEN`, `TOKEN_HASH`, `DD_AGENT_SECRET`,
+`ENROLLMENT_TOKEN`, `ENROLL_CODE` and their `_FILE` forms) are stripped from the
+environment of the Compose and `docker login` child processes, so a stack can't
+interpolate them.
+
 ### 6. Compose Flag-Injection Filter
 
 Service names in `ComposeRequest.Services` are validated to not start with

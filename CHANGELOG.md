@@ -13,21 +13,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A request that declares a body and never sends it can no longer hold a connection open without credentials. Replies that ServeMux or net/http produce before any Portwing handler runs (path-cleaning redirects, 404 and 405 replies, `OPTIONS *`) now time out the unsent body, answer, and close. `OPTIONS *` now gets a 400 instead of net/http's default reply. Authenticated requests are unaffected, so uploads and streams keep their current timing.
 - `TOKEN_HASH` now has to carry an Argon2id hash of at least 16 bytes, and a request that presents no credential is rejected as unauthenticated before any hash comparison. A hand-made hash of one or two bytes could match a random credential by chance (and then lock out the real one), and a hash of the empty string could authenticate a request with no credential. Hashes from `portwing hash-token` are 32 bytes and aren't affected.
 - Unversioned (legacy) request signatures are now refused when the request path needs percent-encoding. Before, `/containers/abc%2Fstop` verified against a signature made for `/containers/abc/stop`, and a version 2 signature over a path containing `%` could be replayed as legacy. Clients that percent-encode path segments need to sign with version 2 or later.
+- The Compose and `docker login` child processes no longer inherit the agent's own credential variables (`TOKEN`, `TOKEN_HASH`, `DD_AGENT_SECRET`, `ENROLLMENT_TOKEN`, `ENROLL_CODE` and their `_FILE` forms). A stack that interpolated `${TOKEN}` used to receive the agent's bearer secret in its container config. `PATH`, `HOME`, `DOCKER_CONFIG` and the `COMPOSE_*` variables still pass through.
+- `portwing hash-token` no longer echoes the credential while you type it on a terminal. Piped input works as before. On platforms where echo can't be turned off, it refuses terminal input and asks for a pipe.
+- The reply to an HTTP proxy CONNECT is now capped at 16 KiB before controller TLS starts. A proxy (or anyone on the plaintext hop to it) could previously stream header bytes with no limit for the whole handshake timeout. A proxy that sends data ahead of the TLS handshake is refused.
+- The edge-mode operations listener now has a read timeout (10s) and an idle timeout (120s), so a peer that sends one request and goes quiet can't hold a connection open indefinitely. There's no write timeout, so slow readers of the audit export aren't cut off.
+- A pending `ENROLL_CODE` no longer reaches the logs through other controller-supplied text. The compat-level warning, steady-state error frames, an unexpected welcome type and websocket close-frame text are redacted or dropped the way hello rejections already were. A close now logs only its status code.
+
+### Fixed
+
+- `AGENTS.md` listed three direct dependencies when `go.mod` has six. The list now matches, and `scripts/go-direct-deps-test.sh` fails the release checks if `go.mod` or the `x/crypto` imports drift from it.
+- `AGENTS.md` said the fuzz smoke and the ClusterFuzzLite tier cover ten targets. There are eleven, and the counts now say so.
+- A new test builds the binary with the release `-X` version override and checks `portwing version` prints it, so a change that makes `AgentVersion` ignore the linker flag can't ship a release reporting `0.0.0-dev`.
+- An HTTP proxy that refuses the controller tunnel without a reason phrase (a bare `HTTP/1.1 403`) no longer crashes the agent. The CONNECT exchange moved out of the websocket library, which indexed into the missing text and panicked. A refusal is now a normal dial error and the agent keeps retrying with its health and metrics listener up.
 
 ### Changed
 
 - Releases now include `checksums.txt.sigstore.json`, the same cosign keyless signature as `checksums.txt.bundle` under a name OpenSSF Scorecard's Signed-Releases check recognises (it ignores `*.bundle`). Nothing was renamed or removed, and `cosign verify-blob --bundle` works with either file.
 - PRs that touch the image Dockerfiles, `go.mod`, `go.sum` or `.goreleaser.yml` now build the `compose-builder` stage for amd64, arm64 and arm/v7 in one cold buildx run (`Image: Compose Stage Build`, advisory). That's the condition that broke the v1.6.1 release image, and no PR check covered it before. `RELEASING.md` now requires the same single-invocation, fresh-builder build before tagging.
-
-### Fixed
-
-- An HTTP proxy that refuses the controller tunnel without a reason phrase (a bare `HTTP/1.1 403`) no longer crashes the agent. The CONNECT exchange moved out of the websocket library, which indexed into the missing text and panicked. A refusal is now a normal dial error and the agent keeps retrying with its health and metrics listener up.
-
-### Security
-
-- The reply to an HTTP proxy CONNECT is now capped at 16 KiB before controller TLS starts. A proxy (or anyone on the plaintext hop to it) could previously stream header bytes with no limit for the whole handshake timeout. A proxy that sends data ahead of the TLS handshake is refused.
-- The edge-mode operations listener now has a read timeout (10s) and an idle timeout (120s), so a peer that sends one request and goes quiet can't hold a connection open indefinitely. There's no write timeout, so slow readers of the audit export aren't cut off.
-- A pending `ENROLL_CODE` no longer reaches the logs through other controller-supplied text. The compat-level warning, steady-state error frames, an unexpected welcome type and websocket close-frame text are redacted or dropped the way hello rejections already were. A close now logs only its status code.
 
 ## [v1.6.2] - 2026-11-29
 
