@@ -433,6 +433,50 @@ for dockerfile in Dockerfile Dockerfile.release Dockerfile.armv7 Dockerfile.dev;
 	require_text "${dockerfile}" "install -d -m 0700 -o 65532 -g 65532 ${credential_root}/data/credentials" "rotation storage must be private and owned by the runtime user"
 done
 
+# The build context is deny-by-default and the from-source recipes copy only the
+# module files and Go source trees, so a local .env, key or bearer file in the
+# checkout can never land in an image layer or a shared builder cache.
+if [ "$(active_lines .dockerignore | sed -n '1p')" != "*" ]; then
+	echo "FAIL: .dockerignore must deny everything by default with a leading * rule" >&2
+	failures=$((failures + 1))
+fi
+dockerignore_allowed='!go.mod
+!go.sum
+!cmd/**/*.go
+!internal/**/*.go
+!internal/banner/portwing.ans
+!.clusterfuzzlite/
+!linux/amd64/portwing
+!linux/arm64/portwing
+!linux/arm/v7/portwing'
+while IFS= read -r allow_rule; do
+	if ! grep -Fxq -- "${allow_rule}" <<<"${dockerignore_allowed}"; then
+		echo "FAIL: .dockerignore allows a path outside the build allowlist (${allow_rule})" >&2
+		failures=$((failures + 1))
+	fi
+done < <(active_lines .dockerignore | grep -E '^!' || true)
+while IFS= read -r allow_rule; do
+	if ! active_lines .dockerignore | grep -Fxq -- "${allow_rule}"; then
+		echo "FAIL: .dockerignore must allow ${allow_rule#!} for the image builds" >&2
+		failures=$((failures + 1))
+	fi
+done <<<"${dockerignore_allowed}"
+for secret_rule in '**/.env' '**/.env.*' '**/*.pem' '**/*.key' '**/authorized_keys' '**/.planning' '**/.claude' '**/.roadmap'; do
+	if ! active_lines .dockerignore | grep -Fxq -- "${secret_rule}"; then
+		echo "FAIL: .dockerignore must re-exclude local credential and state files (${secret_rule})" >&2
+		failures=$((failures + 1))
+	fi
+done
+for dockerfile in Dockerfile Dockerfile.armv7 Dockerfile.dev; do
+	if active_lines "${dockerfile}" | grep -Eq '^COPY[[:space:]]+\.[[:space:]]+\.'; then
+		echo "FAIL: ${dockerfile} must not copy the whole build context (COPY . .)" >&2
+		failures=$((failures + 1))
+	fi
+	require_text "${dockerfile}" "COPY cmd/ ./cmd/" "${dockerfile} must copy only the cmd source tree"
+	require_text "${dockerfile}" "COPY internal/ ./internal/" "${dockerfile} must copy only the internal source tree"
+done
+require_text "Dockerfile.dev" "COPY --from=builder /portwing /portwing" "the development image must carry only the built binary, not the source tree"
+
 builder_ref=""
 for dockerfile in Dockerfile Dockerfile.armv7 Dockerfile.dev; do
 	# shellcheck disable=SC2016 # Match the literal Docker BUILDPLATFORM arg.

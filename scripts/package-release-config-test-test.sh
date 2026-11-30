@@ -39,7 +39,7 @@ cp scripts/verify-scanner-exclusions.sh "${fixture}/scripts/"
 cp README.md COMPATIBILITY.md ROADMAP.md "${fixture}/"
 cp website/public/llms.txt "${fixture}/website/public/"
 cp website/src/app/data/faq.ts "${fixture}/website/src/app/data/"
-cp .grype.yaml Dockerfile Dockerfile.dev Dockerfile.armv7 Dockerfile.release "${fixture}/"
+cp .dockerignore .grype.yaml Dockerfile Dockerfile.dev Dockerfile.armv7 Dockerfile.release "${fixture}/"
 cp api/openapi.yaml "${fixture}/api/"
 cp examples/observability/docker-compose.yml "${fixture}/examples/observability/"
 cp examples/kubernetes/observability-standard.yaml "${fixture}/examples/kubernetes/"
@@ -204,6 +204,38 @@ for recipe in Dockerfile Dockerfile.dev Dockerfile.armv7 Dockerfile.release; do
 		"shared credential directories in ${recipe} must fail the image contract"
 	cp "${recipe}" "${fixture}/${recipe}"
 done
+
+# Local credentials must stay out of the build context and the image layers.
+for recipe in Dockerfile Dockerfile.dev Dockerfile.armv7; do
+	sed 's@^COPY cmd/ ./cmd/$@COPY . .@' "${recipe}" >"${fixture}/${recipe}"
+	expect_release_contract_failure \
+		"must copy only the cmd source tree" \
+		"a broad COPY in ${recipe} must fail the image contract"
+	cp "${recipe}" "${fixture}/${recipe}"
+done
+sed 's@^COPY --from=builder /portwing /portwing$@COPY --from=builder /src /src@' Dockerfile.dev >"${fixture}/Dockerfile.dev"
+expect_release_contract_failure \
+	"the development image must carry only the built binary" \
+	"copying the source tree into the development image must fail the image contract"
+cp Dockerfile.dev "${fixture}/Dockerfile.dev"
+
+sed '/^\*$/d' .dockerignore >"${fixture}/.dockerignore"
+expect_release_contract_failure \
+	".dockerignore must deny everything by default" \
+	"a .dockerignore without the deny-all rule must fail the image contract"
+{ cat .dockerignore; printf '!.env\n'; } >"${fixture}/.dockerignore"
+expect_release_contract_failure \
+	".dockerignore allows a path outside the build allowlist" \
+	"allowing an extra path through .dockerignore must fail the image contract"
+sed '/^!internal\/banner\/portwing[.]ans$/d' .dockerignore >"${fixture}/.dockerignore"
+expect_release_contract_failure \
+	".dockerignore must allow internal/banner/portwing.ans" \
+	"dropping the embedded banner from the allowlist must fail the image contract"
+sed '/^\*\*\/[.]env$/d' .dockerignore >"${fixture}/.dockerignore"
+expect_release_contract_failure \
+	".dockerignore must re-exclude local credential and state files" \
+	"dropping the credential re-exclusions must fail the image contract"
+cp .dockerignore "${fixture}/.dockerignore"
 
 # A healthcheck in a build stage cannot protect the final scratch image.
 for recipe in Dockerfile Dockerfile.release; do

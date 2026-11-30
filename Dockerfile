@@ -10,7 +10,8 @@ ARG TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/go/pkg/mod go mod download
-COPY . .
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
 RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/go/pkg/mod set -eu; \
     CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOARM=7 \
     go build -trimpath -ldflags="-s -w" -o /portwing ./cmd/portwing
