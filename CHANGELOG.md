@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A controller sharing an address with a noisy caller is no longer locked out of a `TOKEN_HASH` agent that hasn't verified anything yet. Before the first success, a locked-out source was refused with 429 without its credential being compared at all. It now gets one cold comparison per failure window, at most one such comparison runs at a time inside the existing cap of two derivations, a refusal for capacity leaves the opportunity available, and a failed comparison doesn't extend the window. Another caller on the same address can use the opportunity first, and an Ed25519 key is unaffected.
+- The two inputs that crashed the nightly Compose request fuzzer on 11-26 and 11-27 (a file path that is also a directory prefix of another file) are now committed as seed corpus entries, so the regression check runs them on every `go test`.
+- The quality-lane notifier now opens a tracking issue when a scheduled run is cancelled, not just when it fails, so a cron run that never finished no longer goes unnoticed. It also watches the ZAP Baseline, Grype & Gosec and OpenSSF Scorecard workflows. A cancelled manual run still does nothing.
 - `AGENTS.md` listed three direct dependencies when `go.mod` has six. The list now matches, and `scripts/go-direct-deps-test.sh` fails the release checks if `go.mod` or the `x/crypto` imports drift from it.
 - `AGENTS.md` said the fuzz smoke and the ClusterFuzzLite tier cover ten targets. There are eleven, and the counts now say so.
 - A new test builds the binary with the release `-X` version override and checks `portwing version` prints it, so a change that makes `AgentVersion` ignore the linker flag can't ship a release reporting `0.0.0-dev`.
@@ -44,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The lefthook pre-push hook now tests and lints only the Go packages a push changes, and drops the GoReleaser snapshot and fuzz smoke. Full suites, fuzzing and release builds stay in CI, with the same required checks.
+- A new CI job runs the shell contract scripts under a real bash 3.2.57 (the macOS system bash), so a bash 4 feature in a script fails the job instead of surfacing on someone's Mac.
 - Releases now include `checksums.txt.sigstore.json`, the same cosign keyless signature as `checksums.txt.bundle` under a name OpenSSF Scorecard's Signed-Releases check recognises (it ignores `*.bundle`). Nothing was renamed or removed, and `cosign verify-blob --bundle` works with either file.
 - PRs that touch the image Dockerfiles, `go.mod`, `go.sum` or `.goreleaser.yml` now build the `compose-builder` stage for amd64, arm64 and arm/v7 in one cold buildx run (`Image: Compose Stage Build`, advisory). That's the condition that broke the v1.6.1 release image, and no PR check covered it before. `RELEASING.md` now requires the same single-invocation, fresh-builder build before tagging.
 - `scripts/install.sh` now stops when `cosign` isn't installed instead of warning and installing on the checksum alone, because a checksum published next to the archive doesn't show who built it. Set `PORTWING_REQUIRE_SIGNATURE=0` to opt out explicitly (it still warns). A missing bundle or a signature `cosign` rejects always aborts before anything is extracted or installed.

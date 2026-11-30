@@ -50,6 +50,32 @@ reset_fixture
 reset_rerun_fixture
 assert_passes "the real quality-lane-notify.yml must pass its own contract"
 
+# The three security workflows are watched too.
+for security_lane in "Security: ZAP Baseline" "Security: Grype & Gosec" "Security: OpenSSF Scorecard"; do
+	reset_fixture
+	grep -Fv "      - \"${security_lane}\"" "${fixture}" >"${fixture}.new" || true
+	mv "${fixture}.new" "${fixture}"
+	assert_rejected \
+		"workflow_run trigger must list \"${security_lane}\"" \
+		"contract must reject a trigger list missing ${security_lane}"
+done
+
+# A cancelled scheduled run must take the failure arm.
+reset_fixture
+# shellcheck disable=SC2016 # sed program text, not a shell expansion.
+sed -i.bak 's/^          if \[ "\${CONCLUSION}" = "cancelled" \] && \[ "\${RUN_EVENT}" = "schedule" \]; then$/          if false; then/' "${fixture}"
+assert_rejected \
+	"a cancelled scheduled run must be treated as a failure" \
+	"contract must reject a workflow that ignores cancelled scheduled runs"
+
+# The case statement must branch on the remapped conclusion, not the raw one.
+reset_fixture
+# shellcheck disable=SC2016 # sed program text, not a shell expansion.
+sed -i.bak 's/case "\${EFFECTIVE_CONCLUSION}" in/case "${CONCLUSION}" in/' "${fixture}"
+assert_rejected \
+	"notify step must branch on the effective run conclusion" \
+	"contract must reject a case statement that ignores the cancelled-schedule remap"
+
 # Missing a required lane from the trigger list.
 reset_fixture
 sed -i.bak '/      - "Quality: Soak"/d' "${fixture}"
@@ -61,7 +87,7 @@ assert_rejected \
 reset_fixture
 sed -i.bak 's/^    types: \[completed\]$/      - "Quality: Extra Lane"\n&/' "${fixture}"
 assert_rejected \
-	"workflow_run trigger must list exactly 9 workflows, found 10" \
+	"workflow_run trigger must list exactly 12 workflows, found 13" \
 	"contract must reject a trigger list with an extra, unaccounted-for lane"
 
 # Trigger fires on more than just completed runs.
