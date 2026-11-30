@@ -60,7 +60,10 @@ func (l *NonceLRU) beforeStartFloor(ts time.Time) bool {
 	if l.started.IsZero() {
 		return false
 	}
-	return ts.Before(l.started.Add(-startupFloorGrace))
+	// Signed timestamps are whole Unix seconds, so compare at that precision.
+	// Comparing against the sub-second start would refuse a request signed in
+	// the same second the cache started, before the grace is even spent.
+	return ts.Unix() < l.started.Add(-startupFloorGrace).Unix()
 }
 
 // NewNonceLRU returns a NonceLRU with the given capacity. windowSeconds is
