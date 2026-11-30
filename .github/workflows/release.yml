@@ -517,6 +517,10 @@ jobs:
     needs: release
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    outputs:
+      # The draft whose packages passed verification. `promote` publishes this
+      # exact release by id, never whichever release the tag resolves to later.
+      release-id: ${{ steps.draft.outputs.release-id }}
     permissions:
       # write, not read: the release is still a draft here, and GitHub lists
       # and serves draft releases and their assets only to a token with push
@@ -549,6 +553,7 @@ jobs:
       # The release is a draft until `promote`, and the tag API does not serve
       # drafts, so find the one draft for this tag and fetch assets by id.
       - name: Download native packages and signatures
+        id: draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -560,6 +565,7 @@ jobs:
             echo "::error::Expected exactly one draft release for ${GITHUB_REF_NAME}, found: ${release_ids:-none}"
             exit 1
           fi
+          echo "release-id=${release_ids}" >> "$GITHUB_OUTPUT"
           gh api "repos/${GITHUB_REPOSITORY}/releases/${release_ids}" \
             --jq '.assets[] | select(.name | test("\\.(deb|rpm)(\\.bundle)?$")) | "\(.id) \(.name)"' |
             while read -r asset_id asset_name; do
@@ -700,20 +706,31 @@ jobs:
             fi
           done
 
+      # Publishes the draft that verify-native-packages checked, by id. Safe to
+      # rerun: if an earlier attempt's PATCH landed but its read-back failed,
+      # the release is already published under the same id and tag, which is
+      # success, not a missing draft.
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.verify-native-packages.outputs.release-id }}
         run: |
           set -euo pipefail
-          release_ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" |
-            jq -r --arg tag "${GITHUB_REF_NAME}" '.[] | select(.draft and .tag_name == $tag) | .id')"
-          if [ "$(printf '%s\n' "${release_ids}" | grep -c .)" -ne 1 ]; then
-            echo "::error::Expected exactly one draft release for ${GITHUB_REF_NAME}, found: ${release_ids:-none}"
+          [[ "${RELEASE_ID}" =~ ^[0-9]+$ ]] || { echo "::error::No verified release id (got '${RELEASE_ID}')."; exit 1; }
+          endpoint="repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}"
+          release="$(gh api "${endpoint}")"
+          tag="$(jq -r '.tag_name' <<<"${release}")"
+          if [ "${tag}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Verified release ${RELEASE_ID} is tagged '${tag}', not ${GITHUB_REF_NAME}."
             exit 1
           fi
-          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_ids}" -F draft=false >/dev/null
-          draft="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" --jq .draft)"
-          if [ "${draft}" != "false" ]; then
-            echo "::error::Release ${GITHUB_REF_NAME} is still a draft after promotion."
+          if [ "$(jq -r '.draft' <<<"${release}")" = "false" ]; then
+            echo "Release ${RELEASE_ID} (${GITHUB_REF_NAME}) is already published."
+            exit 0
+          fi
+          gh api --method PATCH "${endpoint}" -F draft=false >/dev/null
+          release="$(gh api "${endpoint}")"
+          if [ "$(jq -r '.draft' <<<"${release}")" != "false" ] || [ "$(jq -r '.tag_name' <<<"${release}")" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Release ${RELEASE_ID} is not published under ${GITHUB_REF_NAME} after promotion."
             exit 1
           fi

@@ -1013,6 +1013,22 @@ expect_release_contract_failure \
 	"the package release contract must reject a release job that re-resolves the staging tag"
 restore_release_workflows
 
+sed 's#needs.verify-native-packages.outputs.release-id#needs.release.outputs.digest#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote job must publish the release id that verify-native-packages verified" \
+	"the package release contract must reject a promote job that stops using the verified release id"
+restore_release_workflows
+
+sed 's#^            exit 0$#            exit 1#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the publish step must treat an already-published release with the same id and tag as success" \
+	"the package release contract must reject a publish step that fails a rerun after the release was already published"
+restore_release_workflows
+
 release_major="${release_version%%.*}"
 rc_version="$((10#${release_major} + 1)).0.0-rc.1"
 python3 - "${fixture}" "${release_version}" "${rc_version}" <<'PY'

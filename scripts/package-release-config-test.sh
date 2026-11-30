@@ -357,6 +357,20 @@ require_block_text() {
 	fi
 }
 
+# Print the `run:` script of the named step in a job block, dedented.
+workflow_step_run() {
+	local block="$1"
+	local step="$2"
+
+	awk -v step="${step}" '
+		/^      - name:/ { in_step = ($0 == "      - name: " step); in_run = 0; next }
+		in_step && /^        run: \|$/ { in_run = 1; next }
+		in_run && /^          / { sub(/^          /, ""); print; next }
+		in_run && /^$/ { print; next }
+		in_run { in_run = 0 }
+	' <<<"${block}"
+}
+
 portwing_build_timestamp="$(awk '
 	/^builds:[[:space:]]*$/ { in_builds = 1; next }
 	in_builds && /^[^[:space:]#]/ { exit }
@@ -1110,6 +1124,11 @@ else
 	require_block_text "${promote_job}" "draft=false" \
 		"the promote job must undraft the GitHub release"
 	# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+	require_block_text "${promote_job}" 'needs.verify-native-packages.outputs.release-id' \
+		"the promote job must publish the release id that verify-native-packages verified"
+	require_block_text "$(workflow_job_block ".github/workflows/release.yml" "verify-native-packages")" 'release-id=' \
+		"verify-native-packages must export the id of the draft whose packages it verified"
+	# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
 	require_block_text "${promote_job}" '*-*) ;;' \
 		"the promote job must keep latest off prerelease versions"
 	promote_needs="$(job_needs "${promote_job}")"
@@ -1128,6 +1147,73 @@ else
 			failures=$((failures + 1))
 		fi
 	done
+fi
+
+# Run the publish step against a gh stub that serves one release from a state
+# file, so the by-id read, the PATCH and the already-published retry are
+# exercised for real.
+if [ -n "${promote_job}" ]; then
+	publish_run="$(workflow_step_run "${promote_job}" "Publish the GitHub release")"
+	if [ -z "${publish_run}" ]; then
+		echo 'FAIL: the promote job must have a "Publish the GitHub release" step with a run script' >&2
+		failures=$((failures + 1))
+	else
+		publish_fixture="$(mktemp -d)"
+		mkdir -p "${publish_fixture}/bin"
+		printf '%s\n' "${publish_run}" >"${publish_fixture}/step.sh"
+		cat >"${publish_fixture}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+# Minimal `gh api` stub: serves and PATCHes one release from $STUB_STATE.
+set -euo pipefail
+[ "$1" = "api" ] || exit 98
+shift
+method=GET
+path=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--method) method="$2"; shift 2 ;;
+	-F | -H | --jq) shift 2 ;;
+	-*) shift ;;
+	*) path="$1"; shift ;;
+	esac
+done
+echo "${method} ${path}" >>"${STUB_LOG}"
+[ "${path}" = "repos/CodesWhat/portwing/releases/${STUB_ID}" ] || { echo "unexpected path ${path}" >&2; exit 97; }
+if [ "${method}" = "PATCH" ]; then
+	jq '.draft = false' "${STUB_STATE}" >"${STUB_STATE}.tmp" && mv "${STUB_STATE}.tmp" "${STUB_STATE}"
+fi
+cat "${STUB_STATE}"
+STUB
+		chmod +x "${publish_fixture}/bin/gh"
+		# run_publish_step <release id given to the step> <state json>
+		run_publish_step() {
+			printf '%s\n' "$2" >"${publish_fixture}/state.json"
+			: >"${publish_fixture}/log"
+			(cd "${publish_fixture}" && PATH="${publish_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
+				GITHUB_REF_NAME="v9.9.9" RELEASE_ID="$1" STUB_ID=42 STUB_STATE="${publish_fixture}/state.json" \
+				STUB_LOG="${publish_fixture}/log" bash step.sh >/dev/null 2>&1)
+		}
+		if ! run_publish_step 42 '{"id":42,"tag_name":"v9.9.9","draft":true}' ||
+			[ "$(jq -r .draft "${publish_fixture}/state.json")" != "false" ] ||
+			[ "$(grep -c '^PATCH ' "${publish_fixture}/log")" -ne 1 ]; then
+			echo "FAIL: the publish step must PATCH the verified draft by id and succeed" >&2
+			failures=$((failures + 1))
+		fi
+		if ! run_publish_step 42 '{"id":42,"tag_name":"v9.9.9","draft":false}' ||
+			grep -q '^PATCH ' "${publish_fixture}/log"; then
+			echo "FAIL: the publish step must treat an already-published release with the same id and tag as success, without another PATCH" >&2
+			failures=$((failures + 1))
+		fi
+		if run_publish_step 42 '{"id":42,"tag_name":"v9.9.8","draft":true}'; then
+			echo "FAIL: the publish step must fail when the verified release id belongs to a different tag" >&2
+			failures=$((failures + 1))
+		fi
+		if run_publish_step "" '{"id":42,"tag_name":"v9.9.9","draft":true}'; then
+			echo "FAIL: the publish step must fail when verify-native-packages exported no release id" >&2
+			failures=$((failures + 1))
+		fi
+		rm -rf "${publish_fixture}"
+	fi
 fi
 
 # release.yml must also not trigger an earlier job on promote's output, which
@@ -1150,16 +1236,9 @@ fi
 
 # Run the digest step against fixture artifacts.json files, with a docker stub
 # that fails if the step reaches for the registry at all.
-digest_step_run="$(awk '
-	/^      - name:/ { in_step = 0; in_run = 0 }
-	/^        id: manifest-digest$/ { in_step = 1 }
-	in_step && /^        run: \|$/ { in_run = 1; next }
-	in_run && /^          / { sub(/^          /, ""); print; next }
-	in_run && /^$/ { print; next }
-	in_run { in_run = 0 }
-' <<<"${release_job_block}")"
+digest_step_run="$(workflow_step_run "${release_job_block}" "Read container manifest digest")"
 if [ -z "${digest_step_run}" ]; then
-	echo "FAIL: the release job must have a step with id manifest-digest that reads the image digest" >&2
+	echo "FAIL: the release job must have a "Read container manifest digest" step with a run script" >&2
 	failures=$((failures + 1))
 else
 	digest_fixture="$(mktemp -d)"
