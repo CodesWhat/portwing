@@ -2,3 +2,7 @@
 6c50344ff610d32bfe39740a7e187778900fdcbd:docs/content/docs/observability.mdx:curl-auth-header:154
 df9d93bb140676540cc83421424ebc21704c5582:docs/content/docs/api-reference.mdx:generic-api-key:373
 df9d93bb140676540cc83421424ebc21704c5582:docs/content/docs/observability.mdx:curl-auth-header:154
+26a1a6e2206e298892ddf8aa0a3ddf56b5f91478:internal/docker/compose_registry_config_test.go:generic-api-key:18
+fce9b4c4365d4d6bf1dd0c806d8a06e64d66e6a4:internal/docker/compose_registry_config_test.go:generic-api-key:188
+fce9b4c4365d4d6bf1dd0c806d8a06e64d66e6a4:internal/docker/compose_registry_config_test.go:generic-api-key:469
+478e5b84074ab92aed58199b88f9f4c82d1e7fc4:internal/docker/compose_registry_config_test.go:generic-api-key:735
