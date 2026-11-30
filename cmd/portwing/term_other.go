@@ -11,6 +11,6 @@ import (
 
 // readSecretLine refuses terminal input: without a way to turn echo off here,
 // the credential would be printed as it's typed.
-func readSecretLine(_ *os.File, _ io.Writer) (string, error) {
+func readSecretLine(_ *os.File, _ io.Writer, _ string) (string, error) {
 	return "", errTerminalInput
 }

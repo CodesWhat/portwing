@@ -421,11 +421,20 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		Addr:    config.ListenAddress(cfg.BindAddress, cfg.Port),
 		Handler: s.trackActiveHandler(handler),
 		// Bound the request-header read to mitigate slow-header (Slowloris)
-		// attacks. ReadTimeout/WriteTimeout are deliberately left zero so the
-		// streaming endpoints (logs, events, stats, exec) are not cut off;
+		// attacks. WriteTimeout is deliberately left zero so the streaming
+		// endpoints (logs, events, stats, exec) are not cut off;
 		// ReadHeaderTimeout covers only the header phase, IdleTimeout reaps
 		// idle keep-alive connections.
+		//
+		// ReadTimeout bounds the whole pre-auth request read. net/http answers
+		// an unsupported Expect header with 417 before Handler runs, and
+		// boundPreAuthBody never sees it, yet net/http still drains the
+		// declared body on close, with no deadline of its own. boundPreAuthBody
+		// replaces this deadline for requests that reach it, and the auth
+		// middleware clears it once a request is admitted, so authenticated
+		// uploads and streams keep their unbounded semantics.
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       authBodyReadDeadline,
 		IdleTimeout:       120 * time.Second,
 		// net/http answers "OPTIONS *" itself, before Handler runs, and reads
 		// a declared body for it with no deadline. Route it through
@@ -1048,7 +1057,9 @@ func (d *idleDrainReader) Read(p []byte) (int, error) {
 // request's status, so the api_request record for the exec reads 502.
 func failHijack(w http.ResponseWriter, clientConn net.Conn) {
 	noteHijackStatus(w, http.StatusBadGateway)
-	_, _ = clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+	// Raw write, so the no-store marking authenticated responses carry has to be
+	// repeated here.
+	_, _ = clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nCache-Control: no-store\r\n\r\n"))
 }
 
 // noteHijackStatus sets the status the audit middleware records for a hijacked

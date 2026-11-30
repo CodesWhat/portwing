@@ -1208,7 +1208,7 @@ func (c *Client) readPump(ctx context.Context) error {
 					c.serveRegistered(tr, req, target, release)
 				}()
 			default:
-				slog.Warn("concurrent request limit reached, rejecting", "max", maxStreams, "request_id", applog.Sanitize(req.RequestID))
+				slog.Warn("concurrent request limit reached, rejecting", "max", maxStreams, "request_id", c.logControllerText(req.RequestID))
 				c.auditRefusedRawExecStart(req.Method, req.Path, c.auditKeyID())
 				_ = c.sendTypedMessage(protocol.TypeError, protocol.ErrorMessage{
 					Message:   "agent busy: too many concurrent requests",
@@ -1266,7 +1266,7 @@ func (c *Client) readPump(ctx context.Context) error {
 				continue
 			}
 			if !c.adapter.HandleMessage(ctx, sender, env.Type, env.Data) {
-				slog.Debug("unhandled message type", "type", applog.Sanitize(env.Type))
+				slog.Debug("unhandled message type", "type", c.logControllerText(env.Type))
 			}
 
 		case protocol.TypeStreamEnd:
@@ -1289,7 +1289,7 @@ func (c *Client) readPump(ctx context.Context) error {
 				continue
 			}
 			if !c.adapter.HandleMessage(ctx, sender, env.Type, env.Data) {
-				slog.Debug("unhandled message type", "type", applog.Sanitize(env.Type))
+				slog.Debug("unhandled message type", "type", c.logControllerText(env.Type))
 			}
 
 		case protocol.TypeDDCancel:
@@ -1322,7 +1322,7 @@ func (c *Client) readPump(ctx context.Context) error {
 		default:
 			// Delegate to adapter for unrecognized message types.
 			if !c.adapter.HandleMessage(ctx, sender, env.Type, env.Data) {
-				slog.Debug("unhandled message type", "type", applog.Sanitize(env.Type))
+				slog.Debug("unhandled message type", "type", c.logControllerText(env.Type))
 			}
 		}
 	}
@@ -1350,7 +1350,7 @@ func (c *Client) registerPendingBody(req protocol.RequestMessage, target outboun
 	}
 	if _, exists := c.pendingBodies[req.RequestID]; exists {
 		c.pendingBodiesMu.Unlock()
-		slog.Warn("duplicate requestId for streamed request body, rejecting", "request_id", applog.Sanitize(req.RequestID))
+		slog.Warn("duplicate requestId for streamed request body, rejecting", "request_id", c.logControllerText(req.RequestID))
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   "duplicate requestId for streamed request body",
 			RequestID: req.RequestID,
@@ -1359,7 +1359,7 @@ func (c *Client) registerPendingBody(req protocol.RequestMessage, target outboun
 	}
 	if len(c.pendingBodies) >= maxPendingRequestBodies {
 		c.pendingBodiesMu.Unlock()
-		slog.Warn("concurrent streamed request body limit reached, rejecting", "max", maxPendingRequestBodies, "request_id", applog.Sanitize(req.RequestID))
+		slog.Warn("concurrent streamed request body limit reached, rejecting", "max", maxPendingRequestBodies, "request_id", c.logControllerText(req.RequestID))
 		c.auditRefusedRawExecStart(req.Method, req.Path, target.auditKeyID())
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   "agent busy: too many concurrent streamed request bodies",
@@ -1658,7 +1658,7 @@ func (c *Client) dispatchRegisteredBody(ctx context.Context, tr *trackedRequest,
 		defer release()
 		c.serveRegistered(tr, req, target, release)
 	default:
-		slog.Warn("concurrent request limit reached, rejecting", "max", maxStreams, "request_id", applog.Sanitize(req.RequestID))
+		slog.Warn("concurrent request limit reached, rejecting", "max", maxStreams, "request_id", c.logControllerText(req.RequestID))
 		c.auditRefusedRawExecStart(req.Method, req.Path, target.auditKeyID())
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   "agent busy: too many concurrent requests",
@@ -1747,7 +1747,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 
 	isExec, admitted := c.admitRawExecStartAs(req.Method, req.Path, target.auditKeyID())
 	if !admitted {
-		slog.Warn("exec session limit reached, rejecting", "max", maxExecSessions, "request_id", applog.Sanitize(req.RequestID))
+		slog.Warn("exec session limit reached, rejecting", "max", maxExecSessions, "request_id", c.logControllerText(req.RequestID))
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   "agent busy: exec session limit reached",
 			RequestID: req.RequestID,
@@ -1847,7 +1847,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 						return
 					}
 					slog.Warn("abandoning docker response stream: send failed",
-						"requestId", applog.Sanitize(req.RequestID),
+						"requestId", c.logControllerText(req.RequestID),
 						"path", applog.Sanitize(auditPath(req.Path)),
 						"error", applog.Sanitize(sendErr.Error()))
 					c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeError, resp.StatusCode, msEdge(start), target.auditKeyID())
@@ -1881,7 +1881,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 			reason = "error"
 			outcome = audit.OutcomeError
 			slog.Warn("docker response stream ended early",
-				"requestId", applog.Sanitize(req.RequestID),
+				"requestId", c.logControllerText(req.RequestID),
 				"path", applog.Sanitize(auditPath(req.Path)),
 				"error", applog.Sanitize(streamErr.Error()))
 		}
@@ -1955,7 +1955,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 		}
 
 		if err := c.sendTypedMessageTo(target, protocol.TypeResponse, respMsg); err != nil {
-			slog.Warn("failed to encode Docker response envelope", "requestId", applog.Sanitize(req.RequestID), "path", applog.Sanitize(auditPath(req.Path)), "error", err)
+			slog.Warn("failed to encode Docker response envelope", "requestId", c.logControllerText(req.RequestID), "path", applog.Sanitize(auditPath(req.Path)), "error", err)
 			// Best-effort error reply; connection loss will surface on the read pump.
 			_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 				Message:   fmt.Sprintf("encoding response: %v", err),
@@ -2678,7 +2678,7 @@ func (c *Client) failAllPendingBodies() {
 	for requestID, pb := range dropped {
 		pb.timer.Stop()
 		slog.Debug("dropping streamed request body: controller connection lost",
-			"request_id", applog.Sanitize(requestID))
+			"request_id", c.logControllerText(requestID))
 	}
 	slog.Warn("controller connection lost with streamed request bodies in flight",
 		"count", len(dropped))
@@ -2808,12 +2808,14 @@ func (c *Client) startHealthServer() {
 	})
 	c.healthServer = &http.Server{
 		Addr:              config.ListenAddress(c.cfg.BindAddress, c.cfg.Port),
-		Handler:           c.originGuard().Wrap(mux),
+		Handler:           renewWriteDeadline(c.originGuard().Wrap(mux), func() time.Duration { return opsWriteIdleTimeout }),
 		ReadHeaderTimeout: 5 * time.Second,
 		// Every route here is a bounded GET, so the whole request must arrive
 		// promptly and an idle keep-alive connection is dropped instead of
 		// held open by a peer that goes quiet. WriteTimeout stays unset so a
-		// slow reader of the audit export isn't cut mid-stream.
+		// slow reader of the audit export isn't cut at a fixed point; instead
+		// renewWriteDeadline cuts a peer that stops reading, and a reader that
+		// keeps draining keeps extending its deadline.
 		ReadTimeout: opsReadTimeout,
 		IdleTimeout: opsIdleTimeout,
 		// net/http answers OPTIONS * itself and drains its body before any
@@ -2845,7 +2847,61 @@ func (c *Client) startHealthServer() {
 var (
 	opsReadTimeout = 10 * time.Second
 	opsIdleTimeout = 120 * time.Second
+	// opsWriteIdleTimeout is how long one response write may block before the
+	// connection is cut.
+	opsWriteIdleTimeout = 30 * time.Second
 )
+
+// renewWriteDeadline arms a write deadline of idle() before every write to the
+// response, so it measures write inactivity rather than total response time.
+// A client that stops reading a large audit export otherwise keeps its socket,
+// handler goroutine and record snapshot indefinitely: ReadTimeout covers only
+// incoming bytes and IdleTimeout only the gap between requests.
+func renewWriteDeadline(next http.Handler, idle func() time.Duration) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dw := &deadlineResponseWriter{
+			ResponseWriter: w,
+			rc:             http.NewResponseController(w),
+			idle:           idle(),
+		}
+		// With WriteTimeout unset net/http never resets the write deadline, so
+		// the one left by the previous request on this keep-alive connection
+		// would already have expired. Arming here replaces it and also bounds
+		// the final flush net/http performs after the handler returns.
+		dw.arm()
+		next.ServeHTTP(dw, r)
+	})
+}
+
+type deadlineResponseWriter struct {
+	http.ResponseWriter
+	rc   *http.ResponseController
+	idle time.Duration
+}
+
+func (d *deadlineResponseWriter) arm() {
+	// Best effort: a writer with no connection to bound reports
+	// ErrNotSupported and has nothing to cut.
+	_ = d.rc.SetWriteDeadline(time.Now().Add(d.idle))
+}
+
+func (d *deadlineResponseWriter) WriteHeader(code int) {
+	d.arm()
+	d.ResponseWriter.WriteHeader(code)
+}
+
+func (d *deadlineResponseWriter) Write(p []byte) (int, error) {
+	d.arm()
+	return d.ResponseWriter.Write(p)
+}
+
+func (d *deadlineResponseWriter) Flush() {
+	d.arm()
+	_ = d.rc.Flush()
+}
+
+// Unwrap supports http.ResponseController.
+func (d *deadlineResponseWriter) Unwrap() http.ResponseWriter { return d.ResponseWriter }
 
 // originGuard builds the Origin and Host checks for the operations listener.
 // The listener has no authentication, so the Host check is always on, and every

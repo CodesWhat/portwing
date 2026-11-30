@@ -962,8 +962,9 @@ func TestEd25519ComposeJunkSignatureMetadataTakesNoLargeSlot(t *testing.T) {
 	}
 }
 
+// Stalled signed bodies spend their own budget, not the credential-failure one.
 // Not parallel: it shrinks authBodyReadDeadline.
-func TestEd25519BodyReadTimeoutSpendsFailureBudget(t *testing.T) {
+func TestEd25519BodyReadTimeoutUsesStallBudgetNotFailureBudget(t *testing.T) {
 	shrinkAuthBodyReadDeadline(t, 100*time.Millisecond)
 	ed, priv := setupEd25519(t)
 	rl := NewRateLimiter()
@@ -1009,7 +1010,60 @@ func TestEd25519BodyReadTimeoutSpendsFailureBudget(t *testing.T) {
 			t.Fatalf("timeout %d: status %d closed=%v, want 408 and a released connection", i+1, code, closed)
 		}
 	}
+	if rl.IsRateLimited("127.0.0.1") || rl.lockedOut("127.0.0.1") {
+		t.Fatal("stalled bodies spent the credential-failure budget; a slow controller would lock itself out of enrollment and TOKEN_HASH")
+	}
 	if code, _ := send(); code != http.StatusTooManyRequests {
-		t.Fatalf("timeout %d: status %d, want 429 once the failure budget is spent", rl.maxFails+1, code)
+		t.Fatalf("timeout %d: status %d, want 429 once the stall budget is spent", rl.maxFails+1, code)
+	}
+}
+
+// TestRecoveryOpportunityClearedWhenFailureWindowResets checks that every path
+// that starts a new failure window also hands back the window's cold recovery
+// comparison. Enrollment resets the window through tryBeginAuthLocked and
+// finishAuthLocked, so a spent opportunity must not carry into the next
+// lockout.
+func TestRecoveryOpportunityClearedWhenFailureWindowResets(t *testing.T) {
+	t.Parallel()
+	const ip = "203.0.113.60"
+	for _, tc := range []struct {
+		name  string
+		reset func(rl *RateLimiter)
+	}{
+		{"begin auth after expiry", func(rl *RateLimiter) {
+			if !rl.tryBeginAuth(ip) {
+				t.Fatal("expired window must admit")
+			}
+		}},
+		{"failure recorded after expiry", func(rl *RateLimiter) { rl.finishAuth(ip, false) }},
+		{"limiter check with a check in flight", func(rl *RateLimiter) {
+			rl.mu.Lock()
+			rl.attempts[limiterKey(ip)].inFlight = 1
+			rl.mu.Unlock()
+			if rl.IsRateLimited(ip) {
+				t.Fatal("expired window must not be limited")
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rl := NewRateLimiter()
+			defer rl.Stop()
+			rl.window = 100 * time.Millisecond
+			lockOut(rl, ip)
+			if _, ok := rl.reserveRecovery(ip); !ok {
+				t.Fatal("locked source must have a recovery opportunity")
+			}
+			time.Sleep(rl.window + 50*time.Millisecond)
+			tc.reset(rl)
+			// Lock it out again inside the new window.
+			rl.mu.Lock()
+			rl.attempts[limiterKey(ip)].count = rl.maxFails
+			rl.attempts[limiterKey(ip)].firstFail = time.Now()
+			rl.mu.Unlock()
+			if !rl.recoveryAvailable(ip) {
+				t.Fatal("a spent recovery from the previous window carried into the new one")
+			}
+		})
 	}
 }

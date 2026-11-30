@@ -295,14 +295,16 @@ func readLine(r io.Reader) (string, error) {
 // the resulting PHC string. The result can be stored as TOKEN_HASH. On a
 // terminal the token is read with echo off; piped input is read as is.
 func runHashToken(stdin io.Reader, stdout, stderr io.Writer) int {
-	fmt.Fprint(stderr, "Enter token: ")
+	const prompt = "Enter token: "
 	var (
 		line string
 		err  error
 	)
 	if f, ok := stdin.(*os.File); ok && isCharDevice(f) {
-		line, err = readSecretLine(f, stderr)
+		// The prompt is printed once echo is off, not before.
+		line, err = readSecretLine(f, stderr, prompt)
 	} else {
+		fmt.Fprint(stderr, prompt)
 		line, err = readLine(stdin)
 	}
 	if err != nil {
@@ -310,7 +312,6 @@ func runHashToken(stdin io.Reader, stdout, stderr io.Writer) int {
 		case errors.Is(err, errNoInput):
 			fmt.Fprintln(stderr, "no input provided")
 		case errors.Is(err, errTerminalInput):
-			fmt.Fprintln(stderr)
 			fmt.Fprintln(stderr, err)
 		default:
 			fmt.Fprintf(stderr, "error reading input: %v\n", err)

@@ -293,6 +293,13 @@ func TestPrecheckSignatureHeadersMatchesVerification(t *testing.T) {
 		"unknown key":       {func(r *http.Request) { r.Header.Set(HeaderKeyID, "0000000000000000") }, ErrUnknownKey},
 		"bad timestamp":     {func(r *http.Request) { r.Header.Set(HeaderTimestamp, "soon") }, ErrBadSignature},
 		"bad signature enc": {func(r *http.Request) { r.Header.Set(HeaderSignature, "!!!") }, ErrInvalidSig},
+		"short signature": {func(r *http.Request) {
+			r.Header.Set(HeaderSignature, base64.RawURLEncoding.EncodeToString(make([]byte, ed25519.SignatureSize-1)))
+		}, ErrBadSignature},
+		"long signature": {func(r *http.Request) {
+			r.Header.Set(HeaderSignature, base64.RawURLEncoding.EncodeToString(make([]byte, ed25519.SignatureSize+1)))
+		}, ErrBadSignature},
+		"huge signature": {func(r *http.Request) { r.Header.Set(HeaderSignature, strings.Repeat("A", 1<<16)) }, ErrBadSignature},
 	} {
 		req := valid()
 		tc.mutate(req)

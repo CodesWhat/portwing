@@ -447,11 +447,6 @@ func appendLockedLine(path, line string, check func(*os.File) error) (err error)
 		if cerr := f.Close(); cerr != nil && err == nil {
 			err = fmt.Errorf("closing authorized_keys: %w", cerr)
 		}
-		if err == nil && created {
-			if syncErr := syncRotationStateDirectory(filepath.Dir(path)); syncErr != nil {
-				err = fmt.Errorf("persisting authorized_keys directory entry: %w", syncErr)
-			}
-		}
 	}()
 	if check != nil {
 		if err := check(f); err != nil {
@@ -462,6 +457,14 @@ func appendLockedLine(path, line string, check func(*os.File) error) (err error)
 		// Never glue the new lines onto an unterminated last line.
 		line = "\n" + line
 	}
+	// The first line in an empty file must also persist the file's directory
+	// entry. The creator isn't always the process that gets the lock first: if
+	// the file vanished after startup, one process can recreate it and another
+	// win the flock and append, and the creator then sees the burn and writes
+	// nothing. Deciding on emptiness under the lock leaves the winner holding
+	// the duty, so an acknowledged enrollment can't be lost to a crash.
+	info, statErr := f.Stat()
+	firstLine := created || statErr != nil || info.Size() == 0
 	// Sync before reporting success: a burn lost to a crash would re-arm the
 	// token on the next start.
 	_, err = fmt.Fprintln(f, line)
@@ -470,6 +473,11 @@ func appendLockedLine(path, line string, check func(*os.File) error) (err error)
 	}
 	if err != nil {
 		return fmt.Errorf("writing authorized_keys: %w", err)
+	}
+	if firstLine {
+		if syncErr := syncRotationStateDirectory(filepath.Dir(path)); syncErr != nil {
+			return fmt.Errorf("persisting authorized_keys directory entry: %w", syncErr)
+		}
 	}
 	return nil
 }

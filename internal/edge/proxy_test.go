@@ -8,6 +8,7 @@ package edge
 // environment behaviour runs in a child process with a fresh environment.
 
 import (
+	"bufio"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
@@ -393,6 +394,34 @@ func TestConnectProxyAuthRequiredReturnsError(t *testing.T) {
 	}
 	if errors.Is(err, errFatal) {
 		t.Fatalf("proxy refusal must stay retryable, got fatal: %v", err)
+	}
+}
+
+// A proxy that sends a definite refusal head and then withholds the declared
+// body must not hold the exchange until the handshake deadline: the status is
+// already known.
+func TestProxyConnectExchangeReturnsOnRefusalHeadWithoutDrainingBody(t *testing.T) {
+	t.Parallel()
+
+	client, server := net.Pipe()
+	t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
+	go func() {
+		_, _ = bufio.NewReader(server).ReadString('\n')
+		_, _ = io.WriteString(server, "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 1000\r\n\r\n")
+		// Never send the body; keep the connection open.
+	}()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- proxyConnectExchange(client, &url.URL{Scheme: "http", Host: "proxy.test:3128"}, "controller.test:443")
+	}()
+	select {
+	case err := <-errCh:
+		if err == nil || !strings.Contains(err.Error(), "status 407") {
+			t.Fatalf("err = %v, want the numeric 407 status", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("proxyConnectExchange blocked draining the withheld refusal body")
 	}
 }
 

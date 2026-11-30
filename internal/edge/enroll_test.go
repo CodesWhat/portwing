@@ -850,3 +850,29 @@ func waitForPong(t *testing.T, ctrl *websocket.Conn) {
 		}
 	}
 }
+
+// Not parallel: it swaps the global slog default.
+func TestEnrollCodeInControllerRequestIDAndFrameTypeIsRedactedFromLogs(t *testing.T) {
+	buf := captureSlog(t)
+	c, _, w := newCancelClient(t)
+	c.cfg.EnrollCode = testEnrollCode
+
+	id := "id-" + testEnrollCode
+	for i := 0; i < 2; i++ { // the second registration is the duplicate
+		sendEnvelope(t, w.c, protocol.TypeRequest, protocol.RequestMessage{RequestID: id, Method: "POST", Path: "/build", BodyStream: true})
+	}
+	sendEnvelope(t, w.c, "zz-"+testEnrollCode, struct{}{})
+	expectType(t, w.c, protocol.TypeError) // the duplicate-requestId rejection
+	sendCancel(t, w, "unknown-"+testEnrollCode, "reason "+testEnrollCode)
+	pingBarrier(t, w)
+
+	logs := buf.String()
+	for _, want := range []string{"duplicate requestId", "unhandled message type", "[redacted]"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("expected %q in logs:\n%s", want, logs)
+		}
+	}
+	if strings.Contains(logs, testEnrollCode) {
+		t.Fatalf("enrollment code leaked into logs:\n%s", logs)
+	}
+}

@@ -25,7 +25,16 @@ mkdir -m 0700 portwing-creds && cd portwing-creds &&
 export DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)
 ```
 
-Validate a file without starting anything:
+That leaves you inside `portwing-creds`. Each manifest reads its credential from `./portwing_token.txt` or `./portwing_ed25519.pem` relative to the manifest, so copy the one you're running, and its sockguard policy if it has one, in beside the credential and run Compose from here:
+
+```bash
+cp ../docker-compose.standard.yml .
+cp ../docker-compose.edge.yml .
+cp ../docker-compose.with-sockguard.yml ../sockguard.yaml .
+cp ../docker-compose.edge-with-exec.yml ../sockguard-with-exec.yaml .
+```
+
+The edge manifests read `./portwing_ed25519.pem` instead of the token; their headers show how to generate it. Validate a file without starting anything:
 
 ```bash
 docker compose -f docker-compose.standard.yml config -q
@@ -39,6 +48,9 @@ edge-mode operations listener on the private Compose network, and forwards the
 audit file through Fluent Bit. The example's stdout output is immediately
 collectable by Docker; replace its output block with the destination used by
 your SIEM or log platform.
+
+Run this from the `examples` directory, not `portwing-creds`; the profile's
+manifest reads its credentials from the directory above `observability/`.
 
 ```bash
 mkdir -p runtime/standard-audit runtime/edge-audit tls

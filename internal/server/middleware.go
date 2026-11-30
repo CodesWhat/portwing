@@ -84,6 +84,10 @@ type RateLimiter struct {
 	mu       sync.Mutex
 	attempts map[string]*ipAttempts
 	abuse    map[string]*ipAttempts
+	// stalls counts signed requests whose body read hit the pre-auth
+	// deadline, apart from failed credentials: a slow controller's stalled
+	// uploads say nothing about whether its credentials are good.
+	stalls   map[string]*ipAttempts
 	maxFails int
 	window   time.Duration
 	maxIPs   int
@@ -149,6 +153,7 @@ func NewRateLimiter() *RateLimiter {
 	rl := &RateLimiter{
 		attempts:              make(map[string]*ipAttempts),
 		abuse:                 make(map[string]*ipAttempts),
+		stalls:                make(map[string]*ipAttempts),
 		maxFails:              10,
 		window:                time.Minute,
 		maxIPs:                10000,
@@ -202,6 +207,11 @@ func (rl *RateLimiter) sweepExpired(now time.Time) {
 			delete(rl.abuse, ip)
 		}
 	}
+	for ip, a := range rl.stalls {
+		if now.Sub(a.firstFail) > rl.window {
+			delete(rl.stalls, ip)
+		}
+	}
 }
 
 func (rl *RateLimiter) isAbuseRateLimited(ip string) bool {
@@ -243,6 +253,40 @@ func (rl *RateLimiter) recordAbuse(ip string) {
 	a.count++
 }
 
+// recordStall records a signed request whose body stalled past the pre-auth
+// read deadline and reports whether the source is already at its stall limit
+// within the window (or can't be tracked because the table is full). Stalls
+// have their own budget so they never spend the credential-failure budget that
+// gates enrollment and cold TOKEN_HASH recovery, yet one source still can't
+// keep re-opening stalled uploads indefinitely.
+func (rl *RateLimiter) recordStall(ip string) bool {
+	ip = limiterKey(ip)
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if rl.stalls == nil {
+		rl.stalls = make(map[string]*ipAttempts)
+	}
+	now := time.Now()
+	a, ok := rl.stalls[ip]
+	if !ok {
+		if len(rl.stalls) >= rl.maxIPs {
+			return true
+		}
+		rl.stalls[ip] = &ipAttempts{count: 1, firstFail: now}
+		return false
+	}
+	if now.Sub(a.firstFail) > rl.window {
+		a.count = 1
+		a.firstFail = now
+		return false
+	}
+	if a.count >= rl.maxFails {
+		return true
+	}
+	a.count++
+	return false
+}
+
 // IsRateLimited returns true if the given IP has exceeded the failure threshold
 // within the current window.
 func (rl *RateLimiter) IsRateLimited(ip string) bool {
@@ -267,6 +311,7 @@ func (rl *RateLimiter) IsRateLimited(ip string) bool {
 		} else {
 			a.count = 0
 			a.firstFail = time.Time{}
+			a.recoveryUsed = false
 		}
 		return false
 	}
@@ -289,6 +334,7 @@ func (rl *RateLimiter) tryBeginAuthLocked(ip string) bool {
 	if ok && !a.firstFail.IsZero() && time.Since(a.firstFail) > rl.window {
 		a.count = 0
 		a.firstFail = time.Time{}
+		a.recoveryUsed = false
 	}
 	if !ok {
 		if len(rl.attempts) >= rl.maxIPs {
@@ -341,6 +387,7 @@ func (rl *RateLimiter) finishAuthLocked(ip string, success bool) {
 	if a.firstFail.IsZero() || now.Sub(a.firstFail) > rl.window {
 		a.count = 1
 		a.firstFail = now
+		a.recoveryUsed = false
 		return
 	}
 	a.count++
@@ -765,6 +812,11 @@ func boundPreAuthBody(next http.Handler) http.Handler {
 		}
 		if r.ContentLength != 0 {
 			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(authBodyReadDeadline))
+		} else {
+			// The server's ReadTimeout covers the whole request. With no body
+			// to read it has nothing to bound, and left armed it would expire
+			// under a slow handler and cancel the request context.
+			clearPreAuthDeadline(w)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -921,13 +973,14 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 				}
 				if err != nil {
 					if isDeadlineExceeded(err) {
-						// A body that stalls past the deadline is an
-						// unauthenticated failure like any other, so it spends
-						// the source's failure budget. Otherwise one source
-						// could keep re-opening stalled uploads indefinitely.
+						// A stalled body is not a credential failure: it must
+						// not spend the failure budget, or a slow controller
+						// would lock itself out of enrollment and TOKEN_HASH
+						// recovery. It has its own budget so one source still
+						// can't keep re-opening stalled uploads indefinitely.
 						// The body is half-sent, so the reply must not wait on
 						// net/http draining it.
-						if rl.recordAuthFailure(clientIP) {
+						if rl.recordStall(clientIP) {
 							rejectLockedOut(w, r, clientIP, auditor, reg)
 							return
 						}
