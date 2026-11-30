@@ -308,12 +308,44 @@ func parseSignatureHeaders(r *http.Request, registry *KeyRegistry) (signatureHea
 		return signatureHeaders{}, ErrBadSignature
 	}
 
-	// Decode signature (base64url, no padding).
+	// Decode signature (base64url, no padding). Only an exactly 64-byte
+	// signature can verify, so any other length is refused before the header is
+	// decoded and, for a well-formed encoding, reported as a failed verification
+	// like it always was.
+	if len(sigHeader) != encodedSignatureLen {
+		if !isRawURLBase64(sigHeader) {
+			return signatureHeaders{}, ErrInvalidSig
+		}
+		return signatureHeaders{}, ErrBadSignature
+	}
 	sig, err := base64.RawURLEncoding.DecodeString(sigHeader)
 	if err != nil {
 		return signatureHeaders{}, ErrInvalidSig
 	}
+	if len(sig) != ed25519.SignatureSize {
+		return signatureHeaders{}, ErrBadSignature
+	}
 	return signatureHeaders{kid: kidHeader, nonce: nonceHeader, tsUnix: tsUnix, sig: sig, key: key}, nil
+}
+
+// encodedSignatureLen is the length of an unpadded base64url Ed25519 signature.
+var encodedSignatureLen = base64.RawURLEncoding.EncodedLen(ed25519.SignatureSize)
+
+// isRawURLBase64 reports whether s would decode as unpadded base64url,
+// without allocating the decoded bytes.
+func isRawURLBase64(s string) bool {
+	if len(s)%4 == 1 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // PrecheckSignatureHeaders runs the header-only checks of VerifyRequestDetailed
