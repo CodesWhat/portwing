@@ -88,14 +88,6 @@ if [ "${declared_fuzzers}" != "${listed_fuzzers}" ]; then
 	comm -13 <(printf '%s\n' "${declared_fuzzers}") <(printf '%s\n' "${listed_fuzzers}") >&2
 fi
 
-lefthook_fuzz_entries="$(
-	awk '
-		/^[[:space:]]*for entry in \\[[:space:]]*$/ { in_entries = 1 }
-		in_entries { print }
-		in_entries && /;[[:space:]]*do[[:space:]]*$/ { exit }
-	' lefthook.yml
-)"
-
 # The caller's list lives in .github/ci-fuzzers.json; the changes job narrows
 # it per PR. One compact object per line, same shape the workflow emits.
 caller_fuzz_inventory="$(jq -c '.[]' .github/ci-fuzzers.json)"
@@ -120,12 +112,9 @@ for spec in "${fuzzers[@]}"; do
 	cflite_entry="^build_fuzzer[[:space:]]+$(escape_ere "${cflite_pkg}")[[:space:]]+${fuzzer_regex}\$"
 	workflow_mapping="^[[:space:]]*-[[:space:]]*\\{[[:space:]]*name:[[:space:]]*${fuzzer_regex}[[:space:]]*,[[:space:]]*pkg:[[:space:]]*${pkg_regex}[[:space:]]*\\}[[:space:]]*$"
 	caller_mapping="{\"name\":\"${fuzzer}\",\"pkg\":\"${pkg}\"}"
-	lefthook_entry="^[[:space:]]*\"${fuzzer_regex}[[:space:]]+${pkg_regex}\"([[:space:]]+\\\\|;[[:space:]]*do)[[:space:]]*$"
 
 	grep -Fq "${caller_mapping}" <<<"${caller_fuzz_inventory}" ||
 		fail ".github/ci-fuzzers.json must list ${fuzzer} in ${pkg}"
-	grep -Eq "${lefthook_entry}" <<<"${lefthook_fuzz_entries}" ||
-		fail "lefthook.yml must run ${fuzzer} in ${pkg}"
 	# Nightly's matrix still carries every target, replay tier included — the
 	# split happens per-step inside that job (see the "must gate a Replay
 	# step" checks below), not by dropping a target from the matrix.
@@ -188,9 +177,10 @@ cache_restore_prefix='            fuzz-corpus-v1-${{ runner.os }}-${{ matrix.fuz
 cache_save_guard="        if: always() && steps.corpus.outputs.generated != ''"
 
 # Crash classification (PW-5.10): scripts/ci/fuzz-run.sh is the single owner
-# of the retry/classify loop for all four callers — lefthook.yml,
+# of the retry/classify loop for its three callers —
 # scripts/ci/go-fuzz.sh, quality-fuzz-nightly.yml and quality-fuzz-monthly.yml
-# — instead of each one reimplementing it. Go prints a different message once
+# (lefthook.yml dropped its fuzz smoke in favour of CI) — instead of each one
+# reimplementing it. Go prints a different message once
 # a crasher already lives in the committed seed corpus (re-tested before
 # anything new runs) than it does on first discovery, so the shared script
 # has to grep both or every run after the first silently falls through to
@@ -245,7 +235,7 @@ grep -Fxq "${crash_classifier_seed_regression}" <<<"${fuzz_run_script_code}" ||
 # and separately to a non-comment `bash .../fuzz-run.sh` line — not just "the
 # path or FUZZ_RETRIES=2 appear somewhere in the file", which a stale comment
 # can satisfy on its own once a caller's real call is commented out.
-for caller in lefthook.yml scripts/ci/go-fuzz.sh .github/workflows/quality-fuzz-nightly.yml .github/workflows/quality-fuzz-monthly.yml; do
+for caller in scripts/ci/go-fuzz.sh .github/workflows/quality-fuzz-nightly.yml .github/workflows/quality-fuzz-monthly.yml; do
 	caller_code="$(strip_comments "${caller}")"
 
 	grep -Eq "grep.*${crash_pattern_first_discovery}" <<<"${caller_code}" &&

@@ -2,25 +2,27 @@
 # Lefthook configuration for portwing.
 #
 # Pre-push pipeline (piped = sequential, fail-fast):
+#   0. Push scope (records a delete-only push so the heavy steps skip)
 #   1. Clean-tree check (no stray artifacts before push)
-#   2. Package release contract (docs/config agreement, sub-second) and the
-#      docs archive contract
-#   3. GoReleaser snapshot dry-run (full release pipeline, skip publish)
-#   4. Pinned golangci-lint through the isolated CI adapter
-#   5. Qlty full-repository check
-#   6. go test -race
-#   7. govulncheck (reachable CVEs in deps + stdlib)
-#   8. Go fuzz smoke (5 s per fuzzer, all 10 fuzzers) — tier 0 of the fuzz
-#      strategy. Catches broken fuzz drivers and stale seed corpora before
-#      the push leaves the machine. Real coverage tiers live in
-#      .github/workflows/ci-verify.yml (60 s, every push/PR) and
-#      quality-fuzz-nightly.yml (5 m, daily).
-#   9. actionlint + zizmor (workflow correctness + security)
-#  10. Web analytics contract, lint, knip dead-code scan, and production
-#      static build
+#   2. Package release contract (docs/config agreement, sub-second), the docs
+#      archive contract, and the changed-package helper's own test
+#   3. Pinned golangci-lint through the isolated CI adapter, changed packages only
+#   4. Qlty full-repository check
+#   5. go test -race, changed packages only
+#   6. govulncheck, only when go.mod or go.sum changed
+#   7. actionlint + zizmor (workflow correctness + security)
+#   8. Web analytics contract, lint, knip dead-code scan, and production
+#      static build, only when website/, docs/, analytics/ or the npm
+#      manifests changed
 #
-# Tools that may not be installed locally (goreleaser, govulncheck,
-# actionlint, zizmor) are skipped when absent — CI still enforces them.
+# Full suites run in CI, not here. Locally a push runs only package-scoped
+# tests and lint for what changed (scripts/ci/changed-go-packages.sh computes
+# the set from the merge-base with the push target). The GoReleaser snapshot,
+# fuzz smoke, full race and coverage runs and multi-platform builds are left to
+# CI; the required check contexts are unchanged.
+#
+# Tools that may not be installed locally (govulncheck, actionlint, zizmor) are
+# skipped when absent — CI still enforces them.
 
 commit-msg:
   commands:
@@ -44,6 +46,14 @@ pre-commit:
 pre-push:
   piped: true
   commands:
+    # Reads the ref lines git sends on stdin and records whether this push only
+    # deletes refs. The heavy commands below skip on a delete-only push.
+    scope:
+      run: bash scripts/ci/prepush-scope.sh
+      use_stdin: true
+      priority: -1
+      timeout: 10s
+
     clean-tree:
       run: |
         if ! git diff --quiet --exit-code || ! git diff --cached --quiet --exit-code; then
@@ -59,7 +69,7 @@ pre-push:
     # being cut, so a README or docs change that breaks the contract sat green
     # from the PR that introduced it until someone tried to ship. This is pure
     # grep and awk against files already on disk, so it costs well under a
-    # second and belongs ahead of the three-minute goreleaser run.
+    # second and belongs ahead of the lint and test steps.
     release-contract:
       run: bash scripts/package-release-config-test.sh
       fail_text: "Package release contract broken — see the FAIL lines above"
@@ -83,18 +93,29 @@ pre-push:
       priority: 1
       timeout: 30s
 
-    # Full release dry-run — mirrors what release.yml runs in CI, minus
-    # publish. Catches goreleaser config, build, archive, and dirty-tree
-    # bugs locally before they surface in a tagged release.
-    goreleaser-snapshot:
-      run: goreleaser release --snapshot --clean --skip=sign,docker,publish,sbom
-      skip:
-        - run: '! command -v goreleaser >/dev/null 2>&1'
-      priority: 2
-      timeout: 3m
+    # The changed-package helper that scopes go-lint, go-test, govulncheck and
+    # web below. Throwaway git repos, no network. CI runs the same test from
+    # scripts/ci/go-release-check.sh ("Go CI / GoReleaser Config").
+    changed-packages-helper:
+      run: bash scripts/ci/changed-go-packages-test.sh
+      fail_text: "changed-go-packages helper test failed — see the FAIL lines above"
+      priority: 1
+      timeout: 60s
 
+    # Changed packages only; same pinned binary and .golangci.yml as CI's
+    # "Go CI / Lint" job, which lints ./... on every PR. A go.mod, go.sum or
+    # .golangci.yml change widens the set to ./... (see the helper).
     go-lint:
-      run: ./scripts/ci/go-lint.sh
+      run: |
+        pkgs="$(bash scripts/ci/changed-go-packages.sh {1})"
+        if [ -z "$pkgs" ]; then
+          echo "No Go packages changed; skipping golangci-lint (CI runs it on ./...)."
+          exit 0
+        fi
+        # shellcheck disable=SC2086
+        ./scripts/ci/go-lint.sh $pkgs
+      skip:
+        - run: 'grep -qx delete "$(git rev-parse --git-dir)/portwing-prepush-scope" 2>/dev/null'
       priority: 3
       timeout: 4m
 
@@ -103,61 +124,46 @@ pre-push:
       priority: 4
       timeout: 4m
 
+    # Changed packages only. The full -race suite, with coverage, is CI's
+    # "Go CI / Build & Test" job (scripts/ci/go-test.sh).
+    #
     # -count=1 disables the test cache. Without it a cached pass can be served
     # for a package whose source changed only in ways the cache key misses,
     # so a newly-introduced race is reported as green locally. CI runs on a
     # cold cache; this keeps the local gate honest about what it checked.
     go-test:
-      run: go test -race -count=1 ./...
+      run: |
+        pkgs="$(bash scripts/ci/changed-go-packages.sh {1})"
+        if [ -z "$pkgs" ]; then
+          echo "No Go packages changed; skipping go test (CI runs the full suite)."
+          exit 0
+        fi
+        # shellcheck disable=SC2086
+        go test -race -count=1 $pkgs
+      skip:
+        - run: 'grep -qx delete "$(git rev-parse --git-dir)/portwing-prepush-scope" 2>/dev/null'
       priority: 5
       timeout: 5m
 
+    # Only when go.mod or go.sum changed; that is the only way a push alters the
+    # reachable-CVE answer on its own. CI's "Go CI / Govulncheck" job runs
+    # scripts/ci/go-govulncheck.sh on every PR and covers the rest.
     govulncheck:
       run: govulncheck ./...
       skip:
         - run: '! command -v govulncheck >/dev/null 2>&1'
+        - run: 'grep -qx delete "$(git rev-parse --git-dir)/portwing-prepush-scope" 2>/dev/null'
+        - run: '! bash scripts/ci/changed-go-packages.sh --files {1} | grep -Eq "^(go\.mod|go\.sum)$"'
       priority: 6
       timeout: 2m
 
-    # Fuzz smoke — 5 s per fuzzer, all 10 in series. Keep a finite Go
-    # watchdog above the tiny smoke budget so a hung input fails with a
-    # stack dump instead of consuming the hook timeout.
-    #
-    # Cap worker count below the core count: Go fuzzing defaults to one worker
-    # per GOMAXPROCS, and on a many-core machine that pins every core, starving
-    # the coordinator goroutine until a worker misses its sync deadline and the
-    # run dies with a spurious "context deadline exceeded". Always leave at
-    # least one core for the coordinator — max(1, min(4, cores-1)) — which holds
-    # even at 4 cores; cap at 4 since a 5 s smoke needs no more. It only has to
-    # catch broken drivers / stale corpora; coverage tiers live in CI/nightly.
-    go-fuzz:
-      run: |
-        set -e
-        cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
-        workers=$(( cores > 1 ? cores - 1 : 1 ))
-        [ "$workers" -gt 4 ] && workers=4
-        # Retry-once-on-flake and crash classification live in
-        # scripts/ci/fuzz-run.sh (PW-5.10), shared with scripts/ci/go-fuzz.sh
-        # and the nightly/monthly deep-fuzz workflows. `set -e` above stops
-        # this loop at the first fuzzer whose call exits non-zero, same as
-        # the inline retry loop this replaced.
-        for entry in \
-          "FuzzParsePHC ./internal/server/" \
-          "FuzzParseTrustedProxies ./internal/server/" \
-          "FuzzParseImageRef ./internal/adapter/" \
-          "FuzzParseLabels ./internal/adapter/drydock/" \
-          "FuzzMCPHandler ./internal/mcp/" \
-          "FuzzEnvelope ./internal/protocol/" \
-          "FuzzVerifyRequest ./internal/auth/" \
-          "FuzzDecodeContainerLogStream ./internal/docker/" \
-          "FuzzComposeRequestValidate ./internal/docker/" \
-          "FuzzParseKeyLine ./internal/auth/" \
-          "FuzzEdgeRequestPath ./internal/edge/"; do
-          set -- $entry
-          FUZZ_RETRIES=2 FUZZ_TIMEOUT=1m FUZZ_PARALLEL="$workers" bash scripts/ci/fuzz-run.sh "$2" "$1" 5s
-        done
-      priority: 7
-      timeout: 3m
+    # Fuzz smoke is not run here. CI fuzzes the selected fuzzers on every PR:
+    # "Go CI / Go Fuzz (...)" jobs (ci-go-receipt.yml, scripts/ci/go-fuzz.sh,
+    # picked by scripts/ci/select-fuzzers.sh in ci-verify.yml) and
+    # quality-fuzz-cflite-pr.yml ("ClusterFuzzLite (code change)").
+    # The GoReleaser snapshot is not run here either; "Go CI / GoReleaser
+    # Config" (scripts/ci/go-release-check.sh, `goreleaser check`) runs on every
+    # PR, and RELEASING.md's "Release build before tagging" covers the snapshot.
 
     actionlint:
       glob: '.github/workflows/*.yml'
@@ -178,10 +184,13 @@ pre-push:
     # Runs check:web, which chains version-contract, tests, biome lint,
     # knip (dead files/exports/unlisted deps across website, docs,
     # analytics — config in knip.json), build, page-weight budget, and
-    # lighthouse. CI's node-ci "Web Contract" job runs the same
-    # check:web script, so knip is gated there too without a second,
-    # duplicate invocation here.
+    # lighthouse. Only when website/, docs/, analytics/, package.json or
+    # package-lock.json changed. CI's node-ci "Web Contract" job runs the
+    # same check:web script on every PR, so knip is gated there too.
     web:
       run: npm run check:web
+      skip:
+        - run: 'grep -qx delete "$(git rev-parse --git-dir)/portwing-prepush-scope" 2>/dev/null'
+        - run: '! bash scripts/ci/changed-go-packages.sh --files {1} | grep -Eq "^(website/|docs/|analytics/|package\.json$|package-lock\.json$)"'
       priority: 10
       timeout: 15m

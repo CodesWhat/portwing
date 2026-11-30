@@ -111,7 +111,7 @@ The `website`, `docs`, and `analytics` npm workspaces (plus the root
 `scripts/` workspace) are checked for dead files, unused exports, and
 unlisted/unused dependencies by [knip](https://knip.dev), configured in
 `knip.json`. Run it with `npm run knip`; it also runs as part of
-`npm run check:web` (lefthook pre-push and CI's node-ci "Web Contract" job).
+`npm run check:web` (CI's node-ci "Web Contract" job on every PR, and lefthook pre-push when `website/`, `docs/`, `analytics/` or the npm manifests changed).
 
 `knip.json` is plain JSON, so the reasons behind each entry live here instead
 of inline comments:

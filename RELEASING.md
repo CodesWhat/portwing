@@ -45,7 +45,7 @@
 
 6. **No source version bump needed** — the binary's version is injected at build time via GoReleaser ldflags (`-X github.com/codeswhat/portwing/internal/protocol.AgentVersion={{.Version}}`). `AgentVersion` in `internal/protocol/version.go` must stay a `var`: `-X` silently does nothing to a `const`.
 
-7. **Lefthook pre-push** — runs automatically on `git push`. Sequence: clean-tree → release contract (`scripts/package-release-config-test.sh`) and docs archive contract (`scripts/docs-archive-config-test.sh`) → goreleaser snapshot → lint → Qlty → test (-race) → govulncheck → fuzz smoke → actionlint → zizmor → web (`npm run check:web`). The push is blocked if any step fails. The snapshot skips `docker`, so pre-push doesn't build the container image; see [Release build before tagging](#release-build-before-tagging).
+7. **Lefthook pre-push** — runs automatically on `git push`. Full suites run in CI, not here; the hook runs only what the push changed. Sequence: clean-tree → release contract (`scripts/package-release-config-test.sh`), docs archive contract (`scripts/docs-archive-config-test.sh`) and the changed-package helper test → lint and test (-race) on the changed Go packages only → Qlty → govulncheck (only when `go.mod` or `go.sum` changed) → actionlint → zizmor → web (`npm run check:web`, only when `website/`, `docs/`, `analytics/` or the npm manifests changed). GoReleaser, fuzz smoke and the full race run are left to CI. The push is blocked if any step fails. Pre-push runs no GoReleaser snapshot and builds no container image; see [Release build before tagging](#release-build-before-tagging).
 
 ---
 
@@ -201,8 +201,8 @@ Run this on the promotion head (the `dev/v1.0` commit being promoted) before
 you dispatch `release-cut.yml`. A tag is permanent: on 2026-11-27 a patch was
 tagged, then GoReleaser failed in the Compose build stage of
 `Dockerfile.release` on missing `go.sum` entries, which left a tag with no
-GitHub release and no images. The lefthook pre-push snapshot above passes
-`--skip=sign,docker,publish,sbom`, so it never builds the image. This step does.
+GitHub release and no images. The lefthook pre-push hook no longer runs a snapshot, and the PR
+GoReleaser check only validates config, so neither builds the image. This step does.
 
 1. Snapshot the full pipeline the way `release.yml` runs it, minus publish and
    signing:
