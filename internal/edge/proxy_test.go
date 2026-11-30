@@ -9,6 +9,7 @@ package edge
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -205,7 +206,7 @@ func TestProxyFuncEnvironment(t *testing.T) {
 	}{
 		{"https proxy", "https", []string{"HTTPS_PROXY=http://proxy.example:3128"}, "http://proxy.example:3128"},
 		{"http proxy for plain scheme", "http", []string{"HTTP_PROXY=http://plain.example:8080"}, "http://plain.example:8080"},
-		{"proxy credentials in url", "https", []string{"HTTPS_PROXY=http://user:pw@proxy.example:3128"}, "http://user:pw@proxy.example:3128"},
+		{"proxy credentials in url", "https", []string{"HTTPS_PROXY=https://user:pw@proxy.example:3128"}, "https://user:pw@proxy.example:3128"},
 		{"no_proxy exact host", "https", []string{"HTTPS_PROXY=http://proxy.example:3128", "NO_PROXY=controller.corp"}, "direct"},
 		{"no_proxy domain suffix", "https", []string{"HTTPS_PROXY=http://proxy.example:3128", "NO_PROXY=.corp"}, "direct"},
 		{"no_proxy other host", "https", []string{"HTTPS_PROXY=http://proxy.example:3128", "NO_PROXY=other.corp"}, "http://proxy.example:3128"},
@@ -339,7 +340,15 @@ func connectViaRawProxy(t *testing.T, proxyAddr, controller string, timeout time
 
 func connectViaProxyURL(t *testing.T, proxyURL *url.URL, controller string, timeout time.Duration) (bool, time.Duration, error) {
 	t.Helper()
-	c := newWireClient(t, proxyTestConfig(controller))
+	return connectViaProxyConfig(t, proxyURL, proxyTestConfig(controller), nil, timeout)
+}
+
+// connectViaProxyConfig is connectViaProxyURL with the config and the https
+// proxy trust pool under the caller's control.
+func connectViaProxyConfig(t *testing.T, proxyURL *url.URL, cfg *config.Config, proxyRoots *x509.CertPool, timeout time.Duration) (bool, time.Duration, error) {
+	t.Helper()
+	c := newWireClient(t, cfg)
+	c.proxyRootCAs = proxyRoots
 	c.proxy = func(*http.Request) (*url.URL, error) { return proxyURL, nil }
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -379,15 +388,15 @@ func TestConnectProxyAuthRequiredReturnsError(t *testing.T) {
 	if established {
 		t.Fatal("established = true through a refusing proxy")
 	}
-	if err == nil || !strings.Contains(err.Error(), "407 Proxy Authentication Required") {
-		t.Fatalf("err = %v, want the 407 status", err)
+	if err == nil || !strings.Contains(err.Error(), "status 407") {
+		t.Fatalf("err = %v, want the numeric 407 status", err)
 	}
 	if errors.Is(err, errFatal) {
 		t.Fatalf("proxy refusal must stay retryable, got fatal: %v", err)
 	}
 }
 
-func TestConnectProxyCredentialsSentAsProxyAuthorization(t *testing.T) {
+func TestConnectProxyCredentialsSentAsProxyAuthorizationWithOptIn(t *testing.T) {
 	t.Parallel()
 
 	controller := proxyTestController(t)
@@ -405,7 +414,9 @@ func TestConnectProxyCredentialsSentAsProxyAuthorization(t *testing.T) {
 		<-done
 	})
 	proxyURL := &url.URL{Scheme: "http", Host: proxy.addr, User: url.UserPassword("user", "pw")}
-	established, _, err := connectViaProxyURL(t, proxyURL, controller, 3*time.Second)
+	cfg := proxyTestConfig(controller)
+	cfg.AllowInsecureProxyAuth = true
+	established, _, err := connectViaProxyConfig(t, proxyURL, cfg, nil, 3*time.Second)
 	if !established {
 		t.Fatalf("established = false, want true (err=%v)", err)
 	}
