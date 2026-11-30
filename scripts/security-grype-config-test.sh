@@ -426,8 +426,8 @@ grep -Fxq '        run: ./scripts/check-grype-waiver-expiry.sh .grype.yaml' <<<"
 if grep -Eq '^[[:space:]]+(if|continue-on-error):' <<<"${expiry_step}"; then
 	fail "the expiry step must run on every event and must not continue on error"
 fi
-expiry_line="$(grep -n -F -- '- name: Enforce waiver expiry' <<<"${deps_block}" | head -n1 | cut -d: -f1)"
-first_scan_line="$(grep -n -F -- 'uses: anchore/scan-action@' <<<"${deps_block}" | head -n1 | cut -d: -f1)"
+expiry_line="$(grep -m1 -n -F -- '- name: Enforce waiver expiry' <<<"${deps_block}" | cut -d: -f1)"
+first_scan_line="$(grep -m1 -n -F -- 'uses: anchore/scan-action@' <<<"${deps_block}" | cut -d: -f1)"
 if [ -z "${expiry_line}" ] || [ -z "${first_scan_line}" ] || [ "${expiry_line}" -ge "${first_scan_line}" ]; then
 	fail "the expiry step must run before the first Grype scan"
 fi

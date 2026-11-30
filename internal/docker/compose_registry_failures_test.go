@@ -24,12 +24,15 @@ func TestParseOperatorConfig_MalformedKeyOrTail(t *testing.T) {
 	}
 }
 
-func TestOperatorConfigMarshal_RejectsInvalidAuthEntry(t *testing.T) {
+func TestOperatorConfigMarshal_PanicsOnUndecodedAuthEntry(t *testing.T) {
 	op := newOperatorConfig()
 	op.auths["reg.example.com"] = json.RawMessage(`{`)
-	if _, err := op.marshal(); err == nil {
-		t.Fatal("marshal accepted an auths entry that is not valid JSON")
-	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("marshal encoded an auths entry that is not valid JSON")
+		}
+	}()
+	op.marshal()
 }
 
 func TestOperatorDockerConfigDir_NoHomeDirectory(t *testing.T) {
