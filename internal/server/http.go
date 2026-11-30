@@ -151,7 +151,7 @@ type Server struct {
 	httpServer   *http.Server
 	startTime    time.Time
 
-	// metricsVerifier guards GET /metrics only: it adds the optional
+	// metricsVerifier guards GET and HEAD /metrics only: it adds the optional
 	// read-only metrics credential to what the standard verifier accepts. Nil
 	// means the route uses verifier like every other.
 	metricsVerifier tokenVerifier
@@ -532,8 +532,9 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	authWrap := func(h http.HandlerFunc) http.Handler {
 		return authWrapWith(s.verifier, h)
 	}
-	// The read-only metrics credential is accepted on GET /metrics and nowhere
-	// else, so /_portwing/metrics and every other route stay on authWrap.
+	// The read-only metrics credential is accepted on GET and HEAD /metrics (the
+	// "GET /metrics" pattern serves both) and nowhere else, so
+	// /_portwing/metrics and every other route stay on authWrap.
 	metricsAuthWrap := authWrap
 	if s.metricsVerifier != nil {
 		metricsAuthWrap = func(h http.HandlerFunc) http.Handler {

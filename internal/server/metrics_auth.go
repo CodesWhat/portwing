@@ -2,7 +2,7 @@
 
 package server
 
-// metricsCredentialVerifier is the verifier behind GET /metrics when
+// metricsCredentialVerifier is the verifier behind GET and HEAD /metrics when
 // PORTWING_METRICS_AUTH_FILE is set. It accepts the read-only metrics
 // credential or whatever the standard verifier accepts, so scrapers already
 // using the standard bearer keep working. It is installed on that one route;

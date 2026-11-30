@@ -100,7 +100,7 @@ type Config struct {
 	// every key (SIGNATURE_MIN_VERSION: 1 legacy, 2, or 3; default 1).
 	SignatureMinVersion int
 
-	// MetricsAuth is an optional read-only credential for GET /metrics
+	// MetricsAuth is an optional read-only credential for GET and HEAD /metrics
 	// (PORTWING_METRICS_AUTH_FILE). Standard mode accepts it on that route only;
 	// every other route still needs the standard credential. Never log it.
 	MetricsAuth string

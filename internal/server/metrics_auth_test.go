@@ -73,6 +73,20 @@ func TestMetricsCredentialWorksOnMetricsOnly(t *testing.T) {
 	}
 }
 
+// The route pattern serves HEAD as well as GET, so the metrics credential works
+// for both and the docs say so. Other methods on /metrics are not accepted.
+func TestMetricsCredentialWorksOnGetAndHeadOnly(t *testing.T) {
+	t.Parallel()
+	_, handler := newRouteTestServer(t, routeTestServerOpts{token: testStandardBearer, metricsAuth: testMetricsBearer})
+
+	if rec := serveWith(handler, 1, http.MethodHead, "/metrics", "bearer", testMetricsBearer); rec.Code != http.StatusOK {
+		t.Fatalf("HEAD /metrics with the metrics credential = %d, want 200", rec.Code)
+	}
+	if rec := serveWith(handler, 2, http.MethodPost, "/metrics", "bearer", testMetricsBearer); rec.Code == http.StatusOK {
+		t.Fatalf("POST /metrics with the metrics credential = %d, want it refused", rec.Code)
+	}
+}
+
 func TestMetricsCredentialStandardCredentialStillWorks(t *testing.T) {
 	t.Parallel()
 	_, handler := newRouteTestServer(t, routeTestServerOpts{token: testStandardBearer, metricsAuth: testMetricsBearer})
