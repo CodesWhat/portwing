@@ -1053,6 +1053,11 @@ require_exactly_one_active ".goreleaser.yml" \
 	'  draft: true' \
 	"GoReleaser must create the GitHub release as a draft; release.yml's promote job undrafts it after verification"
 
+require_exactly_one_active ".goreleaser.yml" \
+	'^[[:space:]]+replace_existing_draft:' \
+	'  replace_existing_draft: true' \
+	"GoReleaser must replace an existing draft so a rerun leaves exactly one draft for the tag"
+
 goreleaser_image_tags="$(active_lines ".goreleaser.yml" | awk '
 	/^dockers_v2:/ { in_images = 1; next }
 	in_images && /^[^[:space:]]/ { exit }

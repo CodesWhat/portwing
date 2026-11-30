@@ -7,6 +7,10 @@ release:
   # `promote` job has scanned and verified the pushed image and the assets.
   # Nothing is public (release page, version tag, `latest`) before that.
   draft: true
+  # A rerun of the release job after a later step failed rebuilds the same
+  # unpublished version; replace the draft it left behind so verification
+  # still finds exactly one draft for the tag.
+  replace_existing_draft: true
   # Mark rc/beta/alpha tags as GitHub prereleases so they don't surface as the
   # "Latest release"; stable tags create a normal release. (`promote` makes the
   # same stable-only call for the container `latest` tag.)

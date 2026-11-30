@@ -932,6 +932,13 @@ expect_release_contract_failure \
 	"the package release contract must reject a GoReleaser release that is published before verification"
 restore_goreleaser_config
 
+sed 's/^  replace_existing_draft: true$/  replace_existing_draft: false/' "${fixture}/.goreleaser.yml" >"${fixture}/.goreleaser.yml.tmp"
+mv "${fixture}/.goreleaser.yml.tmp" "${fixture}/.goreleaser.yml"
+expect_release_contract_failure \
+	"FAIL: GoReleaser must replace an existing draft" \
+	"the package release contract must reject a GoReleaser release that can leave two drafts for one tag"
+restore_goreleaser_config
+
 sed 's/^      - "staging-{{ .Version }}"$/      - "{{ .Version }}"/' "${fixture}/.goreleaser.yml" >"${fixture}/.goreleaser.yml.tmp"
 mv "${fixture}/.goreleaser.yml.tmp" "${fixture}/.goreleaser.yml"
 expect_release_contract_failure \
