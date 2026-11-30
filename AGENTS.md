@@ -63,6 +63,7 @@ PORTWING_TOKEN=<token> ./scripts/drydock-compat-check.sh http://localhost:3000
 ## Conventions
 
 - **Commits:** plain Conventional Commits, no emoji — `<type>(scope): <description>`, with optional scope (see CONTRIBUTING.md). Enforced by lefthook via `scripts/validate-commit-msg.sh`.
+- **Pre-push:** full suites run in CI, not locally. The lefthook pre-push hook runs `go test -race` and golangci-lint on the changed Go packages only (`scripts/ci/changed-go-packages.sh`), govulncheck only when `go.mod` or `go.sum` changed, and `check:web` only when web files changed. GoReleaser, fuzz smoke and full race or coverage runs are CI's. Never `--no-verify`.
 - **Branches:** `main` is production; one active dev branch is the next release; feature branches merge into the dev branch promptly and are deleted after merge.
 - **Tests:** table-driven with `httptest`; anything touching goroutines runs under `-race` in CI — write tests accordingly (no unsynchronized `httptest.ResponseRecorder` access from a handler goroutine; wrap with a mutex-guarded recorder).
 - **Errors:** wrap with `fmt.Errorf("context: %w", err)`; structured logging via `log/slog` only.

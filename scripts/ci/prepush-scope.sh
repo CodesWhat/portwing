@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# First lefthook pre-push command. git feeds the hook one line per ref on stdin
+# ("<local ref> <local sha> <remote ref> <remote sha>"), and lefthook hands that
+# stdin to a single command, so this one records whether the push only deletes
+# refs. The heavy commands skip when it did, since there is nothing to check.
+set -euo pipefail
+
+state="$(git rev-parse --git-dir)/portwing-prepush-scope"
+zero="0000000000000000000000000000000000000000"
+lines=0
+non_delete=0
+while read -r _ local_sha _ _; do
+	lines=$((lines + 1))
+	case "$local_sha" in
+	"" | "$zero" | 0000000000000000000000000000000000000000000000000000000000000000) ;;
+	*) non_delete=1 ;;
+	esac
+done
+
+if [ "$lines" -gt 0 ] && [ "$non_delete" -eq 0 ]; then
+	echo delete >"$state"
+	echo "Delete-only push: skipping the heavy pre-push checks."
+else
+	echo push >"$state"
+fi

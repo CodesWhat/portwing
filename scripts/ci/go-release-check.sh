@@ -21,6 +21,7 @@ bash scripts/setup-go-egress-config-test-test.sh
 bash scripts/setup-go-egress-config-test.sh
 bash scripts/pre-push-config-test-test.sh
 bash scripts/pre-push-config-test.sh
+bash scripts/ci/changed-go-packages-test.sh
 bash scripts/fuzz-tier-config-test-test.sh
 bash scripts/fuzz-tier-config-test.sh
 bash scripts/fuzz-run-script-test.sh
