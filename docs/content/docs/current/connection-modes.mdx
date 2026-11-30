@@ -145,7 +145,8 @@ Edge mode's trust in the controller is TLS-only and one-directional. The signed 
 | `WELCOME_TIMEOUT` | `30` | Seconds to wait for the controller welcome message |
 | `TLS_SKIP_VERIFY` | `false` | Skip controller TLS verification (testing only) |
 | `CA_CERT` | — | Path to a PEM CA bundle for self-signed controller certs |
-| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | — | Standard proxy variables for the outbound controller connection. Hosts matched by `NO_PROXY` connect directly. The proxy URL must be `http://` or `socks5://` |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | — | Standard proxy variables for the outbound controller connection. Hosts matched by `NO_PROXY` connect directly. The proxy URL must be `https://`, `http://` or `socks5://`. Credentials in an `http://` or `socks5://` URL are refused unless `ALLOW_INSECURE_PROXY_AUTH=true`; use an `https://` proxy to authenticate safely |
+| `ALLOW_INSECURE_PROXY_AUTH` | `false` | Allow proxy credentials over a plaintext `http://` or `socks5://` first hop, only when that hop is protected another way |
 
 ### Handshake sequence
 

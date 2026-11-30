@@ -82,6 +82,24 @@ func TestLoadInsecureEnrollmentOptIn(t *testing.T) {
 	}
 }
 
+func TestLoadInsecureProxyAuthOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{{"", false}, {"true", true}, {"false", false}, {"invalid", false}} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv("ALLOW_INSECURE_PROXY_AUTH", tc.value)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.AllowInsecureProxyAuth != tc.want {
+				t.Fatalf("AllowInsecureProxyAuth = %v, want %v", cfg.AllowInsecureProxyAuth, tc.want)
+			}
+		})
+	}
+}
+
 // TestLoadEdgeModeWithHashOnlyErrors ensures that DRYDOCK_URL + TOKEN_HASH
 // (without TOKEN) returns an error.
 func TestLoadEdgeModeWithHashOnlyErrors(t *testing.T) {

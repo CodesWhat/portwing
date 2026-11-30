@@ -285,6 +285,10 @@ type Client struct {
 	// inject their own because the environment lookup is cached per process.
 	proxy func(*http.Request) (*url.URL, error)
 
+	// proxyRootCAs is the trust pool for an https:// proxy's certificate. Nil
+	// means the system roots; tests inject a pool for their throwaway CA.
+	proxyRootCAs *x509.CertPool
+
 	// sendCh fronts all post-handshake writes with a single sendPump goroutine,
 	// so a slow controller backs up here instead of head-of-line-blocking every
 	// sender or stalling the read pump. It is nil outside an active connection;
@@ -571,7 +575,10 @@ func (c *Client) proxyFunc() func(*http.Request) (*url.URL, error) {
 		if err != nil || proxyURL == nil {
 			return proxyURL, err
 		}
-		return proxyURL, checkProxyScheme(proxyURL)
+		if err := checkProxyScheme(proxyURL); err != nil {
+			return proxyURL, err
+		}
+		return proxyURL, c.checkProxyAuth(proxyURL)
 	}
 }
 
@@ -602,15 +609,50 @@ func (c *Client) proxySelector() func(*http.Request) (*url.URL, error) {
 	return http.ProxyFromEnvironment
 }
 
-// checkProxyScheme rejects proxy URLs the WebSocket dialer can't use.
-// gorilla/websocket v1.5.3 tunnels only through http:// (CONNECT) and
-// socks5:// proxies; an https:// proxy would otherwise fail every reconnect
-// with "proxy: unknown scheme: https", which doesn't say what to change.
+// checkProxyScheme rejects proxy URLs the controller dial can't use. It
+// tunnels through https:// and http:// proxies with its own CONNECT exchange
+// and through socks5:// proxies with gorilla's dialer; anything else would
+// otherwise fail every reconnect with "proxy: unknown scheme", which doesn't
+// say what to change.
 func checkProxyScheme(proxyURL *url.URL) error {
-	if proxyURL.Scheme == "http" || proxyURL.Scheme == "socks5" {
+	switch proxyURL.Scheme {
+	case "http", "https", "socks5":
 		return nil
 	}
-	return fmt.Errorf("unsupported proxy scheme %q for the controller connection: use an http:// or socks5:// proxy URL in HTTPS_PROXY or HTTP_PROXY", proxyURL.Scheme)
+	return fmt.Errorf("unsupported proxy scheme %q for the controller connection: use an https://, http:// or socks5:// proxy URL in HTTPS_PROXY or HTTP_PROXY", proxyURL.Scheme)
+}
+
+// proxyAuthIsPlaintext reports whether dialing proxyURL would send its
+// userinfo across the first hop unencrypted. An http:// proxy is sent
+// credentials only when the URL carries a password; a socks5:// proxy is sent
+// any userinfo. An https:// proxy protects the hop with TLS.
+func proxyAuthIsPlaintext(proxyURL *url.URL) bool {
+	if proxyURL.User == nil {
+		return false
+	}
+	switch proxyURL.Scheme {
+	case "http":
+		_, ok := proxyURL.User.Password()
+		return ok
+	case "socks5":
+		return true
+	}
+	return false
+}
+
+// checkProxyAuth refuses to send proxy credentials over a plaintext first hop
+// unless ALLOW_INSECURE_PROXY_AUTH is set, because anyone on the agent-to-proxy
+// path could recover a reusable credential. Credential-free proxies and https://
+// proxies are unaffected.
+func (c *Client) checkProxyAuth(proxyURL *url.URL) error {
+	if !proxyAuthIsPlaintext(proxyURL) {
+		return nil
+	}
+	if c.cfg != nil && c.cfg.AllowInsecureProxyAuth {
+		slog.Warn("sending proxy credentials over a plaintext first hop: they travel in clear between the agent and the proxy, so use ALLOW_INSECURE_PROXY_AUTH=true only when that hop is protected another way", "proxy", applog.RedactURL(proxyURL.String()))
+		return nil
+	}
+	return fmt.Errorf("refusing to send proxy credentials over a plaintext %s:// proxy connection to %s: use an https:// proxy URL, drop the credentials, or set ALLOW_INSECURE_PROXY_AUTH=true if the hop to the proxy is protected another way", proxyURL.Scheme, proxyURL.Host)
 }
 
 // connect dials the WebSocket, performs the hello/welcome handshake, syncs
@@ -655,10 +697,10 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	}
 	switch {
 	case proxyURL == nil:
-	case proxyURL.Scheme == "http":
+	case proxyURL.Scheme == "http" || proxyURL.Scheme == "https":
 		// The CONNECT exchange is ours, not gorilla's, so a proxy refusal is a
 		// retryable dial error and its reply is size-bounded.
-		dialer.NetDialContext = dialHTTPConnect(proxyURL, (&net.Dialer{}).DialContext)
+		dialer.NetDialContext = dialHTTPConnect(proxyURL, (&net.Dialer{}).DialContext, c.proxyRootCAs)
 	default:
 		dialer.Proxy = func(*http.Request) (*url.URL, error) { return proxyURL, nil }
 	}

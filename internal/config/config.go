@@ -16,17 +16,20 @@ import (
 
 type Config struct {
 	// Connection
-	DrydockURL     string
-	Token          string
-	TokenHash      string
-	CACert         string
-	TLSSkipVerify  bool
-	Port           string
-	BindAddress    string
-	TLSCert        string
-	TLSClientCA    string
-	TLSKey         string
-	TrustedProxies []string
+	DrydockURL    string
+	Token         string
+	TokenHash     string
+	CACert        string
+	TLSSkipVerify bool
+	// AllowInsecureProxyAuth (ALLOW_INSECURE_PROXY_AUTH) lets Edge mode send
+	// proxy credentials over a plaintext http:// or socks5:// first hop.
+	AllowInsecureProxyAuth bool
+	Port                   string
+	BindAddress            string
+	TLSCert                string
+	TLSClientCA            string
+	TLSKey                 string
+	TrustedProxies         []string
 	// AllowedOrigins lists the browser Origin values the HTTP listeners accept
 	// (ALLOWED_ORIGINS). Empty by default: any request carrying an Origin
 	// header is rejected with 403, and requests without one are unaffected.
@@ -298,6 +301,7 @@ func Load() (*Config, error) {
 		TokenHash:                  tokenHash,
 		CACert:                     getEnv("CA_CERT", ""),
 		TLSSkipVerify:              tlsSkipVerify,
+		AllowInsecureProxyAuth:     getEnvBool("ALLOW_INSECURE_PROXY_AUTH", false),
 		Port:                       getEnv("PORT", "3000"),
 		BindAddress:                getEnv("BIND_ADDRESS", bindAddressDefault),
 		TLSCert:                    tlsCert,
