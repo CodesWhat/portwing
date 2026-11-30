@@ -161,6 +161,35 @@ if [ "$(cat "$repo/.git/portwing-prepush-scope")" != "delete" ]; then
 	fail "prepush-scope delete-only record: got [$(cat "$repo/.git/portwing-prepush-scope")]"
 fi
 
+# A non-delete push whose source commit is not HEAD is refused before any check
+# runs, with a message telling the user to check the branch out. Nothing is
+# recorded for it.
+repo="$(new_repo scope-foreign)"
+printf 'package a\n\nvar X = 1\n' >"$repo/internal/a/a.go"
+git_q -C "$repo" commit -q -am "change a"
+head_sha="$(git -C "$repo" rev-parse HEAD)"
+other_sha="$(git -C "$repo" rev-parse HEAD~1)"
+rm -f "$repo/.git/portwing-prepush-scope"
+# Prints only what the script writes to stderr; the exit status is the script's.
+push_scope() { (cd "$repo" && printf '%s\n' "$@" | { bash "$scope_script" >/dev/null; } 2>&1); }
+if out="$(push_scope "refs/heads/other $other_sha refs/heads/other $zero")"; then
+	fail "prepush-scope accepted a push whose source is not HEAD"
+elif ! grep -qi "check out" <<<"$out"; then
+	fail "prepush-scope refusal does not tell the user to check the branch out: [$out]"
+fi
+if [ -e "$repo/.git/portwing-prepush-scope" ]; then
+	fail "prepush-scope recorded a refused push"
+fi
+if push_scope "refs/heads/feature $head_sha refs/heads/feature $zero" "refs/heads/other $other_sha refs/heads/other $zero" >/dev/null; then
+	fail "prepush-scope accepted a push of HEAD together with another commit"
+fi
+if push_scope "refs/heads/ghost 0123456789abcdef0123456789abcdef01234567 refs/heads/ghost $zero" >/dev/null; then
+	fail "prepush-scope accepted a push of an unresolvable commit"
+fi
+if ! push_scope "refs/heads/feature $head_sha refs/heads/feature $zero" "(delete) $zero refs/heads/old $other_sha" >/dev/null; then
+	fail "prepush-scope refused a push of HEAD alongside a branch delete"
+fi
+
 if [ "$failures" -ne 0 ]; then
 	echo "${failures} changed-go-packages check(s) failed" >&2
 	exit 1

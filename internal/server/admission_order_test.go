@@ -1018,6 +1018,48 @@ func TestEd25519BodyReadTimeoutUsesStallBudgetNotFailureBudget(t *testing.T) {
 	}
 }
 
+// A source that has spent its stall budget is refused at body admission, before
+// the next stalled upload can hold a pre-auth slot for a full read interval.
+// The stalled body here never ends, so without the admission check the request
+// would block in ReadAll instead of answering 429.
+func TestEd25519SpentStallBudgetRefusedBeforeBodyRead(t *testing.T) {
+	t.Parallel()
+	ed, priv := setupEd25519(t)
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	var got atomic.Int64
+	h := rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, drainHandler(&got))
+
+	const ip = "203.0.113.70"
+	for i := 0; i < rl.maxFails; i++ {
+		rl.recordStall(ip)
+	}
+
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	req := httptest.NewRequest(http.MethodPost, "/", pr)
+	req.ContentLength = -1
+	req.RemoteAddr = ip + ":1"
+	signEd25519Request(t, req, nil, priv, time.Now().Unix(), freshNonce(t))
+	done := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		done <- rec.Code
+	}()
+	select {
+	case code := <-done:
+		if code != http.StatusTooManyRequests {
+			t.Fatalf("status %d, want 429", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("over-budget source was admitted to read its body instead of refused")
+	}
+	if n := preAuthRefs(rl, ip); n != 0 {
+		t.Fatalf("over-budget source holds %d pre-auth slots", n)
+	}
+}
+
 // TestRecoveryOpportunityClearedWhenFailureWindowResets checks that every path
 // that starts a new failure window also hands back the window's cold recovery
 // comparison. Enrollment resets the window through tryBeginAuthLocked and

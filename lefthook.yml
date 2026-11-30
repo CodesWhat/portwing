@@ -2,7 +2,8 @@
 # Lefthook configuration for portwing.
 #
 # Pre-push pipeline (piped = sequential, fail-fast):
-#   0. Push scope (records a delete-only push so the heavy steps skip)
+#   0. Push scope (refuses a push whose source commit is not HEAD, and records
+#      a delete-only push so the heavy steps skip)
 #   1. Clean-tree check (no stray artifacts before push)
 #   2. Package release contract (docs/config agreement, sub-second), the docs
 #      archive contract, and the changed-package helper's own test
@@ -46,8 +47,10 @@ pre-commit:
 pre-push:
   piped: true
   commands:
-    # Reads the ref lines git sends on stdin and records whether this push only
-    # deletes refs. The heavy commands below skip on a delete-only push.
+    # Reads the ref lines git sends on stdin. A push whose source commit is not
+    # HEAD is refused, since every check below runs against the checked-out
+    # tree. Otherwise it records whether this push only deletes refs; the heavy
+    # commands below skip on a delete-only push.
     scope:
       run: bash scripts/ci/prepush-scope.sh
       use_stdin: true

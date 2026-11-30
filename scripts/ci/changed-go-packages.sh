@@ -23,9 +23,9 @@
 # banner asset (internal/banner/*.ans) counts as a change to its package.
 #
 # The list is scoped from HEAD, so a push of any other local commit would be
-# checked against the wrong tree. scripts/ci/prepush-scope.sh records the pushed
-# commits in the git dir; when one differs from HEAD, the whole module is
-# printed.
+# checked against the wrong tree. scripts/ci/prepush-scope.sh refuses such a push
+# and records the pushed commits in the git dir; should one that differs from
+# HEAD be recorded anyway, the whole module is printed.
 #
 # With no usable base ref the whole module is printed: failing toward the full
 # run is safe, failing toward nothing is not.

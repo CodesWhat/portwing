@@ -11,6 +11,7 @@ import (
 
 	"github.com/codeswhat/portwing/internal/adapter"
 	"github.com/codeswhat/portwing/internal/audit"
+	applog "github.com/codeswhat/portwing/internal/log"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
 
@@ -111,6 +112,21 @@ func (c *Client) cancelInflight(requestID, reason string) bool {
 	return true
 }
 
+// displayRequestIDKey carries a request's redacted id for log lines written
+// from its handler goroutine. The original id still goes in protocol replies.
+type displayRequestIDKey struct{}
+
+// requestLogID returns the redacted id registerRequest captured on ctx. A
+// context that never went through registerRequest has no snapshot, and the
+// goroutine may not read the live enrollment code, so the id is only
+// sanitized there.
+func requestLogID(ctx context.Context, requestID string) string {
+	if id, ok := ctx.Value(displayRequestIDKey{}).(string); ok {
+		return id
+	}
+	return applog.SanitizeField(requestID, maxLoggedControllerText)
+}
+
 // trackedRequest is a request already registered in the inflight registry but
 // not yet running.
 type trackedRequest struct {
@@ -123,6 +139,11 @@ type trackedRequest struct {
 // use it before spawning the handler goroutine, so a dd:cancel that follows on
 // the wire always finds the id instead of racing the goroutine's start.
 func (c *Client) registerRequest(ctx context.Context, requestID string) *trackedRequest {
+	// The redacted display id is fixed here, on the read pump, while nothing
+	// else writes the enrollment code. The handler goroutine can outlive its
+	// connection and run into the next welcome's clearing of the code, so it
+	// must log from this snapshot and never touch cfg.EnrollCode itself.
+	ctx = context.WithValue(ctx, displayRequestIDKey{}, c.logControllerText(requestID))
 	rctx, e, untrack := c.trackRequest(ctx, requestID)
 	return &trackedRequest{ctx: rctx, e: e, untrack: untrack}
 }
@@ -175,7 +196,10 @@ func (c *Client) handleCancelFrame(ctx context.Context, sender adapter.MessageSe
 		slog.Debug("ignoring dd:cancel with invalid requestId", "length", len(msg.RequestID))
 		return
 	}
-	reason := msg.Reason
+	// The reason reaches the audit sink, so it is redacted whole before it is
+	// cut to size: a still-pending enrollment code that fits the field would
+	// otherwise be stored and exported verbatim.
+	reason := c.redactEnrollCode(applog.StripControl(msg.Reason))
 	if len(reason) > protocol.MaxCancelReasonLen {
 		reason = reason[:protocol.MaxCancelReasonLen]
 	}

@@ -11,9 +11,22 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+// Seams for the interrupt path, so a test can deliver a signal without taking
+// the test process down.
+var (
+	notifySignals = signal.Notify
+	stopSignals   = signal.Stop
+	exitProcess   = os.Exit
+)
+
+// interruptNewlineWait bounds how long an interrupted prompt waits to write its
+// closing newline before exiting.
+const interruptNewlineWait = 100 * time.Millisecond
 
 // disableEcho returns t with local echo cleared. ICANON and every other flag
 // are left alone, so the terminal keeps line editing.
@@ -54,31 +67,44 @@ func readSecret(
 		fmt.Fprint(stderr, prompt)
 		return readLine(f)
 	}
-	quiet := disableEcho(*orig)
-	if err := setTermios(fd, &quiet); err != nil {
-		return "", fmt.Errorf("disabling terminal echo: %w", err)
-	}
 	restore := func() { _ = setTermios(fd, orig) }
-	defer restore()
-	fmt.Fprint(stderr, prompt)
 
-	// An interrupt mid-prompt would otherwise leave the user's shell with echo off.
+	// An interrupt must restore the terminal, so the handler is in place before
+	// echo goes off and before the prompt is written. A prompt write that
+	// blocks on stderr would otherwise leave the user's shell with echo off.
 	sigs := make(chan os.Signal, 1)
 	done := make(chan struct{})
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	notifySignals(sigs, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		select {
 		case <-sigs:
 			restore()
-			fmt.Fprintln(stderr)
-			os.Exit(130)
+			// The newline is cosmetic and stderr may be the very write that is
+			// blocked, so it can't be allowed to hold the exit.
+			nl := make(chan struct{})
+			go func() {
+				fmt.Fprintln(stderr)
+				close(nl)
+			}()
+			select {
+			case <-nl:
+			case <-time.After(interruptNewlineWait):
+			}
+			exitProcess(130)
 		case <-done:
 		}
 	}()
 	defer func() {
-		signal.Stop(sigs)
+		stopSignals(sigs)
 		close(done)
 	}()
+
+	quiet := disableEcho(*orig)
+	if err := setTermios(fd, &quiet); err != nil {
+		return "", fmt.Errorf("disabling terminal echo: %w", err)
+	}
+	defer restore()
+	fmt.Fprint(stderr, prompt)
 
 	line, err := readLine(f)
 	fmt.Fprintln(stderr)

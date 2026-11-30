@@ -4,6 +4,7 @@ package edge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -175,5 +176,31 @@ func TestEnrollRejectionHintIgnoresUnrelatedCodes(t *testing.T) {
 	}
 	if got := c.enrollRejectionHint("enroll-key-invalid"); got == "" {
 		t.Error("an enroll- code must get a hint")
+	}
+}
+
+// A dd:cancel reason that carries the in-flight enrollment code must not reach
+// the request's cancel cause, which the audit record exports.
+func TestCancelFrameRedactsEnrollCodeFromReason(t *testing.T) {
+	t.Parallel()
+	if len(testEnrollCode) > protocol.MaxCancelReasonLen {
+		t.Fatalf("test code is %d bytes, longer than the %d-byte reason field it must fit", len(testEnrollCode), protocol.MaxCancelReasonLen)
+	}
+	c := &Client{cfg: &config.Config{EnrollCode: testEnrollCode}, adapter: &fakeAdapter{}}
+	tr := c.registerRequest(context.Background(), "r1")
+	defer tr.untrack()
+
+	data, err := json.Marshal(protocol.DDCancelMessage{RequestID: "r1", Reason: testEnrollCode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.handleCancelFrame(context.Background(), nil, protocol.Envelope{Type: protocol.TypeDDCancel, Data: data})
+
+	reason, ok := cancelledByController(tr.ctx)
+	if !ok {
+		t.Fatal("request was not cancelled by the controller")
+	}
+	if strings.Contains(reason, testEnrollCode) {
+		t.Fatalf("cancel reason %q carries the enrollment code", reason)
 	}
 }

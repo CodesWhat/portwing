@@ -34,7 +34,14 @@ cp ../docker-compose.with-sockguard.yml ../sockguard.yaml .
 cp ../docker-compose.edge-with-exec.yml ../sockguard-with-exec.yaml .
 ```
 
-The edge manifests read `./portwing_ed25519.pem` instead of the token; their headers show how to generate it. Validate a file without starting anything:
+The edge manifests read `./portwing_ed25519.pem` instead of the token. From this same directory (the headers' own `mkdir` and `cd portwing-creds` lines would nest a second `portwing-creds` and leave the key a level below the manifest, so skip them), generate the key here:
+
+```bash
+(umask 077 && set -C && portwing keygen -comment "edge-host-01" > portwing_ed25519.pem) &&
+  sudo chown 65532:65532 portwing_ed25519.pem && sudo chmod 0400 portwing_ed25519.pem
+```
+
+`keygen` also prints the authorized_keys line to register with Drydock; the manifest headers say where. Validate a file without starting anything:
 
 ```bash
 docker compose -f docker-compose.standard.yml config -q
