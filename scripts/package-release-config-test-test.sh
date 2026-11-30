@@ -223,7 +223,10 @@ sed '/^\*$/d' .dockerignore >"${fixture}/.dockerignore"
 expect_release_contract_failure \
 	".dockerignore must deny everything by default" \
 	"a .dockerignore without the deny-all rule must fail the image contract"
-{ cat .dockerignore; printf '!.env\n'; } >"${fixture}/.dockerignore"
+{
+	cat .dockerignore
+	printf '!.env\n'
+} >"${fixture}/.dockerignore"
 expect_release_contract_failure \
 	".dockerignore allows a path outside the build allowlist" \
 	"allowing an extra path through .dockerignore must fail the image contract"
@@ -961,6 +964,7 @@ expect_release_contract_failure \
 	"the package release contract must reject a promote job that does not wait for package verification"
 restore_release_workflows
 
+# shellcheck disable=SC2016 # literal workflow text to rewrite, not a shell expansion
 sed 's#docker pull "ghcr.io/codeswhat/portwing@${DIGEST}"#docker pull "ghcr.io/codeswhat/portwing:${GITHUB_REF_NAME\#v}"#' \
 	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
 mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
