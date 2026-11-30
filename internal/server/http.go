@@ -419,6 +419,9 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 	}
 	if s.enroller != nil {
 		s.enroller.ActorResolver = s.rateLimiter.clientIP
+		// Counted before the audit ring sees the denial, which folds or drops
+		// these under a flood, so the counter keeps the exact total.
+		s.enroller.OnDenied = s.metrics.IncAuthFailure
 	}
 
 	allowedOrigins, err := config.ParseOriginAllowlist(cfg.AllowedOrigins)

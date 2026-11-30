@@ -41,6 +41,15 @@ type enrollResponse struct {
 	Comment string `json:"comment,omitempty"`
 }
 
+// Fixed reasons passed to Enroller.OnDenied. They are metric label values, so
+// the set must stay closed.
+const (
+	// EnrollDenyBadCredential is a presented enrollment credential that is wrong.
+	EnrollDenyBadCredential = "enrollment_bad_credential"
+	// EnrollDenySpent is an attempt after the credential was already used.
+	EnrollDenySpent = "enrollment_spent"
+)
+
 // Enroller handles one-shot Model C enrollment. It is safe for concurrent use.
 type Enroller struct {
 	mu             sync.Mutex
@@ -54,6 +63,11 @@ type Enroller struct {
 	// the client address, the derived key ID ("" when unavailable), and the
 	// outcome ("allowed" or "denied"). Used for audit logging.
 	OnResult func(actor, keyID, outcome string)
+
+	// OnDenied, when non-nil, is invoked just before OnResult for every
+	// credential denial with one of the fixed EnrollDeny* reasons. Used to
+	// count denials ahead of the audit ring.
+	OnDenied func(reason string)
 
 	// ActorResolver, when non-nil, resolves the client recorded in enrollment
 	// audit events. The default uses the direct peer from RemoteAddr.
@@ -266,6 +280,7 @@ func (e *Enroller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Refuse if token already burned.
 	if e.burned || !e.tokenAvailable {
 		slog.Warn("enrollment attempt after token burned", "actor", actor)
+		e.deny(EnrollDenySpent)
 		e.notify(actor, "", "denied")
 		http.Error(w, "enrollment token already used", http.StatusUnauthorized)
 		return
@@ -276,6 +291,7 @@ func (e *Enroller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	presentedTokenDigest := sha256.Sum256([]byte(req.EnrollmentToken))
 	if subtle.ConstantTimeCompare(presentedTokenDigest[:], e.tokenDigest[:]) != 1 {
 		slog.Warn("enrollment failed: wrong token", "actor", actor)
+		e.deny(EnrollDenyBadCredential)
 		e.notify(actor, "", "denied")
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -306,6 +322,7 @@ func (e *Enroller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			e.tokenAvailable = false
 			e.burned = true
 			slog.Warn("enrollment attempt after token burned by another process", "actor", actor)
+			e.deny(EnrollDenySpent)
 			e.notify(actor, "", "denied")
 			http.Error(w, "enrollment token already used", http.StatusUnauthorized)
 			return
@@ -364,6 +381,13 @@ func rejectEnrollmentBody(w http.ResponseWriter, message string, status int) {
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now())
 	w.Header().Set("Connection", "close")
 	http.Error(w, message, status)
+}
+
+// deny invokes the OnDenied callback if configured.
+func (e *Enroller) deny(reason string) {
+	if e.OnDenied != nil {
+		e.OnDenied(reason)
+	}
 }
 
 // notify invokes the OnResult callback if configured.
