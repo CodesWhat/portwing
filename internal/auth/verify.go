@@ -453,13 +453,13 @@ func VerifyRequestDetailed(
 	}
 
 	// Timestamp and replay, now that the caller has proved it holds the key.
-	// The startup floor refuses a timestamp the previous process could still
-	// have accepted, since this process's nonce cache cannot remember its
-	// nonce. It reuses ErrTimestampSkew, so the status and reason don't change.
+	// The startup floor refuses any timestamp the previous process could have
+	// accepted (up to start+maxSkew), since this process's nonce cache cannot
+	// remember its nonce. It reuses ErrTimestampSkew, so the status and reason don't change.
 	tsTime := time.Unix(tsUnix, 0)
 	skew := timeNow().Sub(tsTime)
 	maxSkew := time.Duration(maxSkewSeconds) * time.Second
-	if skew < -maxSkew || skew > maxSkew || lru.beforeStartFloor(tsTime) {
+	if skew < -maxSkew || skew > maxSkew || lru.beforeStartFloor(tsTime, maxSkew) {
 		return VerifyResult{}, ErrTimestampSkew
 	}
 	if skew < 0 {

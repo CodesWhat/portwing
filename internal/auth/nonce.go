@@ -44,26 +44,28 @@ type NonceLRU struct {
 	started time.Time
 }
 
-// startupFloorGrace is how far before the cache's start a signed timestamp may
-// still fall without being refused. It tolerates ordinary clock jitter between
-// a controller and this agent, so a request signed a moment before the restart
-// by a controller whose clock runs slightly behind is not turned away.
-const startupFloorGrace = time.Second
-
-// beforeStartFloor reports whether a signed timestamp is older than the startup
-// floor, start minus startupFloorGrace. The nonce cache is per process, so it
-// cannot catch a replay of a request accepted just before a restart. Refusing
-// any timestamp that was already admissible before the cache started closes
-// that window: a request that was acceptable to the previous process is
-// refused by this one, whatever the skew window says.
-func (l *NonceLRU) beforeStartFloor(ts time.Time) bool {
+// beforeStartFloor reports whether a signed timestamp is one the previous
+// process could have accepted. The nonce cache is per process, so it cannot
+// catch a replay of a request accepted just before a restart. The previous
+// process accepted any timestamp up to maxSkew in the future, so a request
+// signed by a controller whose clock runs ahead stays valid for maxSkew past
+// the restart. The floor is therefore start+maxSkew: every timestamp at or
+// below it was admissible before the cache started and is refused. A timestamp
+// is admissible when it is at most maxSkew past the clock, and the clock was at
+// most start before the restart, so nothing above the floor was.
+//
+// maxSkew is the verifier's own parameter, so it is applied here rather than
+// stored. The cost is that a fresh signature is refused for one skew window
+// after startup.
+func (l *NonceLRU) beforeStartFloor(ts time.Time, maxSkew time.Duration) bool {
 	if l.started.IsZero() {
 		return false
 	}
-	// Signed timestamps are whole Unix seconds, so compare at that precision.
-	// Comparing against the sub-second start would refuse a request signed in
-	// the same second the cache started, before the grace is even spent.
-	return ts.Unix() < l.started.Add(-startupFloorGrace).Unix()
+	// Signed timestamps are whole Unix seconds, and the previous process
+	// admitted a whole-second timestamp when it was at or below the clock plus
+	// maxSkew. The largest such second is the floor of start+maxSkew, so refuse
+	// up to and including it.
+	return ts.Unix() <= l.started.Add(maxSkew).Unix()
 }
 
 // NewNonceLRU returns a NonceLRU with the given capacity. windowSeconds is
@@ -76,6 +78,14 @@ func (l *NonceLRU) beforeStartFloor(ts time.Time) bool {
 // byte-identical replay can pass the timestamp check again after its nonce
 // has already been evicted. A background goroutine starts immediately.
 func NewNonceLRU(maxSize int, windowSeconds int) *NonceLRU {
+	return NewNonceLRUStartedAt(maxSize, windowSeconds, time.Now())
+}
+
+// NewNonceLRUStartedAt is NewNonceLRU with an explicit start time for the
+// startup floor. A zero started disables the floor. It exists so tests that
+// sign requests near the present can run against a cache whose floor has
+// passed or been turned off; production code uses NewNonceLRU.
+func NewNonceLRUStartedAt(maxSize int, windowSeconds int, started time.Time) *NonceLRU {
 	if maxSize <= 0 {
 		maxSize = 10000
 	}
@@ -88,7 +98,7 @@ func NewNonceLRU(maxSize int, windowSeconds int) *NonceLRU {
 		ttl:     2 * time.Duration(windowSeconds) * time.Second,
 		done:    make(chan struct{}),
 		now:     time.Now,
-		started: time.Now(),
+		started: started,
 	}
 	go lru.cleanup()
 	return lru

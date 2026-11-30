@@ -53,6 +53,7 @@ func testSetup(t *testing.T) (
 	// accumulates them until the binary exits. Closing in the helper covers
 	// every caller; Close is idempotent, so a caller may still close early.
 	lru := NewNonceLRU(1000, 60)
+	lru.started = time.Time{} // these tests sign near now; the startup floor has its own tests
 	t.Cleanup(lru.Close)
 
 	return r, lru, pub, priv
@@ -652,6 +653,7 @@ func TestVerifyRequest_NonceRecordedAtCapacity(t *testing.T) {
 
 	const capacity = 4
 	lru := NewNonceLRU(capacity, 60)
+	lru.started = time.Time{} // these tests sign near now; the startup floor has its own tests
 	t.Cleanup(lru.Close)
 
 	// Fill to capacity with entries that are past their TTL, the state a
@@ -692,6 +694,7 @@ func TestVerifyRequestNonceCapacityReason(t *testing.T) {
 	t.Parallel()
 	reg, _, pub, priv := testSetup(t)
 	lru := NewNonceLRU(1, 60)
+	lru.started = time.Time{} // these tests sign near now; the startup floor has its own tests
 	t.Cleanup(lru.Close)
 	_ = lru.Add("filler")
 	req := httptest.NewRequest(http.MethodGet, "/ready", nil)

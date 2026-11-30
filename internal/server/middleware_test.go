@@ -638,7 +638,7 @@ func setupEd25519(t *testing.T) (Ed25519Config, ed25519.PrivateKey) {
 	}
 	cfg := Ed25519Config{
 		Registry:       reg,
-		Nonces:         auth.NewNonceLRU(1000, 60),
+		Nonces:         auth.NewNonceLRUStartedAt(1000, 60, time.Time{}),
 		MaxSkewSeconds: 60,
 	}
 	return cfg, priv
@@ -692,7 +692,7 @@ func TestEd25519NonceCapacityHeaderAndMetric(t *testing.T) {
 	t.Parallel()
 	ed, priv := setupEd25519(t)
 	ed.Nonces.Close()
-	ed.Nonces = auth.NewNonceLRU(1, 60)
+	ed.Nonces = auth.NewNonceLRUStartedAt(1, 60, time.Time{})
 	t.Cleanup(ed.Nonces.Close)
 	_ = ed.Nonces.Add("filler")
 	rl := NewRateLimiter()
@@ -720,7 +720,7 @@ func TestEd25519NonceCapacityDoesNotSpendFailureBudget(t *testing.T) {
 	t.Parallel()
 	ed, priv := setupEd25519(t)
 	ed.Nonces.Close()
-	ed.Nonces = auth.NewNonceLRU(1, 60)
+	ed.Nonces = auth.NewNonceLRUStartedAt(1, 60, time.Time{})
 	t.Cleanup(ed.Nonces.Close)
 	_ = ed.Nonces.Add("filler")
 	rl := NewRateLimiter()
@@ -753,7 +753,7 @@ func TestEd25519NonceCapacityDoesNotSpendFailureBudget(t *testing.T) {
 
 	// A genuine bad signature (nonce cache has room again) still counts.
 	ed.Nonces.Close()
-	ed.Nonces = auth.NewNonceLRU(100, 60)
+	ed.Nonces = auth.NewNonceLRUStartedAt(100, 60, time.Time{})
 	t.Cleanup(ed.Nonces.Close)
 	req := httptest.NewRequest(http.MethodGet, "/_portwing/info", nil)
 	req.RemoteAddr = clientIP + ":1234"

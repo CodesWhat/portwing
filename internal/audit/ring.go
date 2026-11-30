@@ -32,6 +32,11 @@ type Record struct {
 	// 1, and it is only written on a coalesced record, which always has 2 or
 	// more. Ts is the first of them. See ring.push.
 	Count int `json:"count,omitempty"`
+	// Budgeted marks a record the ring treats under the pre-auth budget even
+	// though it is not a denial: a request that authenticated only with the
+	// read-only metrics credential. It is never written to the sink or the
+	// export; it only decides ring admission.
+	Budgeted bool `json:"-"`
 }
 
 const (
@@ -44,14 +49,23 @@ const (
 )
 
 // isPreAuthDenial reports whether r is a refusal an unauthenticated caller can
-// trigger at will: a failed credential, a rate-limit block, or a request the
-// origin or host guard turned away before authentication ran. Such records are
-// coalesced and budgeted so a flood of them can't push out the records that
-// describe what authenticated callers did.
+// trigger at will: a failed credential, a rate-limit block, a request the
+// origin or host guard turned away before authentication ran, or a denied
+// enrollment (wrong or spent credential, or a refused transport). Such records
+// are coalesced and budgeted so a flood of them can't push out the records that
+// describe what authenticated callers did. A successful enrollment stays
+// privileged. A request that authenticated only with the read-only metrics
+// credential is budgeted the same way, so a scrape flood can't push control
+// records out either.
 func isPreAuthDenial(r Record) bool {
+	if r.Budgeted {
+		return true
+	}
 	switch r.Event {
 	case EventAuthFailure, EventRateLimited:
 		return true
+	case EventEnrollment:
+		return r.Outcome == OutcomeDenied
 	case EventAPIRequest:
 		return r.Outcome == OutcomeDenied && r.KeyID == ""
 	}
@@ -91,7 +105,7 @@ func newRing(capacity int) *ring {
 // reach the port can write them. An identical denial (same event, reason,
 // source and route) within preAuthCoalesceWindow of a stored one only raises
 // that record's Count. And pre-auth records never hold more than a quarter of
-// the ring: past that, the oldest pre-auth record makes room, so a flood can
+// the ring (none, in a ring under four slots): past that, the oldest pre-auth record makes room, so a flood can
 // cost privileged records at most that quarter, and only once the ring is full.
 // Every denial is still written to the sink and counted by the caller's
 // metrics; only the ring's copy is folded or dropped.
@@ -108,10 +122,16 @@ func (rb *ring) push(r Record) {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
 	if preAuth {
+		budget := preAuthBudget(rb.capacity)
+		if budget == 0 {
+			// Too small a ring to spare a slot: the sink and counters still
+			// have the record, but it must not displace a privileged one.
+			return
+		}
 		if rb.coalesceLocked(r) {
 			return
 		}
-		if rb.preAuth >= preAuthBudget(rb.capacity) {
+		if rb.preAuth >= budget {
 			rb.removeOldestPreAuthLocked()
 		}
 	}
@@ -130,9 +150,10 @@ func (rb *ring) push(r Record) {
 	}
 }
 
-// preAuthBudget is the most ring slots pre-auth denials may hold.
+// preAuthBudget is the most ring slots pre-auth denials may hold. It is a floor
+// division, so a ring under preAuthBudgetDivisor slots holds none.
 func preAuthBudget(capacity int) int {
-	return max(1, capacity/preAuthBudgetDivisor)
+	return capacity / preAuthBudgetDivisor
 }
 
 // coalesceLocked folds r into a stored pre-auth record that is the same denial

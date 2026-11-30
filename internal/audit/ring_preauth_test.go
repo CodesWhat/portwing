@@ -142,6 +142,47 @@ func TestRingPreAuthBudgetEvictsOldestPreAuthFirst(t *testing.T) {
 	}
 }
 
+// A flood of denied enrollment attempts (wrong or spent credential, refused
+// transport) is budgeted and coalesced like any other pre-auth denial, so it
+// can't push out control records, while a successful enrollment is kept.
+func TestRingDeniedEnrollmentFloodCannotEvictPrivilegedRecords(t *testing.T) {
+	t.Parallel()
+	const capacity = 256
+	logger, cleanup, err := New("", capacity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	const privileged = 150
+	for i := 0; i < privileged; i++ {
+		logger.ring.push(privilegedRecord(preAuthTestEpoch, i))
+	}
+	logger.Enrollment("192.0.2.1", "key-new", OutcomeAllowed)
+	for i := 0; i < 5000; i++ {
+		// Distinct sources, so none of them coalesce.
+		logger.Enrollment(fmt.Sprintf("198.51.100.%d:%d", i%250, i), "", OutcomeDenied)
+	}
+
+	recs := logger.Records(0)
+	preAuth, kept := countPreAuth(recs)
+	if kept != privileged+1 {
+		t.Fatalf("privileged records kept = %d, want all %d, including the successful enrollment", kept, privileged+1)
+	}
+	if want := preAuthBudget(capacity); preAuth != want {
+		t.Fatalf("denied enrollment records = %d, want exactly the budget %d", preAuth, want)
+	}
+
+	// One source repeating the same refusal folds into one record.
+	rb := newRing(16)
+	for i := 0; i < 4; i++ {
+		rb.push(Record{Time: preAuthTestEpoch.Add(time.Duration(i) * time.Second), Event: EventEnrollment, Actor: "203.0.113.9", Outcome: OutcomeDenied})
+	}
+	if got := rb.records(0); len(got) != 1 || got[0].Count != 4 {
+		t.Fatalf("repeated denied enrollment = %+v, want one record with count 4", got)
+	}
+}
+
 func TestRingPreAuthCoalescesSameReasonSourceAndRoute(t *testing.T) {
 	t.Parallel()
 	rb := newRing(16)
@@ -336,7 +377,7 @@ func TestRingPreAuthBookkeepingUnderRandomPushes(t *testing.T) {
 
 func TestPreAuthBudget(t *testing.T) {
 	t.Parallel()
-	for capacity, want := range map[int]int{1: 1, 2: 1, 3: 1, 4: 1, 8: 2, 256: 64, 257: 64} {
+	for capacity, want := range map[int]int{1: 0, 2: 0, 3: 0, 4: 1, 7: 1, 8: 2, 256: 64, 257: 64} {
 		if got := preAuthBudget(capacity); got != want {
 			t.Errorf("preAuthBudget(%d) = %d, want %d", capacity, got, want)
 		}
@@ -355,13 +396,65 @@ func TestIsPreAuthDenial(t *testing.T) {
 		{"origin guard refusal", Record{Event: EventAPIRequest, Outcome: OutcomeDenied, Status: 403}, true},
 		{"authenticated denial", Record{Event: EventAPIRequest, Outcome: OutcomeDenied, KeyID: "k"}, false},
 		{"allowed request", Record{Event: EventAPIRequest, Outcome: OutcomeAllowed}, false},
-		{"denied enrollment", Record{Event: EventEnrollment, Outcome: OutcomeDenied}, false},
+		{"metrics-only scrape", Record{Event: EventAPIRequest, Outcome: OutcomeAllowed, Status: 200, Budgeted: true}, true},
+		{"denied enrollment", Record{Event: EventEnrollment, Outcome: OutcomeDenied}, true},
+		{"successful enrollment", Record{Event: EventEnrollment, Outcome: OutcomeAllowed, KeyID: "k"}, false},
 		{"denied exec start", Record{Event: EventExecStart, Outcome: OutcomeDenied}, false},
 		{"compose op", Record{Event: EventComposeOp, Outcome: OutcomeDenied}, false},
 	}
 	for _, tc := range cases {
 		if got := isPreAuthDenial(tc.r); got != tc.want {
 			t.Errorf("%s: isPreAuthDenial = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Budgeted decides ring admission only. It is not part of the record's wire
+// shape, so the export and the sink are unchanged.
+func TestBudgetedIsNotExported(t *testing.T) {
+	t.Parallel()
+	b, err := json.Marshal(Record{Event: EventAPIRequest, Outcome: OutcomeAllowed, Budgeted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(string(b)), "budget") {
+		t.Fatalf("record JSON exposes the budget flag: %s", b)
+	}
+}
+
+// In a ring too small to spare a quarter, pre-auth records are not stored at
+// all: with AUDIT_BUFFER_SIZE=1 one ordinary denial used to evict the only
+// privileged record. The sink still gets every denial.
+func TestRingTooSmallForPreAuthKeepsPrivilegedRecords(t *testing.T) {
+	t.Parallel()
+	for _, capacity := range []int{1, 2, 3} {
+		path := filepath.Join(t.TempDir(), "audit.log")
+		logger, cleanup, err := New(path, capacity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		logger.ring.push(privilegedRecord(preAuthTestEpoch, 1))
+		const denials = 5
+		for i := 0; i < denials; i++ {
+			logger.AuthFailure(fmt.Sprintf("203.0.113.%d", i), "GET", "/_portwing/info")
+		}
+		logger.RateLimited("203.0.113.9", "GET", "/_portwing/info")
+		logger.Enrollment("203.0.113.9", "", OutcomeDenied)
+		cleanup()
+
+		recs := logger.Records(0)
+		if len(recs) != 1 || recs[0].Path != "/containers/1/restart" {
+			t.Fatalf("capacity %d: ring = %+v, want only the privileged record", capacity, recs)
+		}
+		if got := logger.ring.preAuth; got != 0 {
+			t.Fatalf("capacity %d: pre-auth tally = %d, want 0", capacity, got)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lines := strings.Count(string(data), "\n"); lines != denials+2 {
+			t.Fatalf("capacity %d: sink lines = %d, want %d (every denial)", capacity, lines, denials+2)
 		}
 	}
 }

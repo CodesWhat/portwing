@@ -171,12 +171,15 @@ one-minute window that opens at the first failure and resets 60 seconds later:
   reservation back, so only wrong guesses spend it. Once it is spent, every
   bearer request from that source is refused with 429 without a comparison,
   correct or not, until the window ends. So a noisy neighbour on a shared
-  address can't lock a controller out of signatures or of the cold `TOKEN_HASH`
-  recovery, but a controller using a bearer can get 429 after the neighbour
-  spends the allowance. Ed25519 signatures use a separate
+  address can't lock a controller out of signatures, but it can use up the
+  bearer allowance, and it can use the one cold `TOKEN_HASH` recovery first
+  (a failed recovery comparison spends it until the window ends). A controller
+  using a bearer can then get 429. Ed25519 signatures use a separate
   path and are not refused for it. Sources the full table can't
   track share one allowance of 10 comparisons per window between them, so a
-  flood of fresh addresses can't test guesses without limit.
+  flood of fresh addresses can't test guesses without limit. That shared
+  allowance can also be spent by the flood, so while it is exhausted a valid
+  bearer from an untracked source gets 429 too, until the window ends.
 - **Connection reuse:** auth failures and admission rejections before body reads close the
   HTTP/1 connection and expire its read deadline. This is the permanent
   trade-off: a legitimate client reconnects after rejection, while a client

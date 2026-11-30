@@ -35,6 +35,11 @@ import (
 )
 
 // hopByHopHeaders are headers that must not be forwarded by proxies.
+// nonceCacheStart is when the nonce cache's startup floor begins. A test that
+// signs requests near the present overrides it to return the zero time, which
+// turns the floor off; the floor itself is covered in internal/auth.
+var nonceCacheStart = time.Now
+
 var hopByHopHeaders = map[string]bool{
 	"Connection":          true,
 	"Keep-Alive":          true,
@@ -298,7 +303,7 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		}
 		ed25519Cfg = Ed25519Config{
 			Registry:       reg,
-			Nonces:         auth.NewNonceLRU(cfg.NonceLRUSize, cfg.MaxClockSkewSeconds),
+			Nonces:         auth.NewNonceLRUStartedAt(cfg.NonceLRUSize, cfg.MaxClockSkewSeconds, nonceCacheStart()),
 			MaxSkewSeconds: cfg.MaxClockSkewSeconds,
 		}
 	}
@@ -440,6 +445,9 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		Auditor:   s.auditor,
 		Requests:  s.metrics,
 		Actor:     s.rateLimiter.clientIP,
+	}
+	if s.metrics != nil {
+		guard.Denials = s.metrics
 	}
 	handler := RecoveryMiddleware(guard.Wrap(boundPreAuthBody(mux)))
 
