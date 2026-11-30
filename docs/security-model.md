@@ -163,8 +163,9 @@ one-minute window that opens at the first failure and resets 60 seconds later:
   reservation back, so only wrong guesses spend it. Once it is spent, every
   bearer request from that source is refused with 429 without a comparison,
   correct or not, until the window ends. Ed25519 signatures use a separate
-  path and are not refused for it. An untracked source (table full) has no
-  window to charge and is still compared.
+  path and are not refused for it. Sources the full table can't
+  track share one allowance of 10 comparisons per window between them, so a
+  flood of fresh addresses can't test guesses without limit.
 - **Connection reuse:** auth failures and admission rejections before body reads close the
   HTTP/1 connection and expire its read deadline. This is the permanent
   trade-off: a legitimate client reconnects after rejection, while a client

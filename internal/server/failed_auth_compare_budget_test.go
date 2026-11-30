@@ -3,6 +3,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -232,5 +233,51 @@ func TestReleaseLockedComparisonIgnoresStaleWindow(t *testing.T) {
 	rl.mu.Unlock()
 	if got != 1 {
 		t.Fatalf("lockedCompares = %d after releasing a stale reservation, want 1", got)
+	}
+}
+
+// When the failure table is full every source it can't track is treated as
+// locked out, and all of them share one allowance of further comparisons per
+// window: a flood of fresh addresses can't test guesses without limit.
+func TestUntrackedSourcesShareOneOverflowComparisonAllowance(t *testing.T) {
+	t.Parallel()
+	v := newCompareCounter("correct")
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	rl.maxIPs = 2
+	rl.RecordFailure("198.51.100.1")
+	rl.RecordFailure("198.51.100.2")
+	h := rl.AuthMiddlewareWithEd25519(v, Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
+
+	for i := 0; i < 3*rl.maxFails; i++ {
+		ip := fmt.Sprintf("203.0.113.%d", i+1)
+		if got := bearerStatus(h, ip, "wrong"); got != http.StatusTooManyRequests {
+			t.Fatalf("untracked guess %d: status %d, want 429", i+1, got)
+		}
+	}
+	if got := v.calls.Load(); got != int64(rl.maxFails) {
+		t.Fatalf("untracked sources ran %d comparisons, want the shared allowance of %d", got, rl.maxFails)
+	}
+
+	// The spent allowance refuses even the right credential without comparing.
+	if got := bearerStatus(h, "203.0.113.200", "correct"); got != http.StatusTooManyRequests {
+		t.Fatalf("untracked source past the allowance: status %d, want 429", got)
+	}
+	if got := v.calls.Load(); got != int64(rl.maxFails) {
+		t.Fatalf("a spent allowance still compared: %d comparisons", got)
+	}
+
+	// The allowance renews with its window.
+	rl.mu.Lock()
+	rl.overflowStart = time.Now().Add(-2 * rl.window)
+	rl.mu.Unlock()
+	if got := bearerStatus(h, "203.0.113.201", "correct"); got != http.StatusOK {
+		t.Fatalf("untracked source in a fresh window with the right credential: status %d, want 200", got)
+	}
+	rl.mu.Lock()
+	left := rl.overflowCompares
+	rl.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("a correct credential left %d comparisons charged, want it refunded", left)
 	}
 }

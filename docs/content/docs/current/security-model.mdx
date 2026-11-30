@@ -275,7 +275,7 @@ Failed authentication attempts are tracked per remote source in a fixed one-minu
 |-----------|-------|
 | Failure threshold | 10 within 60 seconds |
 | Response | HTTP 401 for a failed check inside the budget; HTTP 429 for a failed check from a source that has used it, until the window expires. A locked-out source's bearer is compared only while its allowance of 10 further comparisons per window lasts; after that it is refused without a comparison. Valid signatures are never refused. |
-| Source table cap | 10,000 entries. Beyond the cap, a request from an untracked source with failing credentials gets HTTP 429 (fail closed); tracked sources and valid credentials are unaffected; an untracked source has no allowance to bound, so its bearer is still compared |
+| Source table cap | 10,000 entries. Beyond the cap, a request from an untracked source with failing credentials gets HTTP 429 (fail closed); tracked sources and valid credentials are unaffected; untracked sources share one allowance of 10 further bearer comparisons per window between them, then are refused without a comparison |
 | Cleanup interval | Every 5 minutes (background goroutine) |
 | Per-source enrollment cap | 2 in-flight enrollment requests (32 agent-wide) |
 | Agent-wide cold Argon2 cap | 2 derivations; excess requests return HTTP 429 before allocation. A locked-out source gets one cold recovery comparison per window (one at a time agent-wide, inside the cap) until the first success |

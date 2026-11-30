@@ -99,6 +99,12 @@ type RateLimiter struct {
 	maxFails int
 	window   time.Duration
 	maxIPs   int
+	// overflowCompares counts the bearer comparisons charged, in the window
+	// that began at overflowStart, to every source the full attempts table
+	// cannot track. They share one allowance of maxFails per window. Guarded
+	// by mu.
+	overflowCompares int
+	overflowStart    time.Time
 	// maxInFlight bounds concurrent credential checks from one source before
 	// any expensive verifier work begins.
 	maxInFlight int
@@ -678,6 +684,20 @@ type lockedComparison struct {
 	key    string
 	window time.Time
 	held   bool
+	// overflow marks a charge to the shared allowance of untracked sources,
+	// which window identifies by its start.
+	overflow bool
+}
+
+// overflowWindowOpen starts a fresh shared window for untracked sources when
+// the last one has run out, and reports the one in force. The caller holds
+// rl.mu.
+func (rl *RateLimiter) overflowWindowOpen(now time.Time) time.Time {
+	if rl.overflowStart.IsZero() || now.Sub(rl.overflowStart) > rl.window {
+		rl.overflowStart = now
+		rl.overflowCompares = 0
+	}
+	return rl.overflowStart
 }
 
 // reserveLockedComparison charges one bearer comparison to a locked-out
@@ -687,14 +707,24 @@ type lockedComparison struct {
 // window as its failure limit, reserved under the limiter mutex so concurrent
 // requests can't overshoot it. It reports false once those are spent, and the
 // caller must refuse the request without comparing anything. A source that is
-// not locked out, or that the table has no room to track, holds no
-// reservation and is not bounded here: its failures are counted as they
-// happen, or the table is already refusing it.
+// not locked out holds no reservation and is not bounded here: its failures
+// are counted as they happen. A source the full table cannot track is treated
+// as locked out, and every such source draws from one shared allowance of the
+// same size per window, so a flood of fresh addresses can't test guesses
+// without limit either.
 func (rl *RateLimiter) reserveLockedComparison(ip string) (lockedComparison, bool) {
 	key := limiterKey(ip)
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	a, ok := rl.attempts[key]
+	if !ok && len(rl.attempts) >= rl.maxIPs {
+		window := rl.overflowWindowOpen(time.Now())
+		if rl.overflowCompares >= rl.maxFails {
+			return lockedComparison{}, false
+		}
+		rl.overflowCompares++
+		return lockedComparison{window: window, held: true, overflow: true}, true
+	}
 	if !ok || !rl.inLockedWindow(a) {
 		return lockedComparison{}, true
 	}
@@ -715,6 +745,9 @@ func (rl *RateLimiter) lockedComparisonAvailable(ip string) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	a, ok := rl.attempts[limiterKey(ip)]
+	if !ok && len(rl.attempts) >= rl.maxIPs {
+		return rl.overflowStart.IsZero() || time.Since(rl.overflowStart) > rl.window || rl.overflowCompares < rl.maxFails
+	}
 	if !ok || !rl.inLockedWindow(a) {
 		return true
 	}
@@ -730,6 +763,12 @@ func (rl *RateLimiter) releaseLockedComparison(c lockedComparison) {
 	}
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
+	if c.overflow {
+		if rl.overflowStart.Equal(c.window) && rl.overflowCompares > 0 {
+			rl.overflowCompares--
+		}
+		return
+	}
 	if a, ok := rl.attempts[c.key]; ok && a.lockedWindow.Equal(c.window) && a.lockedCompares > 0 {
 		a.lockedCompares--
 	}
