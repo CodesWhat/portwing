@@ -9,6 +9,9 @@ package edge
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -267,4 +270,232 @@ func TestProxyEnvHelperProcess(t *testing.T) {
 		result = u.String()
 	}
 	_, _ = os.Stdout.WriteString("PROXY=" + result + "\n")
+}
+
+// rawProxy is a listener that answers each CONNECT with a scripted reply and
+// records the CONNECT request head it received.
+type rawProxy struct {
+	addr string
+	mu   sync.Mutex
+	head []string
+}
+
+func (p *rawProxy) heads() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.head...)
+}
+
+// newRawProxy listens on loopback. reply gets each accepted conn after the
+// request head has been read; the helper closes the conn when reply returns.
+func newRawProxy(t *testing.T, reply func(conn net.Conn, head string)) *rawProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &rawProxy{addr: ln.Addr().String()}
+	var wg sync.WaitGroup
+	t.Cleanup(func() { _ = ln.Close(); wg.Wait() })
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer conn.Close()
+				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+				var head strings.Builder
+				buf := make([]byte, 1)
+				for !strings.HasSuffix(head.String(), "\r\n\r\n") {
+					if _, err := conn.Read(buf); err != nil {
+						return
+					}
+					head.WriteByte(buf[0])
+				}
+				p.mu.Lock()
+				p.head = append(p.head, head.String())
+				p.mu.Unlock()
+				reply(conn, head.String())
+			}()
+		}
+	}()
+	return p
+}
+
+func connectViaRawProxy(t *testing.T, proxyAddr, controller string, timeout time.Duration) (bool, time.Duration, error) {
+	t.Helper()
+	proxyURL, err := url.Parse("http://" + proxyAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return connectViaProxyURL(t, proxyURL, controller, timeout)
+}
+
+func connectViaProxyURL(t *testing.T, proxyURL *url.URL, controller string, timeout time.Duration) (bool, time.Duration, error) {
+	t.Helper()
+	c := newWireClient(t, proxyTestConfig(controller))
+	c.proxy = func(*http.Request) (*url.URL, error) { return proxyURL, nil }
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	start := time.Now()
+	established, err := c.connect(ctx)
+	return established, time.Since(start), err
+}
+
+// TestConnectProxyRefusalWithoutReasonReturnsError: a status line with no
+// reason phrase used to panic inside the websocket dialer and take the agent
+// down. It has to come back as a retryable dial error.
+func TestConnectProxyRefusalWithoutReasonReturnsError(t *testing.T) {
+	t.Parallel()
+
+	proxy := newRawProxy(t, func(conn net.Conn, _ string) {
+		_, _ = io.WriteString(conn, "HTTP/1.1 403\r\n\r\n")
+	})
+	established, _, err := connectViaRawProxy(t, proxy.addr, proxyTestController(t), 3*time.Second)
+	if established {
+		t.Fatal("established = true through a refusing proxy")
+	}
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("err = %v, want an error mentioning 403", err)
+	}
+	if errors.Is(err, errFatal) {
+		t.Fatalf("proxy refusal must stay retryable, got fatal: %v", err)
+	}
+}
+
+func TestConnectProxyAuthRequiredReturnsError(t *testing.T) {
+	t.Parallel()
+
+	proxy := newRawProxy(t, func(conn net.Conn, _ string) {
+		_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\n\r\n")
+	})
+	established, _, err := connectViaRawProxy(t, proxy.addr, proxyTestController(t), 3*time.Second)
+	if established {
+		t.Fatal("established = true through a refusing proxy")
+	}
+	if err == nil || !strings.Contains(err.Error(), "407 Proxy Authentication Required") {
+		t.Fatalf("err = %v, want the 407 status", err)
+	}
+	if errors.Is(err, errFatal) {
+		t.Fatalf("proxy refusal must stay retryable, got fatal: %v", err)
+	}
+}
+
+func TestConnectProxyCredentialsSentAsProxyAuthorization(t *testing.T) {
+	t.Parallel()
+
+	controller := proxyTestController(t)
+	upstream := strings.TrimPrefix(controller, "http://")
+	proxy := newRawProxy(t, func(conn net.Conn, _ string) {
+		up, err := net.Dial("tcp", upstream)
+		if err != nil {
+			return
+		}
+		defer up.Close()
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n")
+		done := make(chan struct{}, 2)
+		go func() { _, _ = io.Copy(up, conn); done <- struct{}{} }()
+		go func() { _, _ = io.Copy(conn, up); done <- struct{}{} }()
+		<-done
+	})
+	proxyURL := &url.URL{Scheme: "http", Host: proxy.addr, User: url.UserPassword("user", "pw")}
+	established, _, err := connectViaProxyURL(t, proxyURL, controller, 3*time.Second)
+	if !established {
+		t.Fatalf("established = false, want true (err=%v)", err)
+	}
+
+	heads := proxy.heads()
+	if len(heads) != 1 {
+		t.Fatalf("proxy saw %d CONNECTs, want 1", len(heads))
+	}
+	want := "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("user:pw"))
+	if !strings.Contains(heads[0], want) {
+		t.Errorf("CONNECT head lacks %q:\n%s", want, heads[0])
+	}
+	if !strings.HasPrefix(heads[0], "CONNECT "+upstream+" HTTP/1.1\r\n") {
+		t.Errorf("unexpected CONNECT request line:\n%s", heads[0])
+	}
+}
+
+// TestConnectProxyResponseOverLimitFailsFast: a reply that never ends its
+// header block must be cut off at the byte cap, not at the handshake timeout.
+func TestConnectProxyResponseOverLimitFailsFast(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]string{
+		"oversized header line": "HTTP/1.1 200 OK\r\nX-Pad: " + strings.Repeat("a", 64<<10) + "\r\n\r\n",
+		"oversized status line": "HTTP/1.1 200 " + strings.Repeat("a", 64<<10) + "\r\n\r\n",
+	}
+	for name, reply := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			proxy := newRawProxy(t, func(conn net.Conn, _ string) {
+				_, _ = io.WriteString(conn, reply)
+			})
+			established, elapsed, err := connectViaRawProxy(t, proxy.addr, proxyTestController(t), 8*time.Second)
+			if established {
+				t.Fatal("established = true through an oversized proxy reply")
+			}
+			if err == nil || !strings.Contains(err.Error(), "exceeded") {
+				t.Fatalf("err = %v, want a response-size error", err)
+			}
+			if elapsed > 3*time.Second {
+				t.Fatalf("took %s, want well under the 10s handshake timeout", elapsed)
+			}
+		})
+	}
+}
+
+// TestConnectProxyResponseUnderLimitEstablishes: a legitimate reply with a few
+// KiB of headers still opens the tunnel.
+func TestConnectProxyResponseUnderLimitEstablishes(t *testing.T) {
+	t.Parallel()
+
+	controller := proxyTestController(t)
+	upstream := strings.TrimPrefix(controller, "http://")
+	proxy := newRawProxy(t, func(conn net.Conn, _ string) {
+		up, err := net.Dial("tcp", upstream)
+		if err != nil {
+			return
+		}
+		defer up.Close()
+		var b strings.Builder
+		b.WriteString("HTTP/1.1 200 Connection established\r\n")
+		for i := 0; i < 8; i++ {
+			fmt.Fprintf(&b, "X-Pad-%d: %s\r\n", i, strings.Repeat("a", 1000))
+		}
+		b.WriteString("\r\n")
+		_, _ = io.WriteString(conn, b.String())
+		done := make(chan struct{}, 2)
+		go func() { _, _ = io.Copy(up, conn); done <- struct{}{} }()
+		go func() { _, _ = io.Copy(conn, up); done <- struct{}{} }()
+		<-done
+	})
+	established, _, err := connectViaRawProxy(t, proxy.addr, controller, 3*time.Second)
+	if !established {
+		t.Fatalf("established = false, want true (err=%v)", err)
+	}
+}
+
+// TestConnectProxyDataBeforeClientHelloFailsClosed: bytes the proxy sends right
+// behind its 200 would be swallowed by the response reader, so refuse them.
+func TestConnectProxyDataBeforeClientHelloFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	proxy := newRawProxy(t, func(conn net.Conn, _ string) {
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\n\r\nearly tunnel bytes")
+	})
+	established, _, err := connectViaRawProxy(t, proxy.addr, proxyTestController(t), 3*time.Second)
+	if established {
+		t.Fatal("established = true despite data before the ClientHello")
+	}
+	if err == nil || !strings.Contains(err.Error(), "unexpected data") {
+		t.Fatalf("err = %v, want the unexpected-data error", err)
+	}
 }
