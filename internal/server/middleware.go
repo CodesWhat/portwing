@@ -104,6 +104,9 @@ type RateLimiter struct {
 	// Entries exist only while a request holds or waits for a slot.
 	preAuthMu sync.Mutex
 	preAuth   map[string]*preAuthSem
+	// overBudgetReads counts, per limiter key, the reduced-allowance body
+	// reads an over-budget source has in progress. Guarded by preAuthMu.
+	overBudgetReads map[string]int
 	// largeBody counts, per limiter key, the large signed-body slots a
 	// source holds. It is guarded by largeBodyMu, which also covers the
 	// non-blocking take from largeSignedBodySlots so the count and the slot
@@ -289,9 +292,9 @@ func (rl *RateLimiter) recordStall(ip string) bool {
 
 // stallBudgetSpent reports whether the source has already used its stall budget
 // within the window, without recording anything. Body admission consults it so
-// an over-budget source is refused before its next upload can hold a slot for a
-// full read interval. A source the table has no room to track is left to
-// recordStall.
+// an over-budget source is held to the reduced read allowance instead of
+// holding a slot for a full read interval. A source the table has no room to
+// track is left to recordStall.
 func (rl *RateLimiter) stallBudgetSpent(ip string) bool {
 	ip = limiterKey(ip)
 	rl.mu.Lock()
@@ -486,6 +489,56 @@ func (rl *RateLimiter) acquirePreAuth(ctx context.Context, ip string) (func(), e
 			leave()
 		})
 	}, nil
+}
+
+// maxOverBudgetReads is how many pre-auth body reads one over-budget source may
+// have in progress at once.
+const maxOverBudgetReads = 1
+
+// overBudgetReadFloor and overBudgetReadCeil clamp the read deadline an
+// over-budget source gets. They are vars so tests can shrink them.
+var (
+	overBudgetReadFloor = 500 * time.Millisecond
+	overBudgetReadCeil  = 2 * time.Second
+)
+
+// overBudgetReadDeadline is the body read deadline for a source that has spent
+// its stall budget: a tenth of the normal interval, kept between the floor and
+// the ceiling, and never longer than the normal interval itself. A promptly
+// delivered request still fits; a stalled one frees its slot quickly.
+func overBudgetReadDeadline() time.Duration {
+	d := authBodyReadDeadline / 10
+	d = max(d, overBudgetReadFloor)
+	d = min(d, overBudgetReadCeil)
+	return min(d, authBodyReadDeadline)
+}
+
+// tryAcquireOverBudgetRead takes the source's single reduced-allowance read, or
+// reports false when it already has one in progress. The returned release is
+// idempotent.
+func (rl *RateLimiter) tryAcquireOverBudgetRead(ip string) (func(), bool) {
+	key := limiterKey(ip)
+	rl.preAuthMu.Lock()
+	defer rl.preAuthMu.Unlock()
+	if rl.overBudgetReads == nil {
+		rl.overBudgetReads = make(map[string]int)
+	}
+	if rl.overBudgetReads[key] >= maxOverBudgetReads {
+		return nil, false
+	}
+	rl.overBudgetReads[key]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			rl.preAuthMu.Lock()
+			defer rl.preAuthMu.Unlock()
+			if n := rl.overBudgetReads[key] - 1; n > 0 {
+				rl.overBudgetReads[key] = n
+			} else {
+				delete(rl.overBudgetReads, key)
+			}
+		})
+	}, true
 }
 
 // admitPreAuth acquires the source's pre-verification slot, waiting up to
@@ -935,15 +988,33 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			// compose request that declares more (bounded agent-wide by
 			// largeSignedBodySlots); MaxBytesReader also closes the connection
 			// on overflow, preventing slow-drip memory exhaustion.
-			// A source that has spent its stall budget is refused here, before
-			// it can take a slot and hold it for another full read interval.
+			// A source that has spent its stall budget gets a reduced
+			// allowance instead of a blanket refusal: one body read at a time,
+			// on a short deadline. A promptly delivered signed request from a
+			// shared address still verifies, but the source can't hold a slot
+			// for another full read interval. A second concurrent read is
+			// refused.
+			readDeadline := authBodyReadDeadline
+			var releaseOverBudget func()
 			if r.Body != nil && r.Body != http.NoBody && rl.stallBudgetSpent(clientIP) {
-				rejectLockedOut(w, r, clientIP, auditor, reg)
-				return
+				var ok bool
+				releaseOverBudget, ok = rl.tryAcquireOverBudgetRead(clientIP)
+				if !ok {
+					rejectLockedOut(w, r, clientIP, auditor, reg)
+					return
+				}
+				defer releaseOverBudget()
+				readDeadline = overBudgetReadDeadline()
 			}
-			releasePreAuth, admitted := rl.admitPreAuth(w, r, clientIP, auditor, reg)
+			releaseSlot, admitted := rl.admitPreAuth(w, r, clientIP, auditor, reg)
 			if !admitted {
 				return
+			}
+			releasePreAuth := func() {
+				releaseSlot()
+				if releaseOverBudget != nil {
+					releaseOverBudget()
+				}
 			}
 			// The per-source pre-auth slot covers only the read and verify
 			// phase, so it is released as soon as verification ends. The
@@ -979,7 +1050,7 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 				// under the 1 MiB cap would otherwise pin this goroutine for
 				// as long as it liked, holding the slot reserved above.
 				rc := http.NewResponseController(w)
-				if err := rc.SetReadDeadline(time.Now().Add(authBodyReadDeadline)); err != nil {
+				if err := rc.SetReadDeadline(time.Now().Add(readDeadline)); err != nil {
 					slog.Warn("setting auth body read deadline", "error", err)
 				}
 				var err error
