@@ -5,6 +5,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,23 +22,45 @@ func disableEcho(t unix.Termios) unix.Termios {
 	return t
 }
 
-// readSecretLine reads one line from the terminal f without echoing it, then
-// restores the terminal. A character device that isn't a terminal (/dev/null)
+// notATerminal reports whether err from the termios query means f is a
+// character device with no terminal behind it (ENOTTY on Linux and the BSDs,
+// ENODEV on macOS for /dev/null). Any other failure is not evidence of that.
+func notATerminal(err error) bool {
+	return errors.Is(err, unix.ENOTTY) || errors.Is(err, unix.ENODEV)
+}
+
+// readSecretLine prompts for and reads one line from the terminal f without
+// echoing it, then restores the terminal. The prompt is written only after echo
+// is off, so a client that answers the moment it sees the prompt can't have the
+// credential echoed back. A character device that isn't a terminal (/dev/null)
 // has no echo to disable and is read as plain input.
-func readSecretLine(f *os.File, stderr io.Writer) (string, error) {
+func readSecretLine(f *os.File, stderr io.Writer, prompt string) (string, error) {
+	return readSecret(f, stderr, prompt, ioctlGetTermios, ioctlSetTermios)
+}
+
+func readSecret(
+	f *os.File,
+	stderr io.Writer,
+	prompt string,
+	getTermios func(fd int) (*unix.Termios, error),
+	setTermios func(fd int, t *unix.Termios) error,
+) (string, error) {
 	fd := int(f.Fd())
-	orig, err := ioctlGetTermios(fd)
+	orig, err := getTermios(fd)
 	if err != nil {
-		// A real terminal always answers; the error differs by OS (ENOTTY on
-		// Linux, ENODEV on macOS for /dev/null), so any failure means no echo.
+		if !notATerminal(err) {
+			return "", fmt.Errorf("reading terminal settings: %w", err)
+		}
+		fmt.Fprint(stderr, prompt)
 		return readLine(f)
 	}
 	quiet := disableEcho(*orig)
-	if err := ioctlSetTermios(fd, &quiet); err != nil {
+	if err := setTermios(fd, &quiet); err != nil {
 		return "", fmt.Errorf("disabling terminal echo: %w", err)
 	}
-	restore := func() { _ = ioctlSetTermios(fd, orig) }
+	restore := func() { _ = setTermios(fd, orig) }
 	defer restore()
+	fmt.Fprint(stderr, prompt)
 
 	// An interrupt mid-prompt would otherwise leave the user's shell with echo off.
 	sigs := make(chan os.Signal, 1)
