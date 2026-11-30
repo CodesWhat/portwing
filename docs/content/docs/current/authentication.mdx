@@ -335,9 +335,18 @@ reported after the signature verified.
 
 **Persistence.** Container images prepare `/data/credentials`; mount a volume
 there, or set `STATE_DIR`. It defaults to `KEY_ROTATION_DIR` when that is set.
-The directory must be writable by the agent and not world-writable; group write
-is fine, so a Kubernetes `fsGroup` volume works. The shipped Compose and
-Kubernetes examples mount it. The agent checks that the directory is writable,
+The directory must be writable by the agent and not world-writable. Provision it
+private and agent-owned, under a parent only trusted users can write:
+`install -d -m 0700 -o 65532 -g 65532 /var/lib/portwing/credentials`. Anyone who
+can write the directory can replace or delete the agent ID and the downgrade
+locks, which changes signing policy, so allow group write only when every
+writer, including every other workload that mounts the volume, is trusted to
+administer signing policy. A dedicated `fsGroup` volume that only the agent
+mounts is fine. On Linux and macOS the agent refuses an `agent-id` or
+`signature-locks.json` that is a symlink or is owned by anyone other than its
+own UID or root, rejects it at startup, and keeps the locks it already holds
+when a later reload fails. The shipped Compose and Kubernetes examples mount
+the directory. The agent checks that the directory is writable,
 not that it survives the container being replaced, so an unmounted image
 directory enables v3 but loses the agent ID and locks on replacement. Without a
 usable directory and without `AGENT_ID`, the agent refuses v3
