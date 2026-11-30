@@ -1658,7 +1658,7 @@ func (c *Client) dispatchRegisteredBody(ctx context.Context, tr *trackedRequest,
 		defer release()
 		c.serveRegistered(tr, req, target, release)
 	default:
-		slog.Warn("concurrent request limit reached, rejecting", "max", maxStreams, "request_id", c.logControllerText(req.RequestID))
+		slog.Warn("concurrent request limit reached, rejecting", "max", maxStreams, "request_id", requestLogID(tr.ctx, req.RequestID))
 		c.auditRefusedRawExecStart(req.Method, req.Path, target.auditKeyID())
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   "agent busy: too many concurrent requests",
@@ -1747,7 +1747,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 
 	isExec, admitted := c.admitRawExecStartAs(req.Method, req.Path, target.auditKeyID())
 	if !admitted {
-		slog.Warn("exec session limit reached, rejecting", "max", maxExecSessions, "request_id", c.logControllerText(req.RequestID))
+		slog.Warn("exec session limit reached, rejecting", "max", maxExecSessions, "request_id", requestLogID(ctx, req.RequestID))
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   "agent busy: exec session limit reached",
 			RequestID: req.RequestID,
@@ -1847,7 +1847,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 						return
 					}
 					slog.Warn("abandoning docker response stream: send failed",
-						"requestId", c.logControllerText(req.RequestID),
+						"requestId", requestLogID(ctx, req.RequestID),
 						"path", applog.Sanitize(auditPath(req.Path)),
 						"error", applog.Sanitize(sendErr.Error()))
 					c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeError, resp.StatusCode, msEdge(start), target.auditKeyID())
@@ -1881,7 +1881,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 			reason = "error"
 			outcome = audit.OutcomeError
 			slog.Warn("docker response stream ended early",
-				"requestId", c.logControllerText(req.RequestID),
+				"requestId", requestLogID(ctx, req.RequestID),
 				"path", applog.Sanitize(auditPath(req.Path)),
 				"error", applog.Sanitize(streamErr.Error()))
 		}
@@ -1955,7 +1955,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 		}
 
 		if err := c.sendTypedMessageTo(target, protocol.TypeResponse, respMsg); err != nil {
-			slog.Warn("failed to encode Docker response envelope", "requestId", c.logControllerText(req.RequestID), "path", applog.Sanitize(auditPath(req.Path)), "error", err)
+			slog.Warn("failed to encode Docker response envelope", "requestId", requestLogID(ctx, req.RequestID), "path", applog.Sanitize(auditPath(req.Path)), "error", err)
 			// Best-effort error reply; connection loss will surface on the read pump.
 			_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 				Message:   fmt.Sprintf("encoding response: %v", err),

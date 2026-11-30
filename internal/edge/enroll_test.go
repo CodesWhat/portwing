@@ -876,3 +876,49 @@ func TestEnrollCodeInControllerRequestIDAndFrameTypeIsRedactedFromLogs(t *testin
 		t.Fatalf("enrollment code leaked into logs:\n%s", logs)
 	}
 }
+
+// A request handler can outlive its connection and log after the next welcome
+// has cleared the enrollment code. It must log the id redacted when the read
+// pump registered it, not re-read the code, which is gone by then (and is a
+// data race with the clearing write).
+func TestRequestHandlerLogsIDRedactedAtRegistration(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	c, _ := newTestClient(t)
+	c.cfg.EnrollCode = testEnrollCode
+	req := protocol.RequestMessage{RequestID: "req-" + testEnrollCode, Method: "GET", Path: "/containers/json"}
+	tr := c.registerRequest(context.Background(), req.RequestID)
+
+	// The next welcome confirms enrollment and drops the code.
+	c.cfg.EnrollCode = ""
+
+	// A full handler pool makes the dispatch log its rejection from the
+	// handler goroutine's side of the registration.
+	for i := 0; i < cap(c.streamSem); i++ {
+		c.streamSem <- struct{}{}
+	}
+	target := outboundTarget{ch: make(chan protocol.Envelope, 8), state: &outboundQueueState{}}
+	c.dispatchRegisteredBody(context.Background(), tr, req, target, 0)
+
+	if !strings.Contains(buf.String(), "concurrent request limit reached") {
+		t.Fatalf("expected the rejection to be logged:\n%s", buf.String())
+	}
+	if strings.Contains(buf.String(), testEnrollCode) {
+		t.Fatalf("enrollment code leaked into the request log after it was cleared:\n%s", buf.String())
+	}
+	select {
+	case env := <-target.ch:
+		var em protocol.ErrorMessage
+		if err := json.Unmarshal(env.Data, &em); err != nil {
+			t.Fatal(err)
+		}
+		if em.RequestID != req.RequestID {
+			t.Fatalf("protocol reply carries request id %q, want the original %q", em.RequestID, req.RequestID)
+		}
+	default:
+		t.Fatal("no protocol reply for the rejected request")
+	}
+}
