@@ -399,19 +399,25 @@ var appendAuthorizedKey = appendEnrollmentLine
 // both enroll: the loser sees the winner's burn and gets errEnrollmentSpent.
 func appendEnrollmentLine(path, line string, digest [sha256.Size]byte) error {
 	return appendLockedLine(path, line, func(f *os.File) error {
-		info, err := f.Stat()
-		if err != nil {
-			return fmt.Errorf("checking authorized_keys before enrollment: %w: %w", errAppendNotStarted, err)
-		}
-		data, err := io.ReadAll(io.NewSectionReader(f, 0, info.Size()))
-		if err != nil {
-			return fmt.Errorf("reading authorized_keys before enrollment: %w: %w", errAppendNotStarted, err)
-		}
-		if enrollmentSpent(string(data), digest, path) {
-			return errEnrollmentSpent
-		}
-		return nil
+		return checkEnrollmentUnspent(f, path, digest)
 	})
+}
+
+// checkEnrollmentUnspent re-reads the locked authorized_keys through f and
+// refuses the append when the credential already shows as used.
+func checkEnrollmentUnspent(f *os.File, path string, digest [sha256.Size]byte) error {
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("checking authorized_keys before enrollment: %w: %w", errAppendNotStarted, err)
+	}
+	data, err := io.ReadAll(io.NewSectionReader(f, 0, info.Size()))
+	if err != nil {
+		return fmt.Errorf("reading authorized_keys before enrollment: %w: %w", errAppendNotStarted, err)
+	}
+	if enrollmentSpent(string(data), digest, path) {
+		return errEnrollmentSpent
+	}
+	return nil
 }
 
 // appendKeyLine appends text plus a newline to the authorized_keys file in one

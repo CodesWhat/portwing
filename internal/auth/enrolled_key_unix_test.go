@@ -197,3 +197,16 @@ func TestConfirmEnrolledKeyLockFailureLeavesMarker(t *testing.T) {
 		t.Fatalf("a failed lock must leave the marker: %v", statErr)
 	}
 }
+
+func TestCheckManagedStateOwnerUnknownOwner(t *testing.T) {
+	prev := fileOwnerUID
+	t.Cleanup(func() { fileOwnerUID = prev })
+	fileOwnerUID = func(os.FileInfo) (uint32, bool) { return 0, false }
+	info, err := os.Stat(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkManagedStateOwner(info, "state", "agent ID"); err == nil || !strings.Contains(err.Error(), "cannot determine its owner") {
+		t.Fatalf("want an unknown-owner error, got %v", err)
+	}
+}

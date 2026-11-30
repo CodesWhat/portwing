@@ -532,11 +532,8 @@ func (rl *RateLimiter) tryAcquireOverBudgetRead(ip string) (func(), bool) {
 		once.Do(func() {
 			rl.preAuthMu.Lock()
 			defer rl.preAuthMu.Unlock()
-			if n := rl.overBudgetReads[key] - 1; n > 0 {
-				rl.overBudgetReads[key] = n
-			} else {
-				delete(rl.overBudgetReads, key)
-			}
+			// The cap is one read per source, so releasing it clears the entry.
+			delete(rl.overBudgetReads, key)
 		})
 	}, true
 }
@@ -789,11 +786,8 @@ func (rl *RateLimiter) tryAcquireLargeSignedBody(ip string) (func(), bool) {
 			<-largeSignedBodySlots
 			rl.largeBodyMu.Lock()
 			defer rl.largeBodyMu.Unlock()
-			if n := rl.largeBody[key] - 1; n > 0 {
-				rl.largeBody[key] = n
-			} else {
-				delete(rl.largeBody, key)
-			}
+			// The cap is one body per source, so releasing it clears the entry.
+			delete(rl.largeBody, key)
 		})
 	}, true
 }

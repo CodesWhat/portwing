@@ -322,9 +322,6 @@ func parseSignatureHeaders(r *http.Request, registry *KeyRegistry) (signatureHea
 	if err != nil {
 		return signatureHeaders{}, ErrInvalidSig
 	}
-	if len(sig) != ed25519.SignatureSize {
-		return signatureHeaders{}, ErrBadSignature
-	}
 	return signatureHeaders{kid: kidHeader, nonce: nonceHeader, tsUnix: tsUnix, sig: sig, key: key}, nil
 }
 

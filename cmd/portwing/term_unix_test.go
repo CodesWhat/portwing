@@ -300,3 +300,25 @@ func TestReadSecretSignalBeforeEchoOffStillRestoresEchoOnExit(t *testing.T) {
 	_, _ = w.WriteString("x\n")
 	<-finished
 }
+
+// A terminal that refuses the echo-off change must not prompt or read, and
+// the error says what failed.
+func TestReadSecretEchoOffFailure(t *testing.T) {
+	t.Parallel()
+	var events []string
+	f := pipeWithInput(t, "typed-secret\n")
+	_, err := readSecret(f, recordingWriter{&events}, "Enter token: ",
+		func(int) (*unix.Termios, error) {
+			return &unix.Termios{Lflag: unix.ECHO | unix.ICANON}, nil
+		},
+		func(int, *unix.Termios) error { return unix.EIO })
+	if err == nil || !errors.Is(err, unix.EIO) || !strings.Contains(err.Error(), "disabling terminal echo") {
+		t.Fatalf("err = %v, want the echo-off failure", err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("a failed echo change must not prompt: %v", events)
+	}
+	if rest, _ := io.ReadAll(f); string(rest) != "typed-secret\n" {
+		t.Fatal("input was consumed after a failed echo change")
+	}
+}
