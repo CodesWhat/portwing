@@ -1171,8 +1171,10 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 		clientIP := rl.clientIP(r)
 
 		// Credentials are checked before the lockout applies, so one noisy
-		// client behind a shared address can't lock out the controller by
-		// failing. The limiter decides how a failed check is answered (401,
+		// client behind a shared address doesn't stop the controller's valid
+		// credential from being checked. That is bounded: a bearer is refused
+		// once the source's comparison allowance is spent, while signatures
+		// and the cold recovery still work. The limiter decides how a failed check is answered (401,
 		// or 429 once the source is locked out). For a bearer credential it
 		// also bounds how many further comparisons a locked-out source gets
 		// per window; a signature has no such bound, since it is verified

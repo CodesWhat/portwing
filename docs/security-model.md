@@ -80,7 +80,7 @@ Cold Argon2id work is bounded to two concurrent derivations across the agent.
 Additional cold requests receive HTTP 429 before allocating Argon2 memory.
 Until the first successful verification, a locked-out source still gets one
 cold recovery comparison per failure window, so a controller sharing an address
-with a noisy caller can authenticate. At most one recovery derivation runs at a
+with a noisy caller can still recover while that comparison is unspent. At most one recovery derivation runs at a
 time, inside the cap of two. A failed comparison spends the opportunity without
 extending the window, and a refusal for capacity leaves it available. Another
 caller on the same source can use the opportunity first; a configured Ed25519
@@ -162,7 +162,10 @@ one-minute window that opens at the first failure and resets 60 seconds later:
   window, reserved before each runs. A correct credential gives its
   reservation back, so only wrong guesses spend it. Once it is spent, every
   bearer request from that source is refused with 429 without a comparison,
-  correct or not, until the window ends. Ed25519 signatures use a separate
+  correct or not, until the window ends. So a noisy neighbour on a shared
+  address can't lock a controller out of signatures or of the cold `TOKEN_HASH`
+  recovery, but a controller using a bearer can get 429 after the neighbour
+  spends the allowance. Ed25519 signatures use a separate
   path and are not refused for it. Sources the full table can't
   track share one allowance of 10 comparisons per window between them, so a
   flood of fresh addresses can't test guesses without limit.
