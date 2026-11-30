@@ -225,6 +225,47 @@ func TestRingPreAuthDoesNotCoalesceDifferentKeys(t *testing.T) {
 	}
 }
 
+// A budgeted 200 metrics scrape and a 403 guard denial from the same source on
+// the same route are different records: folding them reports one result for both.
+func TestRingPreAuthDoesNotCoalesceOutcomeOrStatus(t *testing.T) {
+	t.Parallel()
+	scrape := Record{Time: preAuthTestEpoch, Event: EventAPIRequest, Actor: "203.0.113.9", Method: "GET",
+		Path: "/metrics", Outcome: OutcomeAllowed, Status: 200, Budgeted: true}
+	denied := Record{Time: preAuthTestEpoch.Add(time.Second), Event: EventAPIRequest, Actor: "203.0.113.9", Method: "GET",
+		Path: "/metrics", Outcome: OutcomeDenied, Status: 403}
+	for name, pair := range map[string][2]Record{
+		"scrape then denial": {scrape, denied},
+		"denial then scrape": {denied, scrape},
+	} {
+		rb := newRing(16)
+		rb.push(pair[0])
+		rb.push(pair[1])
+		recs := rb.records(0)
+		if len(recs) != 2 {
+			t.Fatalf("%s: records = %d, want 2", name, len(recs))
+		}
+		if recs[0].Count > 1 || recs[1].Count > 1 {
+			t.Fatalf("%s: counts = %d, %d, want no fold", name, recs[0].Count, recs[1].Count)
+		}
+	}
+
+	// Same outcome, different status, and same status, different budgeted flag.
+	a := preAuthDenial(preAuthTestEpoch, "203.0.113.9", "/x")
+	a.Status = 401
+	b := a
+	b.Status = 403
+	c := a
+	c.Budgeted = true
+	for name, other := range map[string]Record{"status": b, "budgeted": c} {
+		rb := newRing(16)
+		rb.push(a)
+		rb.push(other)
+		if got := len(rb.records(0)); got != 2 {
+			t.Errorf("%s: records = %d, want 2", name, got)
+		}
+	}
+}
+
 func TestRingPreAuthCoalesceWindowEdge(t *testing.T) {
 	t.Parallel()
 	rb := newRing(16)

@@ -73,10 +73,13 @@ func isPreAuthDenial(r Record) bool {
 }
 
 // sameDenial reports whether a and b are the same refusal for coalescing:
-// same event, reason, source and route.
+// same event, reason, source, route, outcome, status and budgeted flag. The
+// last three keep a budgeted 200 metrics scrape and a 403 guard denial on the
+// same route from folding into one record that reports the wrong result.
 func sameDenial(a, b Record) bool {
 	return a.Event == b.Event && a.Reason == b.Reason && a.Actor == b.Actor &&
-		a.Method == b.Method && a.Path == b.Path
+		a.Method == b.Method && a.Path == b.Path &&
+		a.Outcome == b.Outcome && a.Status == b.Status && a.Budgeted == b.Budgeted
 }
 
 // ring is a fixed-capacity circular buffer of Records. It is safe for
@@ -103,7 +106,7 @@ func newRing(capacity int) *ring {
 //
 // Pre-auth denials are admitted under two extra rules, because anyone who can
 // reach the port can write them. An identical denial (same event, reason,
-// source and route) within preAuthCoalesceWindow of a stored one only raises
+// source, route, outcome, status and budgeted flag) within preAuthCoalesceWindow of a stored one only raises
 // that record's Count. And pre-auth records never hold more than a quarter of
 // the ring (none, in a ring under four slots): past that, the oldest pre-auth record makes room, so a flood can
 // cost privileged records at most that quarter, and only once the ring is full.
