@@ -11,6 +11,7 @@ import (
 
 	"github.com/codeswhat/portwing/internal/adapter"
 	"github.com/codeswhat/portwing/internal/audit"
+	applog "github.com/codeswhat/portwing/internal/log"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
 
@@ -175,7 +176,10 @@ func (c *Client) handleCancelFrame(ctx context.Context, sender adapter.MessageSe
 		slog.Debug("ignoring dd:cancel with invalid requestId", "length", len(msg.RequestID))
 		return
 	}
-	reason := msg.Reason
+	// The reason reaches the audit sink, so it is redacted whole before it is
+	// cut to size: a still-pending enrollment code that fits the field would
+	// otherwise be stored and exported verbatim.
+	reason := c.redactEnrollCode(applog.StripControl(msg.Reason))
 	if len(reason) > protocol.MaxCancelReasonLen {
 		reason = reason[:protocol.MaxCancelReasonLen]
 	}
