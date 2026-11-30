@@ -69,12 +69,25 @@ func readSecret(
 	}
 	restore := func() { _ = setTermios(fd, orig) }
 
-	// An interrupt must restore the terminal, so the handler is in place before
-	// echo goes off and before the prompt is written. A prompt write that
-	// blocks on stderr would otherwise leave the user's shell with echo off.
+	// An interrupt must restore the terminal, so the handler is registered
+	// before echo goes off and before the prompt is written. A prompt write
+	// that blocks on stderr would otherwise leave the user's shell with echo
+	// off. The channel is only registered here; the goroutine that acts on it
+	// starts after echo is off and the restore is deferred, so a signal that
+	// arrives earlier waits in the buffer instead of restoring echo and exiting
+	// ahead of the main goroutine turning it off.
 	sigs := make(chan os.Signal, 1)
-	done := make(chan struct{})
 	notifySignals(sigs, os.Interrupt, syscall.SIGTERM)
+	defer stopSignals(sigs)
+
+	quiet := disableEcho(*orig)
+	if err := setTermios(fd, &quiet); err != nil {
+		return "", fmt.Errorf("disabling terminal echo: %w", err)
+	}
+	defer restore()
+
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
 		select {
 		case <-sigs:
@@ -94,16 +107,6 @@ func readSecret(
 		case <-done:
 		}
 	}()
-	defer func() {
-		stopSignals(sigs)
-		close(done)
-	}()
-
-	quiet := disableEcho(*orig)
-	if err := setTermios(fd, &quiet); err != nil {
-		return "", fmt.Errorf("disabling terminal echo: %w", err)
-	}
-	defer restore()
 	fmt.Fprint(stderr, prompt)
 
 	line, err := readLine(f)

@@ -231,3 +231,72 @@ func TestReadSecretInterruptDuringBlockedPromptRestoresEcho(t *testing.T) {
 	_ = w.Close()
 	<-finished
 }
+
+// A signal delivered before echo is disabled must not let the exit path run
+// ahead of the main goroutine: echo has to be off and then restored by the time
+// the process exits, or the shell is left with echo off. The echo-off write is
+// slowed so a handler goroutine started too early would restore and exit first.
+// Not parallel: it swaps the signal seams.
+func TestReadSecretSignalBeforeEchoOffStillRestoresEchoOnExit(t *testing.T) {
+	origNotify, origStop, origExit := notifySignals, stopSignals, exitProcess
+	t.Cleanup(func() { notifySignals, stopSignals, exitProcess = origNotify, origStop, origExit })
+
+	var mu sync.Mutex
+	var events []string
+	record := func(e string) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, e)
+	}
+	atExit := make(chan string, 1)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	notifySignals = func(c chan<- os.Signal, _ ...os.Signal) {
+		record("notify")
+		c <- os.Interrupt // delivered before echo is disabled
+	}
+	stopSignals = func(chan<- os.Signal) {}
+	exitProcess = func(int) {
+		mu.Lock()
+		atExit <- strings.Join(events, ",")
+		mu.Unlock()
+		<-release // the process is gone; nothing after this point happens
+	}
+
+	get := func(int) (*unix.Termios, error) {
+		return &unix.Termios{Lflag: unix.ECHO | unix.ICANON}, nil
+	}
+	set := func(_ int, term *unix.Termios) error {
+		if term.Lflag&unix.ECHO == 0 {
+			time.Sleep(50 * time.Millisecond)
+			record("echo-off")
+		} else {
+			record("restore")
+		}
+		return nil
+	}
+
+	// The input arrives only after the exit, so the main goroutine is still
+	// blocked in its read when the handler runs.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		_, _ = readSecret(r, io.Discard, "Enter token: ", get, set)
+	}()
+
+	select {
+	case got := <-atExit:
+		if got != "notify,echo-off,restore" {
+			t.Errorf("terminal state at exit: events = %s, want notify,echo-off,restore", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a signal delivered before echo was disabled never exited")
+	}
+	_, _ = w.WriteString("x\n")
+	<-finished
+}

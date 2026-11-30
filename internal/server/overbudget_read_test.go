@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: MIT
+
+package server
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/ed25519"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// overBudgetIP is what the limiter sees for connections to a loopback test
+// server.
+const overBudgetIP = "127.0.0.1"
+
+func spendStallBudget(rl *RateLimiter, ip string) {
+	for i := 0; i < rl.maxFails; i++ {
+		rl.recordStall(ip)
+	}
+}
+
+func overBudgetReadsHeld(rl *RateLimiter, ip string) int {
+	rl.preAuthMu.Lock()
+	defer rl.preAuthMu.Unlock()
+	return rl.overBudgetReads[limiterKey(ip)]
+}
+
+// dialSigned opens a connection to the server and sends a signed POST. With
+// sendBody false the declared body never arrives, so the request stalls in the
+// pre-auth read.
+func dialSigned(t *testing.T, ts *httptest.Server, priv ed25519.PrivateKey, body []byte, sendBody bool) net.Conn {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+	signEd25519Request(t, req, body, priv, time.Now().Unix(), freshNonce(t))
+	c, err := net.DialTimeout("tcp", strings.TrimPrefix(ts.URL, "http://"), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	var raw strings.Builder
+	raw.WriteString("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n")
+	for name, values := range req.Header {
+		for _, v := range values {
+			raw.WriteString(name + ": " + v + "\r\n")
+		}
+	}
+	raw.WriteString("\r\n")
+	if sendBody {
+		raw.Write(body)
+	}
+	if _, err := c.Write([]byte(raw.String())); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func readStatus(t *testing.T, c net.Conn, within time.Duration) int {
+	t.Helper()
+	_ = c.SetReadDeadline(time.Now().Add(within))
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatalf("no response within %v: %v", within, err)
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode
+}
+
+func newOverBudgetServer(t *testing.T) (*httptest.Server, *RateLimiter, ed25519.PrivateKey, *atomic.Int64) {
+	t.Helper()
+	ed, priv := setupEd25519(t)
+	rl := NewRateLimiter()
+	t.Cleanup(rl.Stop)
+	var got atomic.Int64
+	ts := httptest.NewServer(rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, drainHandler(&got)))
+	t.Cleanup(ts.Close)
+	return ts, rl, priv, &got
+}
+
+// A shared address whose stall budget is spent must not lock out a promptly
+// delivered, correctly signed upload once the stalled connections are gone.
+// Not parallel: it shrinks authBodyReadDeadline.
+func TestOverBudgetSourceStillVerifiesPromptSignedUpload(t *testing.T) {
+	shrinkAuthBodyReadDeadline(t, 2*time.Second)
+	ts, rl, priv, got := newOverBudgetServer(t)
+	spendStallBudget(rl, overBudgetIP)
+	if !rl.stallBudgetSpent(overBudgetIP) {
+		t.Fatal("setup: stall budget not spent")
+	}
+
+	c := dialSigned(t, ts, priv, []byte("hello"), true)
+	if code := readStatus(t, c, 3*time.Second); code != http.StatusOK {
+		t.Fatalf("status %d, want 200: a prompt signed upload from an over-budget source must verify", code)
+	}
+	if got.Load() != 5 {
+		t.Fatalf("handler saw %d body bytes, want 5", got.Load())
+	}
+	if n := overBudgetReadsHeld(rl, overBudgetIP); n != 0 {
+		t.Fatalf("over-budget read still held after the request: %d", n)
+	}
+}
+
+// A second concurrent read from an over-budget source is refused with 429,
+// while the first still gets its allowance.
+// Not parallel: it shrinks authBodyReadDeadline.
+func TestOverBudgetSourceSecondConcurrentReadRefused(t *testing.T) {
+	shrinkAuthBodyReadDeadline(t, 10*time.Second)
+	ts, rl, priv, _ := newOverBudgetServer(t)
+	spendStallBudget(rl, overBudgetIP)
+
+	stalled := dialSigned(t, ts, priv, []byte("hello"), false)
+	deadline := time.Now().Add(2 * time.Second)
+	for overBudgetReadsHeld(rl, overBudgetIP) != 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("stalled over-budget request never took its reduced read")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	second := dialSigned(t, ts, priv, []byte("hello"), true)
+	start := time.Now()
+	if code := readStatus(t, second, 3*time.Second); code != http.StatusTooManyRequests {
+		t.Fatalf("second concurrent over-budget read: status %d, want 429", code)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("second read took %v to be refused; it should not wait on a read", time.Since(start))
+	}
+	_ = stalled.Close()
+}
+
+// An over-budget source's read gets the reduced deadline, not the full
+// interval, and a stall under it is still counted against the budget (429).
+// Not parallel: it shrinks authBodyReadDeadline.
+func TestOverBudgetSourceReadUsesReducedDeadline(t *testing.T) {
+	shrinkAuthBodyReadDeadline(t, 5*time.Second)
+	ts, rl, priv, _ := newOverBudgetServer(t)
+	spendStallBudget(rl, overBudgetIP)
+
+	c := dialSigned(t, ts, priv, []byte("hello"), false)
+	start := time.Now()
+	code := readStatus(t, c, 3*time.Second)
+	elapsed := time.Since(start)
+	if code != http.StatusTooManyRequests {
+		t.Fatalf("stalled over-budget read: status %d, want 429", code)
+	}
+	if elapsed < 300*time.Millisecond || elapsed > 2500*time.Millisecond {
+		t.Fatalf("stalled read ended after %v, want about %v", elapsed, overBudgetReadDeadline())
+	}
+	if !rl.stallBudgetSpent(overBudgetIP) {
+		t.Fatal("stall budget was cleared by an over-budget stall")
+	}
+	if n := preAuthRefs(rl, overBudgetIP); n != 0 {
+		t.Fatalf("over-budget source holds %d pre-auth slots", n)
+	}
+}
+
+// Not parallel: it shrinks authBodyReadDeadline.
+func TestOverBudgetReadDeadlineBounds(t *testing.T) {
+	for _, tc := range []struct {
+		interval, want time.Duration
+	}{
+		{10 * time.Second, time.Second},
+		{60 * time.Second, 2 * time.Second},
+		{2 * time.Second, 500 * time.Millisecond},
+		{200 * time.Millisecond, 200 * time.Millisecond},
+	} {
+		shrinkAuthBodyReadDeadline(t, tc.interval)
+		if got := overBudgetReadDeadline(); got != tc.want {
+			t.Errorf("interval %v: deadline %v, want %v", tc.interval, got, tc.want)
+		}
+	}
+}

@@ -34,6 +34,19 @@ func TestExamplesReadmeEdgeKeygenWritesToCurrentDirectory(t *testing.T) {
 	if !strings.Contains(edgeBlock, "> portwing_ed25519.pem") {
 		t.Errorf("edge keygen block does not write ./portwing_ed25519.pem:\n%s", edgeBlock)
 	}
+	// keygen writes both lines to stdout, so the redirect leaves the public line
+	// inside the private file. The walkthrough has to print it with -pub-from
+	// before chown makes the file unreadable, and say it is the one to register.
+	pub := strings.Index(edgeBlock, "portwing keygen -pub-from portwing_ed25519.pem")
+	chown := strings.Index(edgeBlock, "chown")
+	if pub < 0 {
+		t.Errorf("edge keygen block never prints the public line with keygen -pub-from:\n%s", edgeBlock)
+	} else if chown >= 0 && pub > chown {
+		t.Errorf("edge keygen block prints the public line after chown, when the file is no longer readable:\n%s", edgeBlock)
+	}
+	if !strings.Contains(walkthrough, "is the key to register") {
+		t.Error("the walkthrough does not say the printed public line is the key to register")
+	}
 	for _, nested := range []string{"mkdir", "cd "} {
 		if strings.Contains(edgeBlock, nested) {
 			t.Errorf("edge keygen block contains %q, which would leave the key outside the current directory:\n%s", nested, edgeBlock)
