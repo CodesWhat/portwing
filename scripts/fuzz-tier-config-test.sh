@@ -25,6 +25,10 @@ fuzzers=(
 	"FuzzComposeRequestValidate|./internal/docker/"
 	"FuzzParseKeyLine|./internal/auth/"
 	"FuzzEdgeRequestPath|./internal/edge/"
+	"FuzzEdgeInboundFrames|./internal/edge/"
+	"FuzzPrecheckSignatureHeaders|./internal/auth/"
+	"FuzzDrydockPayloads|./internal/adapter/drydock/"
+	"FuzzComposeStackInputs|./internal/docker/"
 )
 
 # --- seed-replay tier (PW-7.37) ----------------------------------------------

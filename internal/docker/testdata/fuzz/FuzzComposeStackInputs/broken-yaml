@@ -1,0 +1,7 @@
+go test fuzz v1
+[]byte("name: [unterminated\n")
+string("1BAD")
+string("line\nbreak")
+string("../up")
+string("\"9\"")
+string("http://insecure.example")

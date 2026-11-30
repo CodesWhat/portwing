@@ -1,0 +1,7 @@
+go test fuzz v1
+[]byte("name: &a x\nother: *a\n")
+string("K")
+string("trailing\\")
+string(".")
+string("null")
+string("user:pw@host")

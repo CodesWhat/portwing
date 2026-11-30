@@ -1,0 +1,4 @@
+go test fuzz v1
+string("dd:trigger_request")
+[]byte("{\"triggerType\":\"restart\",\"triggerName\":\"web\"}")
+string("/api/triggers")
