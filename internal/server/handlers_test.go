@@ -23,6 +23,8 @@ type routeTestServerOpts struct {
 	// disabled to match). Empty leaves the server unauthenticated, matching
 	// minimalConfig's default.
 	token string
+	// metricsAuth, if non-empty, sets the read-only /metrics credential.
+	metricsAuth string
 	// enroll configures AUTHORIZED_KEYS + ENROLLMENT_TOKEN so the
 	// /api/portwing/enroll route is registered.
 	enroll             bool
@@ -63,6 +65,7 @@ func newRouteTestServer(t *testing.T, opts routeTestServerOpts) (*Server, http.H
 		cfg.Token = opts.token
 		cfg.AllowUnauthenticated = false
 	}
+	cfg.MetricsAuth = opts.metricsAuth
 	if opts.enroll {
 		pub, _, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {

@@ -51,7 +51,9 @@ docker compose -f docker-compose.standard.yml config -q
 ## Full observability profile
 
 The observability example pins Prometheus and Fluent Bit by multi-architecture
-digest. It uses TLS and bearer auth for standard-mode metrics, keeps the
+digest. It uses TLS for standard-mode metrics and gives Prometheus a separate
+read-only metrics credential (`PORTWING_METRICS_AUTH_FILE`) that only works on
+`/metrics`, never the bearer that controls Docker. It keeps the
 edge-mode operations listener on the private Compose network, and forwards the
 audit file through Fluent Bit. The example's stdout output is immediately
 collectable by Docker; replace its output block with the destination used by
@@ -69,15 +71,16 @@ sudo chown -R 65532:65532 runtime
 (
   umask 077 && set -C &&
   openssl rand -hex 32 > portwing_token.txt &&
+  openssl rand -hex 32 > portwing_metrics_auth.txt &&
   portwing keygen -comment "edge-host-01" > portwing_ed25519.pem &&
   openssl req -x509 -newkey ed25519 -nodes -days 30 \
     -subj /CN=portwing-standard \
     -addext subjectAltName=DNS:portwing-standard \
     -keyout tls/portwing.key -out tls/portwing.crt
 ) &&
-  chmod 0400 portwing_token.txt portwing_ed25519.pem tls/portwing.key &&
+  chmod 0400 portwing_token.txt portwing_metrics_auth.txt portwing_ed25519.pem tls/portwing.key &&
   chmod 0444 tls/portwing.crt &&
-  sudo chown 65532:65532 portwing_token.txt portwing_ed25519.pem tls/portwing.*
+  sudo chown 65532:65532 portwing_token.txt portwing_metrics_auth.txt portwing_ed25519.pem tls/portwing.*
 
 export DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)
 docker compose -f observability/docker-compose.yml --profile standard up -d
@@ -103,7 +106,7 @@ For Ed25519 key-based auth instead of a shared token, see the Authentication sec
 | ---- | ---- | ----------- |
 | [`kubernetes/standard.yaml`](kubernetes/standard.yaml) | Standard (inbound HTTP on :3000) | Cluster nodes can reach Portwing directly; Drydock or another in-cluster client connects on port 3000 |
 | [`kubernetes/edge.yaml`](kubernetes/edge.yaml) | Edge (outbound WebSocket, no inbound control port) | Nodes are behind NAT/firewall; the agent dials out to your Drydock instance while its private operations listener stays cluster-isolated |
-| [`kubernetes/observability-standard.yaml`](kubernetes/observability-standard.yaml) | Prometheus for standard mode | Authenticated HTTPS scrape using the Portwing token and TLS secrets |
+| [`kubernetes/observability-standard.yaml`](kubernetes/observability-standard.yaml) | Prometheus for standard mode | Authenticated HTTPS scrape using a read-only metrics credential and the TLS certificate |
 | [`kubernetes/observability-edge.yaml`](kubernetes/observability-edge.yaml) | Prometheus for edge mode | Headless discovery plus NetworkPolicy for edge connection/backpressure metrics |
 
 Both agent manifests deploy a `DaemonSet` so one agent runs on each
@@ -138,11 +141,13 @@ kubectl create namespace portwing --dry-run=client -o yaml | kubectl apply -f -
   staging="$(mktemp -d)" && trap 'rm -rf "$staging"' EXIT &&
   umask 077 &&
   openssl rand -hex 32 > "$staging/portwing_token.txt" &&
+  openssl rand -hex 32 > "$staging/portwing_metrics_auth.txt" &&
   openssl req -x509 -newkey ed25519 -nodes -days 30 \
     -subj /CN=portwing.portwing.svc \
     -addext subjectAltName=DNS:portwing.portwing.svc,DNS:portwing \
     -keyout "$staging/portwing.key" -out "$staging/portwing.crt" &&
   kubectl -n portwing create secret generic portwing-token --from-file=token="$staging/portwing_token.txt" &&
+  kubectl -n portwing create secret generic portwing-metrics-auth --from-file=credential="$staging/portwing_metrics_auth.txt" &&
   kubectl -n portwing create secret tls portwing-tls --cert="$staging/portwing.crt" --key="$staging/portwing.key"
 )
 kubectl apply -f kubernetes/standard.yaml

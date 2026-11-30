@@ -154,7 +154,7 @@ Prometheus-format host and agent metrics. See [Observability](/observability) fo
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `GET` | `/_portwing/metrics` | Required | Agent metrics only, prefixed `portwing_`. Preferred for targeted scraping. |
-| `GET` | `/metrics` | Required | Alias for `/_portwing/metrics`. Provided for compatibility with default Prometheus scrape configs. |
+| `GET` | `/metrics` | Required | Alias for `/_portwing/metrics`. Provided for compatibility with default Prometheus scrape configs. Also accepts the read-only credential from `PORTWING_METRICS_AUTH_FILE`, which no other route accepts. |
 
 Both endpoints return `text/plain` in Prometheus exposition format 0.0.4.
 Standard mode requires auth. Edge mode exposes `/metrics` on its limited local

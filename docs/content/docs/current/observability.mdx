@@ -17,7 +17,8 @@ Metrics are available at two paths; both serve identical output:
 | `/_portwing/metrics` | Canonical path. Prefixed `portwing_` and `container_` metrics only. |
 | `/metrics` | Alias for compatibility with default Prometheus scrape configs. |
 
-In standard mode both paths require a valid Bearer token. In edge mode the
+In standard mode both paths require a valid Bearer token, and `/metrics` also accepts
+a [read-only metrics credential](#read-only-metrics-credential). In edge mode the
 local operations listener exposes `/health`, `/ready`, `/_portwing/health`,
 `/metrics`, and `/_portwing/audit/export`; keep that listener on a private
 container or pod network because the metrics and audit-export routes have no
@@ -27,17 +28,36 @@ access to the monitoring/exporter workload rather than the whole cluster.
 The response content-type is `text/plain; version=0.0.4; charset=utf-8`
 (Prometheus text exposition format 0.0.4).
 
+### Read-only metrics credential
+
+The standard bearer also controls Docker, so a Prometheus that holds it can
+drive every agent it scrapes. Set `PORTWING_METRICS_AUTH_FILE` to a file
+holding a second, separate credential and give that one to Prometheus:
+
+```bash
+(umask 077 && set -C && openssl rand -hex 32 > portwing_metrics_auth.txt)
+```
+
+The agent accepts it on `GET /metrics` only. Every other route, including the
+`/_portwing/metrics` alias, answers it with the same 401 as any wrong
+credential. The standard credential keeps working on `/metrics`, so existing
+scrapers don't break, and with the variable unset nothing changes. The file
+takes the same format and permission checks as `TOKEN_FILE`; see
+[Configuration](/configuration). Point the scrape job at `/metrics`, as below.
+Standard mode only: edge mode's operations listener has no authentication.
+
 ## Prometheus scrape config
 
 ```yaml
 scrape_configs:
   - job_name: portwing
     scheme: https          # use http if TLS is not configured
+    metrics_path: /metrics # the read-only metrics credential works here only
     static_configs:
       - targets: ["your-host:3000"]
     authorization:
       type: Bearer
-      credentials: YOUR_PORTWING_TOKEN
+      credentials_file: /etc/prometheus/portwing_metrics_auth
     tls_config:
       # ca_file: /etc/prometheus/portwing-ca.crt  # uncomment if using a custom CA
       insecure_skip_verify: false

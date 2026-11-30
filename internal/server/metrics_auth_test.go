@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: MIT
+
+package server
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+const (
+	testStandardBearer = "control-plane-value"
+	testMetricsBearer  = "scrape-only-value"
+)
+
+// metricsAuthRoutes covers every route group the standard credential reaches
+// besides /metrics: the Docker proxy catch-all, agent info, the audit routes,
+// the alias metrics path, MCP, Compose and key rotation.
+var metricsAuthRoutes = []struct{ method, path string }{
+	{http.MethodGet, "/containers/json"},
+	{http.MethodPost, "/containers/abc/stop"},
+	{http.MethodGet, "/_portwing/info"},
+	{http.MethodGet, "/_portwing/audit"},
+	{http.MethodGet, "/_portwing/audit/export"},
+	{http.MethodGet, "/_portwing/metrics"},
+	{http.MethodPost, "/_portwing/mcp"},
+	{http.MethodPost, "/_portwing/compose"},
+	{http.MethodGet, "/_portwing/auth/rotation"},
+}
+
+// serveWith sends one request with the credential in the given header from a
+// distinct client address so one test's 401s never feed another's lockout.
+func serveWith(handler http.Handler, n int, method, path, header, credential string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(`{}`))
+	req.RemoteAddr = fmt.Sprintf("192.0.2.%d:4000", n%250+1)
+	switch header {
+	case "bearer":
+		req.Header.Set("Authorization", "Bearer "+credential)
+	case "portwing":
+		req.Header.Set(headerPortwingToken, credential)
+	case "dd":
+		req.Header.Set(headerDrydockAgentSecret, credential)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestMetricsCredentialWorksOnMetricsOnly(t *testing.T) {
+	t.Parallel()
+	_, handler := newRouteTestServer(t, routeTestServerOpts{token: testStandardBearer, metricsAuth: testMetricsBearer})
+
+	for i, header := range []string{"bearer", "portwing", "dd"} {
+		t.Run("accepted on GET /metrics via "+header, func(t *testing.T) {
+			rec := serveWith(handler, i, http.MethodGet, "/metrics", header, testMetricsBearer)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /metrics with the metrics credential = %d, want 200: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	for i, route := range metricsAuthRoutes {
+		t.Run("refused on "+route.method+" "+route.path, func(t *testing.T) {
+			rec := serveWith(handler, i+10, route.method, route.path, "bearer", testMetricsBearer)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("%s %s with the metrics credential = %d, want 401", route.method, route.path, rec.Code)
+			}
+		})
+	}
+}
+
+func TestMetricsCredentialStandardCredentialStillWorks(t *testing.T) {
+	t.Parallel()
+	_, handler := newRouteTestServer(t, routeTestServerOpts{token: testStandardBearer, metricsAuth: testMetricsBearer})
+
+	if rec := serveWith(handler, 1, http.MethodGet, "/metrics", "bearer", testStandardBearer); rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics with the standard credential = %d, want 200", rec.Code)
+	}
+	if rec := serveWith(handler, 2, http.MethodGet, "/containers/json", "bearer", testStandardBearer); rec.Code == http.StatusUnauthorized {
+		t.Fatalf("standard credential refused on /containers/json")
+	}
+}
+
+func TestMetricsCredentialWrongOrMissingIsRefusedOnMetrics(t *testing.T) {
+	t.Parallel()
+	_, handler := newRouteTestServer(t, routeTestServerOpts{token: testStandardBearer, metricsAuth: testMetricsBearer})
+
+	if rec := serveWith(handler, 1, http.MethodGet, "/metrics", "bearer", "something-else"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong credential on /metrics = %d, want 401", rec.Code)
+	}
+	if rec := serveWith(handler, 2, http.MethodGet, "/metrics", "", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no credential on /metrics = %d, want 401", rec.Code)
+	}
+}
+
+func TestMetricsCredentialUnsetLeavesBehaviorUnchanged(t *testing.T) {
+	t.Parallel()
+	s, handler := newRouteTestServer(t, routeTestServerOpts{token: testStandardBearer})
+
+	if s.metricsVerifier != nil {
+		t.Fatal("metricsVerifier must stay nil when no metrics credential is configured")
+	}
+	if rec := serveWith(handler, 1, http.MethodGet, "/metrics", "bearer", testMetricsBearer); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("an unconfigured metrics credential must not authenticate: got %d", rec.Code)
+	}
+	if rec := serveWith(handler, 2, http.MethodGet, "/metrics", "bearer", testStandardBearer); rec.Code != http.StatusOK {
+		t.Fatalf("standard credential on /metrics = %d, want 200", rec.Code)
+	}
+}
+
+// With only Ed25519 keys configured there is no standard bearer; the metrics
+// credential is then the one bearer the agent accepts, on /metrics alone.
+func TestMetricsCredentialWithEd25519Only(t *testing.T) {
+	t.Parallel()
+	_, handler := newRouteTestServer(t, routeTestServerOpts{enroll: true, metricsAuth: testMetricsBearer})
+
+	if rec := serveWith(handler, 1, http.MethodGet, "/metrics", "bearer", testMetricsBearer); rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics = %d, want 200", rec.Code)
+	}
+	if rec := serveWith(handler, 2, http.MethodGet, "/containers/json", "bearer", testMetricsBearer); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /containers/json = %d, want 401", rec.Code)
+	}
+}
+
+func TestMetricsCredentialIgnoredWhenAuthIsOff(t *testing.T) {
+	t.Parallel()
+	s, _ := newRouteTestServer(t, routeTestServerOpts{metricsAuth: testMetricsBearer})
+	if s.metricsVerifier != nil {
+		t.Fatal("metrics credential must be ignored while authentication is off")
+	}
+}
+
+func TestMetricsCredentialVerifierWithTokenHash(t *testing.T) {
+	t.Parallel()
+	phc, err := HashToken(testStandardBearer)
+	if err != nil {
+		t.Fatalf("HashToken: %v", err)
+	}
+	params, err := ParsePHC(phc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standard := newArgon2Verifier(params)
+	v := newMetricsCredentialVerifier(testMetricsBearer, standard)
+
+	// Checked first: verifying the standard credential warms the derivation cache.
+	if !v.wouldDerive() {
+		t.Fatal("wouldDerive must report the standard verifier's cold state")
+	}
+
+	if !v.Verify(testMetricsBearer) || !v.Verify(testStandardBearer) {
+		t.Fatal("both the metrics and the standard credential must verify")
+	}
+	if v.Verify("nope") {
+		t.Fatal("an unknown credential must not verify")
+	}
+	if ok, attempted := v.VerifyWithCapacity(testMetricsBearer); !ok || !attempted {
+		t.Fatalf("VerifyWithCapacity(metrics) = %v, %v", ok, attempted)
+	}
+	if ok, ran := v.verifyRecovery(testMetricsBearer); !ok || !ran {
+		t.Fatalf("verifyRecovery(metrics) = %v, %v", ok, ran)
+	}
+	if ok, _ := v.verifyRecovery(testStandardBearer); !ok {
+		t.Fatal("verifyRecovery must fall through to the standard verifier")
+	}
+
+	bare := newMetricsCredentialVerifier(testMetricsBearer, nil)
+	if bare.wouldDerive() || bare.Verify(testStandardBearer) {
+		t.Fatal("a verifier with no standard side must accept the metrics credential only")
+	}
+	if ok, attempted := bare.VerifyWithCapacity("nope"); ok || !attempted {
+		t.Fatalf("bare VerifyWithCapacity(nope) = %v, %v", ok, attempted)
+	}
+	if ok, ran := bare.verifyRecovery("nope"); ok || !ran {
+		t.Fatalf("bare verifyRecovery(nope) = %v, %v", ok, ran)
+	}
+}

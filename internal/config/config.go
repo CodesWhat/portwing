@@ -3,6 +3,7 @@
 package config
 
 import (
+	"crypto/subtle"
 	"fmt"
 	"log/slog"
 	"net"
@@ -93,6 +94,11 @@ type Config struct {
 	// every key (SIGNATURE_MIN_VERSION: 1 legacy, 2, or 3; default 1).
 	SignatureMinVersion int
 
+	// MetricsAuth is an optional read-only credential for GET /metrics
+	// (PORTWING_METRICS_AUTH_FILE). Standard mode accepts it on that route only;
+	// every other route still needs the standard credential. Never log it.
+	MetricsAuth string
+
 	// Model C enrollment token (consumed on first use)
 	EnrollmentToken         string // ENROLLMENT_TOKEN / ENROLLMENT_TOKEN_FILE
 	AllowInsecureEnrollment bool
@@ -163,6 +169,10 @@ func Load() (*Config, error) {
 	}
 
 	drydockURL := getEnv("DRYDOCK_URL", "")
+	metricsAuth, err := loadMetricsAuth(token, drydockURL != "")
+	if err != nil {
+		return nil, err
+	}
 	keyRotationDir := getEnv("KEY_ROTATION_DIR", "")
 	privateKeyFile := getEnv("PRIVATE_KEY_FILE", "")
 	allowInsecureEnrollment := getEnvBool("ALLOW_INSECURE_ENROLLMENT", false)
@@ -334,6 +344,7 @@ func Load() (*Config, error) {
 		AuditBufferSize: getEnvInt("AUDIT_BUFFER_SIZE", 256),
 
 		AuthorizedKeysFile: authorizedKeysFile,
+		MetricsAuth:        metricsAuth,
 		NonceLRUSize:       getEnvInt("NONCE_LRU_SIZE", 10000),
 
 		SignatureMinVersion: signatureMinVersion,
@@ -566,6 +577,35 @@ func loadSecretFile(envName, path string) (string, error) {
 		slog.Warn("secret file permissions are too open and the next minor release will refuse to start with them; restrict the file to 0600, or set "+secretFilePermissionOverride+"=true to allow a group-readable file", "env", envName, "problem", problem)
 	}
 	return loadTokenFile(path)
+}
+
+// loadMetricsAuth reads the optional read-only /metrics credential named by
+// PORTWING_METRICS_AUTH_FILE. It is read like the standard secret files
+// (permission warning included). An empty file, or one holding the same value
+// as TOKEN, is refused: either would leave the scraper with no separate
+// credential while looking configured. Edge mode has no authenticated routes,
+// so the setting is ignored there with a warning.
+func loadMetricsAuth(token string, edgeMode bool) (string, error) {
+	const envName = "PORTWING_METRICS_AUTH_FILE"
+	path := getEnv(envName, "")
+	if path == "" {
+		return "", nil
+	}
+	if edgeMode {
+		slog.Warn(envName + " is set but DRYDOCK_URL is also set (edge mode): edge mode's operations listener has no authentication, so the metrics credential is ignored")
+		return "", nil
+	}
+	metricsAuth, err := loadSecretFile(envName, path)
+	if err != nil {
+		return "", fmt.Errorf("reading %s: %w", envName, err)
+	}
+	if metricsAuth == "" {
+		return "", fmt.Errorf("%s: %s is empty", envName, path)
+	}
+	if token != "" && subtle.ConstantTimeCompare([]byte(metricsAuth), []byte(token)) == 1 {
+		return "", fmt.Errorf("%s must hold a different credential than TOKEN: a shared value would give the scraper full Docker access", envName)
+	}
+	return metricsAuth, nil
 }
 
 func loadTokenFile(path string) (string, error) {

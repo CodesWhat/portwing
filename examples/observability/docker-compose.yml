@@ -44,6 +44,9 @@ services:
       - "3000:3000"
     environment:
       TOKEN_FILE: /run/secrets/portwing_token
+      # Read-only credential for GET /metrics only. Prometheus gets this one
+      # instead of the bearer above, which also controls Docker.
+      PORTWING_METRICS_AUTH_FILE: /run/secrets/portwing_metrics_auth
       TLS_CERT: /run/secrets/portwing_tls_cert
       TLS_KEY: /run/secrets/portwing_tls_key
       AUDIT_LOG: /var/log/portwing/audit.ndjson
@@ -55,6 +58,7 @@ services:
       - standard-state:/data/credentials
     secrets:
       - portwing_token
+      - portwing_metrics_auth
       - portwing_tls_cert
       - portwing_tls_key
     healthcheck:
@@ -76,7 +80,7 @@ services:
     volumes:
       - ./prometheus.standard.yml:/etc/prometheus/prometheus.yml:ro
     secrets:
-      - portwing_token
+      - portwing_metrics_auth
       - portwing_tls_cert
 
   audit-forwarder-standard:
@@ -142,6 +146,8 @@ services:
 secrets:
   portwing_token:
     file: ../portwing_token.txt
+  portwing_metrics_auth:
+    file: ../portwing_metrics_auth.txt
   portwing_key:
     file: ../portwing_ed25519.pem
   portwing_tls_cert:

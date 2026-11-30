@@ -7,11 +7,13 @@
 #     staging="$(mktemp -d)" && trap 'rm -rf "$staging"' EXIT &&
 #     umask 077 &&
 #     openssl rand -hex 32 > "$staging/portwing_token.txt" &&
+#     openssl rand -hex 32 > "$staging/portwing_metrics_auth.txt" &&
 #     openssl req -x509 -newkey ed25519 -nodes -days 30 \
 #       -subj /CN=portwing.portwing.svc \
 #       -addext subjectAltName=DNS:portwing.portwing.svc,DNS:portwing \
 #       -keyout "$staging/portwing.key" -out "$staging/portwing.crt" &&
 #     kubectl -n portwing create secret generic portwing-token --from-file=token="$staging/portwing_token.txt" &&
+#     kubectl -n portwing create secret generic portwing-metrics-auth --from-file=credential="$staging/portwing_metrics_auth.txt" &&
 #     kubectl -n portwing create secret tls portwing-tls --cert="$staging/portwing.crt" --key="$staging/portwing.key"
 #   )
 #
@@ -19,11 +21,14 @@
 # the subshell exits, on success or failure, so the Secrets are the only place
 # the credentials remain.
 #
-# TOKEN_FILE keeps the plaintext shared secret in a Secret, and the example
-# Prometheus (observability-standard.yaml) needs that plaintext to scrape. If
-# you don't run that Prometheus, prefer TOKEN_HASH_FILE (Argon2id hash, see
-# "TOKEN_HASH" in docs/content/docs/current/authentication.mdx) or Ed25519
-# AUTHORIZED_KEYS so the agent never holds the plaintext.
+# TOKEN_FILE keeps the plaintext shared secret in a Secret. The example
+# Prometheus (observability-standard.yaml) doesn't use it: it scrapes with the
+# separate read-only portwing-metrics-auth credential
+# (PORTWING_METRICS_AUTH_FILE), which only works on /metrics. If you don't
+# run that Prometheus, drop the metrics Secret and the env var, and prefer
+# TOKEN_HASH_FILE (Argon2id hash, see "TOKEN_HASH" in
+# docs/content/docs/current/authentication.mdx) or Ed25519 AUTHORIZED_KEYS so
+# the agent never holds the plaintext.
 #
 # Then apply:
 #   kubectl apply -f kubernetes/standard.yaml
@@ -120,6 +125,8 @@ spec:
           env:
             - name: TOKEN_FILE
               value: /etc/portwing/token
+            - name: PORTWING_METRICS_AUTH_FILE
+              value: /etc/portwing-metrics/credential
             - name: TLS_CERT
               value: /etc/portwing/tls/tls.crt
             - name: TLS_KEY
@@ -134,6 +141,9 @@ spec:
               readOnly: true
             - name: portwing-token
               mountPath: /etc/portwing
+              readOnly: true
+            - name: portwing-metrics-auth
+              mountPath: /etc/portwing-metrics
               readOnly: true
             - name: portwing-tls
               mountPath: /etc/portwing/tls
@@ -218,6 +228,13 @@ spec:
             items:
               - key: token
                 path: token
+        - name: portwing-metrics-auth
+          secret:
+            secretName: portwing-metrics-auth
+            defaultMode: 0440
+            items:
+              - key: credential
+                path: credential
         - name: portwing-tls
           secret:
             secretName: portwing-tls
