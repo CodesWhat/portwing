@@ -432,7 +432,7 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		// touch the operator's config.
 		login := *req.RegistryAuth
 		login.Server = normalizeRegistryServer(login.Server)
-		configDir, cleanupConfig, err := newRegistryConfigDir(operatorDockerConfigDir(), login.Server)
+		configDir, cleanupConfig, err := newRegistryConfigDir(operatorDockerConfigDir(), login.Server, &login)
 		if err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 		}

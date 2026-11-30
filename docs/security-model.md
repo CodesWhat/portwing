@@ -133,7 +133,7 @@ of the operator's config with the supplied registry's `credHelpers` and `auths`
 entries dropped, so the request's login is the one Compose uses for that
 registry. That registry is also pinned to the file store, with or without an
 operator `credsStore`, so Docker never auto-selects a host credential helper for
-it. Other registries keep the operator's helpers and logins. The registry is named once, the way `docker login`
+it. Other registries keep the operator's helpers and logins. When the operator's config has no credential state at all, the host helper the CLI would auto-detect (`osxkeychain`, `secretservice`, `pass` or `wincred`) is written into the copy's `credsStore`, so those registries still resolve through it. The config's credential fields are read the way the Docker CLI reads them, case-insensitively (`credhelpers` and `Auths` count), every spelling is merged and removed from the copy, and one canonical field of each is written. For Docker Hub the request's login is also written under `docker.io`, `index.docker.io`, `registry-1.docker.io` and `https://index.docker.io/v1/`, because Compose looks up the literal domain an image names. The registry is named once, the way `docker login`
 does (lowercased, scheme and path removed, Docker Hub's `index.docker.io`,
 `registry-1.docker.io` and `https://index.docker.io/v1/` all `docker.io`), and
 the login argument, the file-store pin and the entries removed from the copy all
