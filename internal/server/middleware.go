@@ -765,6 +765,11 @@ func boundPreAuthBody(next http.Handler) http.Handler {
 		}
 		if r.ContentLength != 0 {
 			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(authBodyReadDeadline))
+		} else {
+			// The server's ReadTimeout covers the whole request. With no body
+			// to read it has nothing to bound, and left armed it would expire
+			// under a slow handler and cancel the request context.
+			clearPreAuthDeadline(w)
 		}
 		next.ServeHTTP(w, r)
 	})

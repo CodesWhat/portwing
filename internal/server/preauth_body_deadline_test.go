@@ -90,6 +90,12 @@ func TestRealServerRejectsUnreadBodiesNetHTTPAnswersItself(t *testing.T) {
 	t.Run("path-clean redirect", func(t *testing.T) {
 		assertUnreadBodyRejected(t, base, http.MethodPost, "//x", "Content-Length: 1\r\n", "", http.StatusTemporaryRedirect)
 	})
+	// net/http answers an unsupported Expect with 417 before the handler (and
+	// so boundPreAuthBody) runs, then drains the declared body. Only the
+	// server-level ReadTimeout bounds that drain.
+	t.Run("unsupported Expect", func(t *testing.T) {
+		assertUnreadBodyRejected(t, base, http.MethodPost, "/x", "Expect: nope\r\nContent-Length: 4096\r\n", "", http.StatusExpectationFailed)
+	})
 }
 
 // newBodyRecordingDaemon starts a fake Docker daemon on a Unix socket that
