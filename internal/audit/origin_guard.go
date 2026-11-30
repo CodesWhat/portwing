@@ -38,6 +38,21 @@ type RequestCounter interface {
 	IncRequest(method string, code int)
 }
 
+// DenialCounter is the denial-metrics surface OriginGuard uses.
+// *metrics.Registry satisfies it through its auth-failure counter.
+type DenialCounter interface {
+	IncAuthFailure(reason string)
+}
+
+const (
+	// DenialReasonOrigin and DenialReasonHost are the fixed reasons the guard
+	// counts a refusal under, so an operator who reads only the counters can
+	// tell guard refusals from other 403s after the ring has dropped their
+	// records.
+	DenialReasonOrigin = "origin_not_allowed"
+	DenialReasonHost   = "host_not_allowed"
+)
+
 // OriginGuard is the admission middleware that runs before authentication. It
 // turns away a request whose Origin header is not allowlisted and, when
 // CheckHost is set, one whose Host header is not an acceptable name (see
@@ -53,6 +68,9 @@ type OriginGuard struct {
 	// on a listener whose records would evict the audit ring's real history.
 	Auditor  *Logger
 	Requests RequestCounter
+	// Denials counts each refusal under a fixed reason, before the audit ring
+	// is asked to keep the record.
+	Denials DenialCounter
 	// Actor names the caller in the audit record and log. It defaults to the
 	// peer address of the connection.
 	Actor func(*http.Request) string
@@ -64,20 +82,25 @@ func (g OriginGuard) Wrap(next http.Handler) http.Handler {
 	warn := &warnLimiter{}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if g.CheckHost && !g.Hosts.Admits(r.Host) {
-			g.reject(w, r, "host", r.Host, warn)
+			g.reject(w, r, "host", DenialReasonHost, r.Host, warn)
 			return
 		}
 		if ok, offending := g.Allow.Admits(r); !ok {
-			g.reject(w, r, "origin", offending, warn)
+			g.reject(w, r, "origin", DenialReasonOrigin, offending, warn)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-func (g OriginGuard) reject(w http.ResponseWriter, r *http.Request, kind, offending string, warn *warnLimiter) {
+func (g OriginGuard) reject(w http.ResponseWriter, r *http.Request, kind, reason, offending string, warn *warnLimiter) {
 	start := time.Now()
 	actor := g.actor(r)
+	// Counted first: the ring folds or drops these records under a flood, so
+	// the counter is what keeps the exact total.
+	if g.Denials != nil {
+		g.Denials.IncAuthFailure(reason)
+	}
 	if emit, suppressed := warn.allow(start); emit {
 		slog.Warn("request rejected: "+kind+" not allowed",
 			"ip", applog.Sanitize(actor),

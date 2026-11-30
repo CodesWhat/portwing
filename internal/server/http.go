@@ -446,6 +446,9 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		Requests:  s.metrics,
 		Actor:     s.rateLimiter.clientIP,
 	}
+	if s.metrics != nil {
+		guard.Denials = s.metrics
+	}
 	handler := RecoveryMiddleware(guard.Wrap(boundPreAuthBody(mux)))
 
 	s.httpServer = &http.Server{
