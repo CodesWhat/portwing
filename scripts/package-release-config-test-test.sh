@@ -988,6 +988,24 @@ expect_release_contract_failure \
 	"the package release contract must reject a promote job that never undrafts the release"
 restore_release_workflows
 
+sed 's#dist/artifacts.json#dist/other.json#g' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the release job must take the image digest from GoReleaser's dist/artifacts.json" \
+	"the package release contract must reject a release job that stops reading the digest from artifacts.json"
+restore_release_workflows
+
+# shellcheck disable=SC2016 # literal workflow text to rewrite, not a shell expansion
+awk '
+	{ print }
+	$0 == "          VERSION=\"${GITHUB_REF_NAME#v}\"" { print "          docker buildx imagetools inspect \"ghcr.io/codeswhat/portwing:staging-${VERSION}\" >/dev/null" }
+' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the release job must not re-resolve the image from the registry" \
+	"the package release contract must reject a release job that re-resolves the staging tag"
+restore_release_workflows
+
 release_major="${release_version%%.*}"
 rc_version="$((10#${release_major} + 1)).0.0-rc.1"
 python3 - "${fixture}" "${release_version}" "${rc_version}" <<'PY'

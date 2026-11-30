@@ -361,7 +361,7 @@ the Git-backed deployment or update its GitHub status.
 
 `release.yml` runs on the tag push. It publishes after verification, not before:
 
-- GoReleaser creates the GitHub release as a **draft** and pushes the image only under a **staging tag** (`staging-<version>`, not a semver tag, so nothing watching tags picks it up). The release job reads that tag's multi-arch index digest once, right after the push, and exposes it as the job output `digest`.
+- GoReleaser creates the GitHub release as a **draft** and pushes the image only under a **staging tag** (`staging-<version>`, not a semver tag, so nothing watching tags picks it up). The release job reads the multi-arch index digest GoReleaser recorded for that push from `dist/artifacts.json` (it never re-resolves the mutable staging tag) and exposes it as the job output `digest`.
 - Every later job takes that digest from `needs.release.outputs.digest` and addresses the image as `ghcr.io/codeswhat/portwing@<digest>`. Nothing re-resolves a tag between the push and the promotion.
 - The last job, **promote**, runs in the Production environment and `needs:` the release, `grype-published-image`, `verify-published` and `verify-native-packages` jobs. It adds the public `<version>` tag, and `latest` for a stable version only (a `-rc.N` version never moves it), to the verified digest with `docker buildx imagetools create`, checks each tag resolves to that digest, then undrafts the release.
 - cosign signatures and attestations are keyed to the digest, so they apply unchanged to the tags promote adds.

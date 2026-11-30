@@ -91,8 +91,9 @@ jobs:
     timeout-minutes: 30
     environment: Production
     outputs:
-      # The multi-arch index digest GoReleaser just pushed under the staging
-      # tag. Every later job consumes this value and never resolves a tag.
+      # The multi-arch index digest GoReleaser recorded when it pushed the
+      # staging tag. Every later job consumes this value and never resolves a
+      # tag.
       digest: ${{ steps.manifest-digest.outputs.digest }}
     permissions:
       contents: write
@@ -183,22 +184,27 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # The one place a tag is resolved to a digest: the staging tag this very
-      # job pushed a few steps ago. Fail closed. Without a digest there is
-      # nothing to scan, verify or promote, and the release stays a draft.
-      - name: Resolve container manifest digest
+      # The digest comes from GoReleaser's own record of what it pushed
+      # (dist/artifacts.json, the index digest Buildx returned), never from
+      # re-resolving the mutable staging tag: another GHCR writer moving the
+      # tag after the build would otherwise get genuine build provenance for
+      # the substituted image. Fail closed. Without exactly one digest there
+      # is nothing to scan, verify or promote, and the release stays a draft.
+      - name: Read container manifest digest
         id: manifest-digest
         shell: bash
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
-          DIGEST="$(docker buildx imagetools inspect "ghcr.io/codeswhat/portwing:staging-${VERSION}" \
-            --format '{{json .Manifest.Digest}}' | tr -d '"')"
-          if ! [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Could not resolve a manifest digest for ghcr.io/codeswhat/portwing:staging-${VERSION} (got '${DIGEST}')."
+          IMAGE="ghcr.io/codeswhat/portwing:staging-${VERSION}"
+          DIGESTS="$(jq -r --arg image "${IMAGE}" '
+            [.[] | select(.type == "Docker Image" and .name == $image) | .extra.Digest // empty] | unique | .[]
+          ' dist/artifacts.json)"
+          if [ "$(printf '%s\n' "${DIGESTS}" | grep -c .)" -ne 1 ] || ! [[ "${DIGESTS}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Expected exactly one manifest digest for ${IMAGE} in dist/artifacts.json (got '${DIGESTS//$'\n'/ }')."
             exit 1
           fi
-          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "digest=${DIGESTS}" >> "$GITHUB_OUTPUT"
 
       # Attests every artifact listed in checksums.txt: archives, packages, and
       # per-archive SBOMs. Verify any one with:

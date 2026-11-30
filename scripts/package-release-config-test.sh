@@ -1132,10 +1132,68 @@ release_job_block="$(workflow_job_block ".github/workflows/release.yml" "release
 require_block_text "${release_job_block}" 'digest: ${{ steps.manifest-digest.outputs.digest }}' \
 	"the release job must expose the pushed manifest digest as a job output"
 
-# No job except promote may touch a public image tag. Before promote, the image
-# is addressed by digest only (the one exception is the release job reading
-# back the staging tag it pushed itself). Comment lines are ignored so
-# explanations can name the tags.
+# The digest comes from GoReleaser's dist/artifacts.json, never from re-resolving
+# the mutable staging tag after the push: a tag moved by another writer would get
+# genuine build provenance for the substituted image.
+require_block_text "${release_job_block}" "dist/artifacts.json" \
+	"the release job must take the image digest from GoReleaser's dist/artifacts.json"
+if active_release_job="$(grep -vE '^[[:space:]]*#' <<<"${release_job_block}")" &&
+	grep -Eq 'imagetools[[:space:]]+inspect|docker[[:space:]]+(manifest|pull)' <<<"${active_release_job}"; then
+	echo "FAIL: the release job must not re-resolve the image from the registry; read the digest from dist/artifacts.json" >&2
+	failures=$((failures + 1))
+fi
+
+# Run the digest step against fixture artifacts.json files, with a docker stub
+# that fails if the step reaches for the registry at all.
+digest_step_run="$(awk '
+	/^      - name:/ { in_step = 0; in_run = 0 }
+	/^        id: manifest-digest$/ { in_step = 1 }
+	in_step && /^        run: \|$/ { in_run = 1; next }
+	in_run && /^          / { sub(/^          /, ""); print; next }
+	in_run && /^$/ { print; next }
+	in_run { in_run = 0 }
+' <<<"${release_job_block}")"
+if [ -z "${digest_step_run}" ]; then
+	echo "FAIL: the release job must have a step with id manifest-digest that reads the image digest" >&2
+	failures=$((failures + 1))
+else
+	digest_fixture="$(mktemp -d)"
+	mkdir -p "${digest_fixture}/dist" "${digest_fixture}/bin"
+	printf '#!/bin/sh\necho "docker must not be called" >&2\nexit 99\n' >"${digest_fixture}/bin/docker"
+	chmod +x "${digest_fixture}/bin/docker"
+	printf '%s\n' "${digest_step_run}" >"${digest_fixture}/step.sh"
+	good_digest="sha256:$(printf 'a%.0s' {1..64})"
+	other_digest="sha256:$(printf 'b%.0s' {1..64})"
+	# run_digest_step <artifacts.json body>: prints the step's exit status and output.
+	run_digest_step() {
+		printf '%s\n' "$1" >"${digest_fixture}/dist/artifacts.json"
+		: >"${digest_fixture}/out"
+		(cd "${digest_fixture}" && PATH="${digest_fixture}/bin:${PATH}" GITHUB_REF_NAME="v9.9.9" \
+			GITHUB_OUTPUT="${digest_fixture}/out" bash step.sh >/dev/null 2>&1)
+	}
+	staging_image="ghcr.io/codeswhat/portwing:staging-9.9.9"
+	if ! run_digest_step "[{\"type\":\"Docker Image\",\"name\":\"ghcr.io/codeswhat/portwing:staging-0.0.1\",\"extra\":{\"Digest\":\"${other_digest}\"}},{\"type\":\"Docker Image\",\"name\":\"${staging_image}\",\"extra\":{\"Digest\":\"${good_digest}\"}}]" ||
+		[ "$(cat "${digest_fixture}/out")" != "digest=${good_digest}" ]; then
+		echo "FAIL: the manifest-digest step must output the artifacts.json digest of the matching staging image" >&2
+		failures=$((failures + 1))
+	fi
+	if run_digest_step "[{\"type\":\"Docker Image\",\"name\":\"${staging_image}\",\"extra\":{\"Digest\":\"${good_digest}\"}},{\"type\":\"Docker Image\",\"name\":\"${staging_image}\",\"extra\":{\"Digest\":\"${other_digest}\"}}]"; then
+		echo "FAIL: the manifest-digest step must fail when artifacts.json records two different digests for the staging image" >&2
+		failures=$((failures + 1))
+	fi
+	if run_digest_step "[{\"type\":\"Docker Image\",\"name\":\"ghcr.io/codeswhat/portwing:staging-0.0.1\",\"extra\":{\"Digest\":\"${good_digest}\"}}]"; then
+		echo "FAIL: the manifest-digest step must fail when artifacts.json has no digest for the staging image" >&2
+		failures=$((failures + 1))
+	fi
+	if run_digest_step "[{\"type\":\"Docker Image\",\"name\":\"${staging_image}\",\"extra\":{\"Digest\":\"not-a-digest\"}}]"; then
+		echo "FAIL: the manifest-digest step must fail on a malformed digest" >&2
+		failures=$((failures + 1))
+	fi
+	rm -rf "${digest_fixture}"
+fi
+
+# No job except promote may touch a public image tag. Comment lines are ignored
+# so explanations can name the tags.
 while IFS= read -r job; do
 	[ -n "${job}" ] || continue
 	[ "${job}" = "promote" ] && continue
