@@ -1057,7 +1057,9 @@ func (d *idleDrainReader) Read(p []byte) (int, error) {
 // request's status, so the api_request record for the exec reads 502.
 func failHijack(w http.ResponseWriter, clientConn net.Conn) {
 	noteHijackStatus(w, http.StatusBadGateway)
-	_, _ = clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+	// Raw write, so the no-store marking authenticated responses carry has to be
+	// repeated here.
+	_, _ = clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nCache-Control: no-store\r\n\r\n"))
 }
 
 // noteHijackStatus sets the status the audit middleware records for a hijacked
