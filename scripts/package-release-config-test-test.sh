@@ -939,8 +939,8 @@ expect_release_contract_failure \
 	"the package release contract must reject title-based draft replacement, which can delete another tag's draft"
 restore_goreleaser_config
 
-# The same-tag draft cleanup, the publish-before-tag ordering with its latest
-# decision, the native-package inventory and the queue key each need a
+# The same-tag draft cleanup, the tag-before-publish ordering, the promote-latest
+# reconciliation, the native-package inventory and the queue key each need a
 # mutation that trips only their own check.
 python3 - "${fixture}/.github/workflows/release.yml" <<'PY'
 import re
@@ -965,6 +965,14 @@ expect_release_contract_failure \
 	"the package release contract must reject a cleanup that deletes another tag's draft"
 restore_release_workflows
 
+# shellcheck disable=SC2016 # sed pattern for the literal workflow awk program.
+sed '/Remove a stale draft for this tag/,/Run GoReleaser/ s/NF \&\& \$2 != "github-actions\[bot\]"/0/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the stale-draft cleanup must fail without deleting a same-tag draft that github-actions[bot] did not author" \
+	"the package release contract must reject a cleanup that deletes a maintainer's same-tag draft"
+restore_release_workflows
+
 sed '/Remove a stale draft for this tag/,/Run GoReleaser/ s/-gt 1 \]/-gt 5 ]/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
 mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
 expect_release_contract_failure \
@@ -980,33 +988,59 @@ expect_release_contract_failure \
 	"the package release contract must reject a native-package check that ignores extra draft assets"
 restore_release_workflows
 
-sed 's/patch_args+=(-f make_latest=false)/:/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+# shellcheck disable=SC2016 # sed pattern for the literal workflow text.
+sed 's/\*) patch_args+=(-f make_latest=false) ;;/*) ;;/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
 mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
 expect_release_contract_failure \
-	"FAIL: the publish step must withhold latest and PATCH with make_latest=false" \
-	"the package release contract must reject publishing an older stable without make_latest=false"
+	"FAIL: the publish step must PATCH a stable release with make_latest=false" \
+	"the package release contract must reject publishing a stable release without make_latest=false"
 restore_release_workflows
 
-# shellcheck disable=SC2016 # sed pattern for the literal workflow jq expression.
-sed 's/select(\.id != \$id and /select(.id != $id and (.draft | not) and /' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+# promote-latest must reconcile to published releases only: counting drafts
+# lets an abandoned newer draft keep a verified patch off latest.
+sed 's/select((\.draft | not) and (\.prerelease | not)/select((.prerelease | not)/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
 mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
 expect_release_contract_failure \
-	"FAIL: the publish step must withhold latest and PATCH with make_latest=false when an equal or newer stable is published or drafted" \
-	"the package release contract must reject a latest check that ignores newer drafts"
+	"FAIL: promote-latest must reconcile to the newest published stable release, ignoring drafts and prereleases" \
+	"the package release contract must reject a latest job that reads drafts"
 restore_release_workflows
 
+sed '/Point GitHub latest at the newest published stable release/,/Point the latest image tag/ s/sort -V | tail -n 1/sort | tail -n 1/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: promote-latest must pick the highest published stable version" \
+	"the package release contract must reject a latest job that sorts versions lexically"
+restore_release_workflows
+
+sed "s/ \&\& !contains(github.ref_name, '-') }}\$/ }}/" "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote-latest condition must keep prerelease versions away from latest" \
+	"the package release contract must reject a latest job that runs for prereleases"
+restore_release_workflows
+
+# Swap the version-tag step and the publish step. The mutated order is asserted
+# before the contract runs, so this exercises Publish, Tag and not a duplicate.
 python3 - "${fixture}/.github/workflows/release.yml" <<'PY'
 import sys
 
 path = sys.argv[1]
 text = open(path).read()
-tag = text.index("      # `imagetools create` copies the index server-side")
-publish = text.index("      # Publishes the draft that verify-native-packages checked")
-open(path, "w").write(text[:tag] + text[publish:] + "\n" + text[tag:publish].rstrip("\n") + "\n")
+tag_start = text.index("      # `imagetools create` copies the index server-side")
+publish_start = text.index("      # Publishes the draft that verify-native-packages checked")
+job_end = text.index("  # Moves GitHub's \"latest\" release and the GHCR `latest` tag")
+tag_block = text[tag_start:publish_start]
+publish_block = text[publish_start:job_end]
+mutated = text[:tag_start] + publish_block + tag_block + text[job_end:]
+names = [line for line in mutated.splitlines() if line.startswith("      - name: ")]
+assert names.count("      - name: Tag the verified version") == 1, names
+assert names.count("      - name: Publish the GitHub release") == 1, names
+assert mutated.index("      - name: Publish the GitHub release") < mutated.index("      - name: Tag the verified version"), "swap did not put Publish before Tag"
+open(path, "w").write(mutated)
 PY
 expect_release_contract_failure \
-	"FAIL: the promote job must publish the verified release before it moves any public image tag" \
-	"the package release contract must reject moving the image tags before the release is published"
+	"FAIL: the promote job must create and verify the version tag before it publishes the release (got: Publish the GitHub release|Tag the verified version|)" \
+	"the package release contract must reject publishing the release before the version tag exists"
 restore_release_workflows
 
 sed 's/^      cancel-in-progress: false$/      cancel-in-progress: false\n      queue: max/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
@@ -1016,12 +1050,11 @@ expect_release_contract_failure \
 	"the package release contract must reject a queue key that actionlint does not accept"
 restore_release_workflows
 
-# shellcheck disable=SC2016 # sed pattern for the literal markdown backticks.
-sed 's/concurrency `queue: max`/concurrency queue/' "${fixture}/RELEASING.md" >"${fixture}/RELEASING.md.tmp"
+sed 's/converges on the newest published stable release/is eventually consistent/' "${fixture}/RELEASING.md" >"${fixture}/RELEASING.md.tmp"
 mv "${fixture}/RELEASING.md.tmp" "${fixture}/RELEASING.md"
 expect_release_contract_failure \
-	"FAIL: RELEASING.md must document why the stable promotion group does not use queue: max" \
-	"the package release contract must reject release docs that drop the queue decision"
+	"FAIL: RELEASING.md must document why an evicted promote-latest run is harmless" \
+	"the package release contract must reject release docs that drop the latest reconciliation rationale"
 cp RELEASING.md "${fixture}/RELEASING.md"
 
 sed 's/^      - "staging-{{ .Version }}"$/      - "{{ .Version }}"/' "${fixture}/.goreleaser.yml" >"${fixture}/.goreleaser.yml.tmp"
@@ -1114,21 +1147,13 @@ expect_release_contract_failure \
 	"the package release contract must reject a publish step that fails a rerun after the release was already published"
 restore_release_workflows
 
-sed 's#release-promote-stable#release-promote-${{ github.ref }}#' \
-	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
-mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
-expect_release_contract_failure \
-	"FAIL: the promote job must serialise stable promotions across tags" \
-	"the package release contract must reject a promote concurrency group that is per ref"
-restore_release_workflows
-
 # shellcheck disable=SC2016 # sed pattern for the literal workflow expression.
-sed 's#\[ "${highest}" = "${GITHUB_REF_NAME}" \]#true#' \
+sed "s#format('release-promote-{0}', github.ref)#'release-promote-stable'#" \
 	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
 mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
 expect_release_contract_failure \
-	"FAIL: the publish step must withhold latest and PATCH with make_latest=false when an equal or newer stable" \
-	"the package release contract must reject a promotion that can roll latest back to an older stable"
+	"FAIL: the promote job must group its concurrency per ref for every tag" \
+	"the package release contract must reject a promote group shared across versions, which evicts a waiting promotion"
 restore_release_workflows
 
 sed 's#for arch in amd64 arm64 armv7; do#for arch in amd64; do#' \

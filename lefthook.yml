@@ -49,8 +49,9 @@ pre-push:
   commands:
     # Reads the ref lines git sends on stdin. A push whose source commit is not
     # HEAD is refused, since every check below runs against the checked-out
-    # tree. Otherwise it records whether this push only deletes refs; the heavy
-    # commands below skip on a delete-only push.
+    # tree, unless that commit is already on a remote-tracking ref (it adds no
+    # new code). Otherwise it records whether this push only deletes refs or
+    # only sends commits already on a remote; the heavy commands below skip then.
     scope:
       run: bash scripts/ci/prepush-scope.sh
       use_stdin: true

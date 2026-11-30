@@ -1128,13 +1128,11 @@ else
 		"the promote job must publish the release id that verify-native-packages verified"
 	require_block_text "$(workflow_job_block ".github/workflows/release.yml" "verify-native-packages")" 'release-id=' \
 		"verify-native-packages must export the id of the draft whose packages it verified"
-	# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
-	require_block_text "${promote_job}" '*-*) ;;' \
-		"the promote job must keep latest off prerelease versions"
 	promote_needs="$(job_needs "${promote_job}")"
 	while IFS= read -r job; do
 		[ -n "${job}" ] || continue
 		[ "${job}" = "promote" ] && continue
+		[ "${job}" = "promote-latest" ] && continue
 		[ "${job}" = "${release_prerequisite_job:-}" ] && continue
 		if ! grep -Fxq -- "${job}" <<<"${promote_needs}"; then
 			echo "FAIL: the promote job must depend on every release, scan and verify job (missing: ${job})" >&2
@@ -1193,37 +1191,83 @@ STUB
 			GITHUB_REF_NAME="v9.9.9" STUB_RELEASES="${stale_fixture}/releases.json" STUB_LOG="${stale_fixture}/log" \
 			bash step.sh >/dev/null 2>&1)
 	}
-	other_tags='{"id":7,"tag_name":"v9.9.8","name":"v9.9.9","draft":true},{"id":8,"tag_name":"v9.9.9","name":"v9.9.9","draft":false}'
+	bot='"author":{"login":"github-actions[bot]"}'
+	other_tags="{\"id\":7,\"tag_name\":\"v9.9.8\",\"name\":\"v9.9.9\",\"draft\":true,${bot}},{\"id\":8,\"tag_name\":\"v9.9.9\",\"name\":\"v9.9.9\",\"draft\":false,${bot}}"
 	if ! run_stale_step "[${other_tags}]" || [ -s "${stale_fixture}/log" ]; then
 		echo "FAIL: the stale-draft cleanup must delete nothing when no draft carries this tag (another tag's draft sharing the title, and a published release, must survive)" >&2
 		failures=$((failures + 1))
 	fi
-	if ! run_stale_step "[${other_tags},{\"id\":9,\"tag_name\":\"v9.9.9\",\"name\":\"v9.9.9\",\"draft\":true}]" ||
+	if ! run_stale_step "[${other_tags},{\"id\":9,\"tag_name\":\"v9.9.9\",\"name\":\"v9.9.9\",\"draft\":true,${bot}}]" ||
 		[ "$(cat "${stale_fixture}/log")" != "DELETE repos/CodesWhat/portwing/releases/9" ]; then
 		echo "FAIL: the stale-draft cleanup must delete exactly the same-tag draft, by id" >&2
 		failures=$((failures + 1))
 	fi
-	if run_stale_step '[{"id":9,"tag_name":"v9.9.9","draft":true},{"id":10,"tag_name":"v9.9.9","draft":true}]' ||
+	if run_stale_step "[{\"id\":9,\"tag_name\":\"v9.9.9\",\"draft\":true,${bot}},{\"id\":10,\"tag_name\":\"v9.9.9\",\"draft\":true,${bot}}]" ||
 		[ -s "${stale_fixture}/log" ]; then
 		echo "FAIL: the stale-draft cleanup must fail without deleting anything when more than one draft carries this tag" >&2
+		failures=$((failures + 1))
+	fi
+	# A same-tag draft that github-actions[bot] did not author is a maintainer's
+	# prepared release: stop the run and leave it, whether it stands alone or
+	# next to a workflow draft.
+	user='"author":{"login":"scttbnsn"}'
+	if run_stale_step "[{\"id\":11,\"tag_name\":\"v9.9.9\",\"name\":\"Custom title\",\"draft\":true,${user}}]" ||
+		[ -s "${stale_fixture}/log" ]; then
+		echo "FAIL: the stale-draft cleanup must fail without deleting a same-tag draft that github-actions[bot] did not author" >&2
+		failures=$((failures + 1))
+	fi
+	if run_stale_step "[{\"id\":9,\"tag_name\":\"v9.9.9\",\"draft\":true,${bot}},{\"id\":11,\"tag_name\":\"v9.9.9\",\"draft\":true,${user}}]" ||
+		[ -s "${stale_fixture}/log" ]; then
+		echo "FAIL: the stale-draft cleanup must delete nothing when a same-tag draft by another author sits next to a workflow draft" >&2
+		failures=$((failures + 1))
+	fi
+	if run_stale_step '[{"id":11,"tag_name":"v9.9.9","draft":true}]' ||
+		[ -s "${stale_fixture}/log" ]; then
+		echo "FAIL: the stale-draft cleanup must treat a same-tag draft with no author as not its own" >&2
 		failures=$((failures + 1))
 	fi
 	rm -rf "${stale_fixture}"
 fi
 
-# GitHub's concurrency `queue: max` would keep every waiting stable promotion,
-# but actionlint rejects the key and this workflow is a required check, so the
-# workflow must not carry it and RELEASING.md must say why.
+# GitHub's concurrency `queue: max` is rejected by actionlint, and this workflow
+# is a required check, so it must not carry the key. Nothing needs it: promote
+# is grouped per ref so versions never evict each other, and promote-latest
+# converges on the newest published stable release, so an evicted pending run
+# there is harmless. RELEASING.md must say so.
 if active_lines ".github/workflows/release.yml" | grep -Eq '^[[:space:]]+queue:'; then
 	echo "FAIL: release.yml must not use the concurrency queue key while actionlint rejects it" >&2
 	failures=$((failures + 1))
 fi
-# shellcheck disable=SC2016 # literal backticks in the documented key, not a command substitution
-require_text "RELEASING.md" 'concurrency `queue: max`' "RELEASING.md must document why the stable promotion group does not use queue: max"
+require_text "RELEASING.md" "converges on the newest published stable release" "RELEASING.md must document why an evicted promote-latest run is harmless"
 
-# Run the publish step against a gh stub that serves one release from a state
-# file, so the by-id read, the PATCH and the already-published retry are
-# exercised for real.
+# The docker stub shared by the tag and latest steps. It keeps one file per tag
+# in $STUB_STATE holding the digest that tag resolves to: `imagetools create
+# --tag <ref> <src>@<digest>` stores <digest> (or $STUB_STORE_DIGEST, to model a
+# registry that resolves to the wrong bytes, or nothing when $STUB_NO_MOVE is
+# set), `imagetools inspect <ref>` prints it, and every create is logged.
+# shellcheck disable=SC2016 # stub source, written out verbatim.
+docker_stub_body='#!/usr/bin/env bash
+case "$3" in
+create)
+	shift 3
+	printf "%s\n" "$*" >>"${STUB_LOG}"
+	[ -z "${STUB_NO_MOVE:-}" ] || exit 0
+	tagref="$2"
+	src="$3"
+	printf "%s" "${STUB_STORE_DIGEST:-${src#*@}}" >"${STUB_STATE}/${tagref##*:}"
+	;;
+inspect)
+	f="${STUB_STATE}/${4##*:}"
+	[ -f "${f}" ] || exit 1
+	printf "\"%s\"\n" "$(cat "${f}")"
+	;;
+*) exit 98 ;;
+esac'
+
+# Promote publishes by id, after the version tag exists, and never decides
+# `latest`. Run the publish step against a gh stub that serves and PATCHes one
+# release (id 42) from a state file and fails any other call, so a listing of
+# the other releases would fail the step.
 if [ -n "${promote_job}" ]; then
 	publish_run="$(workflow_step_run "${promote_job}" "Publish the GitHub release")"
 	if [ -z "${publish_run}" ]; then
@@ -1235,8 +1279,7 @@ if [ -n "${promote_job}" ]; then
 		printf '%s\n' "${publish_run}" >"${publish_fixture}/step.sh"
 		cat >"${publish_fixture}/bin/gh" <<'STUB'
 #!/usr/bin/env bash
-# `gh api` stub: serves and PATCHes release $STUB_ID from $STUB_STATE, and
-# serves the full release list from $STUB_RELEASES.
+# `gh api` stub: serves and PATCHes release $STUB_ID from $STUB_STATE.
 set -euo pipefail
 [ "$1" = "api" ] || exit 98
 shift
@@ -1254,7 +1297,6 @@ while [ $# -gt 0 ]; do
 done
 echo "${method} ${path}${patch}" >>"${STUB_LOG}"
 case "${path}" in
-"repos/CodesWhat/portwing/releases?per_page=100") cat "${STUB_RELEASES}"; exit 0 ;;
 "repos/CodesWhat/portwing/releases/${STUB_ID}") ;;
 *) echo "unexpected path ${path}" >&2; exit 97 ;;
 esac
@@ -1264,15 +1306,12 @@ fi
 cat "${STUB_STATE}"
 STUB
 		chmod +x "${publish_fixture}/bin/gh"
-		# run_publish_step <release id given to the step> <state json> [<release list json>]
+		# run_publish_step <release id given to the step> <state json>
 		run_publish_step() {
 			printf '%s\n' "$2" >"${publish_fixture}/state.json"
-			printf '%s\n' "${3:-[]}" >"${publish_fixture}/releases.json"
 			: >"${publish_fixture}/log"
-			: >"${publish_fixture}/out"
 			(cd "${publish_fixture}" && PATH="${publish_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
 				GITHUB_REF_NAME="${PUBLISH_REF:-v9.9.9}" RELEASE_ID="$1" STUB_ID=42 STUB_STATE="${publish_fixture}/state.json" \
-				STUB_RELEASES="${publish_fixture}/releases.json" GITHUB_OUTPUT="${publish_fixture}/out" \
 				STUB_LOG="${publish_fixture}/log" bash step.sh >/dev/null 2>&1)
 		}
 		draft_state='{"id":42,"tag_name":"v9.9.9","draft":true}'
@@ -1280,6 +1319,16 @@ STUB
 			[ "$(jq -r .draft "${publish_fixture}/state.json")" != "false" ] ||
 			[ "$(grep -c '^PATCH ' "${publish_fixture}/log")" -ne 1 ]; then
 			echo "FAIL: the publish step must PATCH the verified draft by id and succeed" >&2
+			failures=$((failures + 1))
+		fi
+		if ! run_publish_step 42 "${draft_state}" ||
+			! grep -qx 'PATCH repos/CodesWhat/portwing/releases/42 draft=false make_latest=false' "${publish_fixture}/log"; then
+			echo "FAIL: the publish step must PATCH a stable release with make_latest=false, since promote-latest decides which release is latest" >&2
+			failures=$((failures + 1))
+		fi
+		if ! PUBLISH_REF=v9.9.9-rc.1 run_publish_step 42 '{"id":42,"tag_name":"v9.9.9-rc.1","draft":true}' ||
+			! grep -qx 'PATCH repos/CodesWhat/portwing/releases/42 draft=false' "${publish_fixture}/log"; then
+			echo "FAIL: the publish step must PATCH a prerelease with draft=false and no make_latest override" >&2
 			failures=$((failures + 1))
 		fi
 		if ! run_publish_step 42 '{"id":42,"tag_name":"v9.9.9","draft":false}' ||
@@ -1295,102 +1344,224 @@ STUB
 			echo "FAIL: the publish step must fail when verify-native-packages exported no release id" >&2
 			failures=$((failures + 1))
 		fi
-		# The latest decision. Own release (id 42) never counts against itself;
-		# prereleases do not count; drafts and an equal tag do.
-		releases_none='[{"id":42,"tag_name":"v9.9.9","draft":true,"prerelease":false},{"id":1,"tag_name":"v9.9.0","draft":false,"prerelease":false},{"id":2,"tag_name":"v9.10.0-rc.1","draft":false,"prerelease":true}]'
-		releases_newer_published='[{"id":42,"tag_name":"v9.9.9","draft":true,"prerelease":false},{"id":3,"tag_name":"v9.10.0","draft":false,"prerelease":false}]'
-		releases_newer_draft='[{"id":42,"tag_name":"v9.9.9","draft":true,"prerelease":false},{"id":4,"tag_name":"v9.10.0","draft":true,"prerelease":false}]'
-		releases_equal_draft='[{"id":42,"tag_name":"v9.9.9","draft":true,"prerelease":false},{"id":5,"tag_name":"v9.9.9","draft":true,"prerelease":false}]'
-		if ! run_publish_step 42 "${draft_state}" "${releases_none}" ||
-			[ "$(cat "${publish_fixture}/out")" != "move-latest=true" ] ||
-			grep -q 'make_latest' "${publish_fixture}/log"; then
-			echo "FAIL: the publish step must offer latest, and not pass make_latest=false, when no equal or newer stable release exists" >&2
-			failures=$((failures + 1))
-		fi
-		for newer in "${releases_newer_published}" "${releases_newer_draft}" "${releases_equal_draft}"; do
-			if ! run_publish_step 42 "${draft_state}" "${newer}" ||
-				[ "$(cat "${publish_fixture}/out")" != "move-latest=false" ] ||
-				! grep -q '^PATCH .* draft=false make_latest=false$' "${publish_fixture}/log"; then
-				echo "FAIL: the publish step must withhold latest and PATCH with make_latest=false when an equal or newer stable is published or drafted (releases: ${newer})" >&2
-				failures=$((failures + 1))
-			fi
-		done
-		# A retry of an already published older stable still reports the decision.
-		if ! run_publish_step 42 '{"id":42,"tag_name":"v9.9.9","draft":false}' "${releases_newer_draft}" ||
-			[ "$(cat "${publish_fixture}/out")" != "move-latest=false" ]; then
-			echo "FAIL: a retried publish must still withhold latest when a newer stable draft exists" >&2
-			failures=$((failures + 1))
-		fi
-		if ! PUBLISH_REF=v9.9.9-rc.1 run_publish_step 42 '{"id":42,"tag_name":"v9.9.9-rc.1","draft":true}' "${releases_newer_published}" ||
-			[ "$(cat "${publish_fixture}/out")" != "move-latest=false" ] ||
-			grep -q 'make_latest' "${publish_fixture}/log"; then
-			echo "FAIL: a prerelease promotion must never move latest and needs no make_latest override" >&2
-			failures=$((failures + 1))
-		fi
 		rm -rf "${publish_fixture}"
 	fi
 fi
 
-# Stable promotions are serialised across tags and `latest` never rolls back to
-# an older stable. The publish step decides (above); run the tag step against a
-# docker stub that records the tags imagetools is asked to create.
+# Each version promotes under its own per-ref group, so a third promotion can
+# never displace a waiting one, and the version tag is created and verified
+# before the release is published. Run the tag step against the docker stub.
 if [ -n "${promote_job}" ]; then
-	require_block_text "${promote_job}" "release-promote-stable" \
-		"the promote job must serialise stable promotions across tags with one shared concurrency group"
+	# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+	require_block_text "${promote_job}" "group: \${{ format('release-promote-{0}', github.ref) }}" \
+		"the promote job must group its concurrency per ref for every tag, so distinct versions never evict each other"
 	require_block_text "${promote_job}" "cancel-in-progress: false" \
 		"the promote job's concurrency group must queue, not cancel, a running promotion"
-	promote_order="$(awk '/^      - name: / { sub(/^      - name: /, ""); print }' <<<"${promote_job}" | grep -nxF -e 'Publish the GitHub release' -e 'Tag the verified digest' | cut -d: -f2 | tr '\n' '|')"
-	if [ "${promote_order}" != "Publish the GitHub release|Tag the verified digest|" ]; then
-		echo "FAIL: the promote job must publish the verified release before it moves any public image tag (got: ${promote_order})" >&2
+	promote_order="$(awk '/^      - name: / { sub(/^      - name: /, ""); print }' <<<"${promote_job}" | grep -nxF -e 'Tag the verified version' -e 'Publish the GitHub release' | cut -d: -f2 | tr '\n' '|')"
+	if [ "${promote_order}" != "Tag the verified version|Publish the GitHub release|" ]; then
+		echo "FAIL: the promote job must create and verify the version tag before it publishes the release (got: ${promote_order})" >&2
 		failures=$((failures + 1))
 	fi
-	tag_run="$(workflow_step_run "${promote_job}" "Tag the verified digest")"
+	tag_run="$(workflow_step_run "${promote_job}" "Tag the verified version")"
 	if [ -z "${tag_run}" ]; then
-		echo 'FAIL: the promote job must have a "Tag the verified digest" step with a run script' >&2
+		echo 'FAIL: the promote job must have a "Tag the verified version" step with a run script' >&2
 		failures=$((failures + 1))
 	else
 		tag_fixture="$(mktemp -d)"
-		mkdir -p "${tag_fixture}/bin"
+		mkdir -p "${tag_fixture}/bin" "${tag_fixture}/state"
 		printf '%s\n' "${tag_run}" >"${tag_fixture}/step.sh"
-		cat >"${tag_fixture}/bin/docker" <<'STUB'
-#!/usr/bin/env bash
-# Records `imagetools create` arguments; `imagetools inspect` echoes the digest.
-case "$3" in
-create) shift 3; printf '%s\n' "$*" >>"${STUB_LOG}" ;;
-inspect) printf '"%s"\n' "${DIGEST}" ;;
-*) exit 98 ;;
-esac
-STUB
+		printf '%s\n' "${docker_stub_body}" >"${tag_fixture}/bin/docker"
 		chmod +x "${tag_fixture}/bin/docker"
 		tag_digest="sha256:$(printf 'c%.0s' {1..64})"
-		# run_tag_step <ref name> <publish step's move-latest output>: prints the tags requested.
+		# run_tag_step <ref name> [digest]: prints the tags requested. Extra
+		# environment (STUB_STORE_DIGEST, STUB_NO_MOVE) comes from the caller.
 		run_tag_step() {
 			: >"${tag_fixture}/log"
+			rm -f "${tag_fixture}/state/"*
 			(cd "${tag_fixture}" && PATH="${tag_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
-				GITHUB_REF_NAME="$1" DIGEST="${tag_digest}" MOVE_LATEST="$2" \
+				GITHUB_REF_NAME="$1" DIGEST="${2-${tag_digest}}" STUB_STATE="${tag_fixture}/state" \
 				STUB_LOG="${tag_fixture}/log" bash step.sh >/dev/null 2>&1) || return 1
 			grep -o -- '--tag [^ ]*' "${tag_fixture}/log" | sed 's#--tag ghcr.io/codeswhat/portwing:##' | tr '\n' ' '
 		}
-		got="$(run_tag_step v9.9.1 true || echo FAILED)"
-		if [ "${got}" != "9.9.1 latest " ]; then
-			echo "FAIL: a stable promotion must move latest when the publish step allowed it (got: ${got})" >&2
-			failures=$((failures + 1))
-		fi
-		got="$(run_tag_step v9.9.1 false || echo FAILED)"
+		got="$(run_tag_step v9.9.1 || echo FAILED)"
 		if [ "${got}" != "9.9.1 " ]; then
-			echo "FAIL: a stable promotion must not move latest when the publish step withheld it (got: ${got})" >&2
+			echo "FAIL: a stable promotion must tag only its version and leave latest to promote-latest (got: ${got})" >&2
 			failures=$((failures + 1))
 		fi
-		got="$(run_tag_step v9.12.0-rc.1 true || echo FAILED)"
+		got="$(run_tag_step v9.12.0-rc.1 || echo FAILED)"
 		if [ "${got}" != "9.12.0-rc.1 " ]; then
-			echo "FAIL: a prerelease promotion must never move latest (got: ${got})" >&2
+			echo "FAIL: a prerelease promotion must tag only its version (got: ${got})" >&2
+			failures=$((failures + 1))
+		fi
+		if STUB_STORE_DIGEST="sha256:$(printf 'd%.0s' {1..64})" run_tag_step v9.9.1 >/dev/null; then
+			echo "FAIL: the tag step must fail when the version tag resolves to a different digest" >&2
+			failures=$((failures + 1))
+		fi
+		if STUB_NO_MOVE=1 run_tag_step v9.9.1 >/dev/null; then
+			echo "FAIL: the tag step must fail when the version tag does not resolve after imagetools create" >&2
 			failures=$((failures + 1))
 		fi
 		if run_tag_step v9.9.1 "" >/dev/null; then
-			echo "FAIL: the tag step must fail when the publish step produced no latest decision" >&2
+			echo "FAIL: the tag step must fail when the release job produced no digest" >&2
 			failures=$((failures + 1))
 		fi
 		rm -rf "${tag_fixture}"
+	fi
+fi
+
+# promote-latest owns GitHub's latest release and the GHCR latest tag. It is
+# stable-only, runs under its own coalescing group, and reconciles to the newest
+# PUBLISHED stable release no matter which version triggered it, so an evicted
+# pending run is harmless and a retry repairs both sides.
+latest_job="$(workflow_job_block ".github/workflows/release.yml" "promote-latest")"
+if [ -z "${latest_job}" ]; then
+	echo "FAIL: release.yml must have a promote-latest job that moves latest after promote" >&2
+	failures=$((failures + 1))
+else
+	require_block_text "${latest_job}" "environment: Production" \
+		"the promote-latest job must run in the Production environment"
+	require_block_text "${latest_job}" "group: release-latest" \
+		"the promote-latest job must serialise every latest move in the release-latest concurrency group"
+	require_block_text "${latest_job}" "cancel-in-progress: false" \
+		"the promote-latest job's concurrency group must queue, not cancel, a running latest move"
+	require_block_text "${latest_job}" "contents: write" \
+		"the promote-latest job must be able to update the GitHub release"
+	require_block_text "${latest_job}" "packages: write" \
+		"the promote-latest job must be able to write the GHCR latest tag"
+	require_block_text "${latest_job}" "docker/login-action" \
+		"the promote-latest job must log in to GHCR"
+	require_block_text "${latest_job}" "egress-policy: block" \
+		"the promote-latest job must run under a blocking harden-runner policy"
+	if ! grep -Fxq -- "promote" <<<"$(job_needs "${latest_job}")"; then
+		echo "FAIL: the promote-latest job must depend on promote" >&2
+		failures=$((failures + 1))
+	fi
+	latest_if="$(awk '
+		/^    if:/ { in_if = 1 }
+		in_if && !/^    if:/ && /^    [A-Za-z0-9_-]+:/ { exit }
+		in_if { print }
+	' <<<"${latest_job}" | tr '\n' ' ' | tr -s ' ')"
+	require_block_text "${latest_if}" "needs.promote.result == 'success'" \
+		"the promote-latest condition must require promote to succeed"
+	require_block_text "${latest_if}" "!contains(github.ref_name, '-')" \
+		"the promote-latest condition must keep prerelease versions away from latest"
+
+	newest_run="$(workflow_step_run "${latest_job}" "Point GitHub latest at the newest published stable release")"
+	image_run="$(workflow_step_run "${latest_job}" "Point the latest image tag at that release")"
+	if [ -z "${newest_run}" ] || [ -z "${image_run}" ]; then
+		echo "FAIL: the promote-latest job must have the GitHub latest step and the latest image tag step, each with a run script" >&2
+		failures=$((failures + 1))
+	else
+		latest_fixture="$(mktemp -d)"
+		mkdir -p "${latest_fixture}/bin" "${latest_fixture}/state"
+		printf '%s\n' "${newest_run}" >"${latest_fixture}/newest.sh"
+		printf '%s\n' "${image_run}" >"${latest_fixture}/image.sh"
+		printf '%s\n' "${docker_stub_body}" >"${latest_fixture}/bin/docker"
+		cat >"${latest_fixture}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+# `gh api` stub: serves the release list from $STUB_RELEASES. A PATCH with
+# make_latest=true records that release's tag as GitHub's latest (unless
+# $STUB_IGNORE_PATCH is set); `releases/latest` serves it.
+set -euo pipefail
+[ "$1" = "api" ] || exit 98
+shift
+method=GET
+path=
+patch=
+jqexpr=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--method) method="$2"; shift 2 ;;
+	-F | -f) patch="${patch} $2"; shift 2 ;;
+	--jq) jqexpr="$2"; shift 2 ;;
+	-*) shift ;;
+	*) path="$1"; shift ;;
+	esac
+done
+echo "${method} ${path}${patch}" >>"${STUB_LOG}"
+case "${method} ${path}" in
+"GET repos/CodesWhat/portwing/releases?per_page=100") cat "${STUB_RELEASES}" ;;
+"GET repos/CodesWhat/portwing/releases/latest")
+	[ -f "${STUB_STATE}/github-latest" ] || exit 1
+	printf '{"tag_name":"%s"}\n' "$(cat "${STUB_STATE}/github-latest")" | jq -r "${jqexpr:-.}"
+	;;
+PATCH*)
+	[ -n "${STUB_IGNORE_PATCH:-}" ] || jq -r --arg id "${path##*/}" '.[] | select((.id | tostring) == $id) | .tag_name' "${STUB_RELEASES}" >"${STUB_STATE}/github-latest"
+	;;
+*) echo "unexpected call ${method} ${path}" >&2; exit 97 ;;
+esac
+STUB
+		chmod +x "${latest_fixture}/bin/gh" "${latest_fixture}/bin/docker"
+		# run_newest_step <triggering ref> <releases json>: output file has the step's outputs.
+		run_newest_step() {
+			printf '%s\n' "$2" >"${latest_fixture}/releases.json"
+			: >"${latest_fixture}/log"
+			: >"${latest_fixture}/out"
+			rm -f "${latest_fixture}/state/"*
+			(cd "${latest_fixture}" && PATH="${latest_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
+				GITHUB_REF_NAME="$1" STUB_RELEASES="${latest_fixture}/releases.json" STUB_STATE="${latest_fixture}/state" \
+				STUB_LOG="${latest_fixture}/log" GITHUB_OUTPUT="${latest_fixture}/out" bash newest.sh >/dev/null 2>&1)
+		}
+		# A newer draft that never verified, an older published stable, a newer
+		# prerelease and a stable line published out of order.
+		rel_draft='{"id":50,"tag_name":"v9.10.1","draft":true,"prerelease":false}'
+		rel_old='{"id":10,"tag_name":"v9.9.0","draft":false,"prerelease":false}'
+		rel_patch='{"id":42,"tag_name":"v9.9.9","draft":false,"prerelease":false}'
+		rel_rc='{"id":60,"tag_name":"v9.11.0-rc.1","draft":false,"prerelease":true}'
+		rel_newer='{"id":43,"tag_name":"v9.10.0","draft":false,"prerelease":false}'
+		if ! run_newest_step v9.9.9 "[${rel_draft},${rel_rc},${rel_patch},${rel_old}]" ||
+			! grep -qx 'PATCH repos/CodesWhat/portwing/releases/42 make_latest=true' "${latest_fixture}/log" ||
+			grep -q 'releases/50\|releases/60\|releases/10 ' "${latest_fixture}/log" ||
+			[ "$(cat "${latest_fixture}/out")" != "version=9.9.9" ]; then
+			echo "FAIL: promote-latest must reconcile to the newest published stable release, ignoring drafts and prereleases (an abandoned newer draft must not keep a verified patch off latest)" >&2
+			failures=$((failures + 1))
+		fi
+		if ! run_newest_step v9.9.0 "[${rel_old},${rel_newer},${rel_patch}]" ||
+			! grep -qx 'PATCH repos/CodesWhat/portwing/releases/43 make_latest=true' "${latest_fixture}/log" ||
+			[ "$(cat "${latest_fixture}/out")" != "version=9.10.0" ]; then
+			echo "FAIL: promote-latest must pick the highest published stable version, whichever version triggered the run" >&2
+			failures=$((failures + 1))
+		fi
+		if run_newest_step v9.9.9 "[${rel_draft},${rel_rc}]"; then
+			echo "FAIL: promote-latest must fail when no published stable release exists" >&2
+			failures=$((failures + 1))
+		fi
+		if STUB_IGNORE_PATCH=1 run_newest_step v9.9.9 "[${rel_patch}]"; then
+			echo "FAIL: promote-latest must fail when GitHub's latest release is not the one it just selected" >&2
+			failures=$((failures + 1))
+		fi
+		# run_image_step <version> [version digest to preload]: prints the tags requested.
+		run_image_step() {
+			: >"${latest_fixture}/log"
+			rm -f "${latest_fixture}/state/"*
+			[ -z "${2:-}" ] || printf '%s' "$2" >"${latest_fixture}/state/$1"
+			(cd "${latest_fixture}" && PATH="${latest_fixture}/bin:${PATH}" VERSION="$1" \
+				STUB_STATE="${latest_fixture}/state" STUB_LOG="${latest_fixture}/log" bash image.sh >/dev/null 2>&1) || return 1
+			cat "${latest_fixture}/log"
+		}
+		latest_digest="sha256:$(printf 'e%.0s' {1..64})"
+		got="$(run_image_step 9.9.9 "${latest_digest}" || echo FAILED)"
+		if [ "${got}" != "--tag ghcr.io/codeswhat/portwing:latest ghcr.io/codeswhat/portwing@${latest_digest}" ]; then
+			echo "FAIL: promote-latest must copy the newest version's digest to the latest tag (got: ${got})" >&2
+			failures=$((failures + 1))
+		fi
+		if run_image_step 9.9.9 "" >/dev/null; then
+			echo "FAIL: promote-latest must fail when the newest version's image tag does not resolve" >&2
+			failures=$((failures + 1))
+		fi
+		if STUB_NO_MOVE=1 run_image_step 9.9.9 "${latest_digest}" >/dev/null; then
+			echo "FAIL: promote-latest must fail when the latest tag does not resolve after imagetools create" >&2
+			failures=$((failures + 1))
+		fi
+		if STUB_STORE_DIGEST="sha256:$(printf 'f%.0s' {1..64})" run_image_step 9.9.9 "${latest_digest}" >/dev/null; then
+			echo "FAIL: promote-latest must fail when the latest tag resolves to a different digest" >&2
+			failures=$((failures + 1))
+		fi
+		if run_image_step "9.9.9-rc.1" "${latest_digest}" >/dev/null; then
+			echo "FAIL: promote-latest must refuse a prerelease version for latest" >&2
+			failures=$((failures + 1))
+		fi
+		rm -rf "${latest_fixture}"
 	fi
 fi
 
@@ -1564,11 +1735,12 @@ else
 	rm -rf "${digest_fixture}"
 fi
 
-# No job except promote may touch a public image tag. Comment lines are ignored
+# No job except promote and promote-latest may touch a public image tag. Comment lines are ignored
 # so explanations can name the tags.
 while IFS= read -r job; do
 	[ -n "${job}" ] || continue
 	[ "${job}" = "promote" ] && continue
+	[ "${job}" = "promote-latest" ] && continue
 	job_text="$(workflow_job_block ".github/workflows/release.yml" "${job}" | grep -vE '^[[:space:]]*#' || true)"
 	public_tag_refs="$(grep -oE 'ghcr\.io/codeswhat/portwing:[^[:space:]"]*' <<<"${job_text}" | grep -vE '^ghcr\.io/codeswhat/portwing:staging-' || true)"
 	if [ -n "${public_tag_refs}" ]; then
@@ -1576,7 +1748,7 @@ while IFS= read -r job; do
 		failures=$((failures + 1))
 	fi
 	if grep -qE '(^|[^[:alnum:]_-])latest([^[:alnum:]_-]|$)' <<<"${job_text}"; then
-		echo "FAIL: job ${job} must not mention the latest tag; only promote moves it" >&2
+		echo "FAIL: job ${job} must not mention the latest tag; only promote-latest moves it" >&2
 		failures=$((failures + 1))
 	fi
 done <<<"${release_jobs}"
