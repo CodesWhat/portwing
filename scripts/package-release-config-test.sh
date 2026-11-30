@@ -999,6 +999,114 @@ if [ "${actual_grype_gates}" != "${expected_grype_gates}" ]; then
 	failures=$((failures + 1))
 fi
 
+# Publish only after verification. The GitHub release is created as a draft,
+# the image is pushed under a staging tag only, and a final `promote` job in the
+# Production environment is the only thing that adds the public version tag and
+# `latest` and undrafts the release. Each assertion below guards one way that
+# ordering could quietly collapse back into publish-then-scan.
+require_exactly_one_active ".goreleaser.yml" \
+	'^[[:space:]]+draft:' \
+	'  draft: true' \
+	"GoReleaser must create the GitHub release as a draft; release.yml's promote job undrafts it after verification"
+
+goreleaser_image_tags="$(active_lines ".goreleaser.yml" | awk '
+	/^dockers_v2:/ { in_images = 1; next }
+	in_images && /^[^[:space:]]/ { exit }
+	in_images && /^    tags:/ { in_tags = 1; next }
+	in_images && in_tags && /^      - / { print; next }
+	in_images && in_tags { exit }
+')"
+if [ "${goreleaser_image_tags}" != '      - "staging-{{ .Version }}"' ]; then
+	echo "FAIL: dockers_v2 must push only the staging-{{ .Version }} tag; the public version and latest tags belong to the promote job (got: ${goreleaser_image_tags:-none})" >&2
+	failures=$((failures + 1))
+fi
+
+release_jobs="$(awk '
+	$0 == "jobs:" { in_jobs = 1; next }
+	in_jobs && /^[^[:space:]]/ { exit }
+	in_jobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { name = $1; sub(/:$/, "", name); print name }
+' .github/workflows/release.yml)"
+
+# Collect the needs of one job, whether written as a scalar, a flow list or a
+# block list.
+job_needs() {
+	awk '
+		$1 == "needs:" {
+			field_count = NF
+			$1 = ""
+			gsub(/[\[\],]/, " ")
+			print
+			if (field_count == 1) collecting = 1
+			next
+		}
+		collecting && $1 == "-" { print $2; next }
+		collecting { exit }
+	' <<<"$1" | tr ' ' '\n' | sed '/^$/d'
+}
+
+promote_job="$(workflow_job_block ".github/workflows/release.yml" "promote")"
+if [ -z "${promote_job}" ]; then
+	echo "FAIL: release.yml must have a promote job that adds the public tags and undrafts the release after verification" >&2
+	failures=$((failures + 1))
+else
+	require_block_text "${promote_job}" "environment: Production" \
+		"the promote job must run in the Production environment"
+	require_block_text "${promote_job}" "docker buildx imagetools create" \
+		"the promote job must add the public tags to the verified digest with imagetools create"
+	# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+	require_block_text "${promote_job}" '"${image}@${DIGEST}"' \
+		"the promote job must tag from the digest, not from a tag"
+	require_block_text "${promote_job}" "needs.release.outputs.digest" \
+		"the promote job must consume the digest output of the release job"
+	require_block_text "${promote_job}" "draft=false" \
+		"the promote job must undraft the GitHub release"
+	# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+	require_block_text "${promote_job}" '*-*) ;;' \
+		"the promote job must keep latest off prerelease versions"
+	promote_needs="$(job_needs "${promote_job}")"
+	while IFS= read -r job; do
+		[ -n "${job}" ] || continue
+		[ "${job}" = "promote" ] && continue
+		[ "${job}" = "${release_prerequisite_job:-}" ] && continue
+		if ! grep -Fxq -- "${job}" <<<"${promote_needs}"; then
+			echo "FAIL: the promote job must depend on every release, scan and verify job (missing: ${job})" >&2
+			failures=$((failures + 1))
+		fi
+	done <<<"${release_jobs}"
+	for required_job in release grype-published-image verify-published verify-native-packages; do
+		if ! grep -Fxq -- "${required_job}" <<<"${promote_needs}"; then
+			echo "FAIL: the promote job must depend on ${required_job}" >&2
+			failures=$((failures + 1))
+		fi
+	done
+fi
+
+# release.yml must also not trigger an earlier job on promote's output, which
+# would be a cycle and a way to publish before verifying.
+release_job_block="$(workflow_job_block ".github/workflows/release.yml" "release")"
+# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+require_block_text "${release_job_block}" 'digest: ${{ steps.manifest-digest.outputs.digest }}' \
+	"the release job must expose the pushed manifest digest as a job output"
+
+# No job except promote may touch a public image tag. Before promote, the image
+# is addressed by digest only (the one exception is the release job reading
+# back the staging tag it pushed itself). Comment lines are ignored so
+# explanations can name the tags.
+while IFS= read -r job; do
+	[ -n "${job}" ] || continue
+	[ "${job}" = "promote" ] && continue
+	job_text="$(workflow_job_block ".github/workflows/release.yml" "${job}" | grep -vE '^[[:space:]]*#' || true)"
+	public_tag_refs="$(grep -oE 'ghcr\.io/codeswhat/portwing:[^[:space:]"]*' <<<"${job_text}" | grep -vE '^ghcr\.io/codeswhat/portwing:staging-' || true)"
+	if [ -n "${public_tag_refs}" ]; then
+		echo "FAIL: job ${job} must not resolve or pull a public image tag before promote; use the release job's digest output (found: ${public_tag_refs//$'\n'/, })" >&2
+		failures=$((failures + 1))
+	fi
+	if grep -qE '(^|[^[:alnum:]_-])latest([^[:alnum:]_-]|$)' <<<"${job_text}"; then
+		echo "FAIL: job ${job} must not mention the latest tag; only promote moves it" >&2
+		failures=$((failures + 1))
+	fi
+done <<<"${release_jobs}"
+
 # The star chart is the hosted Star History embed (api.star-history.com/chart),
 # anonymous, so there is no credential to manage and nothing to refresh. The
 # warpchart.dev rejection stays: it was the prescribed replacement for three
