@@ -162,6 +162,12 @@ one-minute window that opens at the first failure and resets 60 seconds later:
   agent-wide slots and one source can hold only one of them at a time. A
   request with an unknown key or malformed signature headers is refused before
   it takes a slot.
+- **Unauthenticated body pool:** buffered signed-request bodies draw from one
+  agent-wide pool of 64 MiB (`PREAUTH_BODY_BUDGET_BYTES`). A source holds at
+  most 1/8 of it, so one address or /64 can't fill it. A request that can't get
+  its share is refused with 429 before its body is read, and the reservation
+  is returned when verification ends, whatever the outcome. A non-positive
+  setting disables the pool.
 - **Memory cap:** At most 10,000 IP entries are tracked simultaneously;
   new entries beyond the cap are silently dropped to prevent memory
   exhaustion (fail-open for tracking, not for auth).

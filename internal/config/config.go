@@ -74,6 +74,12 @@ type Config struct {
 	// than the default 100 concurrent streams needs.
 	MaxStreamSessions int
 	MaxExecSessions   int
+	// PreAuthBodyBudget (PREAUTH_BODY_BUDGET_BYTES) is the agent-wide pool of
+	// bytes unauthenticated signed requests may reserve for buffering their
+	// bodies before verification; one source may hold at most 1/8 of it. Zero
+	// means the 64 MiB default for a Config built without Load; Load turns a
+	// non-positive setting into -1, which disables the pool.
+	PreAuthBodyBudget int64
 
 	// Adapter
 	Adapter string
@@ -327,6 +333,7 @@ func Load() (*Config, error) {
 		SkipDFCollection:  getEnvBool("SKIP_DF_COLLECTION", false),
 		MaxStreamSessions: getEnvInt("MAX_STREAM_SESSIONS", 100),
 		MaxExecSessions:   getEnvInt("MAX_EXEC_SESSIONS", 100),
+		PreAuthBodyBudget: getEnvInt64("PREAUTH_BODY_BUDGET_BYTES", 64<<20),
 
 		Adapter: getEnv("ADAPTER", "drydock"),
 
@@ -346,6 +353,10 @@ func Load() (*Config, error) {
 
 		EnrollCode:       enrolled.code,
 		EnrollMarkerPath: enrolled.marker,
+	}
+
+	if cfg.PreAuthBodyBudget <= 0 {
+		cfg.PreAuthBodyBudget = -1
 	}
 
 	if _, err := ParseOriginAllowlist(cfg.AllowedOrigins); err != nil {
@@ -520,6 +531,18 @@ func getEnvInt(key string, fallback int) int {
 		return fallback
 	}
 	n, err := strconv.Atoi(val)
+	if err != nil {
+		return fallback
+	}
+	return n
+}
+
+func getEnvInt64(key string, fallback int64) int64 {
+	val := os.Getenv(key)
+	if val == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(val, 10, 64)
 	if err != nil {
 		return fallback
 	}

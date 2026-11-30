@@ -115,6 +115,16 @@ type RateLimiter struct {
 	largeBody   map[string]int
 	maxPreAuth  int
 
+	// bodyBudget is the agent-wide pool of bytes unauthenticated signed
+	// requests may have reserved for buffering their bodies: 0 means
+	// defaultPreAuthBodyBudget, negative disables the pool. bodyReserved and
+	// bodyBySource track what is held, in total and per limiter key. All three
+	// are guarded by bodyBudgetMu.
+	bodyBudgetMu sync.Mutex
+	bodyBudget   int64
+	bodyReserved int64
+	bodyBySource map[string]int64
+
 	trustedProxies []*net.IPNet
 
 	done chan struct{}
@@ -792,6 +802,79 @@ func (rl *RateLimiter) tryAcquireLargeSignedBody(ip string) (func(), bool) {
 	}, true
 }
 
+const (
+	// defaultPreAuthBodyBudget is the agent-wide pool for bodies buffered
+	// before a signed request is verified.
+	defaultPreAuthBodyBudget int64 = 64 << 20
+	// preAuthBodyShareDivisor sets one source's cap on that pool: a source
+	// (an IPv4 address or an IPv6 /64) may hold at most 1/8 of it, so no
+	// single source can starve the others.
+	preAuthBodyShareDivisor = 8
+)
+
+// SetPreAuthBodyBudget sets the agent-wide pool of bytes that unauthenticated
+// signed requests may reserve for buffering their bodies. Zero keeps the
+// default (64 MiB) and a negative value disables the pool. Call it before the
+// limiter serves requests.
+func (rl *RateLimiter) SetPreAuthBodyBudget(n int64) {
+	rl.bodyBudgetMu.Lock()
+	defer rl.bodyBudgetMu.Unlock()
+	rl.bodyBudget = n
+}
+
+// preAuthBodyWant is how many bytes a signed request may buffer: its declared
+// length when that is known and under the cap, otherwise the cap it will be
+// read under.
+func preAuthBodyWant(r *http.Request) int64 {
+	limit := int64(maxSignedBodyBytes)
+	if wantsLargeSignedBody(r) {
+		limit = maxSignedComposeBodyBytes
+	}
+	if r.ContentLength > 0 && r.ContentLength < limit {
+		return r.ContentLength
+	}
+	return limit
+}
+
+// reservePreAuthBody takes want bytes (clamped to the per-source share, so a
+// request bigger than the share can still run when the source holds nothing
+// else) from the agent-wide pool on behalf of ip, without blocking. It refuses
+// when the source would exceed its share or the pool is spent. The returned
+// release is idempotent and must run on every exit path.
+func (rl *RateLimiter) reservePreAuthBody(ip string, want int64) (func(), bool) {
+	rl.bodyBudgetMu.Lock()
+	defer rl.bodyBudgetMu.Unlock()
+	total := rl.bodyBudget
+	if total == 0 {
+		total = defaultPreAuthBodyBudget
+	}
+	if total < 0 {
+		return func() {}, true
+	}
+	share := max(total/preAuthBodyShareDivisor, 1)
+	n := min(max(want, 1), share)
+	key := limiterKey(ip)
+	if rl.bodyBySource[key]+n > share || rl.bodyReserved+n > total {
+		return nil, false
+	}
+	if rl.bodyBySource == nil {
+		rl.bodyBySource = make(map[string]int64)
+	}
+	rl.bodyBySource[key] += n
+	rl.bodyReserved += n
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			rl.bodyBudgetMu.Lock()
+			defer rl.bodyBudgetMu.Unlock()
+			rl.bodyReserved -= n
+			if rl.bodyBySource[key] -= n; rl.bodyBySource[key] <= 0 {
+				delete(rl.bodyBySource, key)
+			}
+		})
+	}, true
+}
+
 // authBodyReadDeadline bounds how long the Ed25519 auth path may block
 // reading the (MaxBytesReader-capped) request body. This read happens before
 // tryBeginAuth's per-IP concurrency gate, so without a deadline an
@@ -988,6 +1071,28 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			// shared address still verifies, but the source can't hold a slot
 			// for another full read interval. A second concurrent read is
 			// refused.
+			//
+			// The body is also reserved from the agent-wide pool, with each
+			// source held to a fraction of it, before anything is read. A
+			// source that can't get its share is refused like any other
+			// pre-auth overload. The reservation lasts until verification
+			// ends, the same as the per-source slot below. A large compose
+			// body reserves after it wins its large slot, so a second large
+			// body from one source is still turned away by that slot first.
+			releaseBytes := func() {}
+			defer func() { releaseBytes() }()
+			reserveBody := func() bool {
+				release, ok := rl.reservePreAuthBody(clientIP, preAuthBodyWant(r))
+				if ok {
+					releaseBytes = release
+				}
+				return ok
+			}
+			hasBody := r.Body != nil && r.Body != http.NoBody
+			if hasBody && !wantsLargeSignedBody(r) && !reserveBody() {
+				rejectLockedOut(w, r, clientIP, auditor, reg)
+				return
+			}
 			readDeadline := authBodyReadDeadline
 			var releaseOverBudget func()
 			if r.Body != nil && r.Body != http.NoBody && rl.stallBudgetSpent(clientIP) {
@@ -1006,6 +1111,7 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			}
 			releasePreAuth := func() {
 				releaseSlot()
+				releaseBytes()
 				if releaseOverBudget != nil {
 					releaseOverBudget()
 				}
@@ -1036,6 +1142,10 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 						return
 					}
 					defer releaseLarge()
+					if !reserveBody() {
+						rejectLockedOut(w, r, clientIP, auditor, reg)
+						return
+					}
 					limit = maxSignedComposeBodyBytes
 				}
 				r.Body = http.MaxBytesReader(w, r.Body, limit)
