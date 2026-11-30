@@ -128,7 +128,7 @@ func proxyConnectExchange(conn net.Conn, proxyURL *url.URL, addr string) error {
 
 	lr := &io.LimitedReader{R: conn, N: maxConnectResponseBytes}
 	br := bufio.NewReader(lr)
-	resp, err := http.ReadResponse(br, req)
+	resp, err := http.ReadResponse(br, req) //nolint:bodyclose // head-only handshake; the caller closes conn
 	if err != nil {
 		if lr.N == 0 {
 			return fmt.Errorf("proxy CONNECT to %s: response exceeded %d bytes", addr, maxConnectResponseBytes)
