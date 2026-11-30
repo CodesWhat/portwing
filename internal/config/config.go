@@ -175,7 +175,7 @@ func Load() (*Config, error) {
 	}
 
 	drydockURL := getEnv("DRYDOCK_URL", "")
-	metricsAuth, err := loadMetricsAuth(token, drydockURL != "")
+	metricsAuth, err := loadMetricsAuth(token, enrollmentToken, drydockURL != "")
 	if err != nil {
 		return nil, err
 	}
@@ -606,9 +606,12 @@ func loadSecretFile(envName, path string) (string, error) {
 // PORTWING_METRICS_AUTH_FILE. It is read like the standard secret files
 // (permission warning included). An empty file, or one holding the same value
 // as TOKEN, is refused: either would leave the scraper with no separate
-// credential while looking configured. Edge mode has no authenticated routes,
+// credential while looking configured. So is one equal to the armed
+// ENROLLMENT_TOKEN, which would let the scraper enroll a signing key. A match
+// against TOKEN_HASH needs the Argon2 parameters and is checked by the server
+// at startup. Edge mode has no authenticated routes,
 // so the setting is ignored there with a warning.
-func loadMetricsAuth(token string, edgeMode bool) (string, error) {
+func loadMetricsAuth(token, enrollmentToken string, edgeMode bool) (string, error) {
 	const envName = "PORTWING_METRICS_AUTH_FILE"
 	path := getEnv(envName, "")
 	if path == "" {
@@ -627,6 +630,9 @@ func loadMetricsAuth(token string, edgeMode bool) (string, error) {
 	}
 	if token != "" && subtle.ConstantTimeCompare([]byte(metricsAuth), []byte(token)) == 1 {
 		return "", fmt.Errorf("%s must hold a different credential than TOKEN: a shared value would give the scraper full Docker access", envName)
+	}
+	if enrollmentToken != "" && subtle.ConstantTimeCompare([]byte(metricsAuth), []byte(enrollmentToken)) == 1 {
+		return "", fmt.Errorf("%s must hold a different credential than ENROLLMENT_TOKEN: a shared value would let the scraper enroll a signing key", envName)
 	}
 	return metricsAuth, nil
 }

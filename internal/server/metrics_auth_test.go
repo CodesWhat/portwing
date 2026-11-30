@@ -3,11 +3,13 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -239,4 +241,35 @@ func TestMetricsScrapeSucceedsAfterRecoverySpent(t *testing.T) {
 	if got := derivations.Load(); got != 1 {
 		t.Fatalf("derivations = %d, want 1 (the wrong guess)", got)
 	}
+}
+
+// A metrics credential that verifies against TOKEN_HASH would hand the scraper
+// the control bearer, so startup refuses it; a distinct one starts.
+func TestNewServerRefusesMetricsCredentialMatchingTokenHash(t *testing.T) {
+	t.Parallel()
+	phc, err := HashToken(testStandardBearer)
+	if err != nil {
+		t.Fatalf("HashToken: %v", err)
+	}
+	client, stop := newStubDockerClient(t)
+	defer stop()
+
+	cfg := minimalConfig()
+	cfg.TokenHash = phc
+	cfg.MetricsAuth = testStandardBearer
+	_, err = NewServer(cfg, client, &stubServerAdapter{})
+	if err == nil || !strings.Contains(err.Error(), "different credential than TOKEN_HASH") {
+		t.Fatalf("NewServer error = %v, want it to refuse a metrics credential matching TOKEN_HASH", err)
+	}
+
+	cfg = minimalConfig()
+	cfg.TokenHash = phc
+	cfg.MetricsAuth = testMetricsBearer
+	s, err := NewServer(cfg, client, &stubServerAdapter{})
+	if err != nil {
+		t.Fatalf("a distinct metrics credential must start: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = s.Shutdown(ctx)
 }

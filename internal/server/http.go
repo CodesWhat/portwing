@@ -241,6 +241,13 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		if err != nil {
 			return nil, fmt.Errorf("parsing TOKEN_HASH: %w", err)
 		}
+		// The read-only metrics credential must not also be the bearer behind
+		// TOKEN_HASH: a scraper holding it would control Docker. This is the
+		// one derivation the check costs, run once at startup; it leaves the
+		// verifier's cache cold either way.
+		if cfg.MetricsAuth != "" && params.Verify(cfg.MetricsAuth) {
+			return nil, fmt.Errorf("PORTWING_METRICS_AUTH_FILE must hold a different credential than TOKEN_HASH: a shared value would give the scraper full Docker access")
+		}
 		verifier = newArgon2Verifier(params)
 	}
 	// verifier == nil means no auth configured.

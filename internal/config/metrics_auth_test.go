@@ -78,3 +78,31 @@ func TestLoadMetricsAuthIgnoredInEdgeMode(t *testing.T) {
 		t.Fatalf("expected an edge-mode warning, got logs: %s", logs.String())
 	}
 }
+
+// A metrics credential equal to the armed enrollment credential would let the
+// scraper enroll a signing key, so it is refused like a TOKEN match. The
+// inline and _FILE forms of ENROLLMENT_TOKEN both count.
+func TestLoadMetricsAuthRefusesEnrollmentToken(t *testing.T) {
+	for _, form := range []string{"ENROLLMENT_TOKEN", "ENROLLMENT_TOKEN_FILE"} {
+		t.Run(form, func(t *testing.T) {
+			clearSecretFileEnv(t)
+			enrollment := "enroll-secret"
+			if strings.HasSuffix(form, "_FILE") {
+				enrollment = writeSecretFile(t, "enroll-secret\n", 0o600)
+			}
+			setEnv(t, "TOKEN", "standard-secret", form, enrollment,
+				"PORTWING_METRICS_AUTH_FILE", writeSecretFile(t, "enroll-secret\n", 0o600))
+			_, err := Load()
+			if err == nil || !strings.Contains(err.Error(), "different credential than ENROLLMENT_TOKEN") {
+				t.Fatalf("Load error = %v, want it to refuse a metrics credential equal to ENROLLMENT_TOKEN", err)
+			}
+		})
+	}
+
+	clearSecretFileEnv(t)
+	setEnv(t, "TOKEN", "standard-secret", "ENROLLMENT_TOKEN", "enroll-secret",
+		"PORTWING_METRICS_AUTH_FILE", writeSecretFile(t, "scrape-secret\n", 0o600))
+	if _, err := Load(); err != nil {
+		t.Fatalf("a distinct metrics credential must load: %v", err)
+	}
+}
