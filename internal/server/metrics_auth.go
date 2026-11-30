@@ -10,10 +10,9 @@ package server
 // credential is refused there through the ordinary 401 path.
 //
 // A cold TOKEN_HASH derivation is only ever run for a value that is not the
-// metrics credential: the cheap raw comparison goes first. For a locked-out
-// source that comparison is charged to its ordinary comparison allowance, and
-// the cold recovery is reserved only when the request falls through to the
-// control verifier.
+// metrics credential: the cheap digest comparison goes first and always runs,
+// with no allowance, since the secret is high-entropy. The cold recovery is
+// reserved only when the request falls through to the control verifier.
 type metricsCredentialVerifier struct {
 	metrics  *rawTokenVerifier
 	standard tokenVerifier // nil when only Ed25519 keys are configured
@@ -45,8 +44,7 @@ func (v *metricsCredentialVerifier) wouldDerive() bool {
 	return ok && cold.wouldDerive()
 }
 
-// verifyCheap is the raw metrics comparison alone. The middleware runs it first,
-// under the locked-out source's comparison allowance.
+// verifyCheap is the raw metrics comparison alone. The middleware always runs it first.
 func (v *metricsCredentialVerifier) verifyCheap(token string) bool {
 	return v.metrics.Verify(token)
 }
