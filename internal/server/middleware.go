@@ -1429,8 +1429,17 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 		cmpReserved, cmpOK, cheapValid := false, true, false
 		if hasCheap {
 			lockedCmp, cmpOK = rl.reserveLockedComparison(clientIP)
+			if !cmpOK {
+				// The source has no cheap comparison left. Falling through
+				// would let a scrape's value spend the one cold recovery
+				// against the control hash, so it gets the 429 here, before
+				// any recovery is reserved.
+				releasePreAuth()
+				rejectLockedOut(w, r, clientIP, auditor, reg)
+				return
+			}
 			cmpReserved = true
-			cheapValid = cmpOK && cheap.verifyCheap(provided)
+			cheapValid = cheap.verifyCheap(provided)
 		}
 		var valid, attempted bool
 		var recoveryWindow time.Time

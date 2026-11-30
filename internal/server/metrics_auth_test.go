@@ -352,3 +352,40 @@ func TestMetricsOnlyScrapeFloodCannotEvictControlRecords(t *testing.T) {
 		t.Fatalf("request counter missing %q, so scrapes were not all counted:\n%s", want, out.String())
 	}
 }
+
+// A scrape from a locked-out source whose cheap comparison allowance is spent
+// gets the existing 429 and never reaches the cold recovery. Before, the failed
+// reservation skipped the cheap check and the scrape's value was tried against
+// the control hash, spending the one recovery the control credential needs.
+func TestMetricsScrapeWithSpentAllowanceDoesNotSpendColdRecovery(t *testing.T) {
+	t.Parallel()
+	for _, credential := range []string{testMetricsBearer, "wrong-guess"} {
+		t.Run(credential, func(t *testing.T) {
+			t.Parallel()
+			rl := NewRateLimiter()
+			defer rl.Stop()
+			standard, derivations := countingArgon2Verifier(testStandardBearer)
+			h := rl.AuthMiddlewareWithEd25519(newMetricsCredentialVerifier(testMetricsBearer, standard), Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
+			const ip = "203.0.113.92"
+			lockOut(rl, ip)
+			// Concurrent requests holding every comparison reservation.
+			for i := 0; i < rl.maxFails; i++ {
+				if _, ok := rl.reserveLockedComparison(ip); !ok {
+					t.Fatalf("reservation %d refused before the allowance was spent", i)
+				}
+			}
+
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, tokenRequest(ip, credential))
+			if rec.Code != http.StatusTooManyRequests {
+				t.Fatalf("status %d, want 429", rec.Code)
+			}
+			if got := derivations.Load(); got != 0 {
+				t.Fatalf("%d cold derivations ran, want 0", got)
+			}
+			if !rl.recoveryAvailable(ip) {
+				t.Fatal("the refused request spent the cold recovery")
+			}
+		})
+	}
+}
