@@ -65,7 +65,7 @@ func TestNewRegistryConfigDir_KeepsOtherHelpersAndDropsSuppliedRegistry(t *testi
 	opDir := writeOperatorConfig(t, operatorConfigFixture)
 	before := mustReadFile(t, filepath.Join(opDir, "config.json"))
 
-	dir, cleanup, err := newRegistryConfigDir(opDir, "https://reg.example.com", nil)
+	dir, cleanup, err := newRegistryConfigDir(opDir, "https://reg.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestNewRegistryConfigDir_DockerHubAliasesAreOneRegistry(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	opDir := writeOperatorConfig(t, `{"credHelpers":{"https://index.docker.io/v1/":"hub-helper","ghcr.io":"gh-helper"}}`)
 
-	dir, cleanup, err := newRegistryConfigDir(opDir, "docker.io", nil)
+	dir, cleanup, err := newRegistryConfigDir(opDir, "docker.io")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestNewRegistryConfigDir_NullCredHelpersWithCredsStore(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	opDir := writeOperatorConfig(t, `{"credsStore":"operator-store","credHelpers":null,"auths":null}`)
 
-	dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com", nil)
+	dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestNewRegistryConfigDir_NullCredHelpersWithCredsStore(t *testing.T) {
 func TestNewRegistryConfigDir_NoOperatorConfig(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	t.Setenv("PATH", t.TempDir()) // no host credential helper to auto-detect
-	dir, cleanup, err := newRegistryConfigDir(filepath.Join(t.TempDir(), "absent"), "reg.example.com", nil)
+	dir, cleanup, err := newRegistryConfigDir(filepath.Join(t.TempDir(), "absent"), "reg.example.com")
 	if err != nil {
 		t.Fatalf("missing operator config must not be an error: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestNewRegistryConfigDir_FileStoreOverrideWithoutCredsStore(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			opDir := writeOperatorConfig(t, body)
-			dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com", nil)
+			dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -219,7 +219,7 @@ func TestNewRegistryConfigDir_MalformedOperatorConfigLeavesNothingBehind(t *test
 	t.Setenv("TMPDIR", tmp)
 	opDir := writeOperatorConfig(t, `{"credHelpers": [`)
 
-	if _, _, err := newRegistryConfigDir(opDir, "reg.example.com", nil); err == nil {
+	if _, _, err := newRegistryConfigDir(opDir, "reg.example.com"); err == nil {
 		t.Fatal("expected an error for a malformed operator config")
 	}
 	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
@@ -233,7 +233,7 @@ func TestNewRegistryConfigDir_LinksOperatorCLIPlugins(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(opDir, "cli-plugins"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com", nil)
+	dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -549,7 +549,7 @@ func TestNewRegistryConfigDir_OverrideKeysComeFromNormalizedServer(t *testing.T)
 	} {
 		t.Run(tc.server, func(t *testing.T) {
 			opDir := writeOperatorConfig(t, tc.operatorBody)
-			dir, cleanup, err := newRegistryConfigDir(opDir, tc.server, nil)
+			dir, cleanup, err := newRegistryConfigDir(opDir, tc.server)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -740,7 +740,7 @@ func TestNewRegistryConfigDir_CredentialFieldVariantsAreMergedAndCanonical(t *te
   "Proxies": {"default": {"httpProxy": "http://proxy.internal:3128"}}
 }`)
 
-	dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com", nil)
+	dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -821,57 +821,148 @@ func TestParseOperatorConfig_Shapes(t *testing.T) {
 	}
 }
 
-// docker login writes only the legacy hub key, but Compose looks up the literal
-// domain of the image, so an image naming registry-1.docker.io must find the
-// request's login and not the operator's entry or helper.
-func TestNewRegistryConfigDir_DockerHubCredentialsUnderEveryAliasKey(t *testing.T) {
+// The config handed to docker login carries no Docker Hub entry built from the
+// raw request. Docker strips a trailing line ending from the password and can
+// save an identity credential instead, so only what it saves is trustworthy.
+func TestNewRegistryConfigDir_HubLoginWritesNoPreloadedAuth(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	opDir := writeOperatorConfig(t, `{
   "credsStore": "operator-store",
   "auths": {"registry-1.docker.io": {"auth": "b3BlcjpvbGQ="}, "ghcr.io": {"auth": "Z2g="}},
   "credHelpers": {"registry-1.docker.io": "operator-helper"}
 }`)
-	creds := &RegistryAuth{Server: "registry-1.docker.io", Username: "alice", Password: "pw"}
 
-	dir, cleanup, err := newRegistryConfigDir(opDir, creds.Server, creds)
+	dir, cleanup, err := newRegistryConfigDir(opDir, "registry-1.docker.io")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
 
 	cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
-	want := base64.StdEncoding.EncodeToString([]byte("alice:pw"))
-	for _, key := range []string{"docker.io", "index.docker.io", "registry-1.docker.io", "https://index.docker.io/v1/"} {
-		var entry struct {
-			Auth string `json:"auth"`
-		}
-		raw, ok := cfg.Auths[key]
-		if !ok {
-			t.Errorf("auths[%q] missing, a lookup under that key would miss the request login", key)
-			continue
-		}
-		if err := json.Unmarshal(raw, &entry); err != nil || entry.Auth != want {
-			t.Errorf("auths[%q] = %s, want the request credentials", key, raw)
-		}
-		if got, ok := cfg.CredHelpers[key]; !ok || got != "" {
-			t.Errorf("credHelpers[%q] = %q (present %v), want the file-store override", key, got, ok)
-		}
+	if len(cfg.Auths) != 1 {
+		t.Errorf("auths = %v, want only the operator's ghcr.io entry", cfg.Auths)
 	}
 	if _, ok := cfg.Auths["ghcr.io"]; !ok {
 		t.Error("auths for another registry were dropped")
+	}
+	for _, key := range registryConfigKeys("docker.io") {
+		if got, ok := cfg.CredHelpers[key]; !ok || got != "" {
+			t.Errorf("credHelpers[%q] = %q (present %v), want the file-store override", key, got, ok)
+		}
 	}
 }
 
 func TestNewRegistryConfigDir_NonHubLoginWritesNoPreloadedAuth(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
-	creds := &RegistryAuth{Server: "reg.example.com", Username: "alice", Password: "pw"}
-	dir, cleanup, err := newRegistryConfigDir(writeOperatorConfig(t, `{}`), creds.Server, creds)
+	dir, cleanup, err := newRegistryConfigDir(writeOperatorConfig(t, `{}`), "reg.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
 	if cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json"))); len(cfg.Auths) != 0 {
-		t.Errorf("auths = %v, want docker login to be the only writer outside Docker Hub", cfg.Auths)
+		t.Errorf("auths = %v, want docker login to be the only writer", cfg.Auths)
+	}
+}
+
+// fakeHubLoginDocker installs a docker whose login adds PORTWING_TEST_ENTRY
+// under the legacy hub key of the DOCKER_CONFIG it was given, keeping the rest
+// of the file the way the real CLI does, and whose other invocations copy that config to compose-config.json
+// in the returned directory.
+func fakeHubLoginDocker(t *testing.T, entry string) (out string) {
+	t.Helper()
+	out = t.TempDir()
+	binDir := t.TempDir()
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = login ]; then\n" +
+		"  cat > \"$PORTWING_TEST_OUT/login-stdin\"\n" +
+		"  sed \"s#\\\"auths\\\":{#\\\"auths\\\":{\\\"https://index.docker.io/v1/\\\":$PORTWING_TEST_ENTRY,#\" \"$DOCKER_CONFIG/config.json\" > \"$DOCKER_CONFIG/config.json.new\"\n" +
+		"  mv \"$DOCKER_CONFIG/config.json.new\" \"$DOCKER_CONFIG/config.json\"\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"cp \"$DOCKER_CONFIG/config.json\" \"$PORTWING_TEST_OUT/compose-config.json\"\n" +
+		"exit 0\n"
+	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(script), 0o755); err != nil { // #nosec G306 -- test stand-in must be executable.
+		t.Fatal(err)
+	}
+	t.Setenv("PORTWING_TEST_OUT", out)
+	t.Setenv("PORTWING_TEST_ENTRY", entry)
+	t.Setenv("PATH", binDir+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	return out
+}
+
+// Compose looks credentials up under the literal domain of the image, so every
+// Hub alias key must carry the entry docker login saved, verbatim: with the
+// trailing newline stripped from the password, or an identity credential.
+func TestExecute_HubLoginEntryIsCopiedToEveryAliasKey(t *testing.T) {
+	stripped := base64.StdEncoding.EncodeToString([]byte("alice:pw"))
+	raw := base64.StdEncoding.EncodeToString([]byte("alice:pw\n"))
+	for _, tc := range []struct {
+		name, server, password, entry string
+	}{
+		{"stripped password", "registry-1.docker.io", "pw\n", `{"auth":"` + stripped + `"}`},
+		{"identity credential", "https://index.docker.io", "pw", `{"auth":"","identitytoken":"saved-identity"}`},
+		{"bare docker.io", "docker.io", "pw", `{"auth":"` + stripped + `"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			t.Setenv("DOCKER_CONFIG", writeOperatorConfig(t, `{"auths":{"docker.io":{"auth":"b3BlcjpvbGQ="},"ghcr.io":{"auth":"Z2g="}}}`))
+			out := fakeHubLoginDocker(t, tc.entry)
+			cm := newIsolationManager(t, "app")
+
+			resp, err := cm.Execute(t.Context(), ComposeRequest{
+				StackName: "app", Operation: "up", Files: composeFile(),
+				RegistryAuth: &RegistryAuth{Server: tc.server, Username: "alice", Password: tc.password},
+			})
+			if err != nil || !resp.Success {
+				t.Fatalf("Execute = %+v, %v", resp, err)
+			}
+
+			cfg := decodeConfig(t, mustReadFile(t, filepath.Join(out, "compose-config.json")))
+			for _, key := range dockerHubAuthKeys {
+				got, ok := cfg.Auths[key]
+				if !ok {
+					t.Errorf("auths[%q] missing", key)
+					continue
+				}
+				if string(got) != tc.entry {
+					t.Errorf("auths[%q] = %s, want the entry docker saved, %s", key, got, tc.entry)
+				}
+				if strings.Contains(string(got), raw) {
+					t.Errorf("auths[%q] carries the unstripped request password", key)
+				}
+			}
+			if _, ok := cfg.Auths["ghcr.io"]; !ok {
+				t.Error("auths for another registry were dropped")
+			}
+			for _, key := range registryConfigKeys("docker.io") {
+				if got, ok := cfg.CredHelpers[key]; !ok || got != "" {
+					t.Errorf("credHelpers[%q] = %q (present %v), want the file-store pin kept", key, got, ok)
+				}
+			}
+		})
+	}
+}
+
+// A login that saved nothing for Docker Hub leaves the config as it was.
+func TestExecute_HubLoginThatSavedNothingCopiesNothing(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("DOCKER_CONFIG", writeOperatorConfig(t, `{}`))
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte("#!/bin/sh\ncat >/dev/null\nexit 0\n"), 0o755); err != nil { // #nosec G306 -- test stand-in must be executable.
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	cm := newIsolationManager(t, "app")
+
+	resp, err := cm.Execute(t.Context(), ComposeRequest{
+		StackName: "app", Operation: "up", Files: composeFile(),
+		RegistryAuth: &RegistryAuth{Server: "docker.io", Username: "alice", Password: "pw"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Success {
+		t.Fatalf("Execute = %+v, want success", resp)
 	}
 }
 
@@ -933,7 +1024,7 @@ func TestNewRegistryConfigDir_KeepsDetectedHostCredentialHelper(t *testing.T) {
 			want := wantDetectedStore(t, withPass)
 			fakeCredHelperPath(t, platformHelperBinary(withPass)...)
 
-			dir, cleanup, err := newRegistryConfigDir(writeOperatorConfig(t, `{}`), "reg.example.com", nil)
+			dir, cleanup, err := newRegistryConfigDir(writeOperatorConfig(t, `{}`), "reg.example.com")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -969,7 +1060,7 @@ func TestNewRegistryConfigDir_NoDetectedStoreWhenHelperMissingOrConfigured(t *te
 	} {
 		t.Run(name, func(t *testing.T) {
 			fakeCredHelperPath(t, tc.binaries...)
-			dir, cleanup, err := newRegistryConfigDir(writeOperatorConfig(t, tc.body), "reg.example.com", nil)
+			dir, cleanup, err := newRegistryConfigDir(writeOperatorConfig(t, tc.body), "reg.example.com")
 			if err != nil {
 				t.Fatal(err)
 			}

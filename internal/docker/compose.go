@@ -432,7 +432,7 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		// touch the operator's config.
 		login := *req.RegistryAuth
 		login.Server = normalizeRegistryServer(login.Server)
-		configDir, cleanupConfig, err := newRegistryConfigDir(operatorDockerConfigDir(), login.Server, &login)
+		configDir, cleanupConfig, err := newRegistryConfigDir(operatorDockerConfigDir(), login.Server)
 		if err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 		}
@@ -440,6 +440,13 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		env = withoutRegistryAuthConfig(withDockerConfig(env, configDir), login.Server)
 		if err := cm.registryLogin(ctx, &login, env); err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
+		}
+		// Compose looks Hub credentials up under the image's literal domain,
+		// so what the login saved is copied to the other Hub keys.
+		if login.Server == "docker.io" {
+			if err := copyHubLogin(configDir); err != nil {
+				return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
+			}
 		}
 	}
 
