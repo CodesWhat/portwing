@@ -56,6 +56,11 @@ func FuzzPrecheckSignatureHeaders(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, fuzzKeyID, fuzzTimestamp, fuzzNonce, fuzzSignature, fuzzVersion string) {
+		// One nonce cache per callback, closed on every path: each cache starts
+		// a cleanup goroutine and ticker that would otherwise outlive the
+		// iteration.
+		lru := NewNonceLRU(1, 60)
+		defer lru.Close()
 		newRequest := func(method, target, version string) *http.Request {
 			parsed, err := url.ParseRequestURI(target)
 			if err != nil {
@@ -90,7 +95,7 @@ func FuzzPrecheckSignatureHeaders(f *testing.F) {
 			if got := RejectionDetail(err); got != "unauthorized" {
 				t.Fatalf("RejectionDetail(%v) = %q, want the generic body for a pre-signature rejection", err, got)
 			}
-			if _, verifyErr := VerifyRequestDetailed(req, nil, registry, NewNonceLRU(1, 60), 60); !errors.Is(verifyErr, err) {
+			if _, verifyErr := VerifyRequestDetailed(req, nil, registry, lru, 60); !errors.Is(verifyErr, err) {
 				t.Fatalf("VerifyRequestDetailed returned %v where precheck returned %v", verifyErr, err)
 			}
 			return
@@ -109,11 +114,9 @@ func FuzzPrecheckSignatureHeaders(f *testing.F) {
 		if _, parseErr := strconv.ParseInt(fuzzTimestamp, 10, 64); parseErr != nil {
 			t.Fatalf("precheck accepted timestamp %q", fuzzTimestamp)
 		}
-		if _, decodeErr := base64.RawURLEncoding.DecodeString(fuzzSignature); decodeErr != nil {
+		if decoded, decodeErr := base64.RawURLEncoding.DecodeString(fuzzSignature); decodeErr != nil || len(decoded) != ed25519.SignatureSize {
 			t.Fatalf("precheck accepted signature %q", fuzzSignature)
 		}
-		lru := NewNonceLRU(1, 60)
-		defer lru.Close()
 		if _, verifyErr := VerifyRequestDetailed(req, nil, registry, lru, 60); isHeaderError(verifyErr) && !errors.Is(verifyErr, ErrBadSignature) {
 			t.Fatalf("VerifyRequestDetailed returned header error %v for headers precheck accepted", verifyErr)
 		}
