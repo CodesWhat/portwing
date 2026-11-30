@@ -571,20 +571,34 @@ jobs:
           echo "release-id=${release_ids}" >> "$GITHUB_OUTPUT"
           release="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${release_ids}")"
           VERSION="${GITHUB_REF_NAME#v}"
-          missing=0
+          expected=("checksums.txt.bundle")
           for format in deb rpm; do
             for arch in amd64 arm64 armv7; do
-              for name in "portwing_${VERSION}_linux_${arch}.${format}" "portwing_${VERSION}_linux_${arch}.${format}.bundle"; do
-                asset_id="$(jq -r --arg name "${name}" '[.assets[] | select(.name == $name) | .id] | if length == 1 then .[0] else empty end' <<<"${release}")"
-                if [ -z "${asset_id}" ]; then
-                  echo "::error::Draft release ${GITHUB_REF_NAME} has no unique asset named ${name}."
-                  missing=1
-                  continue
-                fi
-                gh api -H "Accept: application/octet-stream" \
-                  "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" >"packages/${name}"
-              done
+              expected+=("portwing_${VERSION}_linux_${arch}.${format}" "portwing_${VERSION}_linux_${arch}.${format}.bundle")
             done
+          done
+          # Publishing exposes every asset on the draft, so the signed set must
+          # be the whole set: an extra package or bundle would ship unverified.
+          # checksums.txt.bundle is the one expected bundle that is not a
+          # native package's.
+          extra="$(jq -r --argjson expected "$(printf '%s\n' "${expected[@]}" | jq -R . | jq -sc .)" '
+            .assets[].name
+            | select(test("\\.(deb|rpm|apk|ipk|archlinux|bundle)$|\\.pkg\\.tar\\.|\\.(msi|pkg|dmg|snap|flatpak|appimage)$"; "i"))
+            | select(. as $name | $expected | index($name) | not)' <<<"${release}")"
+          if [ -n "${extra}" ]; then
+            echo "::error::Draft release ${GITHUB_REF_NAME} has package or bundle assets outside the expected set: ${extra//$'\n'/, }"
+            exit 1
+          fi
+          missing=0
+          for name in "${expected[@]:1}"; do
+            asset_id="$(jq -r --arg name "${name}" '[.assets[] | select(.name == $name) | .id] | if length == 1 then .[0] else empty end' <<<"${release}")"
+            if [ -z "${asset_id}" ]; then
+              echo "::error::Draft release ${GITHUB_REF_NAME} has no unique asset named ${name}."
+              missing=1
+              continue
+            fi
+            gh api -H "Accept: application/octet-stream" \
+              "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" >"packages/${name}"
           done
           [ "${missing}" -eq 0 ]
 

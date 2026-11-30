@@ -939,6 +939,14 @@ expect_release_contract_failure \
 	"the package release contract must reject a GoReleaser release that can leave two drafts for one tag"
 restore_goreleaser_config
 
+# shellcheck disable=SC2016 # sed pattern for the literal workflow expansion.
+sed 's/if \[ -n "\${extra}" \]; then/if false; then/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the native-package download must fail when the draft carries an extra package or bundle asset" \
+	"the package release contract must reject a native-package check that ignores extra draft assets"
+restore_release_workflows
+
 sed 's/^      - "staging-{{ .Version }}"$/      - "{{ .Version }}"/' "${fixture}/.goreleaser.yml" >"${fixture}/.goreleaser.yml.tmp"
 mv "${fixture}/.goreleaser.yml.tmp" "${fixture}/.goreleaser.yml"
 expect_release_contract_failure \
@@ -1050,7 +1058,7 @@ sed 's#for arch in amd64 arm64 armv7; do#for arch in amd64; do#' \
 	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
 mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
 expect_release_contract_failure \
-	"FAIL: the native-package download must fail when the arm64 deb is missing" \
+	"FAIL: the native-package download must fetch all twelve packages and bundles" \
 	"the package release contract must reject a package check that stops requiring the arm packages"
 restore_release_workflows
 

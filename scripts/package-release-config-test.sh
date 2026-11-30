@@ -1319,9 +1319,10 @@ case "${path}" in
 esac
 STUB
 	chmod +x "${native_fixture}/bin/gh"
-	# run_native_step <names to omit, space separated>: serves the full asset list minus those.
+	# run_native_step <names to omit, space separated> [<extra asset names>]:
+	# serves the full asset list minus the omitted names, plus the extras.
 	run_native_step() {
-		local omit=" $1 " format arch name
+		local omit=" $1 " format arch name extra
 		: >"${native_fixture}/assets"
 		for format in deb rpm; do
 			for arch in amd64 arm64 armv7; do
@@ -1332,6 +1333,8 @@ STUB
 			done
 		done
 		echo "checksums.txt" >>"${native_fixture}/assets"
+		echo "checksums.txt.bundle" >>"${native_fixture}/assets"
+		for extra in ${2:-}; do echo "${extra}" >>"${native_fixture}/assets"; done
 		rm -rf "${native_fixture}/packages"
 		: >"${native_fixture}/out"
 		(cd "${native_fixture}" && PATH="${native_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
@@ -1350,6 +1353,16 @@ STUB
 	fi
 	if run_native_step "portwing_9.9.9_linux_armv7.rpm.bundle"; then
 		echo "FAIL: the native-package download must fail when a package's .bundle is missing" >&2
+		failures=$((failures + 1))
+	fi
+	for extra_asset in portwing_9.9.9_linux_riscv64.deb extra.rpm portwing_9.9.9_linux_ppc64le.rpm.bundle portwing_9.9.9_linux_amd64.apk unrelated.bundle; do
+		if run_native_step "" "${extra_asset}"; then
+			echo "FAIL: the native-package download must fail when the draft carries an extra package or bundle asset (${extra_asset})" >&2
+			failures=$((failures + 1))
+		fi
+	done
+	if ! run_native_step "" "portwing_9.9.9_linux_amd64.tar.gz portwing_9.9.9_linux_amd64.tar.gz.cyclonedx.json checksums.txt.sigstore.json"; then
+		echo "FAIL: the native-package download must ignore archives, SBOMs and the checksum signatures" >&2
 		failures=$((failures + 1))
 	fi
 	rm -rf "${native_fixture}"
