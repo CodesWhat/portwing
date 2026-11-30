@@ -932,6 +932,13 @@ expect_release_contract_failure \
 	"the package release contract must reject a GoReleaser release that is published before verification"
 restore_goreleaser_config
 
+sed 's/^  replace_existing_draft: true$/  replace_existing_draft: false/' "${fixture}/.goreleaser.yml" >"${fixture}/.goreleaser.yml.tmp"
+mv "${fixture}/.goreleaser.yml.tmp" "${fixture}/.goreleaser.yml"
+expect_release_contract_failure \
+	"FAIL: GoReleaser must replace an existing draft" \
+	"the package release contract must reject a GoReleaser release that can leave two drafts for one tag"
+restore_goreleaser_config
+
 sed 's/^      - "staging-{{ .Version }}"$/      - "{{ .Version }}"/' "${fixture}/.goreleaser.yml" >"${fixture}/.goreleaser.yml.tmp"
 mv "${fixture}/.goreleaser.yml.tmp" "${fixture}/.goreleaser.yml"
 expect_release_contract_failure \
@@ -986,6 +993,96 @@ mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/
 expect_release_contract_failure \
 	"FAIL: the promote job must undraft the GitHub release" \
 	"the package release contract must reject a promote job that never undrafts the release"
+restore_release_workflows
+
+sed 's#dist/artifacts.json#dist/other.json#g' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the release job must take the image digest from GoReleaser's dist/artifacts.json" \
+	"the package release contract must reject a release job that stops reading the digest from artifacts.json"
+restore_release_workflows
+
+# shellcheck disable=SC2016 # literal workflow text to rewrite, not a shell expansion
+awk '
+	{ print }
+	$0 == "          VERSION=\"${GITHUB_REF_NAME#v}\"" { print "          docker buildx imagetools inspect \"ghcr.io/codeswhat/portwing:staging-${VERSION}\" >/dev/null" }
+' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the release job must not re-resolve the image from the registry" \
+	"the package release contract must reject a release job that re-resolves the staging tag"
+restore_release_workflows
+
+sed 's#needs.verify-native-packages.outputs.release-id#needs.release.outputs.digest#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote job must publish the release id that verify-native-packages verified" \
+	"the package release contract must reject a promote job that stops using the verified release id"
+restore_release_workflows
+
+sed 's#^            exit 0$#            exit 1#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the publish step must treat an already-published release with the same id and tag as success" \
+	"the package release contract must reject a publish step that fails a rerun after the release was already published"
+restore_release_workflows
+
+sed 's#release-promote-stable#release-promote-${{ github.ref }}#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote job must serialise stable promotions across tags" \
+	"the package release contract must reject a promote concurrency group that is per ref"
+restore_release_workflows
+
+sed 's#\[ "${highest}" = "${GITHUB_REF_NAME}" \]#true#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: a stable promotion must not move latest when a newer stable" \
+	"the package release contract must reject a promotion that can roll latest back to an older stable"
+restore_release_workflows
+
+sed 's#for arch in amd64 arm64 armv7; do#for arch in amd64; do#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the native-package download must fail when the arm64 deb is missing" \
+	"the package release contract must reject a package check that stops requiring the arm packages"
+restore_release_workflows
+
+# Each success condition in promote.if is load-bearing: with !cancelled() present,
+# `needs` alone would let promote run after a failed need.
+for required_result in release grype-published-image verify-native-packages verify-published; do
+	if [ "${required_result}" = "verify-published" ]; then
+		sed "/^      (needs.verify-published.result == 'success' ||\$/d" \
+			"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+	else
+		sed "/^      needs.${required_result}.result == 'success' &&\$/d" \
+			"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+	fi
+	mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+	expect_release_contract_failure \
+		"FAIL: the promote condition must require needs.${required_result}.result == 'success'" \
+		"the package release contract must reject a promote condition that no longer requires ${required_result} to succeed"
+	restore_release_workflows
+done
+
+sed 's/\${{ !cancelled() &&$/${{ /' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote condition must keep !cancelled()" \
+	"the package release contract must reject a promote condition without !cancelled()"
+restore_release_workflows
+
+sed "s/(needs.verify-published.result == 'skipped' && github.event.repository.visibility != 'public')/(needs.verify-published.result == 'skipped' || needs.grype-published-image.result == 'skipped')/" \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote condition must keep the private-repository skip exception, limited to verify-published" \
+	"the package release contract must reject a promote condition that tolerates a skipped scan"
 restore_release_workflows
 
 release_major="${release_version%%.*}"
