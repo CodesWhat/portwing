@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Releases now include `checksums.txt.sigstore.json`, the same cosign keyless signature as `checksums.txt.bundle` under a name OpenSSF Scorecard's Signed-Releases check recognises (it ignores `*.bundle`). Nothing was renamed or removed, and `cosign verify-blob --bundle` works with either file.
 - PRs that touch the image Dockerfiles, `go.mod`, `go.sum` or `.goreleaser.yml` now build the `compose-builder` stage for amd64, arm64 and arm/v7 in one cold buildx run (`Image: Compose Stage Build`, advisory). That's the condition that broke the v1.6.1 release image, and no PR check covered it before. `RELEASING.md` now requires the same single-invocation, fresh-builder build before tagging.
+- `scripts/install.sh` now stops when `cosign` isn't installed instead of warning and installing on the checksum alone, because a checksum published next to the archive doesn't show who built it. Set `PORTWING_REQUIRE_SIGNATURE=0` to opt out explicitly (it still warns). A missing bundle or a signature `cosign` rejects always aborts before anything is extracted or installed.
 
 ## [v1.6.2] - 2026-11-29
 
