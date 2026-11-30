@@ -336,9 +336,16 @@ the Git-backed deployment or update its GitHub status.
 
 ### Published artifacts
 
-`release.yml` runs on the tag push:
+`release.yml` runs on the tag push. It publishes after verification, not before:
 
-1. **GoReleaser** — builds the Linux binaries, archives, native Linux packages, and checksums; keyless-signs each `deb`/`rpm` and the checksum manifest (`checksums.txt.bundle`, plus a `checksums.txt.sigstore.json` copy that OpenSSF Scorecard recognises); builds and pushes the multi-arch container image to `ghcr.io/codeswhat/portwing`; cosign keyless-signs the images (`docker_signs`); attaches everything to the GitHub release
+- GoReleaser creates the GitHub release as a **draft** and pushes the image only under a **staging tag** (`staging-<version>`, not a semver tag, so nothing watching tags picks it up). The release job reads that tag's multi-arch index digest once, right after the push, and exposes it as the job output `digest`.
+- Every later job takes that digest from `needs.release.outputs.digest` and addresses the image as `ghcr.io/codeswhat/portwing@<digest>`. Nothing re-resolves a tag between the push and the promotion.
+- The last job, **promote**, runs in the Production environment and `needs:` the release, `grype-published-image`, `verify-published` and `verify-native-packages` jobs. It adds the public `<version>` tag, and `latest` for a stable version only (a `-rc.N` version never moves it), to the verified digest with `docker buildx imagetools create`, checks each tag resolves to that digest, then undrafts the release.
+- cosign signatures and attestations are keyed to the digest, so they apply unchanged to the tags promote adds.
+- If a gate fails, the result is a draft release and a staging tag, and nothing a user could pull by version or `latest`. Fix forward with a new patch tag. To retry after a transient failure, re-run the failed jobs: promote is idempotent. If a tag already moved but the undraft failed, re-run promote.
+- `scripts/package-release-config-test.sh` asserts `draft: true`, the staging-only image tag, that promote exists and needs every other job, and that no job before promote names a public image tag.
+
+1. **GoReleaser** — builds the Linux binaries, archives, native Linux packages, and checksums; keyless-signs each `deb`/`rpm` and the checksum manifest (`checksums.txt.bundle`, plus a `checksums.txt.sigstore.json` copy that OpenSSF Scorecard recognises); builds and pushes the multi-arch container image to `ghcr.io/codeswhat/portwing` under the staging tag; cosign keyless-signs the images (`docker_signs`); attaches everything to the draft GitHub release
 2. **Attestations** — SLSA Build L2 provenance for every checksummed release asset (archives, native packages, and per-archive SBOMs) and for the container manifest (`gh attestation verify <asset> --repo CodesWhat/portwing`)
 3. **grype-published-image** — scans the pushed manifest by digest with Grype, once per published platform (`linux/amd64`, `linux/arm64`, `linux/arm/v7`), using `.grype.yaml` for suppressions. This checks what users actually pull at release time; `security-grype.yml` also rescans the latest published release and builds source images for all three platforms. Unlike `verify-published` this job is **not** gated on repository visibility; only its SARIF upload is, so the gate keeps working if the repo ever goes private.
 
@@ -369,12 +376,14 @@ the Git-backed deployment or update its GitHub status.
    The release job scans the actual published image and gates all three
    platforms equally. `scripts/package-release-config-test.sh` asserts the
    platform list and thresholds.
-4. **verify-published** — pulls the published image and runs the exact `cosign verify` / `gh attestation verify` commands an operator would run. Skipped while the repo is private (Sigstore public-ledger verification requires a public repo); it activates automatically when the repo goes public.
-5. **verify-native-packages** — verifies every package's Sigstore bundle, installs the `amd64` deb and rpm in digest-pinned clean distribution containers, checks the systemd unit, and runs `portwing version`.
+4. **verify-published** — pulls the image by digest and runs the exact `cosign verify` / `gh attestation verify` commands an operator would run. Skipped while the repo is private (Sigstore public-ledger verification requires a public repo); it activates automatically when the repo goes public.
+5. **verify-native-packages** — downloads the packages from the draft release, verifies every package's Sigstore bundle, installs the `amd64` deb and rpm in digest-pinned clean distribution containers, checks the systemd unit, and runs `portwing version`.
+6. **promote** — only after jobs 3 to 5 pass: tags the verified digest as `<version>` (and `latest` for stable versions) and publishes the draft release.
 
 **Verify the release:**
 
 - GitHub Actions: the `release.yml` run is green
+- The `promote` job ran and the release is no longer a draft
 - GHCR image exists: `docker pull ghcr.io/codeswhat/portwing:<version>`
 - The release page has archives and native packages for every supported platform, each package has a `.bundle`, and `checksums.txt` lists them and has both `checksums.txt.bundle` and `checksums.txt.sigstore.json`
 - `portwing version` (or `GET /api/v1/version`) on the new image reports the tagged version, not `0.1.0` — this catches ldflags injection regressions

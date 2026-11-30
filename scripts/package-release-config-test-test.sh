@@ -916,6 +916,74 @@ for recipe in Dockerfile Dockerfile.armv7 Dockerfile.release; do
 	cp "${recipe}" "${fixture}/${recipe}"
 done
 
+# Publish-after-verify: each mutation below undoes one half of the ordering and
+# must trip its own check.
+restore_goreleaser_config() {
+	cp .goreleaser.yml "${fixture}/"
+}
+
+sed 's/^  draft: true$/  draft: false/' "${fixture}/.goreleaser.yml" >"${fixture}/.goreleaser.yml.tmp"
+mv "${fixture}/.goreleaser.yml.tmp" "${fixture}/.goreleaser.yml"
+expect_release_contract_failure \
+	"FAIL: GoReleaser must create the GitHub release as a draft" \
+	"the package release contract must reject a GoReleaser release that is published before verification"
+restore_goreleaser_config
+
+sed 's/^      - "staging-{{ .Version }}"$/      - "{{ .Version }}"/' "${fixture}/.goreleaser.yml" >"${fixture}/.goreleaser.yml.tmp"
+mv "${fixture}/.goreleaser.yml.tmp" "${fixture}/.goreleaser.yml"
+expect_release_contract_failure \
+	"FAIL: dockers_v2 must push only the staging-{{ .Version }} tag" \
+	"the package release contract must reject GoReleaser pushing the public version tag before verification"
+restore_goreleaser_config
+
+awk '
+	/^  promote:$/ { skip = 1; next }
+	skip && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { skip = 0 }
+	!skip { print }
+' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: release.yml must have a promote job" \
+	"the package release contract must reject a release workflow with no promote job"
+restore_release_workflows
+
+sed '/^      - grype-published-image$/d' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote job must depend on grype-published-image" \
+	"the package release contract must reject a promote job that does not wait for the Grype gate"
+restore_release_workflows
+
+sed '/^      - verify-native-packages$/d' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote job must depend on verify-native-packages" \
+	"the package release contract must reject a promote job that does not wait for package verification"
+restore_release_workflows
+
+sed 's#docker pull "ghcr.io/codeswhat/portwing@${DIGEST}"#docker pull "ghcr.io/codeswhat/portwing:${GITHUB_REF_NAME\#v}"#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: job verify-published must not resolve or pull a public image tag before promote" \
+	"the package release contract must reject a verify job that re-resolves the version tag"
+restore_release_workflows
+
+sed 's#docker buildx imagetools create#docker buildx imagetools inspect#' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote job must add the public tags to the verified digest" \
+	"the package release contract must reject a promote job that no longer tags the verified digest"
+restore_release_workflows
+
+sed 's/draft=false/draft=true/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: the promote job must undraft the GitHub release" \
+	"the package release contract must reject a promote job that never undrafts the release"
+restore_release_workflows
+
 release_major="${release_version%%.*}"
 rc_version="$((10#${release_major} + 1)).0.0-rc.1"
 python3 - "${fixture}" "${release_version}" "${rc_version}" <<'PY'
