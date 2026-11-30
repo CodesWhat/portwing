@@ -287,6 +287,22 @@ func (rl *RateLimiter) recordStall(ip string) bool {
 	return false
 }
 
+// stallBudgetSpent reports whether the source has already used its stall budget
+// within the window, without recording anything. Body admission consults it so
+// an over-budget source is refused before its next upload can hold a slot for a
+// full read interval. A source the table has no room to track is left to
+// recordStall.
+func (rl *RateLimiter) stallBudgetSpent(ip string) bool {
+	ip = limiterKey(ip)
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	a, ok := rl.stalls[ip]
+	if !ok {
+		return false
+	}
+	return time.Since(a.firstFail) <= rl.window && a.count >= rl.maxFails
+}
+
 // IsRateLimited returns true if the given IP has exceeded the failure threshold
 // within the current window.
 func (rl *RateLimiter) IsRateLimited(ip string) bool {
@@ -919,6 +935,12 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			// compose request that declares more (bounded agent-wide by
 			// largeSignedBodySlots); MaxBytesReader also closes the connection
 			// on overflow, preventing slow-drip memory exhaustion.
+			// A source that has spent its stall budget is refused here, before
+			// it can take a slot and hold it for another full read interval.
+			if r.Body != nil && r.Body != http.NoBody && rl.stallBudgetSpent(clientIP) {
+				rejectLockedOut(w, r, clientIP, auditor, reg)
+				return
+			}
 			releasePreAuth, admitted := rl.admitPreAuth(w, r, clientIP, auditor, reg)
 			if !admitted {
 				return
