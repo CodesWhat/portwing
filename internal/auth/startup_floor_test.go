@@ -11,32 +11,33 @@ import (
 )
 
 // startupFloorStart is the instant the tests treat as process start. It is a
-// whole second so the floor (start plus the skew window) lands on a whole-second
+// whole second so the floor (start less the 1s grace) lands on a whole-second
 // timestamp.
 var startupFloorStart = time.Unix(1800000000, 0)
 
-// TestVerifyRequest_StartupFloor pins the S2 contract: once the nonce cache has
-// started, a signed request whose timestamp is at or below start plus the skew
-// window is refused with ErrTimestampSkew even though the skew window would
-// accept it, because the previous process could have accepted it and this one
-// has no memory of its nonce. Every signature version is covered.
+// TestVerifyRequest_StartupFloor pins the S2 contract: a signed request whose
+// timestamp is older than the process start less a 1s grace is refused with
+// ErrTimestampSkew even though the skew window would accept it, because the
+// previous process could have accepted it and this one has no memory of its
+// nonce. A request signed at or after the start verifies at once. Every
+// signature version is covered.
 func TestVerifyRequest_StartupFloor(t *testing.T) {
 	// Not parallel: pinVerifyClock swaps the package-global clock.
 	const window = 60
-	now := startupFloorStart.Add(90 * time.Second)
+	now := startupFloorStart.Add(10 * time.Second)
 
-	floor := startupFloorStart.Unix() + window
+	start := startupFloorStart.Unix()
 	tests := []struct {
 		name    string
 		ts      int64
 		wantErr error
 	}{
-		{name: "inside the skew window but before start", ts: now.Unix() - window, wantErr: ErrTimestampSkew},
-		{name: "future-dated, still admissible before start", ts: floor - 1, wantErr: ErrTimestampSkew},
-		{name: "exactly on the floor", ts: floor, wantErr: ErrTimestampSkew},
-		{name: "one second past the floor", ts: floor + 1, wantErr: nil},
+		{name: "signed well before start", ts: start - 30, wantErr: ErrTimestampSkew},
+		{name: "two seconds before start", ts: start - 2, wantErr: ErrTimestampSkew},
+		{name: "one second before start, inside the grace", ts: start - 1, wantErr: nil},
+		{name: "signed at the start second", ts: start, wantErr: nil},
 		{name: "fresh request", ts: now.Unix(), wantErr: nil},
-		{name: "future-dated past the floor", ts: now.Unix() + window, wantErr: nil},
+		{name: "future-dated", ts: now.Unix() + window, wantErr: nil},
 	}
 	for _, version := range []string{"legacy", "v2", "v3"} {
 		for _, tt := range tests {
@@ -84,25 +85,23 @@ func TestVerifyRequest_StartupFloor(t *testing.T) {
 }
 
 // TestVerifyRequest_StartupFloorRefusesCrossRestartReplay is the S2 replay
-// itself: a request cache A accepted is refused by a cache B created after it,
-// including one signed by a controller whose clock runs ahead, so its timestamp
-// is still inside the skew window after the restart. Start times are simulated
-// with the cache's own field, including a start that is not on a whole second.
+// itself: a normally dated request cache A accepted is refused by a cache B
+// created after it, even though its timestamp is still inside the skew window.
+// Start times are simulated with the cache's own field, including a start that
+// is not on a whole second. A request signed right after B started is accepted.
 func TestVerifyRequest_StartupFloorRefusesCrossRestartReplay(t *testing.T) {
 	// Not parallel: pinVerifyClock swaps the package-global clock.
 	const window = 60
 	base := time.Unix(1800000000, 0)
 	cases := []struct {
-		name  string
-		aGap  time.Duration // when A accepted the request, past base
-		ahead int64         // how far the controller's clock runs ahead of A's
-		bGap  time.Duration // B's start, past A's accept
-		bUse  time.Duration // clock when the replay arrives, past B's start
+		name string
+		aGap time.Duration // when A accepted the request, past base
+		bGap time.Duration // B's start, past A's accept
+		bUse time.Duration // clock when the replay arrives, past B's start
 	}{
-		{name: "synchronized controller", aGap: 30 * time.Second, ahead: 0, bGap: time.Second, bUse: 5 * time.Second},
-		{name: "controller ahead by the whole window", aGap: 30 * time.Second, ahead: window, bGap: time.Second, bUse: 5 * time.Second},
-		{name: "controller ahead, replay late in the window", aGap: 30 * time.Second, ahead: window, bGap: 2 * time.Second, bUse: 50 * time.Second},
-		{name: "fractional second start", aGap: 30*time.Second + 400*time.Millisecond, ahead: window, bGap: 900 * time.Millisecond, bUse: 3 * time.Second},
+		{name: "quick restart", aGap: 30 * time.Second, bGap: 3 * time.Second, bUse: 5 * time.Second},
+		{name: "replay late in the window", aGap: 30 * time.Second, bGap: 4 * time.Second, bUse: 50 * time.Second},
+		{name: "fractional second start", aGap: 30*time.Second + 400*time.Millisecond, bGap: 2900 * time.Millisecond, bUse: 3 * time.Second},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -116,7 +115,7 @@ func TestVerifyRequest_StartupFloorRefusesCrossRestartReplay(t *testing.T) {
 			cacheB.started = acceptedAt.Add(tc.bGap)
 
 			req := httptest.NewRequest(http.MethodGet, "/api/portwing/health", nil)
-			signRequest(t, req, nil, priv, pub, acceptedAt.Unix()+tc.ahead, randomNonce(t))
+			signRequest(t, req, nil, priv, pub, acceptedAt.Unix(), randomNonce(t))
 
 			pinVerifyClock(t, acceptedAt)
 			if _, err := VerifyRequestDetailed(req, nil, reg, cacheA, window); err != nil {
@@ -125,7 +124,7 @@ func TestVerifyRequest_StartupFloorRefusesCrossRestartReplay(t *testing.T) {
 
 			replayAt := cacheB.started.Add(tc.bUse)
 			pinVerifyClock(t, replayAt)
-			skew := replayAt.Sub(time.Unix(acceptedAt.Unix()+tc.ahead, 0))
+			skew := replayAt.Sub(time.Unix(acceptedAt.Unix(), 0))
 			if skew > window*time.Second || skew < -window*time.Second {
 				t.Fatalf("test setup: replay skew %v is outside the window, so the floor is not what refuses it", skew)
 			}
@@ -136,7 +135,35 @@ func TestVerifyRequest_StartupFloorRefusesCrossRestartReplay(t *testing.T) {
 			if got := ReasonFor(err); got != "timestamp-skew" {
 				t.Fatalf("reason = %q, want timestamp-skew", got)
 			}
+
+			// A fresh request signed after B started verifies at once.
+			fresh := httptest.NewRequest(http.MethodGet, "/api/portwing/health", nil)
+			signRequest(t, fresh, nil, priv, pub, replayAt.Unix(), randomNonce(t))
+			if _, err := VerifyRequestDetailed(fresh, nil, reg, cacheB, window); err != nil {
+				t.Fatalf("fresh request after restart: %v", err)
+			}
 		})
+	}
+}
+
+// TestVerifyRequest_StartupFloorAcceptsRequestSignedAtStart mirrors the tagged
+// integration tests: they sign with the current time right after the agent
+// starts. A cache built at start must accept a request signed in that same
+// second, with the clock anywhere inside it.
+func TestVerifyRequest_StartupFloorAcceptsRequestSignedAtStart(t *testing.T) {
+	// Not parallel: pinVerifyClock swaps the package-global clock.
+	const window = 60
+	for _, frac := range []time.Duration{0, 400 * time.Millisecond, 999 * time.Millisecond} {
+		start := startupFloorStart.Add(frac)
+		pinVerifyClock(t, start)
+		reg, lru, pub, priv := testSetup(t)
+		lru.started = start
+
+		req := httptest.NewRequest(http.MethodGet, "/api/portwing/health", nil)
+		signRequest(t, req, nil, priv, pub, start.Unix(), randomNonce(t))
+		if _, err := VerifyRequestDetailed(req, nil, reg, lru, window); err != nil {
+			t.Fatalf("request signed at start (+%v): %v", frac, err)
+		}
 	}
 }
 

@@ -113,13 +113,11 @@ a timestamp skew greater than the allowed window (60 seconds by default, set by
 LRU to prevent replay. Each nonce is retained for at least twice the skew
 window before it can be evicted, so a nonce stays blocked for as long as its
 timestamp could still verify. The cache doesn't survive a restart, so the agent
-also refuses any timestamp at or below its start time plus the skew window,
-which keeps a request the previous process accepted, including one signed by a
-controller whose clock runs ahead, from being replayed once after the restart.
-That refusal is reported as `timestamp-skew`. A fresh signature is refused for
-one skew window after startup (60 seconds by default), even from a synchronized
-controller. The controller's retry re-signs with a newer timestamp, so it
-succeeds once the window has passed.
+refuses any request signed before it started (with one second of grace), which
+keeps a request the previous process accepted from being replayed once after
+the restart. That refusal is reported as `timestamp-skew`. A request signed
+after the agent came up verifies at once. A signature dated ahead of the
+controller's clock can outlast a restart, so use TLS and keep the clocks close.
 
 Version 2 signatures cover the method, request target, body hash, timestamp and
 nonce, but not which agent they're meant for, and each agent keeps its own
