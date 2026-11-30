@@ -25,7 +25,11 @@
 # Prometheus (observability-standard.yaml) doesn't use it: it scrapes with the
 # separate read-only portwing-metrics-auth credential
 # (PORTWING_METRICS_AUTH_FILE), which only works on /metrics. If you don't
-# run that Prometheus, drop the metrics Secret and the env var, and prefer
+# run that Prometheus, drop all four pieces together: the portwing-metrics-auth
+# Secret, the PORTWING_METRICS_AUTH_FILE env var, the portwing-metrics-auth
+# volumeMount (mountPath /etc/portwing-metrics) and the portwing-metrics-auth
+# volume under volumes. Leaving the volume behind keeps the pods from starting
+# once the Secret is gone. Then prefer
 # TOKEN_HASH_FILE (Argon2id hash, see "TOKEN_HASH" in
 # docs/content/docs/current/authentication.mdx) or Ed25519 AUTHORIZED_KEYS so
 # the agent never holds the plaintext.
