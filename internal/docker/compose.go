@@ -437,7 +437,7 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 		}
 		defer cleanupConfig()
-		env = withDockerConfig(env, configDir)
+		env = withoutRegistryAuthConfig(withDockerConfig(env, configDir), login.Server)
 		if err := cm.registryLogin(ctx, &login, env); err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 		}

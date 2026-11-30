@@ -190,3 +190,59 @@ func withDockerConfig(env []string, dir string) []string {
 	}
 	return append(out, "DOCKER_CONFIG="+dir)
 }
+
+// withoutRegistryAuthConfig returns env with the registry named by server (and
+// every alias of it) removed from DOCKER_AUTH_CONFIG, so the operator's
+// environment can't supply credentials for the registry the request logged in
+// to. Entries for other registries are kept. When no registry is left, or the
+// value isn't a Docker config object the CLI could read either, the variable
+// is dropped. server is normalized here, so a raw or normalized value both work.
+func withoutRegistryAuthConfig(env []string, server string) []string {
+	const prefix = "DOCKER_AUTH_CONFIG="
+	supplied := normalizeRegistryServer(server)
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		value, ok := strings.CutPrefix(entry, prefix)
+		if !ok {
+			out = append(out, entry)
+			continue
+		}
+		if filtered, keep := filterAuthConfig(value, supplied); keep {
+			out = append(out, prefix+filtered)
+		}
+	}
+	return out
+}
+
+// filterAuthConfig drops the supplied registry from a DOCKER_AUTH_CONFIG value
+// and reports whether anything is left worth keeping.
+func filterAuthConfig(value, supplied string) (string, bool) {
+	cfg := map[string]json.RawMessage{}
+	if err := json.Unmarshal([]byte(value), &cfg); err != nil || cfg == nil {
+		return "", false
+	}
+	auths := map[string]json.RawMessage{}
+	if raw, ok := cfg["auths"]; ok {
+		if err := json.Unmarshal(raw, &auths); err != nil {
+			return "", false
+		}
+	}
+	for key := range auths {
+		if normalizeRegistryServer(key) == supplied {
+			delete(auths, key)
+		}
+	}
+	if len(auths) == 0 {
+		return "", false
+	}
+	rawAuths, err := json.Marshal(auths)
+	if err != nil {
+		return "", false
+	}
+	cfg["auths"] = rawAuths
+	body, err := json.Marshal(cfg)
+	if err != nil {
+		return "", false
+	}
+	return string(body), true
+}

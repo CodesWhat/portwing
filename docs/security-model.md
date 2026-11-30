@@ -137,7 +137,10 @@ it. Other registries keep the operator's helpers and logins. The registry is nam
 does (lowercased, scheme and path removed, Docker Hub's `index.docker.io`,
 `registry-1.docker.io` and `https://index.docker.io/v1/` all `docker.io`), and
 the login argument, the file-store pin and the entries removed from the copy all
-come from that one name. Two overlapping deploys with different logins to
+come from that one name. If the agent's environment sets `DOCKER_AUTH_CONFIG`,
+the Compose and `docker login` children get it with that registry removed
+(other registries stay, and the variable is dropped when none are left), so the
+environment can't hand Compose the operator's identity for it. Two overlapping deploys with different logins to
 the same registry can't replace each other's identity, and the login is never
 written to the operator's config. Requests without `registryAuth` use the
 operator's config as before.
