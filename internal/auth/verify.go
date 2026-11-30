@@ -322,6 +322,11 @@ func parseSignatureHeaders(r *http.Request, registry *KeyRegistry) (signatureHea
 	if err != nil {
 		return signatureHeaders{}, ErrInvalidSig
 	}
+	// The decoder skips \r and \n, so an 86-byte header with embedded line
+	// breaks decodes to fewer than 64 bytes. Keep the length check.
+	if len(sig) != ed25519.SignatureSize {
+		return signatureHeaders{}, ErrBadSignature
+	}
 	return signatureHeaders{kid: kidHeader, nonce: nonceHeader, tsUnix: tsUnix, sig: sig, key: key}, nil
 }
 

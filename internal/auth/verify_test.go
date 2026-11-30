@@ -302,6 +302,9 @@ func TestPrecheckSignatureHeadersMatchesVerification(t *testing.T) {
 		"right length, bad alphabet": {func(r *http.Request) {
 			r.Header.Set(HeaderSignature, strings.Repeat("!", encodedSignatureLen))
 		}, ErrInvalidSig},
+		"line breaks inside the encoded length": {func(r *http.Request) {
+			r.Header.Set(HeaderSignature, strings.Repeat("0", encodedSignatureLen-2)+"\n\n")
+		}, ErrBadSignature},
 		"impossible base64 length": {func(r *http.Request) { r.Header.Set(HeaderSignature, "AAAAA") }, ErrInvalidSig},
 		"huge signature":           {func(r *http.Request) { r.Header.Set(HeaderSignature, strings.Repeat("A", 1<<16)) }, ErrBadSignature},
 	} {
