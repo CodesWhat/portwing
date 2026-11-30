@@ -106,11 +106,11 @@ func requestHost(hostport string) (string, bool) {
 	}
 	host := hostport
 	if strings.HasPrefix(host, "[") {
-		end := strings.IndexByte(host, ']')
-		if end < 0 || !validPortSuffix(host[end+1:]) {
+		name, rest, found := strings.Cut(host[1:], "]")
+		if !found || !validPortSuffix(rest) {
 			return "", false
 		}
-		return host[1:end], host[1:end] != ""
+		return name, name != ""
 	}
 	if i := strings.IndexByte(host, ':'); i >= 0 {
 		if !validPortSuffix(host[i:]) {

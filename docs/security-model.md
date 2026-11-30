@@ -288,6 +288,15 @@ credential files while permitting group-readable mode `0640`. Validation uses
 the already-open file descriptor, eliminating the stat-then-open race while
 remaining compatible with symlinked secret mounts.
 
+**Secret files:** `TOKEN_FILE`, `DD_AGENT_SECRET_FILE`, `ENROLLMENT_TOKEN_FILE` and
+`ENROLL_CODE_FILE` get the same check at startup, but stricter on group read.
+A group- or world-readable file, a group/world-writable file or a path that
+isn't a regular file logs a warning and is still read. The next minor release
+refuses to start on them. `ALLOW_GROUP_READABLE_SECRETS=true` allows a
+group-readable file for mounts that can't be tightened; it never excuses a
+world-readable or writable one. `TOKEN_HASH_FILE` isn't checked because a hash
+isn't a credential.
+
 **Edge-mode signed hello:** Edge (WebSocket) mode requires `PRIVATE_KEY_FILE` —
 configuration load fails fast when `DRYDOCK_URL` is set without it, because the
 Drydock `/api/portwing/ws` endpoint is Ed25519-only and rejects token-hash
