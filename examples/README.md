@@ -38,10 +38,11 @@ The edge manifests read `./portwing_ed25519.pem` instead of the token. From this
 
 ```bash
 (umask 077 && set -C && portwing keygen -comment "edge-host-01" > portwing_ed25519.pem) &&
+  portwing keygen -pub-from portwing_ed25519.pem -comment "edge-host-01" &&
   sudo chown 65532:65532 portwing_ed25519.pem && sudo chmod 0400 portwing_ed25519.pem
 ```
 
-`keygen` also prints the authorized_keys line to register with Drydock; the manifest headers say where. Validate a file without starting anything:
+`keygen` writes both the private key and the authorized_keys line to stdout, so the redirect puts both in the file (the trailing public line is ignored when the key is loaded). The second command prints the public line on its own. That line is the key to register with Drydock; the manifest headers say where. Print it before the `chown`, because afterwards the file is readable only by the container user. Validate a file without starting anything:
 
 ```bash
 docker compose -f docker-compose.standard.yml config -q
