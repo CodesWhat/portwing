@@ -78,6 +78,13 @@ This means the plaintext token is never stored on disk; a compromised
 environment variable dump or configuration file reveals only the hash.
 Cold Argon2id work is bounded to two concurrent derivations across the agent.
 Additional cold requests receive HTTP 429 before allocating Argon2 memory.
+Until the first successful verification, a locked-out source still gets one
+cold recovery comparison per failure window, so a controller sharing an address
+with a noisy caller can authenticate. At most one recovery derivation runs at a
+time, inside the cap of two. A failed comparison spends the opportunity without
+extending the window, and a refusal for capacity leaves it available. Another
+caller on the same source can use the opportunity first; a configured Ed25519
+key has an independent path.
 After the first successful verification, the verifier caches only a fixed-size
 SHA-256 digest and uses the timing-safe fast path.
 

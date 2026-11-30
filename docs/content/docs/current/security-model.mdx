@@ -182,7 +182,7 @@ printf '%s' "$TOKEN" | portwing hash-token
 # $argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>
 ```
 
-At runtime Portwing compares the incoming token against the stored hash using Argon2id verification, still wrapped with `crypto/subtle` for the final byte comparison to prevent timing leakage. Cold verification is capped at two concurrent derivations across the agent; excess cold requests receive HTTP 429 before allocating Argon2 memory. A successful verification caches only a fixed-size SHA-256 digest. A compromised environment variable dump or configuration file reveals only the hash.
+At runtime Portwing compares the incoming token against the stored hash using Argon2id verification, still wrapped with `crypto/subtle` for the final byte comparison to prevent timing leakage. Cold verification is capped at two concurrent derivations across the agent; excess cold requests receive HTTP 429 before allocating Argon2 memory. Until the first successful verification, a locked-out source gets one cold recovery comparison per failure window, so a controller that shares an address with a noisy caller can still authenticate. At most one recovery derivation runs at a time, inside that cap of two; a failed comparison spends the opportunity without extending the window, and a refusal for capacity leaves it available. Another caller on the same source can use the opportunity first, and a configured Ed25519 key has an independent path. A successful verification caches only a fixed-size SHA-256 digest. A compromised environment variable dump or configuration file reveals only the hash.
 
 ---
 
@@ -268,7 +268,7 @@ Failed authentication attempts are tracked per remote source in a fixed one-minu
 | Source table cap | 10,000 entries. Beyond the cap, a request from an untracked source with failing credentials gets HTTP 429 (fail closed); tracked sources and valid credentials are unaffected |
 | Cleanup interval | Every 5 minutes (background goroutine) |
 | Per-source enrollment cap | 2 in-flight enrollment requests (32 agent-wide) |
-| Agent-wide cold Argon2 cap | 2 derivations; excess requests return HTTP 429 before allocation |
+| Agent-wide cold Argon2 cap | 2 derivations; excess requests return HTTP 429 before allocation. A locked-out source gets one cold recovery comparison per window (one at a time agent-wide, inside the cap) until the first success |
 
 Malformed and oversized enrollment bodies use a separate per-IP abuse window,
 while bad enrollment credentials use the authentication-failure window.

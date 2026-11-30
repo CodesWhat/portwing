@@ -488,8 +488,11 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	}
 
 	// Auth required - wrap with audit-aware auth middleware (with Ed25519 support).
+	// Every response behind it, denials included, is marked no-store: the
+	// credentials travel in custom headers, which a shared cache doesn't treat
+	// as making a response private the way it does for Authorization.
 	authWrap := func(h http.HandlerFunc) http.Handler {
-		return s.rateLimiter.AuthMiddlewareWithEd25519(s.verifier, s.ed25519, s.auditor, s.metrics, http.HandlerFunc(h))
+		return noStoreResponses(s.rateLimiter.AuthMiddlewareWithEd25519(s.verifier, s.ed25519, s.auditor, s.metrics, http.HandlerFunc(h)))
 	}
 
 	mux.Handle("GET /_portwing/info", authWrap(s.handleInfo))
@@ -526,6 +529,15 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 
 	// Docker API proxy - catch-all (must be last).
 	mux.Handle("/", authWrap(s.handleDockerProxy))
+}
+
+// noStoreResponses sets Cache-Control: no-store before the wrapped handler
+// runs, so authentication denials and handler output both carry it.
+func noStoreResponses(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // handleHealth returns readiness including Docker connectivity. It is exposed
@@ -731,6 +743,8 @@ func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
 
 	// Copy response headers.
 	copyHeaders(w.Header(), resp.Header)
+	// Docker's own cache directives never apply to a protected response.
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(resp.StatusCode)
 
 	// Stream or copy body.
@@ -946,6 +960,7 @@ func (s *Server) handleDockerHijack(w http.ResponseWriter, r *http.Request) {
 
 	// Forward the response status to the client.
 	noteHijackStatus(w, resp.StatusCode)
+	resp.Header.Set("Cache-Control", "no-store")
 	if err := resp.Write(clientConn); err != nil {
 		return
 	}

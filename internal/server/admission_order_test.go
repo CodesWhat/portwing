@@ -399,15 +399,17 @@ func TestAuthMiddlewareLockedOutSourceSkipsColdDerivation(t *testing.T) {
 	const locked = "203.0.113.30"
 	lockOut(rl, locked)
 
-	for _, token := range []string{"correct", "wrong"} {
+	// The window's one recovery comparison goes to the wrong token; with it
+	// spent, even the correct token is refused without a derivation.
+	for _, token := range []string{"wrong", "correct", "wrong"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, tokenRequest(locked, token))
 		if rec.Code != http.StatusTooManyRequests {
 			t.Fatalf("locked-out source, cold hash, token %q: status %d, want 429", token, rec.Code)
 		}
 	}
-	if got := derivations.Load(); got != 0 {
-		t.Fatalf("locked-out source ran %d cold derivations, want 0", got)
+	if got := derivations.Load(); got != 1 {
+		t.Fatalf("locked-out source ran %d cold derivations, want 1 (the recovery)", got)
 	}
 
 	// A source that isn't locked out still gets verify-first behaviour and
@@ -417,8 +419,8 @@ func TestAuthMiddlewareLockedOutSourceSkipsColdDerivation(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("clean source with valid token: status %d, want 200", rec.Code)
 	}
-	if got := derivations.Load(); got != 1 {
-		t.Fatalf("clean source ran %d derivations, want 1", got)
+	if got := derivations.Load(); got != 2 {
+		t.Fatalf("clean source ran %d derivations, want 2 (recovery + its own)", got)
 	}
 
 	// With the derivation cached the check is cheap, so the locked-out source
@@ -433,9 +435,223 @@ func TestAuthMiddlewareLockedOutSourceSkipsColdDerivation(t *testing.T) {
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("locked-out source with cached hash and bad token: status %d, want 429", rec.Code)
 	}
-	if got := derivations.Load(); got != 1 {
-		t.Fatalf("derivations after cache primed = %d, want 1", got)
+	if got := derivations.Load(); got != 2 {
+		t.Fatalf("derivations after cache primed = %d, want 2", got)
 	}
+}
+
+func TestAuthMiddlewareColdRecoveryAdmitsCorrectCredentialOnce(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	v, derivations := countingArgon2Verifier("correct")
+	h := rl.AuthMiddlewareWithEd25519(v, Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
+	const ip = "203.0.113.40"
+	lockOut(rl, ip)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "correct"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("locked-out source, cold hash, first correct token: status %d, want 200", rec.Code)
+	}
+	if got := derivations.Load(); got != 1 {
+		t.Fatalf("recovery ran %d derivations, want 1", got)
+	}
+	rl.mu.Lock()
+	count := rl.attempts[ip].count
+	rl.mu.Unlock()
+	if count != rl.maxFails {
+		t.Fatalf("recovery changed the failure count to %d, want %d", count, rl.maxFails)
+	}
+}
+
+func TestAuthMiddlewareFailedColdRecoverySpendsOpportunityWithoutExtendingWindow(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	v, derivations := countingArgon2Verifier("correct")
+	h := rl.AuthMiddlewareWithEd25519(v, Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
+	const ip = "203.0.113.41"
+	lockOut(rl, ip)
+	rl.mu.Lock()
+	windowStart := rl.attempts[ip].firstFail
+	rl.mu.Unlock()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "wrong"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("failed recovery: status %d, want 429", rec.Code)
+	}
+	rl.mu.Lock()
+	a := rl.attempts[ip]
+	gotStart, gotCount := a.firstFail, a.count
+	rl.mu.Unlock()
+	if !gotStart.Equal(windowStart) || gotCount != rl.maxFails {
+		t.Fatalf("failed recovery moved the window: start %v (was %v), count %d", gotStart, windowStart, gotCount)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "correct"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("correct token after the opportunity was spent: status %d, want 429", rec.Code)
+	}
+	if got := derivations.Load(); got != 1 {
+		t.Fatalf("derivations = %d, want 1", got)
+	}
+}
+
+func TestAuthMiddlewareColdRecoveryRenewsWithNewWindow(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	rl.window = 150 * time.Millisecond
+	v, derivations := countingArgon2Verifier("correct")
+	h := rl.AuthMiddlewareWithEd25519(v, Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
+	const ip = "203.0.113.42"
+	lockOut(rl, ip)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "wrong"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("failed recovery: status %d, want 429", rec.Code)
+	}
+	time.Sleep(rl.window + 50*time.Millisecond)
+	// The window has expired, so the source is no longer locked and a failure
+	// starts a fresh window.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "wrong"))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("first failure of a new window: status %d, want 401", rec.Code)
+	}
+	for i := 1; i < rl.maxFails; i++ {
+		rl.RecordFailure(ip)
+	}
+	if !rl.recoveryAvailable(ip) {
+		t.Fatal("a new locked window must offer a fresh recovery opportunity")
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "correct"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("recovery in the new window: status %d, want 200", rec.Code)
+	}
+	if got := derivations.Load(); got != 3 {
+		t.Fatalf("derivations = %d, want 3", got)
+	}
+}
+
+func TestAuthMiddlewareColdRecoveryOpportunityIsAtomic(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	rl.maxInFlight = 32
+	rl.maxPreAuth = 32
+	v, derivations := countingArgon2Verifier("correct")
+	h := rl.AuthMiddlewareWithEd25519(v, Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
+	const ip = "203.0.113.43"
+	lockOut(rl, ip)
+
+	const n = 12
+	codes := make(chan int, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, tokenRequest(ip, "wrong"))
+			codes <- rec.Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	for code := range codes {
+		if code != http.StatusTooManyRequests {
+			t.Fatalf("status %d, want 429", code)
+		}
+	}
+	if got := derivations.Load(); got != 1 {
+		t.Fatalf("%d concurrent requests from one locked source ran %d derivations, want 1", n, got)
+	}
+}
+
+func TestAuthMiddlewareColdRecoveryCapacityRejectionKeepsOpportunity(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	v, derivations := countingArgon2Verifier("correct")
+	h := rl.AuthMiddlewareWithEd25519(v, Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
+	const ip = "203.0.113.44"
+	lockOut(rl, ip)
+
+	for i := 0; i < cap(v.slowSlots); i++ {
+		v.slowSlots <- struct{}{}
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "correct"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("recovery with every cold slot taken: status %d, want 429", rec.Code)
+	}
+	for i := 0; i < cap(v.slowSlots); i++ {
+		<-v.slowSlots
+	}
+	if !rl.recoveryAvailable(ip) {
+		t.Fatal("a capacity rejection must leave the opportunity available")
+	}
+	if got := derivations.Load(); got != 0 {
+		t.Fatalf("capacity rejection ran %d derivations, want 0", got)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(ip, "correct"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("recovery once capacity frees: status %d, want 200", rec.Code)
+	}
+}
+
+func TestAuthMiddlewareColdRecoveryTakesOneSlotOrdinaryTrafficKeepsOther(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	v := newArgon2Verifier(&Argon2idParams{})
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+	v.slowVerify = func(token string) bool {
+		started <- struct{}{}
+		<-release
+		return token == "correct"
+	}
+	h := rl.AuthMiddlewareWithEd25519(v, Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
+	lockedA, lockedB := "203.0.113.45", "203.0.113.46"
+	lockOut(rl, lockedA)
+	lockOut(rl, lockedB)
+
+	var wg sync.WaitGroup
+	serve := func(ip, token string, want int) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, tokenRequest(ip, token))
+			if rec.Code != want {
+				t.Errorf("%s %q: status %d, want %d", ip, token, rec.Code, want)
+			}
+		}()
+	}
+	serve(lockedA, "wrong", http.StatusTooManyRequests)
+	<-started
+	// A second locked source can't run a second recovery while one is in flight.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, tokenRequest(lockedB, "wrong"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("second concurrent recovery: status %d, want 429", rec.Code)
+	}
+	if !rl.recoveryAvailable(lockedB) {
+		t.Fatal("a recovery refused for capacity must leave the opportunity available")
+	}
+	// Ordinary cold traffic still gets the other slot.
+	serve("203.0.113.47", "wrong", http.StatusUnauthorized)
+	<-started
+	close(release)
+	wg.Wait()
 }
 
 func TestAuthMiddlewareLockedOutSourceEd25519SucceedsWithColdTokenHash(t *testing.T) {
@@ -621,8 +837,8 @@ func TestAuthMiddlewareRechecksLockoutAfterPreAuthAdmission(t *testing.T) {
 			t.Fatal("queued request never finished")
 		}
 	}
-	if got := derivations.Load(); got != 0 {
-		t.Fatalf("queued requests ran %d cold derivations after lockout, want 0", got)
+	if got := derivations.Load(); got != 1 {
+		t.Fatalf("queued requests ran %d cold derivations after lockout, want 1 (the window's recovery)", got)
 	}
 	waitFor(t, func() bool { return preAuthRefs(rl, ip) == 0 })
 }
