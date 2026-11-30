@@ -144,6 +144,48 @@ func TestHealthServerBoundsUnreadBody(t *testing.T) {
 	}
 }
 
+// TestHealthServerReleasesRepliesSentBeforeTheBodyIsRead: net/http answers
+// OPTIONS * on its own and the mux answers a wrong method with a 405, both
+// without reading the body the request promised. Each must be answered or
+// closed inside the read timeout instead of draining the unsent body forever.
+// Not parallel: it shrinks a package var.
+func TestHealthServerReleasesRepliesSentBeforeTheBodyIsRead(t *testing.T) {
+	old := opsReadTimeout
+	opsReadTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { opsReadTimeout = old })
+	addr := startTestHealthServer(t)
+
+	cases := []struct {
+		name string
+		req  string
+		want string
+	}{
+		{"options-star", "OPTIONS * HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4096\r\n\r\n", "400"},
+		{"post-health", "POST /health HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10\r\n\r\n", "405"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if _, err := io.WriteString(conn, tc.req); err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			got, err := io.ReadAll(conn)
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				t.Fatal("connection still open after the read timeout")
+			}
+			if len(got) > 0 && !strings.HasPrefix(string(got), "HTTP/1.1 "+tc.want) {
+				t.Fatalf("reply = %q, want status %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestHealthServerSeparatesLivenessFromDisconnectedReadiness(t *testing.T) {
 	t.Parallel()
 

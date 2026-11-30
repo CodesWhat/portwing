@@ -2774,6 +2774,10 @@ func (c *Client) startHealthServer() {
 		// slow reader of the audit export isn't cut mid-stream.
 		ReadTimeout: opsReadTimeout,
 		IdleTimeout: opsIdleTimeout,
+		// net/http answers OPTIONS * itself and drains its body before any
+		// handler or timeout of ours is involved. Let it reach the mux, which
+		// replies 400 and closes.
+		DisableGeneralOptionsHandler: true,
 		// BaseContext runs once, right after the listener binds, which is
 		// the only hook stdlib gives us to learn the bound address without
 		// owning the listener ourselves.

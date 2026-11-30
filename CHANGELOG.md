@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The reply to an HTTP proxy CONNECT is now capped at 16 KiB before controller TLS starts. A proxy (or anyone on the plaintext hop to it) could previously stream header bytes with no limit for the whole handshake timeout. A proxy that sends data ahead of the TLS handshake is refused.
 - The edge-mode operations listener now has a read timeout (10s) and an idle timeout (120s), so a peer that sends one request and goes quiet can't hold a connection open indefinitely. There's no write timeout, so slow readers of the audit export aren't cut off.
 - A pending `ENROLL_CODE` no longer reaches the logs through other controller-supplied text. The compat-level warning, steady-state error frames, an unexpected welcome type and websocket close-frame text are redacted or dropped the way hello rejections already were. A close now logs only its status code.
+- `OPTIONS *` on the edge-mode operations listener now reaches Portwing's own handler chain and gets a 400 with the connection closed. net/http used to answer it before any handler ran and drain the request body with no deadline, so a peer that declared a body and never sent it could hold the connection open. The listener's read timeout now bounds that, and `POST /health` with an unsent body is closed inside the same timeout.
 
 ### Fixed
 
