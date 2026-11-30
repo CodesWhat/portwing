@@ -410,3 +410,71 @@ for (const [name, needle, secrets] of kubernetesRecipes) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Client examples keep the credential out of process arguments.
+// ---------------------------------------------------------------------------
+
+const clientDocs = [
+  "docs/content/docs/current/standalone-mode.mdx",
+  "docs/content/docs/current/api-reference.mdx",
+  "docs/content/docs/current/audit-logging.mdx",
+  "docs/content/docs/current/observability.mdx",
+];
+
+for (const file of clientDocs) {
+  test(`${file} client examples never put the credential in curl arguments`, () => {
+    const text = read(file);
+    assert.doesNotMatch(text, /Bearer \$\{?TOKEN/, "no bearer value in a command line");
+    assert.doesNotMatch(text, /-H "X-Portwing-Token: /);
+    assert.doesNotMatch(text, /TOKEN=my-secret/);
+  });
+
+  test(`${file} client examples read the header from an owner-only file`, (t) => {
+    const box = sandbox();
+    t.after(() => cleanup(box));
+    const blocks = fencedBlocks(file).filter(
+      (block) => block.includes("curl ") && (block.includes("AUTH_HEADER_FILE") || file === standalone),
+    );
+    const setups = fencedBlocks(file).filter((block) => block.includes('AUTH_HEADER_FILE="$(mktemp)"'));
+    if (file !== standalone) assert.ok(setups.length >= 1, `${file} must build the header file`);
+
+    // The standalone guide builds auth_header.txt during setup; reproduce it.
+    const headerFile = join(box.dir, "standalone-auth-header.txt");
+    writeFileSync(headerFile, `Authorization: Bearer ${SECRET}\n`, { mode: 0o600 });
+    const preamble = file === standalone ? `export AUTH_HEADER_FILE=${headerFile}\n` : "";
+    const script = [preamble, ...setups, ...blocks.filter((block) => !setups.includes(block))].join("\n");
+
+    const result = runBash(box, script, { input: `${SECRET}\n` });
+    assert.equal(result.status, 0, result.stderr);
+
+    const argv = readFileSync(join(box.dir, "curl-argv.log"), "utf8");
+    assert.ok(argv.length > 0, "the examples must run curl");
+    assert.ok(!argv.includes(SECRET), "the credential must not appear in any curl argument");
+    assert.ok(/\[-H\]\s+\[@/.test(argv), "authenticated requests pass -H @file");
+
+    const headers = lines(box, "curl-headers.log");
+    assert.ok(headers.length >= 1, "curl must be given a header file");
+    for (const header of headers) {
+      assert.match(header, /mode=600 /);
+      assert.ok(header.endsWith(`content=Authorization: Bearer ${SECRET}`), header);
+    }
+    if (file !== standalone) {
+      const leftover = headers.map((header) => header.match(/^HEADERFILE (\S+)/)[1]);
+      for (const path of leftover) assert.ok(!existsSync(path), "the temporary header file is removed at exit");
+    }
+  });
+}
+
+test("the Edge audit example stays credential-free", () => {
+  const block = blockContaining(
+    "docs/content/docs/current/api-reference.mdx",
+    "http://portwing-edge:3000/_portwing/audit/export",
+  );
+  assert.doesNotMatch(block, /Authorization|-H/);
+});
+
+test("the Drydock compatibility script keeps the credential out of curl arguments", () => {
+  const script = read("scripts/drydock-compat-check.sh");
+  assert.match(script, /auth_args=\(-H "@\$\{AUTH_HEADER_FILE\}"\)/);
+  assert.doesNotMatch(script, /-H "[^"]*\$\{?TOKEN/);
+});

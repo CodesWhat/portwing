@@ -41,7 +41,7 @@ docker run -d \
   ghcr.io/codeswhat/portwing:1.6.2
 ```
 
-`auth_header.txt` stays owner-only (`0600`) in your directory, and every client example below reads it with `curl -H "Authorization: Bearer $TOKEN"`.
+`auth_header.txt` stays owner-only (`0600`) in your directory, and every client example below reads it with `curl -H "@$AUTH_HEADER_FILE"`.
 
 <Callout type="warn">
 Never expose Portwing directly on a public interface without TLS. Run it behind a reverse proxy that terminates TLS, or supply `TLS_CERT` and `TLS_KEY` to enable the built-in TLS listener. See [Configuration](/configuration).
@@ -67,7 +67,7 @@ The generic adapter registers four authenticated routes. All require a valid tok
 Returns the running agent version, the protocol name and version, and the adapter name (`generic`).
 
 ```bash
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "@$AUTH_HEADER_FILE" \
   http://localhost:3000/api/v1/version | jq .
 ```
 
@@ -85,7 +85,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 Returns the cached container inventory built from the Docker daemon. The response is an array of container objects with id, name, image, state, and label metadata.
 
 ```bash
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "@$AUTH_HEADER_FILE" \
   http://localhost:3000/api/v1/containers | jq .
 ```
 
@@ -104,15 +104,15 @@ Query parameters:
 
 ```bash
 # Last 50 lines
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "@$AUTH_HEADER_FILE" \
   "http://localhost:3000/api/v1/containers/my-container/logs?tail=50"
 
 # Live stream
-curl -sN -H "Authorization: Bearer $TOKEN" \
+curl -sN -H "@$AUTH_HEADER_FILE" \
   "http://localhost:3000/api/v1/containers/my-container/logs?follow=1"
 
 # Logs from the last hour
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "@$AUTH_HEADER_FILE" \
   "http://localhost:3000/api/v1/containers/my-container/logs?since=1h"
 ```
 
@@ -121,7 +121,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 Opens a Server-Sent Events stream of Docker container lifecycle events. Each `data:` frame carries a JSON envelope. The connection stays open until the client disconnects; a comment heartbeat line is written every 30 seconds to keep the connection alive through proxies.
 
 ```bash
-curl -sN -H "Authorization: Bearer $TOKEN" \
+curl -sN -H "@$AUTH_HEADER_FILE" \
   http://localhost:3000/api/v1/events
 ```
 
@@ -188,7 +188,7 @@ curl -sf http://localhost:3000/_portwing/health
 `GET /_portwing/info` returns agent version, Docker version, connection mode, uptime, hostname, and the capability list. Auth required.
 
 ```bash
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "@$AUTH_HEADER_FILE" \
   http://localhost:3000/_portwing/info | jq .
 ```
 
@@ -204,11 +204,11 @@ The agent negotiates the API version on startup; `v1.44` is the fallback. You ca
 
 ```bash
 # List running containers via the Docker proxy
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "@$AUTH_HEADER_FILE" \
   "http://localhost:3000/v1.44/containers/json?filters=%7B%22status%22%3A%5B%22running%22%5D%7D" | jq .
 
 # Inspect a container
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "@$AUTH_HEADER_FILE" \
   http://localhost:3000/v1.44/containers/my-container/json | jq .
 ```
 

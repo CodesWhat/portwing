@@ -27,6 +27,17 @@ Alternatively, per-request Ed25519 signatures are accepted when the
 query string. See [Authentication](/authentication) for the full signing
 protocol.
 
+The curl examples on this page send the credential from an owner-only header file, so it never appears in curl's argument list where other local users can read it with `ps`. Set it up once per shell:
+
+```bash
+# Build an owner-only header file so the credential never appears in curl's
+# argument list, where other local users can read it with ps. mktemp creates the
+# file 0600 and printf is a shell builtin, so no process receives the value.
+AUTH_HEADER_FILE="$(mktemp)" && trap 'rm -f "$AUTH_HEADER_FILE"' EXIT
+printf 'Portwing credential: ' >&2; read -rs TOKEN; echo >&2
+printf 'Authorization: Bearer %s\n' "$TOKEN" > "$AUTH_HEADER_FILE"; unset TOKEN
+```
+
 **Rate limiting:** 10 failed auth attempts per source per fixed minute, where a source is an IPv4 address or an IPv6 /64. Credentials are checked first, so a request with valid credentials is never refused by this limit. A failed attempt from a source over the limit returns HTTP `429` until the window resets. Behind a reverse proxy, set `TRUSTED_PROXIES` so sources are real clients; see [Connection modes](/connection-modes#behind-a-reverse-proxy).
 
 ---
@@ -128,7 +139,7 @@ curl -s http://localhost:3000/health
 curl -s http://localhost:3000/ready | jq .
 
 # Agent metadata
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "@$AUTH_HEADER_FILE" \
   http://localhost:3000/_portwing/info | jq .
 ```
 
@@ -150,7 +161,7 @@ operations listener without auth, so keep that listener on a private network.
 ### curl example
 
 ```bash
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "@$AUTH_HEADER_FILE" \
   http://localhost:3000/_portwing/metrics
 ```
 
@@ -190,7 +201,7 @@ For initial export, omit `cursor`. After consuming the response, persist
 
 ```bash
 curl -sS -D headers.txt \
-  -H "Authorization: Bearer $TOKEN" \
+  -H "@$AUTH_HEADER_FILE" \
   "https://localhost:3000/_portwing/audit/export?cursor=42&limit=500"
 ```
 
@@ -279,7 +290,7 @@ This section covers the HTTP contract only. See [MCP Server](/mcp-server) for th
 
 ```bash
 curl -s -X POST \
-  -H "Authorization: Bearer $TOKEN" \
+  -H "@$AUTH_HEADER_FILE" \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
   http://localhost:3000/_portwing/mcp | jq .
@@ -289,7 +300,7 @@ The same call as a 2026-07-28 request:
 
 ```bash
 curl -s -X POST \
-  -H "Authorization: Bearer $TOKEN" \
+  -H "@$AUTH_HEADER_FILE" \
   -H "Content-Type: application/json" \
   -H "MCP-Protocol-Version: 2026-07-28" \
   -H "Mcp-Method: tools/list" \
@@ -348,19 +359,19 @@ Registry checks (`/api/watchers/.../container/...`) are performed by the Drydock
 
 ```bash
 # Container inventory
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "@$AUTH_HEADER_FILE" \
   http://localhost:3000/api/containers | jq .
 
 # Last 100 lines of logs for a container
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "@$AUTH_HEADER_FILE" \
   "http://localhost:3000/api/containers/my-container/logs?tail=100"
 
 # Follow logs live
-curl -sN -H "Authorization: Bearer $TOKEN" \
+curl -sN -H "@$AUTH_HEADER_FILE" \
   "http://localhost:3000/api/containers/my-container/logs?follow=1"
 
 # SSE event stream
-curl -sN -H "Authorization: Bearer $TOKEN" \
+curl -sN -H "@$AUTH_HEADER_FILE" \
   http://localhost:3000/api/events
 ```
 
@@ -411,26 +422,24 @@ A comment heartbeat line (`: heartbeat`) is written every 30 seconds to keep the
 ### curl examples
 
 ```bash
-TOKEN=my-secret
-
 # Agent version
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "@$AUTH_HEADER_FILE" \
   http://localhost:3000/api/v1/version | jq .
 
 # Container inventory
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "@$AUTH_HEADER_FILE" \
   http://localhost:3000/api/v1/containers | jq .
 
 # Last 50 log lines
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "@$AUTH_HEADER_FILE" \
   "http://localhost:3000/api/v1/containers/my-container/logs?tail=50"
 
 # Stream live logs
-curl -sN -H "Authorization: Bearer $TOKEN" \
+curl -sN -H "@$AUTH_HEADER_FILE" \
   "http://localhost:3000/api/v1/containers/my-container/logs?follow=1"
 
 # SSE event stream
-curl -sN -H "Authorization: Bearer $TOKEN" \
+curl -sN -H "@$AUTH_HEADER_FILE" \
   http://localhost:3000/api/v1/events
 ```
 
@@ -543,14 +552,14 @@ The agent applies these checks before running any Compose command:
 ```bash
 # Bring up a stack
 curl -s -X POST \
-  -H "Authorization: Bearer $TOKEN" \
+  -H "@$AUTH_HEADER_FILE" \
   -H "Content-Type: application/json" \
   -d '{"operation":"up","stackName":"myapp"}' \
   http://localhost:3000/_portwing/compose | jq .
 
 # Tear down a stack and remove volumes
 curl -s -X POST \
-  -H "Authorization: Bearer $TOKEN" \
+  -H "@$AUTH_HEADER_FILE" \
   -H "Content-Type: application/json" \
   -d '{"operation":"down","stackName":"myapp","removeVolumes":true}' \
   http://localhost:3000/_portwing/compose | jq .
@@ -584,11 +593,11 @@ The complete Docker Engine API is documented at [https://docs.docker.com/engine/
 
 ```bash
 # List running containers via Docker proxy
-curl -s -H "Authorization: Bearer $TOKEN" \
+curl -s -H "@$AUTH_HEADER_FILE" \
   "http://localhost:3000/v1.44/containers/json" | jq .
 
 # Pull an image
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+curl -s -X POST -H "@$AUTH_HEADER_FILE" \
   "http://localhost:3000/v1.44/images/create?fromImage=nginx&tag=latest"
 ```
 
