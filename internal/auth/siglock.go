@@ -142,8 +142,7 @@ func (l *SignatureLocks) refreshLocked() {
 		return
 	}
 	info, err := os.Stat(l.path)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
+	if errors.Is(err, os.ErrNotExist) {
 		if l.seen != nil {
 			// The file existed and is gone. Nothing in the product deletes it
 			// (ClearAll writes an empty map), so keep the locks and write them
@@ -158,7 +157,10 @@ func (l *SignatureLocks) refreshLocked() {
 			}
 		}
 		return
-	case err != nil:
+	}
+	// An if rather than a switch case: a case expression sits outside the
+	// coverage profile, so the mutation tester can't see it run.
+	if err != nil {
 		return
 	}
 	if l.seen != nil && os.SameFile(l.seen, info) && l.seen.ModTime().Equal(info.ModTime()) && l.seen.Size() == info.Size() {
