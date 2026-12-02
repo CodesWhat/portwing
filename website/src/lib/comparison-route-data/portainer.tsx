@@ -11,7 +11,7 @@ Connection modes|Classic inbound; outbound Edge; Async Edge (Business Edition)|S
 Agent authentication|Non-FIPS controller public key and fixed-message signature headers; optional shared secret; Edge credentials and Business mTLS|Standard: configured Ed25519 HTTP signatures or shared credentials; Edge: signed Ed25519 hello; TLS by default, plaintext only with ALLOW_INSECURE_EDGE_URL=true for trusted testing; later tunnel messages are not individually signed|tie
 Docker socket policy|Documented agent mounts the Docker socket; host-root mount is optional|Optional separate Sockguard deployment enforces the configured Docker API allowlist|self
 Structured audit|Controller activity log in Business Edition|Agent-level structured audit and cursor export in every build|self
-Supply-chain evidence|2.45.3 controller archives have checksums; Agent images have SPDX SBOMs and SLSA v1 provenance; no Cosign signature found in checked discovery paths|Cosign signatures + archive/image CycloneDX SBOMs + SLSA provenance|self
+Supply-chain evidence|2.45.3 controller archives have checksums; Agent images have SPDX SBOMs and SLSA v1 provenance; no Cosign signature found in checked discovery paths (not re-verified for 2.45.4)|Cosign signatures + archive/image CycloneDX SBOMs + SLSA provenance|self
 Fleet agent upgrades and policies|Business Edition beta update/rollback for Edge Agents on Docker Standalone environments|Not shipped; belongs in Drydock plus packaging|competitor
 Host file APIs and Swarm aggregation|Yes|Intentional non-goals|competitor
 Prometheus agent scrape endpoint|Local Kubernetes Edge metrics; equivalent Docker mediation scrape not documented|Yes|tie
@@ -35,7 +35,7 @@ bot|Prometheus and Read-Only MCP|Portwing exposes Docker mediation metrics and f
     bot: "cpu",
   },
   metadataTitle: "Portainer Agent vs Portwing — Remote Docker Agent Comparison",
-  metadataDescription: `Compare Portainer 2.45.3 Agent/Edge Agent and Portwing v${SITE_CONFIG.version} across transport, authentication, socket policy, audit, fleet upgrades, host access, metrics, and MCP.`,
+  metadataDescription: `Compare Portainer 2.45.4 Agent/Edge Agent and Portwing v${SITE_CONFIG.version} across transport, authentication, socket policy, audit, fleet upgrades, host access, metrics, and MCP.`,
   metadataKeywords: [
     "portainer agent vs portwing",
     "portainer alternative",
@@ -46,24 +46,24 @@ bot|Prometheus and Read-Only MCP|Portwing exposes Docker mediation metrics and f
   ],
   openGraphDescription:
     "Portainer offers fleet and Business Async Edge operations; Portwing focuses on signed requests, narrow socket policy, agent audit export, Prometheus, and MCP.",
-  twitterDescription: `Portainer 2.45.3 Agent vs Portwing v${SITE_CONFIG.version}: an evidence-backed comparison of transport, security, fleet operations, and scope.`,
+  twitterDescription: `Portainer 2.45.4 Agent vs Portwing v${SITE_CONFIG.version}: an evidence-backed comparison of transport, security, fleet operations, and scope.`,
   competitorName: "Portainer",
   heroTitle: "Portainer vs Portwing",
   heroDescription: (
     <p>
-      Portainer 2.45.3 offers classic and Edge agents, Business Edition Async Edge, and Swarm. Its
+      Portainer 2.45.4 offers classic and Edge agents, Business Edition Async Edge, and Swarm. Its
       built-in agent update/rollback is Business Edition beta for Edge Agents on Docker Standalone
       environments. Portwing v{SITE_CONFIG.version} is a narrower Drydock agent focused on{" "}
       <strong>
         signed requests, replay defense, Sockguard policy, agent-level audit, Prometheus, and MCP
       </strong>{" "}
       in the MIT-licensed build. Choose the controller workflows and supported platforms that fit
-      your deployment. Reviewed October 26, 2026.
+      your deployment. Reviewed December 2, 2026.
     </p>
   ),
   migrationTitle: "Coming from Portainer Agent?",
   migrationDescription:
     "Inventory Edge Stacks, Jobs, Configurations, RBAC, Swarm, host browsing, and agent update policies before moving controllers. Map those responsibilities to Drydock, then deploy Portwing with Ed25519 keys and the narrowest Sockguard preset that permits the workflows you actually need.",
   jsonLdName: "Portainer Agent vs Portwing — Remote Docker Agent Comparison",
-  jsonLdDescription: `Evidence-backed comparison of Portainer 2.45.3 Agent/Edge Agent and Portwing v${SITE_CONFIG.version}.`,
+  jsonLdDescription: `Evidence-backed comparison of Portainer 2.45.4 Agent/Edge Agent and Portwing v${SITE_CONFIG.version}.`,
 } satisfies ComparisonRouteRawConfig;

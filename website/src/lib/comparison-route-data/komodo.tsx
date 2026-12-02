@@ -59,7 +59,7 @@ bot|Transparent API and MCP|Portwing preserves Docker Engine formats and exposes
         agent-level audit export
       </strong>
       . Komodo owns the broader controller workflows; Portwing keeps the access-agent boundary.
-      Reviewed October 26, 2026.
+      Reviewed December 2, 2026.
     </p>
   ),
   migrationTitle: "Coming from Komodo Periphery?",
