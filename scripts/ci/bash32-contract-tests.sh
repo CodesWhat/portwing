@@ -56,26 +56,10 @@ for script in scripts/*-test.sh; do
 	fi
 	ran=$((ran + 1))
 	log="$(mktemp)"
-	# Several of these scripts (and the nested ones the -test-test scripts
-	# drive) pipe into `grep -q` under pipefail, so a fast writer can lose the
-	# race to SIGPIPE and the script fails with no useful output, under any
-	# bash. That race is not a bash 3.2 finding. A real incompatibility fails
-	# every time, so a failing script gets up to two more attempts and a pass
-	# after one is reported, not hidden.
-	attempt=1
-	while :; do
-		status=0
-		bash "${script}" >"${log}" 2>&1 || status=$?
-		[ "${status}" -ne 0 ] && [ "${attempt}" -lt 3 ] || break
-		attempt=$((attempt + 1))
-	done
+	status=0
+	bash "${script}" >"${log}" 2>&1 || status=$?
 	if [ "${status}" -eq 0 ]; then
-		if [ "${attempt}" -gt 1 ]; then
-			echo "PASS ${script} (attempt ${attempt}; earlier attempts failed)"
-			echo "::warning file=${script}::needed ${attempt} attempts under bash ${BASH_VERSION}; a pipefail/SIGPIPE race is the usual cause"
-		else
-			echo "PASS ${script}"
-		fi
+		echo "PASS ${script}"
 	else
 		echo "FAIL ${script} (exit ${status})"
 		sed 's/^/    /' "${log}"
