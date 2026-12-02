@@ -49,8 +49,8 @@ v1.6 need a Drydock release that implements the controller side. Drydock
 (a prerelease, 2026-11-30) and later send the request-timeout hint and
 `dd:cancel`. With an older Drydock, Portwing still advertises `dd:request-timeout`
 and `dd:cancel` and Drydock ignores them. `ENROLL_CODE` needs a Drydock with
-enrollment support. No tagged release has it as of 2026-12-02 (it's in the
-unreleased 1.9.0-rc.4 changelog section on dev/v1.9). `DrydockCompat` stays
+enrollment support. [v1.9.0-rc.4](https://github.com/CodesWhat/drydock/releases/tag/v1.9.0-rc.4)
+(a prerelease, 2026-12-02) and later support it. `DrydockCompat` stays
 `1.4.0`.
 
 Since v1.2, enrollment requires native TLS or HTTPS reported by a trusted proxy.

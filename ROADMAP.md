@@ -187,8 +187,8 @@ Releases are published as a draft and promoted only after the image and
 packages are verified. See [CHANGELOG.md](CHANGELOG.md).
 
 **Next.** Drydock v1.9.0-rc.3 (prerelease) and later send the request-timeout
-hint and cancel. Enrollment isn't in a tagged Drydock release yet; see
-[COMPATIBILITY.md](COMPATIBILITY.md). Fixes after v1.7.1 ship in the next patch release.
+hint and cancel. Drydock [v1.9.0-rc.4](https://github.com/CodesWhat/drydock/releases/tag/v1.9.0-rc.4) (prerelease) and later support
+enrollment; see [COMPATIBILITY.md](COMPATIBILITY.md). Fixes after v1.7.1 ship in the next patch release.
 
 Controller-managed upgrade/rollback waves remain controller-owned. A controller can
 upgrade Portwing today with no agent change (the documented replacement sequence,
