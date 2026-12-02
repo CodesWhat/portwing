@@ -112,19 +112,27 @@ type options struct {
 	budgeted      bool
 }
 
+// resolveOptions applies opts to a fresh options value. With no opts it returns
+// the zero value before declaring the working copy: handing &o to an opaque func
+// makes o escape, so declaring it first would heap-allocate on every call.
+func resolveOptions(opts []Option) options {
+	if len(opts) == 0 {
+		return options{}
+	}
+	var o options
+	for _, f := range opts {
+		f(&o)
+	}
+	return o
+}
+
 // WithReason records why an operation ended early, such as the reason a
 // controller gave when it cancelled an in-flight request. An empty reason
 // leaves the field out.
 func WithReason(reason string) Option { return func(o *options) { o.reason = reason } }
 
 // reasonOf returns the reason set by WithReason, or "".
-func reasonOf(opts []Option) string {
-	var o options
-	for _, f := range opts {
-		f(&o)
-	}
-	return o.reason
-}
+func reasonOf(opts []Option) string { return resolveOptions(opts).reason }
 
 // reasonAttr appends the reason attribute to attrs when reason is set.
 func reasonAttr(reason string, attrs []slog.Attr) []slog.Attr {
@@ -140,13 +148,7 @@ func reasonAttr(reason string, attrs []slog.Attr) []slog.Attr {
 func WithBudgeted() Option { return func(o *options) { o.budgeted = true } }
 
 // budgetedOf reports whether WithBudgeted was set.
-func budgetedOf(opts []Option) bool {
-	var o options
-	for _, f := range opts {
-		f(&o)
-	}
-	return o.budgeted
-}
+func budgetedOf(opts []Option) bool { return resolveOptions(opts).budgeted }
 
 // WithKeyID attributes a record to the Ed25519 key that authenticated the
 // caller. An empty id leaves the record unattributed.
@@ -160,13 +162,7 @@ func keyAttr(keyID string, attrs []slog.Attr) []slog.Attr {
 	return attrs
 }
 
-func keyIDOf(opts []Option) string {
-	var o options
-	for _, f := range opts {
-		f(&o)
-	}
-	return o.keyID
-}
+func keyIDOf(opts []Option) string { return resolveOptions(opts).keyID }
 
 // Logger is a structured audit logger. The zero value is valid and emits
 // nothing (auditing disabled). All methods are safe for concurrent use.

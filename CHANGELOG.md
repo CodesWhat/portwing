@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Examples now pin Sockguard 3.0.0 (2.4.6 is affected by GHSA-mf7f-7vq6-9w8f).
+
 ## [v1.7.0] - 2026-11-30
 
 ### Security
