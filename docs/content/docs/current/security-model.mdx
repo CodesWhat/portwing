@@ -70,6 +70,8 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    group_add:
+      - "${DOCKER_SOCK_GID:?set to the GID of /var/run/docker.sock}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./sockguard.yaml:/etc/sockguard/sockguard.yaml:ro
@@ -89,8 +91,9 @@ services:
       - no-new-privileges:true
     tmpfs:
       - /tmp
+    user: "65532:65532"
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - sockguard-socket:/var/run/sockguard:ro
       - portwing-stacks:/data/stacks
@@ -110,6 +113,13 @@ volumes:
   portwing-stacks:
   portwing-state:
 ```
+
+Sockguard needs the numeric group ID of the host Docker socket to open it, so export
+`DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)` before `docker compose up`.
+Portwing needs no `group_add` here, because it only talks to Sockguard's filtered
+socket. The port is published on loopback only. For remote access, configure
+Portwing TLS before widening that bind, or put a TLS-terminating reverse proxy in
+front.
 
 The baseline preset denies exec. The optional exec bundle requires
 [Sockguard 2.4.10 or newer](https://github.com/CodesWhat/sockguard/releases/tag/v2.4.10)
@@ -263,7 +273,7 @@ The denylist covers dynamic linker hijacking (`LD_*`), shell init-file injection
 
 **Service-name flag-injection filter.** Service names in `ComposeRequest.Services` are rejected if they start with `-`. Docker Compose passes service names as positional arguments; a name like `--privileged` would be interpreted as a flag, potentially escalating privileges or altering Compose behaviour.
 
-These controls structurally prevent the class of root RCE via compose inputs demonstrated in Coolify (CVE-2025-64419 and CVE-2025-66209 through CVE-2025-66213).
+These controls structurally prevent the class of root RCE via compose inputs demonstrated in Coolify (CVE-2025-64419 and CVE-2025-66209 through CVE-2025-66213), which are command-injection bugs: CVE-2025-64419 through docker-compose.yaml parameters, the rest through other operator-supplied names and paths. They don't inspect a Compose file for privileged or host-mount directives such as `privileged: true` or a Docker socket bind. Coolify's 2026-12-01 advisory ([GHSA-8g8g-9pv7-8jmg](https://github.com/coollabsio/coolify/security/advisories/GHSA-8g8g-9pv7-8jmg)), "Incomplete Docker Compose validation allows host compromise and cross-tenant access", is in that second class. That class is contained only when Portwing runs behind Sockguard with one of its presets, which inspect container-create bodies and deny host binds by default. Without Sockguard the agent doesn't block it.
 
 ---
 

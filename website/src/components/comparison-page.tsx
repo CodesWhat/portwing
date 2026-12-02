@@ -79,9 +79,11 @@ const QUICK_START = `docker run -d \\
   --name portwing \\
   --read-only --cap-drop=ALL \\
   --security-opt no-new-privileges:true \\
+  --group-add $(stat -c '%g' /var/run/docker.sock) \\
   -v /var/run/docker.sock:/var/run/docker.sock:ro \\
+  -v portwing-state:/data/credentials \\
   -e TOKEN_HASH="$PORTWING_TOKEN_HASH" \\
-  -p 3000:3000 \\
+  -p 127.0.0.1:3000:3000 \\
   ${SITE_CONFIG.dockerImage}:${SITE_CONFIG.version}`;
 
 export function ComparisonPage({

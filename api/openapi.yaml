@@ -1205,7 +1205,11 @@ paths:
       description: >
         Alias for `/_portwing/metrics`. Exposes Portwing agent metrics in
         Prometheus text exposition format (version 0.0.4). Bearer auth
-        required.
+        required. In standard mode, `GET` and `HEAD` on this route also accept
+        the separate read-only credential from `PORTWING_METRICS_AUTH_FILE`,
+        sent the same way as the standard credential. No other route accepts
+        it, including `/_portwing/metrics`, which answers it with the usual
+        401.
 
         Provided for compatibility with default Prometheus scrape configs
         that expect metrics at `/metrics`.
