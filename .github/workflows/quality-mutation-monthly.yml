@@ -744,20 +744,25 @@ jobs:
             # Measured 82.56% in run 33901506579 (2026-09-04): killed 71,
             # lived 15 across ./internal/edge.
             floor: 80
-            # Runs with 2 workers and a 35 minute budget. Runs 46969231706
-            # (job 143778868609, 20:58:42 to 21:05:31) and 46801505866 (job
-            # 143188820939, 03:18:48 to 03:25:48) both lost this leg to
-            # "The runner has received a shutdown signal" (exit 143) about 7
-            # minutes in, with the same last completed mutant
-            # (key_rotation.go:70:36), while the gating edge leg stayed up for
-            # 34 minutes. The leg passed on 2026-11-29 (run 46324624017, 8.3
-            # min) before internal/edge gained proxy_connect.go and its tests
-            # on 2026-11-30, so the load that trips the runner's CPU or memory
-            # ceiling is the default one-worker-per-CPU fan-out over that
-            # larger test binary. Fewer workers is the remedy this file
-            # already applies to every other leg that hit the ceiling.
+            # Runs with 2 workers, a 35 minute budget and a hard memory and
+            # CPU cap on the whole gremlins process tree (memory_max_gb, applied
+            # by the step below). Runs 46801505866, 46969231706 and
+            # 46983642304 (edge jobs 143188820939, 143778868609, 143831320287)
+            # all lost this leg to exit 143 ("The runner has received a
+            # shutdown signal") while the gating edge leg stayed up for 34
+            # minutes. The only two mutants that TIMED OUT in each run,
+            # client.go:1701:23 INVERT_LOGICAL and client.go:1866:5
+            # INVERT_LOOPCTRL (a break turned into a continue in the response
+            # read loop), were reported 2.5 to 5 minutes before the kill, and
+            # the log stopped between mutant reports every time. Gremlins
+            # cancels only `go test` at its deadline, so a runaway mutant keeps
+            # running next to the runner agent until the VM gives out. Dropping
+            # to 2 workers only moved the kill from minute 7 to minute 10, so
+            # the load is not the fan-out. The cap makes the kernel kill the
+            # runaway process inside its own cgroup instead.
             workers: 2
             timeout_minutes: 35
+            memory_max_gb: 10
             packages: |
               ./internal/edge|edge|85.54
           - group: generic
@@ -893,6 +898,50 @@ jobs:
           # it against the gating matrix and fails if a floor here drifts,
           # or if a gating package is missing from every group or
           # duplicated across two.
+          # A group with memory_max_gb runs gremlins and everything it spawns
+          # (go build, the compiled test binaries) inside one transient cgroup
+          # scope with a hard memory cap, no swap, and CPU held to 3 of the
+          # runner's 4 vCPUs. sudo is the documented passwordless path on
+          # GitHub-hosted runners (release.yml does the same for grype);
+          # systemd-run drops back to the runner uid and gid, and the PATH
+          # carries through env because sudo resets it. OOMPolicy=continue
+          # makes the kernel kill only the runaway process rather than the
+          # whole scope, so gremlins sees a failed test run and moves on.
+          # ulimit -v is no substitute: Go reserves far more address space
+          # than it uses.
+          resource_cap=()
+          sampler_pid=""
+          if [ -n "${MATRIX_MEMORY_MAX_GB:-}" ]; then
+            resource_cap=(
+              sudo -E env "PATH=${PATH}"
+              systemd-run --scope --quiet --collect
+              -p "MemoryMax=${MATRIX_MEMORY_MAX_GB}G"
+              -p MemorySwapMax=0
+              -p CPUQuota=300%
+              -p OOMPolicy=continue
+              --uid="$(id -u)" --gid="$(id -g)"
+            )
+            # Prove the cap took before spending 30 minutes under a scope
+            # that silently is not one. The single quotes are deliberate: the
+            # inner shell expands them, inside the scope.
+            # shellcheck disable=SC2016
+            if ! "${resource_cap[@]}" bash -c 'cg="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"; echo "advisory: scope ${cg} memory.max=$(cat "${cg}/memory.max") swap.max=$(cat "${cg}/memory.swap.max" 2>/dev/null || echo n/a) cpu.max=$(cat "${cg}/cpu.max")"; command -v gremlins go'; then
+              echo "advisory: could not start the capped scope for ${MATRIX_GROUP}; refusing to run uncapped" >&2
+              exit 1
+            fi
+            # Memory and CPU samples while the leg runs, so the next runaway
+            # is in the log with its process name. Bounded to 60 minutes and
+            # stopped on exit.
+            (
+              for _ in $(seq 1 180); do
+                sleep 20
+                echo "advisory: sample $(date -u +%T) $(free -m | awk 'NR==2{printf "used=%sM avail=%sM", $3, $7}') top: $(ps -eo comm,rss,pcpu --sort=-rss | awk 'NR>1 && NR<=4{printf "%s:%sK:%s%% ", $1, $2, $3}')"
+              done
+            ) &
+            sampler_pid=$!
+            trap 'kill "${sampler_pid}" 2>/dev/null || true' EXIT
+          fi
+
           while IFS='|' read -r package name _ coefficient; do
             [ -n "${package}" ] || continue
 
@@ -929,7 +978,7 @@ jobs:
                 ;;
             esac
 
-            if ! gremlins unleash --tags="" \
+            if ! "${resource_cap[@]+"${resource_cap[@]}"}" gremlins unleash --tags="" \
               "${advisory_flags[@]}" \
               "${default_mutator_flags[@]}" \
               "${coefficient_args[@]+"${coefficient_args[@]}"}" \
@@ -1024,6 +1073,8 @@ jobs:
           GOFLAGS: ""
           PACKAGES: ${{ matrix.packages }}
           MATRIX_WORKERS: ${{ matrix.workers }}
+          MATRIX_MEMORY_MAX_GB: ${{ matrix.memory_max_gb }}
+          MATRIX_GROUP: ${{ matrix.group }}
 
       - name: Upload advisory rows and reports
         if: always()
