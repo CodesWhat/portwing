@@ -599,6 +599,15 @@ func TestRunShutdownWaitsForAnActiveHealthConnection(t *testing.T) {
 	if _, err := io.WriteString(conn, "GET /health HTTP/1.1\r\nHost: "+addr+"\r\n"); err != nil {
 		t.Fatal(err)
 	}
+	// The listener hands connections out in order, so once a second request
+	// has been served the first connection is certainly tracked. Without this
+	// a loaded machine can cancel while it still sits in the accept backlog,
+	// where Shutdown never sees it.
+	resp, err := http.Get("http://" + addr + "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
 	cancel()
 	time.Sleep(50 * time.Millisecond)
 	select {
