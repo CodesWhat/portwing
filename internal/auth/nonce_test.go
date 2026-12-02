@@ -376,25 +376,34 @@ func BenchmarkNonceCapacityRefusal(b *testing.B) {
 }
 
 // After a backward wall step, a later nonce can expire before an earlier one.
-// Eviction must reclaim it rather than stop at the first unexpired entry.
+// Eviction must reclaim it rather than stop at the first unexpired entry. The
+// monotonic clock only moves forward: "first" is expired on it but not on the
+// wall clock, "second" is expired on both.
 func TestNonceLRU_EvictsExpiredBehindUnexpired(t *testing.T) {
 	t.Parallel()
 	lru := NewNonceLRU(2, 60)
 	t.Cleanup(lru.Close)
 	base := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
-	cur := base
+	mono0 := time.Date(2026, 11, 3, 6, 0, 0, 0, time.UTC)
+	cur, mono := base, mono0
+	monoSeen := map[time.Time]time.Time{}
 	lru.now = func() time.Time { return cur }
-	lru.elapsed = func(seen, now time.Time) time.Duration { return now.Sub(seen) }
+	lru.elapsed = func(seen, _ time.Time) time.Duration { return mono.Sub(monoSeen[seen]) }
 
 	if err := lru.Add("first"); err != nil {
 		t.Fatal(err)
 	}
+	monoSeen[cur] = mono
 	cur = base.Add(-10 * time.Minute) // wall clock steps back
+	mono = mono0.Add(time.Second)
 	if err := lru.Add("second"); err != nil {
 		t.Fatal(err)
 	}
-	// Past the TTL for "second" but not for "first".
+	monoSeen[cur] = mono
+	// Past the TTL for "second" on both clocks, and for "first" on the
+	// monotonic clock only; the wall clock has not reached first+ttl.
 	cur = base.Add(-10*time.Minute + 3*time.Minute)
+	mono = mono0.Add(lru.ttl + 2*time.Second)
 	if err := lru.Add("third"); err != nil {
 		t.Fatalf("at capacity with an expired entry behind an unexpired one: %v", err)
 	}
@@ -403,5 +412,109 @@ func TestNonceLRU_EvictsExpiredBehindUnexpired(t *testing.T) {
 	}
 	if !lru.Seen("first") || !lru.Seen("third") {
 		t.Fatal("unexpired nonces were evicted")
+	}
+}
+
+// At capacity with the front entry inside the TTL on the monotonic clock, Add
+// refuses after one elapsed call instead of scanning every entry.
+func TestNonceLRU_CapacityRefusalSkipsScanWhenFrontUnexpired(t *testing.T) {
+	t.Parallel()
+	const n = 50
+	lru := NewNonceLRU(n, 60)
+	t.Cleanup(lru.Close)
+	base := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
+	cur := base
+	lru.now = func() time.Time { return cur }
+	for i := range n {
+		if err := lru.Add(fmt.Sprint(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := 0
+	lru.elapsed = func(_, _ time.Time) time.Duration {
+		calls++
+		return time.Second
+	}
+	cur = base.Add(time.Second)
+	if err := lru.Add("overflow"); !errors.Is(err, ErrNonceCapacity) {
+		t.Fatalf("Add at capacity = %v, want ErrNonceCapacity", err)
+	}
+	if calls != 1 {
+		t.Fatalf("elapsed called %d times, want 1 (no scan)", calls)
+	}
+	if lru.Len() != n || lru.Seen("overflow") {
+		t.Fatalf("cache changed on refusal: len=%d", lru.Len())
+	}
+}
+
+// With the front entry expired on the monotonic clock the full scan runs and
+// reclaims space; an entry at exactly the TTL is retained and refuses.
+func TestNonceLRU_CapacityScanRunsWhenFrontExpiredMonotonic(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		elapsed     time.Duration
+		wantScanned bool
+	}{
+		{"before ttl", 60*time.Second + 1, false},
+		{"exactly ttl", 120 * time.Second, false},
+		{"past ttl", 120*time.Second + 1, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lru := NewNonceLRU(2, 60)
+			t.Cleanup(lru.Close)
+			base := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
+			cur := base
+			lru.now = func() time.Time { return cur }
+			for _, n := range []string{"a", "b"} {
+				if err := lru.Add(n); err != nil {
+					t.Fatal(err)
+				}
+			}
+			calls := 0
+			lru.elapsed = func(_, _ time.Time) time.Duration {
+				calls++
+				return tc.elapsed
+			}
+			cur = base.Add(tc.elapsed)
+			err := lru.Add("c")
+			if tc.wantScanned {
+				if err != nil {
+					t.Fatalf("expired front did not free capacity: %v", err)
+				}
+				if calls < 2 {
+					t.Fatalf("elapsed called %d times, want a full scan", calls)
+				}
+				if lru.Seen("a") || lru.Seen("b") || !lru.Seen("c") {
+					t.Fatal("scan did not reclaim the expired entries")
+				}
+				return
+			}
+			if !errors.Is(err, ErrNonceCapacity) {
+				t.Fatalf("Add = %v, want ErrNonceCapacity", err)
+			}
+			if calls != 1 || !lru.Seen("a") || !lru.Seen("b") {
+				t.Fatalf("calls=%d, entries retained=%v/%v", calls, lru.Seen("a"), lru.Seen("b"))
+			}
+		})
+	}
+}
+
+// A hand-built cache with no capacity has no front entry to inspect. The
+// precheck must not claim the front is unexpired, and Add still refuses
+// without recording anything.
+func TestNonceLRU_ZeroCapacityHasNoFrontAndRefuses(t *testing.T) {
+	t.Parallel()
+	lru := &NonceLRU{seen: map[string]time.Time{}, maxSize: 0, ttl: time.Minute}
+	if lru.frontUnexpiredMonotonic(time.Now()) {
+		t.Fatal("frontUnexpiredMonotonic = true on an empty cache, want false")
+	}
+	if err := lru.Add("n"); !errors.Is(err, ErrNonceCapacity) {
+		t.Fatalf("Add = %v, want ErrNonceCapacity", err)
+	}
+	if len(lru.seen) != 0 || lru.order.Len() != 0 {
+		t.Fatalf("cache recorded a nonce it refused: seen=%d order=%d", len(lru.seen), lru.order.Len())
 	}
 }

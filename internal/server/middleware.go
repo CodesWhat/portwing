@@ -156,12 +156,22 @@ func limiterKey(ip string) string {
 		return ip
 	}
 	addr = addr.WithZone("").Unmap()
+	// Build the key in a stack buffer and hand back the caller's string when it
+	// is already the key, which it is for every plain IPv4 address. That keeps
+	// this per-request call from allocating.
+	var buf [48]byte
+	var key []byte
 	if addr.Is4() {
-		return addr.String()
+		key = addr.AppendTo(buf[:0])
+	} else {
+		// Prefix only errors for a bit count outside 0-128, never for 64.
+		prefix, _ := addr.Prefix(64)
+		key = prefix.AppendTo(buf[:0])
 	}
-	// Prefix only errors for a bit count outside 0-128, never for 64.
-	prefix, _ := addr.Prefix(64)
-	return prefix.String()
+	if string(key) == ip {
+		return ip
+	}
+	return string(key)
 }
 
 type ipAttempts struct {
