@@ -1239,6 +1239,15 @@ func TestExecute_HostAndPortInSeparateVariablesAreCovered(t *testing.T) {
 	}
 }
 
+// Reading the stack's files is best effort: a stacks directory that can't be
+// opened contributes nothing and doesn't fail the request.
+func TestStackRegistryTexts_UnopenableStacksDirYieldsNothing(t *testing.T) {
+	cm := &ComposeManager{stacksDir: filepath.Join(t.TempDir(), "missing")}
+	if texts := cm.stackRegistryTexts(ComposeRequest{StackName: "app"}); texts != nil {
+		t.Fatalf("stackRegistryTexts = %q, want nothing", texts)
+	}
+}
+
 func TestSplitRegistryPort(t *testing.T) {
 	for _, tc := range []struct {
 		server, host, port string

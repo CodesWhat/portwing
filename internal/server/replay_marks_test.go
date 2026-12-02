@@ -139,3 +139,40 @@ func TestReplayMarks_ServerWithoutStateDir(t *testing.T) {
 		t.Fatalf("Shutdown: %v", err)
 	}
 }
+
+// A state directory that can't hold marks is reported, and the server still
+// starts and verifies requests on the start-time check.
+func TestReplayMarks_ServerWarnsWhenStateDirIsMissing(t *testing.T) {
+	useRealStartupFloor(t)
+	logs := installAttrLogCapture(t)
+	pub, priv := newKey(t)
+	s := newMarksServer(t, filepath.Join(t.TempDir(), "missing"), pub)
+	if !logs.find("replay marks are not fully active", "state_dir=") {
+		t.Fatal("a state directory that can't hold marks was not reported")
+	}
+	if rec := doV3(s, signedInfo(t, priv, time.Now().Unix())); rec.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200", rec.Code)
+	}
+}
+
+// A shutdown whose flush fails logs it and still completes.
+func TestReplayMarks_ServerShutdownLogsAFailedFlush(t *testing.T) {
+	useRealStartupFloor(t)
+	logs := installAttrLogCapture(t)
+	pub, priv := newKey(t)
+	dir := t.TempDir()
+	s := newMarksServer(t, dir, pub)
+	if rec := doV3(s, signedInfo(t, priv, time.Now().Unix())); rec.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200", rec.Code)
+	}
+	// With the directory gone the flush can't create its temporary file.
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Shutdown(context.Background()); err != nil {
+		t.Fatalf("a failed flush must not fail Shutdown: %v", err)
+	}
+	if !logs.find("could not persist replay marks at shutdown") {
+		t.Fatal("the failed flush was not logged")
+	}
+}

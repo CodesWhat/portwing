@@ -465,6 +465,47 @@ func TestReplayMarks_ConcurrentForwardDatedRequestsCoalesce(t *testing.T) {
 	}
 }
 
+// A flush with nothing the file doesn't already hold writes nothing: not when
+// no mark was recorded, and not twice for the same marks.
+func TestReplayMarks_FlushWithNothingDirtyWritesNothing(t *testing.T) {
+	reg, _, pub, priv := testSetup(t)
+	now := marksBase
+	pinVerifyClock(t, now)
+	dir := t.TempDir()
+	c := marksCache(t, dir, now.Add(-time.Minute))
+	file := filepath.Join(dir, ReplayMarksFileName)
+
+	if err := c.FlushReplayMarks(); err != nil {
+		t.Fatalf("flush with no marks: %v", err)
+	}
+	if _, err := os.Stat(file); err == nil {
+		t.Fatal("a flush with no marks wrote the file")
+	}
+
+	if err := verifyMarks(reg, c, signedFor(t, "v2", priv, pub, now.Unix(), randomNonce(t))); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.FlushReplayMarks(); err != nil {
+		t.Fatalf("first flush: %v", err)
+	}
+	first, err := os.Stat(file)
+	if err != nil {
+		t.Fatalf("first flush wrote nothing: %v", err)
+	}
+
+	// Remove the file: a second flush that wrongly rewrote it would bring it
+	// back.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.FlushReplayMarks(); err != nil {
+		t.Fatalf("second flush: %v", err)
+	}
+	if _, err := os.Stat(file); err == nil {
+		t.Fatalf("a flush with nothing new rewrote the file (first written %v)", first.ModTime())
+	}
+}
+
 // 7. A failing write accepts the request, backs off, and recovers.
 func TestReplayMarks_WriteFailureAcceptsAndRecovers(t *testing.T) {
 	reg, _, pub, priv := testSetup(t)

@@ -162,12 +162,11 @@ func loadReplayMarks(path string) (replayMarksFile, bool) {
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxReplayMarksBytes+1))
+	if err == nil && len(data) > maxReplayMarksBytes {
+		err = fmt.Errorf("exceeds %d bytes", maxReplayMarksBytes)
+	}
 	if err != nil {
 		slog.Warn("ignoring replay marks file", "path", path, "error", err)
-		return replayMarksFile{}, false
-	}
-	if len(data) > maxReplayMarksBytes {
-		slog.Warn("ignoring replay marks file", "path", path, "error", fmt.Errorf("exceeds %d bytes", maxReplayMarksBytes))
 		return replayMarksFile{}, false
 	}
 	var file replayMarksFile
@@ -320,9 +319,7 @@ func (m *replayMarks) snapshotLocked() map[string]int64 {
 }
 
 func (m *replayMarks) write(snap map[string]int64) error {
-	data, err := json.Marshal(replayMarksFile{Version: 1, Window: m.window, Marks: snap})
-	if err != nil {
-		return err
-	}
+	// A struct of ints and a map[string]int64 always encodes.
+	data, _ := json.Marshal(replayMarksFile{Version: 1, Window: m.window, Marks: snap})
 	return WriteStateFile(m.path, data)
 }
