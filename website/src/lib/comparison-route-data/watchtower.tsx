@@ -61,8 +61,8 @@ bot|MCP Server (AI-Native)|Portwing ships five read-only MCP tools for container
       authenticated foothold on a Docker host. These tools solve different problems; Drydock can
       handle centralized update workflows with Portwing as the agent on each host. The archived
       containrrr project's maintained successor is{" "}
-      <a href="https://github.com/nicholas-fedor/watchtower">nicholas-fedor/watchtower</a> (v1.23.2,
-      2026-10-22); this comparison covers the archived v1.7.1 release, reviewed October 26, 2026.
+      <a href="https://github.com/nicholas-fedor/watchtower">nicholas-fedor/watchtower</a> (v1.24.3,
+      2026-11-30); this comparison covers the archived v1.7.1 release, reviewed December 2, 2026.
     </p>
   ),
   migrationTitle: "Using Watchtower today?",

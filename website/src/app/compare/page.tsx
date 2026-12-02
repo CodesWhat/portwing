@@ -11,7 +11,7 @@ export const metadata: Metadata = {
   // absolute: this title already carries the brand; opt out of the root template.
   title: { absolute: "Portwing vs Alternatives — Remote Docker Agent Comparisons" },
   description:
-    "Evidence-backed comparisons of Portwing with Portainer Agent, Komodo Periphery, Arcane Agent, Hawser, and adjacent Docker tools. Reviewed October 26, 2026.",
+    "Evidence-backed comparisons of Portwing with Portainer Agent, Komodo Periphery, Arcane Agent, Hawser, and adjacent Docker tools. Reviewed December 2, 2026.",
   keywords: [
     "portainer agent alternative",
     "komodo periphery alternative",
@@ -28,7 +28,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: "Portwing vs Alternatives — Remote Docker Agent Comparisons",
     description:
-      "Compare Portwing with Portainer Agent, Komodo Periphery, Arcane Agent, Hawser, and adjacent Docker tools using the October 26, 2026 primary-source review.",
+      "Compare Portwing with Portainer Agent, Komodo Periphery, Arcane Agent, Hawser, and adjacent Docker tools using the December 2, 2026 primary-source review.",
     url: `${BASE_URL}/compare`,
     siteName: SITE_CONFIG.name,
     locale: SITE_CONFIG.locale,
@@ -117,13 +117,13 @@ export default function ComparePage() {
             </h1>
             <p className="cp-sub">
               Current agent capabilities, controller tradeoffs, and deliberate non-goals — sourced
-              from published product documentation and reviewed October 26, 2026.
+              from published product documentation and reviewed December 2, 2026.
             </p>
             <p className="cp-sub">
               <Link href="/docs/competitive-landscape#direct-peers-reviewed">
                 Reviewed releases and source evidence
               </Link>
-              : Portainer 2.45.3, Komodo 2.3.4, Arcane 2.17.1 and Hawser 0.2.52.
+              : Portainer 2.45.4, Komodo 2.3.4, Arcane 3.2.1 and Hawser 0.2.54.
             </p>
           </div>
         </section>

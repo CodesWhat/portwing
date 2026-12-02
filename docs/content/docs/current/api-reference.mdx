@@ -694,3 +694,4 @@ curl -s -X POST \
 | `501` | Not implemented (stub Drydock endpoints) |
 | `502` | Docker daemon unreachable or returned an error (proxy) |
 | `503` | Docker daemon unreachable (health check) |
+| `504` | Deadline overrun on a proxied Docker request that carried the timeout hint or hit an auto-deadline route, with `X-Portwing-Code: request_timeout`. The daemon may still finish the operation. See [Drydock integration](/drydock-integration) |

@@ -82,7 +82,7 @@ The following variables govern how Portwing authenticates incoming requests. `TO
 |---|---|---|
 | `TOKEN` | — | Plaintext shared-secret token. Acceptable for local dev; prefer `TOKEN_HASH` in production. |
 | `TOKEN_FILE` | — | Path to a file whose trimmed contents are used as the token. Overrides `TOKEN`. |
-| `TOKEN_HASH` | — | Argon2id hash of the token (generate with `portwing hash-token`). Preferred over plaintext. |
+| `TOKEN_HASH` | — | Argon2id hash of the token (generate with `portwing hash-token`). Preferred over plaintext. The hash must be at least 16 bytes; a shorter one fails startup. Hashes from `portwing hash-token` are 32 bytes. |
 | `TOKEN_HASH_FILE` | — | Path to a file containing the Argon2id hash. Overrides `TOKEN_HASH`. |
 | `AUTHORIZED_KEYS` | — | Path to an Ed25519 `authorized_keys` file for per-client asymmetric authentication (Model B). `AUTHORIZED_KEYS_FILE` is an alias for this variable. |
 | `AUTHORIZED_KEYS_FILE` | — | Alias for `AUTHORIZED_KEYS`. |

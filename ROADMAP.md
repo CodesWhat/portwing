@@ -186,9 +186,9 @@ in with request-scoped registry credentials instead of sharing login state.
 Releases are published as a draft and promoted only after the image and
 packages are verified. See [CHANGELOG.md](CHANGELOG.md).
 
-**Next.** The Drydock controller side of request timeouts, cancel and enrollment
-lands in Drydock's next minor. Until then Portwing advertises the capabilities
-and Drydock ignores them. Fixes after v1.7.0 ship in the next patch release.
+**Next.** Drydock v1.9.0-rc.3 (prerelease) and later send the request-timeout
+hint and cancel. Enrollment isn't in a tagged Drydock release yet; see
+[COMPATIBILITY.md](COMPATIBILITY.md). Fixes after v1.7.0 ship in the next patch release.
 
 Controller-managed upgrade/rollback waves remain controller-owned. A controller can
 upgrade Portwing today with no agent change (the documented replacement sequence,
