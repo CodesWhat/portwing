@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -32,8 +33,13 @@ func preAuthTableLen(rl *RateLimiter) int {
 	return len(rl.preAuth)
 }
 
-func dialSlowSignedBody(t *testing.T, addr string) net.Conn {
+// dialSlowSignedBody sends well-formed signature headers for a 64-byte body and
+// never sends the body. Headers the agent can't use would be refused before the
+// body is read, so they would never hold a slot.
+func dialSlowSignedBody(t *testing.T, addr string, priv ed25519.PrivateKey) net.Conn {
 	t.Helper()
+	signed := httptest.NewRequest(http.MethodPost, "/_portwing/info", nil)
+	signEd25519Request(t, signed, make([]byte, 64), priv, time.Now().Unix(), freshNonce(t))
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -41,8 +47,12 @@ func dialSlowSignedBody(t *testing.T, addr string) net.Conn {
 	t.Cleanup(func() { _ = conn.Close() })
 	var raw strings.Builder
 	raw.WriteString("POST /_portwing/info HTTP/1.1\r\nHost: " + addr + "\r\nContent-Length: 64\r\n")
-	raw.WriteString(auth.HeaderSignature + ": bogus\r\n")
-	raw.WriteString(auth.HeaderSignatureVersion + ": " + auth.SignatureVersion2 + "\r\n\r\n")
+	for name, values := range signed.Header {
+		for _, v := range values {
+			raw.WriteString(name + ": " + v + "\r\n")
+		}
+	}
+	raw.WriteString("\r\n")
 	if _, err := conn.Write([]byte(raw.String())); err != nil {
 		t.Fatalf("write headers: %v", err)
 	}
@@ -64,7 +74,7 @@ func TestPreAuthSlowBodiesQueueTheSeventeenthRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < defaultMaxPreAuth; i++ {
-		dialSlowSignedBody(t, u.Host)
+		dialSlowSignedBody(t, u.Host, priv)
 	}
 	waitFor(t, func() bool { return preAuthRefs(rl, "127.0.0.1") == defaultMaxPreAuth })
 

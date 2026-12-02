@@ -497,7 +497,12 @@ Compose command against a private, request-scoped Docker config that is removed
 when the request ends. It's a copy of the agent's own Docker config minus any
 `credHelpers` or `auths` entry for `registryAuth.server`, so concurrent requests
 can't replace each other's registry login and the login is never written to the
-agent's config. Credential helpers and logins for other registries still work.
+agent's config. Credential helpers and logins for other registries still work. The server
+and the registry host in an image name match case-insensitively when the host is written in
+`registryAuth.server` or in the stack's compose files, `.env.drydock`, `.env` or the files the
+request sends, up to 32 spellings. A mixed-case host that only comes from the agent's own
+environment or a file the request didn't send isn't matched, so write it in lowercase there. See
+[Registry login isolation](/security-model) for the limits.
 Requests without `registryAuth` use the agent's Docker config unchanged.
 
 For the `logs` operation, `tail` defaults to 100 lines and is clamped to a

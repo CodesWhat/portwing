@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"Auths\":{\"a\":{}},\"AUTHS\":{\"b\":{}},\"CREDHELPERS\":{\"x\":\"y\"},\"credhelpers\":{\"x\":\"z\"}}")

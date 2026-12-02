@@ -13,5 +13,10 @@
   { "name": "FuzzEdgeInboundFrames", "pkg": "./internal/edge/" },
   { "name": "FuzzPrecheckSignatureHeaders", "pkg": "./internal/auth/" },
   { "name": "FuzzDrydockPayloads", "pkg": "./internal/adapter/drydock/" },
-  { "name": "FuzzComposeStackInputs", "pkg": "./internal/docker/" }
+  { "name": "FuzzComposeStackInputs", "pkg": "./internal/docker/" },
+  { "name": "FuzzParseTimeoutHeader", "pkg": "./internal/docker/" },
+  { "name": "FuzzParseForwardedHop", "pkg": "./internal/server/" },
+  { "name": "FuzzParseCursor", "pkg": "./internal/audit/" },
+  { "name": "FuzzParseAllowlists", "pkg": "./internal/config/" },
+  { "name": "FuzzParseOperatorConfig", "pkg": "./internal/docker/" }
 ]

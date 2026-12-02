@@ -443,6 +443,31 @@ func NewClient(cfg *config.Config, dockerClient *docker.Client, a adapter.EdgeAd
 	}
 }
 
+// newControllerDialer is the WebSocket dialer for the controller connection.
+// The 10s handshake bound is what keeps a controller that accepts the TCP
+// connection and then never answers from parking the reconnect loop.
+func newControllerDialer(tlsConfig *tls.Config) websocket.Dialer {
+	return websocket.Dialer{
+		TLSClientConfig:  tlsConfig,
+		HandshakeTimeout: 10 * time.Second,
+	}
+}
+
+// applyControllerProxy points dialer at proxyURL. An http or https proxy is
+// reached through our own CONNECT exchange, so a refusal is a retryable dial
+// error and its reply is size-bounded; any other scheme (socks5) is left to
+// gorilla's proxy support. A nil proxyURL dials direct.
+func (c *Client) applyControllerProxy(dialer *websocket.Dialer, proxyURL *url.URL) {
+	if proxyURL == nil {
+		return
+	}
+	if proxyURL.Scheme == "http" || proxyURL.Scheme == "https" {
+		dialer.NetDialContext = dialHTTPConnect(proxyURL, (&net.Dialer{}).DialContext, c.proxyRootCAs)
+		return
+	}
+	dialer.Proxy = func(*http.Request) (*url.URL, error) { return proxyURL, nil }
+}
+
 // Run is the main loop. It starts a minimal health server and then enters a
 // connect-retry loop with exponential backoff and jitter.
 func (c *Client) Run(ctx context.Context) error {
@@ -522,10 +547,7 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 
 		// Exponential backoff.
-		delay *= 2
-		if delay > maxDelay {
-			delay = maxDelay
-		}
+		delay = min(delay*2, maxDelay)
 	}
 }
 
@@ -687,23 +709,12 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	wsURL = strings.Replace(wsURL, "https://", "wss://", 1)
 	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
 
-	dialer := websocket.Dialer{
-		TLSClientConfig:  tlsConfig,
-		HandshakeTimeout: 10 * time.Second,
-	}
+	dialer := newControllerDialer(tlsConfig)
 	proxyURL, err := c.controllerProxy(wsURL)
 	if err != nil {
 		return false, fmt.Errorf("websocket dial: %w", err)
 	}
-	switch {
-	case proxyURL == nil:
-	case proxyURL.Scheme == "http" || proxyURL.Scheme == "https":
-		// The CONNECT exchange is ours, not gorilla's, so a proxy refusal is a
-		// retryable dial error and its reply is size-bounded.
-		dialer.NetDialContext = dialHTTPConnect(proxyURL, (&net.Dialer{}).DialContext, c.proxyRootCAs)
-	default:
-		dialer.Proxy = func(*http.Request) (*url.URL, error) { return proxyURL, nil }
-	}
+	c.applyControllerProxy(&dialer, proxyURL)
 
 	slog.Info("connecting to controller", "url", applog.RedactURL(wsURL))
 
@@ -1506,10 +1517,11 @@ func declaredBodySize(headers map[string]string) int64 {
 			continue
 		}
 		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-		if err != nil || n < 0 {
+		if err != nil {
 			return 0
 		}
-		return n
+		// A negative length is unusable and reads as none, the same as zero.
+		return max(n, 0)
 	}
 	return 0
 }
@@ -1521,14 +1533,15 @@ func declaredBodySize(headers map[string]string) int64 {
 // quarter: append's doubling would leave up to half of a large buffer unused
 // while the budget charged for all of it.
 func nextBodyCap(oldCap, need int, declared int64) int {
-	switch {
-	case oldCap == 0 && declared > 0 && declared <= maxRequestBodyStream:
+	// Plain ifs, not a switch: Go's coverage profile has no block for a case
+	// expression, so the mutation tool reads those as uncovered.
+	if oldCap == 0 && declared > 0 && declared <= maxRequestBodyStream {
 		return max(need, int(declared))
-	case oldCap < 1<<20:
-		return max(need, 2*oldCap, 4096)
-	default:
-		return max(need, oldCap+oldCap/4)
 	}
+	if oldCap < 1<<20 {
+		return max(need, 2*oldCap, 4096)
+	}
+	return max(need, oldCap+oldCap/4)
 }
 
 // growPendingBodyLocked makes room in pb.buf for extra more bytes and returns
@@ -2525,12 +2538,10 @@ func (s *outboundQueueState) signalLocked() {
 
 func (s *outboundQueueState) release(env protocol.Envelope) {
 	s.mu.Lock()
-	s.bytes -= outboundEnvelopeBytes(env)
-	if s.bytes < 0 {
-		// Tests and the handshake may inject unreserved envelopes directly. The
-		// production queue path always reserves through enqueue.
-		s.bytes = 0
-	}
+	// Tests and the handshake may inject unreserved envelopes directly, which
+	// would take the count below zero. The production queue path always
+	// reserves through enqueue.
+	s.bytes = max(s.bytes-outboundEnvelopeBytes(env), 0)
 	s.signalLocked()
 	s.mu.Unlock()
 }
@@ -2543,10 +2554,7 @@ func (s *outboundQueueState) closeAndDiscard(ch chan protocol.Envelope) {
 	for {
 		select {
 		case env := <-ch:
-			s.bytes -= outboundEnvelopeBytes(env)
-			if s.bytes < 0 {
-				s.bytes = 0
-			}
+			s.bytes = max(s.bytes-outboundEnvelopeBytes(env), 0)
 		default:
 			return
 		}
@@ -2693,11 +2701,7 @@ func msEdge(start time.Time) float64 {
 // max(2 * HEARTBEAT_INTERVAL, 60s). Exceeding it means pings have gone
 // unanswered, so the connection is treated as dead (SPEC §13.2).
 func readDeadline(heartbeatSeconds int) time.Duration {
-	d := 2 * time.Duration(heartbeatSeconds) * time.Second
-	if d < 60*time.Second {
-		d = 60 * time.Second
-	}
-	return d
+	return max(2*time.Duration(heartbeatSeconds)*time.Second, 60*time.Second)
 }
 
 func jitteredDuration(delay time.Duration) time.Duration {
@@ -2900,10 +2904,7 @@ func (d *deadlineResponseWriter) Write(p []byte) (int, error) {
 	written := 0
 	for {
 		d.arm()
-		chunk := p[written:]
-		if len(chunk) > opsWriteChunk {
-			chunk = chunk[:opsWriteChunk]
-		}
+		chunk := p[written:][:min(len(p)-written, opsWriteChunk)]
 		n, err := d.ResponseWriter.Write(chunk)
 		written += n
 		if err != nil || written >= len(p) {

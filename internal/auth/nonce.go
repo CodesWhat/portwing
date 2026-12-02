@@ -42,6 +42,9 @@ type NonceLRU struct {
 	// admissible before started can be replayed once after a restart. A zero
 	// value disables the startup floor. See beforeStartFloor.
 	started time.Time
+	// marks is the persisted per-key high-water mark of accepted timestamps, nil
+	// when off. See EnableReplayMarks.
+	marks *replayMarks
 }
 
 // beforeStartFloor reports whether a signed timestamp predates this process.
@@ -55,7 +58,9 @@ type NonceLRU struct {
 // whose clock is a hair behind, still verifies.
 //
 // A request signed with a timestamp ahead of the clock can stay admissible past
-// a restart; that forward-dated residual is on the roadmap.
+// a restart, because it is not older than the start. The replay marks cover
+// that: they refuse any timestamp at or below what the previous process
+// accepted from the same key. See EnableReplayMarks.
 func (l *NonceLRU) beforeStartFloor(ts time.Time) bool {
 	if l.started.IsZero() {
 		return false

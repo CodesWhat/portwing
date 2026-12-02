@@ -21,8 +21,9 @@ import (
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	limit := 0
 	if raw := r.URL.Query().Get("limit"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			limit = n
+		if n, err := strconv.Atoi(raw); err == nil {
+			// A zero or negative limit means no limit, the same as none given.
+			limit = max(n, 0)
 		}
 	}
 
