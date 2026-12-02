@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Five more fuzz targets cover parsers of request and operator input that had none: the `X-Portwing-Timeout-Ms` header, forwarded-for hops, the audit export cursor, the origin and host allowlists, and the operator's Docker `config.json`. They run in every fuzz tier and in ClusterFuzzLite, which brings the inventory to twenty.
+
 ## [v1.7.0] - 2026-11-30
 
 ### Security

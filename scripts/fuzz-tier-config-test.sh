@@ -29,6 +29,11 @@ fuzzers=(
 	"FuzzPrecheckSignatureHeaders|./internal/auth/"
 	"FuzzDrydockPayloads|./internal/adapter/drydock/"
 	"FuzzComposeStackInputs|./internal/docker/"
+	"FuzzParseTimeoutHeader|./internal/docker/"
+	"FuzzParseForwardedHop|./internal/server/"
+	"FuzzParseCursor|./internal/audit/"
+	"FuzzParseAllowlists|./internal/config/"
+	"FuzzParseOperatorConfig|./internal/docker/"
 )
 
 # --- seed-replay tier (PW-7.37) ----------------------------------------------
