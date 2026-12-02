@@ -200,9 +200,7 @@ func (c *Client) handleCancelFrame(ctx context.Context, sender adapter.MessageSe
 	// cut to size: a still-pending enrollment code that fits the field would
 	// otherwise be stored and exported verbatim.
 	reason := c.redactEnrollCode(applog.StripControl(msg.Reason))
-	if len(reason) > protocol.MaxCancelReasonLen {
-		reason = reason[:protocol.MaxCancelReasonLen]
-	}
+	reason = reason[:min(len(reason), protocol.MaxCancelReasonLen)]
 
 	// A pending upload is the existing request-cancelled behavior, with no
 	// frame, so dd:cancel is a strict superset of it.

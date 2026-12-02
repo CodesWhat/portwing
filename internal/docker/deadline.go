@@ -61,10 +61,8 @@ var (
 // mode answer a coded 504 only to callers that opted in.
 func RequestDeadline(method, path string, hintMs int64, haveHint bool, def time.Duration) (time.Duration, bool) {
 	if haveHint && hintMs > 0 {
-		d := MaxRequestTimeout
-		if hintMs < int64(MaxRequestTimeout/time.Millisecond) {
-			d = time.Duration(hintMs) * time.Millisecond
-		}
+		// Clamp before converting so a huge hint cannot overflow Duration.
+		d := time.Duration(min(hintMs, int64(MaxRequestTimeout/time.Millisecond))) * time.Millisecond
 		return max(d, MinRequestTimeout), true
 	}
 	// REQUEST_TIMEOUT=0 disables the total timeout, so the auto rules (which only
@@ -83,10 +81,13 @@ func RequestDeadline(method, path string, hintMs int64, haveHint bool, def time.
 		if err != nil {
 			return def, false
 		}
-		if t < 0 || t > int64(MaxRequestTimeout/time.Second) {
+		if t < 0 {
 			return MaxRequestTimeout, true
 		}
-		return min(max(def, time.Duration(t)*time.Second+stopTimeoutMargin), MaxRequestTimeout), true
+		// Clamp before converting so a huge t cannot overflow Duration; any t
+		// at or past the cap lands on MaxRequestTimeout below anyway.
+		grace := time.Duration(min(t, int64(MaxRequestTimeout/time.Second))) * time.Second
+		return min(max(def, grace+stopTimeoutMargin), MaxRequestTimeout), true
 	}
 	return def, false
 }

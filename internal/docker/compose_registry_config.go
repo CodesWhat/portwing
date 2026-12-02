@@ -368,14 +368,13 @@ func newRegistryConfigDir(operatorDir, rawServer string, hostSpellings ...string
 	op := newOperatorConfig()
 	if operatorDir != "" {
 		raw, readErr := os.ReadFile(filepath.Join(operatorDir, "config.json")) // #nosec G304 -- operator-controlled Docker config path.
-		switch {
-		case readErr == nil:
+		if readErr == nil {
 			parsed, parseErr := parseOperatorConfig(raw)
 			if parseErr != nil {
 				return "", nil, parseErr
 			}
 			op = parsed
-		case !errors.Is(readErr, os.ErrNotExist):
+		} else if !errors.Is(readErr, os.ErrNotExist) {
 			return "", nil, fmt.Errorf("reading docker config: %w", readErr)
 		}
 	}
