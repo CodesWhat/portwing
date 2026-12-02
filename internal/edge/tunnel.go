@@ -641,10 +641,7 @@ func (d *execDemuxer) decode(chunk []byte) ([]byte, error) {
 			continue
 		}
 
-		n := len(chunk) - r
-		if n > d.remaining {
-			n = d.remaining
-		}
+		n := min(len(chunk)-r, d.remaining)
 		w += copy(chunk[w:w+n], chunk[r:r+n])
 		d.remaining -= n
 		r += n
