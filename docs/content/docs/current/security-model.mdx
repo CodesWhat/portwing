@@ -70,6 +70,8 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    group_add:
+      - "${DOCKER_SOCK_GID:?set to the GID of /var/run/docker.sock}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./sockguard.yaml:/etc/sockguard/sockguard.yaml:ro
@@ -89,8 +91,9 @@ services:
       - no-new-privileges:true
     tmpfs:
       - /tmp
+    user: "65532:65532"
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - sockguard-socket:/var/run/sockguard:ro
       - portwing-stacks:/data/stacks
@@ -110,6 +113,13 @@ volumes:
   portwing-stacks:
   portwing-state:
 ```
+
+Sockguard needs the numeric group ID of the host Docker socket to open it, so export
+`DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)` before `docker compose up`.
+Portwing needs no `group_add` here, because it only talks to Sockguard's filtered
+socket. The port is published on loopback only. For remote access, configure
+Portwing TLS before widening that bind, or put a TLS-terminating reverse proxy in
+front.
 
 The baseline preset denies exec. The optional exec bundle requires
 [Sockguard 2.4.1 or newer](https://github.com/CodesWhat/sockguard/releases/tag/v2.4.1)

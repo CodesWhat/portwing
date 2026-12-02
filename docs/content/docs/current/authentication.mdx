@@ -218,8 +218,9 @@ reordering query parameters therefore invalidates the signature. For an empty
 body, use the SHA-256 of the empty string:
 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
 
-Unversioned legacy signatures remain accepted only for query-free requests.
-Any request with a query string must use signature version 2. This permits a
+Unversioned legacy signatures remain accepted only for query-free requests
+whose path needs no percent-escaping. Any request with a query string, or with
+a path that changes when escaped, must use signature version 2 or later. This permits a
 bounded migration without retaining query-tampering exposure.
 
 ### Signature version 3 (audience-bound)
