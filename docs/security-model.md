@@ -137,7 +137,7 @@ it. Other registries keep the operator's helpers and logins. When the operator's
 does (lowercased, scheme and path removed, Docker Hub's `index.docker.io`,
 `registry-1.docker.io` and `https://index.docker.io/v1/` all `docker.io`), and
 the login argument, the file-store pin and the entries removed from the copy all
-come from that one name. If the agent's environment sets `DOCKER_AUTH_CONFIG`,
+come from that one name. Docker looks a credential up under the exact host spelling an image names, so any other-case spelling of that host found in `registryAuth.server`, the stack's compose files, `.env.drydock`, `.env` and the files the request sent (`Reg.Example.COM` for `reg.example.com`) also gets the file-store pin and a copy of the saved login. A mixed-case host that appears only where the agent doesn't read, such as a Dockerfile already on disk that the request didn't send or a value taken from the agent's own environment, isn't covered, so write registry hosts in lowercase there. If the agent's environment sets `DOCKER_AUTH_CONFIG`,
 the Compose and `docker login` children get it with that registry removed
 (other registries stay, and the variable is dropped when none are left), so the
 environment can't hand Compose the operator's identity for it. Two overlapping deploys with different logins to

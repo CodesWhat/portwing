@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- A mixed-case registry host in an image reference no longer misses the request's registry login. Docker looks a credential up under the exact host spelling an image names, so with `registryAuth.server` set to `reg.example.com` and an image written `Reg.Example.COM/team/app`, the file-store pin and the saved login (both lowercase only) were missed, and the pull went to the operator's credential helper or ran anonymous. Any other-case spelling of the supplied host found in `registryAuth.server`, the stack's compose files, `.env.drydock`, `.env` and the files the request sent now gets the same pin and a copy of the saved login, up to 32 spellings. This includes the Docker Hub names. A mixed-case host that appears only in a file the request didn't send (such as a Dockerfile already on disk) or in the agent's own environment isn't covered, so write registry hosts in lowercase there.
+
 ## [v1.7.0] - 2026-11-30
 
 ### Security

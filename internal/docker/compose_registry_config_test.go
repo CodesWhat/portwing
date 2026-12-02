@@ -3,12 +3,14 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1101,4 +1103,362 @@ func TestNewRegistryConfigDir_NoDetectedStoreWhenHelperMissingOrConfigured(t *te
 			}
 		})
 	}
+}
+
+// fakeSavingDocker installs a docker whose login saves PORTWING_TEST_ENTRY
+// under the server it was given (its last argument), keeping the rest of the
+// file, and whose other invocations copy the config to compose-config.json in
+// the returned directory. The config must already carry an auths entry.
+func fakeSavingDocker(t *testing.T, entry string) (out string) {
+	t.Helper()
+	out = t.TempDir()
+	binDir := t.TempDir()
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = login ]; then\n" +
+		"  for last; do :; done\n" +
+		"  cat >/dev/null\n" +
+		"  sed \"s#\\\"auths\\\":{#\\\"auths\\\":{\\\"$last\\\":$PORTWING_TEST_ENTRY,#\" \"$DOCKER_CONFIG/config.json\" > \"$DOCKER_CONFIG/config.json.new\"\n" +
+		"  mv \"$DOCKER_CONFIG/config.json.new\" \"$DOCKER_CONFIG/config.json\"\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"cp \"$DOCKER_CONFIG/config.json\" \"$PORTWING_TEST_OUT/compose-config.json\"\n" +
+		"exit 0\n"
+	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(script), 0o755); err != nil { // #nosec G306 -- test stand-in must be executable.
+		t.Fatal(err)
+	}
+	t.Setenv("PORTWING_TEST_OUT", out)
+	t.Setenv("PORTWING_TEST_ENTRY", entry)
+	t.Setenv("PATH", binDir+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	return out
+}
+
+const spellingTestEntry = `{"auth":"YWxpY2U6cHc="}`
+
+type decodedConfig struct {
+	Auths       map[string]json.RawMessage `json:"auths"`
+	CredsStore  string                     `json:"credsStore"`
+	CredHelpers map[string]string          `json:"credHelpers"`
+}
+
+// runSpellingRequest runs a request with registryAuth against the saving fake
+// docker and returns the config Compose ran with. seed writes files into the
+// stack directory before the request.
+func runSpellingRequest(t *testing.T, req ComposeRequest, seed map[string]string) decodedConfig {
+	t.Helper()
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("DOCKER_CONFIG", writeOperatorConfig(t, `{"credsStore":"operator-store","auths":{"ghcr.io":{"auth":"Z2g="}}}`))
+	out := fakeSavingDocker(t, spellingTestEntry)
+	cm := newIsolationManager(t, "app")
+	for name, body := range seed {
+		if err := os.WriteFile(filepath.Join(cm.stacksDir, "app", name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req.StackName = "app"
+	resp, err := cm.Execute(t.Context(), req)
+	if err != nil || !resp.Success {
+		t.Fatalf("Execute = %+v, %v", resp, err)
+	}
+	var cfg decodedConfig
+	if err := json.Unmarshal(mustReadFile(t, filepath.Join(out, "compose-config.json")), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.CredsStore != "operator-store" {
+		t.Errorf("credsStore = %q, want operator-store kept", cfg.CredsStore)
+	}
+	if _, ok := cfg.Auths["ghcr.io"]; !ok {
+		t.Error("auths for another registry were dropped")
+	}
+	return cfg
+}
+
+// wantSpellingKeys checks that the config carries the file-store pin and the
+// saved login under each key.
+func wantSpellingKeys(t *testing.T, cfg decodedConfig, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		if got, ok := cfg.CredHelpers[key]; !ok || got != "" {
+			t.Errorf("credHelpers[%q] = %q (present %v), want the file-store pin", key, got, ok)
+		}
+		if got := string(cfg.Auths[key]); got != spellingTestEntry {
+			t.Errorf("auths[%q] = %s, want the saved entry %s", key, got, spellingTestEntry)
+		}
+	}
+}
+
+func TestExecute_MixedCaseImageHostGetsPinAndLogin(t *testing.T) {
+	cfg := runSpellingRequest(t, ComposeRequest{
+		Operation:    "up",
+		Files:        map[string]string{"compose.yaml": "name: app\nservices:\n  web:\n    image: Reg.Example.COM/team/app:1\n"},
+		RegistryAuth: &RegistryAuth{Server: "reg.example.com", Username: "alice", Password: "pw"},
+	}, nil)
+	wantSpellingKeys(t, cfg, "reg.example.com", "Reg.Example.COM")
+	for _, key := range []string{"https://Reg.Example.COM", "http://Reg.Example.COM"} {
+		if got, ok := cfg.CredHelpers[key]; !ok || got != "" {
+			t.Errorf("credHelpers[%q] = %q (present %v), want the file-store pin", key, got, ok)
+		}
+	}
+}
+
+func TestExecute_ServerSpellingAloneCoversTheImageHost(t *testing.T) {
+	cfg := runSpellingRequest(t, ComposeRequest{
+		Operation:    "up",
+		Files:        composeFile(),
+		RegistryAuth: &RegistryAuth{Server: "Reg.Example.COM", Username: "alice", Password: "pw"},
+	}, nil)
+	wantSpellingKeys(t, cfg, "reg.example.com", "Reg.Example.COM")
+}
+
+func TestExecute_HostOnlyInEnvVarsIsCovered(t *testing.T) {
+	cfg := runSpellingRequest(t, ComposeRequest{
+		Operation:    "up",
+		Files:        map[string]string{"compose.yaml": "name: app\nservices:\n  web:\n    image: ${REGISTRY}/team/app:1\n"},
+		EnvVars:      map[string]string{"REGISTRY": "Reg.Example.COM"},
+		RegistryAuth: &RegistryAuth{Server: "reg.example.com", Username: "alice", Password: "pw"},
+	}, nil)
+	wantSpellingKeys(t, cfg, "reg.example.com", "Reg.Example.COM")
+}
+
+func TestExecute_HostOnlyInOnDiskComposeFileIsCovered(t *testing.T) {
+	cfg := runSpellingRequest(t, ComposeRequest{
+		Operation:    "pull",
+		RegistryAuth: &RegistryAuth{Server: "reg.example.com", Username: "alice", Password: "pw"},
+	}, map[string]string{"compose.yaml": "name: app\nservices:\n  web:\n    image: Reg.Example.COM/team/app:1\n"})
+	wantSpellingKeys(t, cfg, "reg.example.com", "Reg.Example.COM")
+}
+
+func TestExecute_HostOnlyInSentDockerfileIsCovered(t *testing.T) {
+	cfg := runSpellingRequest(t, ComposeRequest{
+		Operation: "up",
+		Files: map[string]string{
+			"compose.yaml": "name: app\nservices:\n  web:\n    build: .\n",
+			"Dockerfile":   "FROM Reg.Example.COM/base/os:2\n",
+		},
+		RegistryAuth: &RegistryAuth{Server: "reg.example.com", Username: "alice", Password: "pw"},
+	}, nil)
+	wantSpellingKeys(t, cfg, "reg.example.com", "Reg.Example.COM")
+}
+
+func TestExecute_MixedCaseHubAliasGetsPinAndLogin(t *testing.T) {
+	cfg := runSpellingRequest(t, ComposeRequest{
+		Operation:    "up",
+		Files:        map[string]string{"compose.yaml": "name: app\nservices:\n  web:\n    image: Index.Docker.IO/library/nginx:1\n"},
+		RegistryAuth: &RegistryAuth{Server: "docker.io", Username: "alice", Password: "pw"},
+	}, nil)
+	wantSpellingKeys(t, cfg, "Index.Docker.IO")
+}
+
+// An all-lowercase request writes only the keys it always did.
+func TestExecute_LowercaseRequestAddsNoExtraKeys(t *testing.T) {
+	cfg := runSpellingRequest(t, ComposeRequest{
+		Operation:    "up",
+		Files:        map[string]string{"compose.yaml": "name: app\nservices:\n  web:\n    image: reg.example.com/team/app:1\n"},
+		RegistryAuth: &RegistryAuth{Server: "reg.example.com", Username: "alice", Password: "pw"},
+	}, nil)
+	if len(cfg.CredHelpers) != 3 {
+		t.Errorf("credHelpers = %v, want exactly the three server keys", cfg.CredHelpers)
+	}
+	for _, key := range registryConfigKeys("reg.example.com") {
+		if _, ok := cfg.CredHelpers[key]; !ok {
+			t.Errorf("credHelpers missing %q", key)
+		}
+	}
+	if len(cfg.Auths) != 2 {
+		t.Errorf("auths = %v, want ghcr.io and reg.example.com only", cfg.Auths)
+	}
+}
+
+// A stack with no compose or env files and nothing sent doesn't fail the
+// request, and only the server's own spelling is covered.
+func TestExecute_EmptyStackDirStillCoversServerSpelling(t *testing.T) {
+	cfg := runSpellingRequest(t, ComposeRequest{
+		Operation:    "down",
+		RegistryAuth: &RegistryAuth{Server: "Reg.Example.COM", Username: "alice", Password: "pw"},
+	}, nil)
+	wantSpellingKeys(t, cfg, "reg.example.com", "Reg.Example.COM")
+}
+
+func TestRegistryHostSpellings(t *testing.T) {
+	var manyText strings.Builder
+	for i := range 40 {
+		// 40 distinct spellings: bit n of i upper-cases one letter of the host.
+		host := []byte("reg.example.com")
+		for bit, at := range []int{0, 1, 2, 4, 5, 6} {
+			if i&(1<<bit) != 0 {
+				host[at] -= 'a' - 'A'
+			}
+		}
+		manyText.WriteString("image: " + string(host) + "/app\n")
+	}
+
+	for _, tc := range []struct {
+		name, server string
+		texts        []string
+		want         []string
+	}{
+		{"image host", "reg.example.com", []string{"image: Reg.Example.COM/team/app:1\n"}, []string{"Reg.Example.COM"}},
+		{"lowercase only", "reg.example.com", []string{"image: reg.example.com/team/app:1\n"}, nil},
+		{"deduplicated and sorted", "reg.example.com", []string{"REG.example.com/a", "Reg.example.com/b", "REG.example.com/c"}, []string{"REG.example.com", "Reg.example.com"}},
+		{"across texts", "reg.example.com", []string{"Reg.example.com", "REG.example.com"}, []string{"REG.example.com", "Reg.example.com"}},
+		{"port", "reg.example.com:5000", []string{"image: REG.example.com:5000/app\n"}, []string{"REG.example.com:5000"}},
+		{"port is part of the host", "reg.example.com:5000", []string{"image: Reg.Example.COM/app\n"}, nil},
+		{"interpolation default", "reg.example.com", []string{"image: ${REGISTRY:-Reg.Example.COM}/app\n"}, []string{"Reg.Example.COM"}},
+		{"raw server", "reg.example.com", []string{"HTTPS://Reg.Example.COM"}, []string{"Reg.Example.COM"}},
+		{"hub index alias", "docker.io", []string{"image: Index.Docker.IO/library/nginx\n"}, []string{"Docker.IO", "Index.Docker.IO"}},
+		{"hub registry alias", "docker.io", []string{"image: Registry-1.Docker.io/library/redis\n"}, []string{"Docker.io", "Registry-1.Docker.io"}},
+		{"multi-byte text before the match", "reg.example.com", []string{"# é世界 Ü\nimage: Reg.Example.COM/app\n"}, []string{"Reg.Example.COM"}},
+		{"kelvin sign lookalike", "kreg.example.com", []string{"image: Kreg.example.com/app\n"}, nil},
+		{"no text", "reg.example.com", nil, nil},
+		{"empty server", "", []string{"anything"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			texts := make([][]byte, len(tc.texts))
+			for i, s := range tc.texts {
+				texts[i] = []byte(s)
+			}
+			got := registryHostSpellings(tc.server, texts...)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("registryHostSpellings = %q, want %q", got, tc.want)
+			}
+			for _, s := range got {
+				if normalizeRegistryServer(s) != tc.server {
+					t.Errorf("spelling %q normalizes to %q, want %q", s, normalizeRegistryServer(s), tc.server)
+				}
+				if s == strings.ToLower(s) {
+					t.Errorf("spelling %q is the lowercase form", s)
+				}
+			}
+		})
+	}
+
+	t.Run("capped at 32", func(t *testing.T) {
+		got := registryHostSpellings("reg.example.com", []byte(manyText.String()))
+		if len(got) != maxRegistryHostSpellings {
+			t.Fatalf("len = %d, want %d", len(got), maxRegistryHostSpellings)
+		}
+		if !slices.IsSorted(got) {
+			t.Errorf("not sorted: %q", got)
+		}
+	})
+}
+
+func TestNewRegistryConfigDir_HostSpellingsGetThePin(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	dir, cleanup, err := newRegistryConfigDir(writeOperatorConfig(t, `{"credsStore":"s"}`), "reg.example.com", "Reg.Example.COM", "Other.Example.COM")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
+	if cfg.CredsStore != "s" {
+		t.Errorf("credsStore = %q, want s kept", cfg.CredsStore)
+	}
+	for _, key := range []string{
+		"reg.example.com", "https://reg.example.com", "http://reg.example.com",
+		"Reg.Example.COM", "https://Reg.Example.COM", "http://Reg.Example.COM",
+	} {
+		if got, ok := cfg.CredHelpers[key]; !ok || got != "" {
+			t.Errorf("credHelpers[%q] = %q (present %v), want the file-store pin", key, got, ok)
+		}
+	}
+	for key := range cfg.CredHelpers {
+		if strings.Contains(strings.ToLower(key), "other") {
+			t.Errorf("credHelpers carries a spelling of another registry: %q", key)
+		}
+	}
+	if len(cfg.CredHelpers) != 6 {
+		t.Errorf("credHelpers = %v, want six keys", cfg.CredHelpers)
+	}
+}
+
+func TestCopyRegistryLogin_Spellings(t *testing.T) {
+	entry := `{"auth":"YWxpY2U6cHc="}`
+
+	t.Run("copied verbatim to the spelling", func(t *testing.T) {
+		dir := writeHubConfig(t, `{"auths":{"ghcr.io":{"auth":"Z2g="},"reg.example.com":`+entry+`}}`)
+		if err := copyRegistryLogin(dir, "reg.example.com", []string{"Reg.Example.COM", "Not.Related.Com"}); err != nil {
+			t.Fatal(err)
+		}
+		cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
+		for _, key := range []string{"reg.example.com", "Reg.Example.COM"} {
+			if got := string(cfg.Auths[key]); got != entry {
+				t.Errorf("auths[%q] = %s, want %s", key, got, entry)
+			}
+		}
+		if got := string(cfg.Auths["ghcr.io"]); got != `{"auth":"Z2g="}` {
+			t.Errorf("another registry's entry changed: %s", got)
+		}
+		if _, ok := cfg.Auths["Not.Related.Com"]; ok {
+			t.Error("a spelling of another registry was written")
+		}
+	})
+
+	t.Run("entry saved under a scheme key", func(t *testing.T) {
+		dir := writeHubConfig(t, `{"auths":{"https://reg.example.com":`+entry+`}}`)
+		if err := copyRegistryLogin(dir, "reg.example.com", []string{"Reg.Example.COM"}); err != nil {
+			t.Fatal(err)
+		}
+		cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
+		if got := string(cfg.Auths["Reg.Example.COM"]); got != entry {
+			t.Errorf("auths[Reg.Example.COM] = %s, want %s", got, entry)
+		}
+	})
+
+	t.Run("no saved entry leaves the file untouched", func(t *testing.T) {
+		dir := writeHubConfig(t, `{"auths":{"ghcr.io":{"auth":"Z2g="}}}`)
+		before := mustReadFile(t, filepath.Join(dir, "config.json"))
+		if err := copyRegistryLogin(dir, "reg.example.com", []string{"Reg.Example.COM"}); err != nil {
+			t.Fatal(err)
+		}
+		if after := mustReadFile(t, filepath.Join(dir, "config.json")); !bytes.Equal(before, after) {
+			t.Errorf("config changed:\n%s\n%s", before, after)
+		}
+	})
+
+	t.Run("hub spelling joins the alias keys", func(t *testing.T) {
+		dir := writeHubConfig(t, `{"auths":{"`+dockerHubConfigKey+`":`+entry+`}}`)
+		if err := copyRegistryLogin(dir, "docker.io", []string{"Index.Docker.IO"}); err != nil {
+			t.Fatal(err)
+		}
+		cfg := decodeConfig(t, mustReadFile(t, filepath.Join(dir, "config.json")))
+		for _, key := range append([]string{"Index.Docker.IO"}, dockerHubAuthKeys...) {
+			if got := string(cfg.Auths[key]); got != entry {
+				t.Errorf("auths[%q] = %s, want %s", key, got, entry)
+			}
+		}
+	})
+}
+
+func TestStackRegistryTexts(t *testing.T) {
+	cm := newIsolationManager(t, "app")
+	dir := filepath.Join(cm.stacksDir, "app")
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("empty directory contributes nothing", func(t *testing.T) {
+		if got := cm.stackRegistryTexts(ComposeRequest{StackName: "app"}); len(got) != 0 {
+			t.Fatalf("texts = %q, want none", got)
+		}
+	})
+
+	t.Run("only the first base and override file are read", func(t *testing.T) {
+		write("compose.yaml", "first")
+		write("docker-compose.yml", "stale")
+		write("compose.override.yml", "override")
+		write("docker-compose.override.yml", "stale override")
+		write(".env", "dotenv")
+		got := cm.stackRegistryTexts(ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "x", "missing.txt": "y"}})
+		var joined []string
+		for _, g := range got {
+			joined = append(joined, string(g))
+		}
+		want := []string{"first", "override", "dotenv"}
+		if !slices.Equal(joined, want) {
+			t.Fatalf("texts = %q, want %q", joined, want)
+		}
+	})
 }

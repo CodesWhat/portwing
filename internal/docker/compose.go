@@ -431,8 +431,14 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		// can't replace or inherit another request's registry identity or
 		// touch the operator's config.
 		login := *req.RegistryAuth
-		login.Server = normalizeRegistryServer(login.Server)
-		configDir, cleanupConfig, err := newRegistryConfigDir(operatorDockerConfigDir(), login.Server)
+		rawServer := login.Server
+		login.Server = normalizeRegistryServer(rawServer)
+		// Compose looks credentials up under the exact host an image names,
+		// so other-case spellings of this host in the request's files get
+		// the same pin and login as the lowercase name.
+		texts := append([][]byte{[]byte(rawServer)}, cm.stackRegistryTexts(req)...)
+		spellings := registryHostSpellings(login.Server, texts...)
+		configDir, cleanupConfig, err := newRegistryConfigDir(operatorDockerConfigDir(), login.Server, spellings...)
 		if err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 		}
@@ -442,9 +448,10 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 		}
 		// Compose looks Hub credentials up under the image's literal domain,
-		// so what the login saved is copied to the other Hub keys.
-		if login.Server == "docker.io" {
-			if err := copyHubLogin(configDir); err != nil {
+		// so what the login saved is copied to the other Hub keys and to
+		// every other spelling of the host.
+		if login.Server == "docker.io" || len(spellings) > 0 {
+			if err := copyRegistryLogin(configDir, login.Server, spellings); err != nil {
 				return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 			}
 		}
