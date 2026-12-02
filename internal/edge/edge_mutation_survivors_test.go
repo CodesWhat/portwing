@@ -609,6 +609,21 @@ func TestRunShutdownWaitsForAnActiveHealthConnection(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 	cancel()
+	// Shutdown closes the listener first, so a refused dial shows Run has
+	// entered shutdown. Only then does an empty runDone mean it is waiting on
+	// the held connection and not that it hasn't been scheduled yet.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		probe, dialErr := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+		if dialErr != nil {
+			break
+		}
+		_ = probe.Close()
+		if time.Now().After(deadline) {
+			t.Fatal("the health listener was still accepting 5s after cancel; Run never started shutting down")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	time.Sleep(50 * time.Millisecond)
 	select {
 	case err := <-runDone:
@@ -713,6 +728,9 @@ func TestPollRefreshFailureIsLoggedOnlyWhenItFails(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done = make(chan struct{})
 		go func() { defer close(done); c.writePump(ctx) }()
+		// Cleanups run last-in first-out, so the pump is stopped and joined
+		// before captureLogs restores the logger, even if a poll below fails.
+		t.Cleanup(func() { cancel(); <-done })
 		return cancel, done
 	}
 
@@ -989,6 +1007,12 @@ func TestWelcomeEnrollmentAckLogging(t *testing.T) {
 			defer cancel()
 			_, _ = c.connect(ctx)
 
+			// The acknowledgement check runs just before this line, so a
+			// connect that failed earlier would pass the silent cases for the
+			// wrong reason.
+			if !strings.Contains(logs.String(), "connected to controller") {
+				t.Fatalf("connect never processed the welcome:\n%s", logs.String())
+			}
 			got := strings.Contains(logs.String(), "welcome did not acknowledge enrollment")
 			if got != tc.wantWarn {
 				t.Fatalf("unacknowledged-enrollment warning logged = %v, want %v:\n%s", got, tc.wantWarn, logs.String())
@@ -1109,6 +1133,9 @@ func TestRotationTrialConfirmationOutcomes(t *testing.T) {
 	})
 	t.Run("confirmation cannot be saved", func(t *testing.T) {
 		tr := runRotationTrial(t, false, true)
+		if !tr.established {
+			t.Fatalf("an unsaved confirmation must not undo the welcome: %v", tr.err)
+		}
 		if !strings.Contains(tr.logs, "controller accepted replacement but local confirmation is pending") {
 			t.Fatalf("a pending confirmation was not reported:\n%s", tr.logs)
 		}

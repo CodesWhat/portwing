@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,14 +29,16 @@ func TestObserveRequestDurationCountsValueEqualToBound(t *testing.T) {
 			var b strings.Builder
 			reg.WritePrometheus(&b, EscapeLabelValue)
 			out := b.String()
+			// Compare whole lines: a substring ending in 1 also matches 10.
+			lines := strings.Split(out, "\n")
 			at := fmt.Sprintf(`portwing_http_request_duration_seconds_bucket{le="%g"} 1`, bound)
-			if !strings.Contains(out, at) {
-				t.Fatalf("observing %g: missing %q in:\n%s", bound, at, out)
+			if !slices.Contains(lines, at) {
+				t.Fatalf("observing %g: missing line %q in:\n%s", bound, at, out)
 			}
 			if i > 0 {
 				below := fmt.Sprintf(`portwing_http_request_duration_seconds_bucket{le="%g"} 0`, histogramBuckets[i-1])
-				if !strings.Contains(out, below) {
-					t.Fatalf("observing %g: missing %q in:\n%s", bound, below, out)
+				if !slices.Contains(lines, below) {
+					t.Fatalf("observing %g: missing line %q in:\n%s", bound, below, out)
 				}
 			}
 		})

@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -399,8 +400,9 @@ func TestOriginDenialsAreCountedInMetrics(t *testing.T) {
 	var out strings.Builder
 	f.s.metrics.WritePrometheus(&out, metrics.EscapeLabelValue)
 	want := fmt.Sprintf(`portwing_auth_failures_total{reason=%q} 1`, audit.DenialReasonOrigin)
-	if !strings.Contains(out.String(), want) {
-		t.Fatalf("metrics missing %q:\n%s", want, out.String())
+	// Compare whole lines: a substring ending in 1 also matches 10.
+	if !slices.Contains(strings.Split(out.String(), "\n"), want) {
+		t.Fatalf("metrics missing line %q:\n%s", want, out.String())
 	}
 }
 

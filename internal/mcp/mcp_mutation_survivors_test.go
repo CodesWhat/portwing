@@ -103,8 +103,10 @@ func TestInspectContainerReportsNetworksAndRestartPolicy(t *testing.T) {
 func TestInspectContainerWithoutNetworkOrHostConfig(t *testing.T) {
 	t.Parallel()
 	out := inspectOutput(t, docker.ContainerInspect{ID: "abc123"})
-	if networks, _ := out["networks"].([]any); len(networks) != 0 {
-		t.Fatalf("networks = %v, want none", out["networks"])
+	// A container with no network settings has no list to report, which the
+	// tool encodes as null. A value of any other type is a contract break.
+	if networks, present := out["networks"]; !present || networks != nil {
+		t.Fatalf("networks = %#v (present %v), want null", networks, present)
 	}
 	if out["restartPolicy"] != "" {
 		t.Fatalf("restartPolicy = %v, want empty", out["restartPolicy"])
