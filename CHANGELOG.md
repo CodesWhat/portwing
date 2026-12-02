@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `clearEnvFile` on compose deploys removes a stale `.env.drydock` and skips `--env-file` for that run. Omitted or empty `envVars` still keep the previous file, and `clearEnvFile` together with non-empty `envVars` is rejected.
+
 ## [v1.7.0] - 2026-11-30
 
 ### Security

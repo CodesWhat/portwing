@@ -58,7 +58,11 @@ type ComposeRequest struct {
 	NoDeps        bool              `json:"noDeps,omitempty"`
 	Tail          int               `json:"tail,omitempty"`
 	EnvVars       map[string]string `json:"envVars,omitempty"`
-	Files         map[string]string `json:"files,omitempty"`
+	// ClearEnvFile removes the stack's .env.drydock and skips --env-file for
+	// this run. Omitted envVars keep the previous file, so this is the only
+	// way to drop it. It can't be combined with envVars.
+	ClearEnvFile bool              `json:"clearEnvFile,omitempty"`
+	Files        map[string]string `json:"files,omitempty"`
 	// FileModes holds the optional per-file permission bits from the object
 	// form of a files entry, keyed like Files. It is filled by UnmarshalJSON,
 	// already masked by maskStackFileMode.
@@ -424,6 +428,12 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		}
 	}
 
+	if req.ClearEnvFile {
+		if err := cm.removeEnvFile(req); err != nil {
+			return &ComposeResponse{Success: false, Error: fmt.Sprintf("clearing env file: %v", err)}, nil
+		}
+	}
+
 	env := cm.buildEnv()
 	if req.RegistryAuth != nil {
 		// A request that supplies registry credentials logs in and runs
@@ -509,6 +519,10 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 		if err := validateComposeOperation(req.Operation); err != nil {
 			return "", err
 		}
+	}
+
+	if req.ClearEnvFile && len(req.EnvVars) > 0 {
+		return "", fmt.Errorf("clearEnvFile and envVars are mutually exclusive")
 	}
 
 	// Validate env var keys and values.
@@ -1011,6 +1025,31 @@ func mkdirRootedNoSymlinks(root *os.Root, dir string) error {
 	return nil
 }
 
+// removeEnvFile deletes the stack's .env.drydock through os.Root. A missing
+// file (or stacks directory) is not an error.
+func (cm *ComposeManager) removeEnvFile(req ComposeRequest) error {
+	stackDir := req.StackDir
+	if stackDir == "" {
+		stackDir = req.StackName
+	}
+	rel, err := cm.rootedPath(stackDir, ".env.drydock")
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(cm.stacksDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("opening stacks directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.Remove(rel); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // statRootedEnvFile reports the absolute path of the stack's .env.drydock file
 // when it exists as a regular file beneath STACKS_DIR. The lookup is performed
 // through os.Root so path resolution stays contained even if a component is
@@ -1084,7 +1123,8 @@ func (cm *ComposeManager) buildCommand(ctx context.Context, req ComposeRequest) 
 
 	// Env file if it exists. The existence check goes through os.Root so a
 	// swapped symlink cannot make it stat a file outside STACKS_DIR.
-	if envFile, err := cm.statRootedEnvFile(stackDir); err == nil && envFile != "" {
+	// clearEnvFile skips it for this run.
+	if envFile, err := cm.statRootedEnvFile(stackDir); !req.ClearEnvFile && err == nil && envFile != "" {
 		args = append(args, "--env-file", envFile)
 	}
 
