@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 )
 
@@ -30,7 +32,9 @@ const dockerHubConfigKey = "https://index.docker.io/v1/"
 // anything from the first slash on removed the way docker login does, and
 // every Docker Hub alias folded to docker.io. The login argument, the override
 // keys and the keys removed from the operator's config all come from this one
-// value, so they can't disagree about which registry a request means.
+// value, so they can't disagree about which registry a request means. The
+// other-case spellings of the host that newRegistryConfigDir also pins all
+// normalize back to this one name.
 func normalizeRegistryServer(server string) string {
 	k := strings.ToLower(strings.TrimSpace(server))
 	k = strings.TrimPrefix(k, "https://")
@@ -90,6 +94,127 @@ func registryConfigKeys(server string) []string {
 		keys = append(keys, host, "https://"+host, "http://"+host)
 	}
 	return append(keys, dockerHubConfigKey)
+}
+
+// maxRegistryHostSpellings caps how many other-case spellings of the supplied
+// registry get their own keys in the request's config.
+const maxRegistryHostSpellings = 32
+
+// asciiLower returns a copy of b with only A-Z folded to a-z. It keeps the
+// length and every offset, which bytes.ToLower does not: it folds non-ASCII
+// too (the Kelvin sign becomes k) and can change byte lengths.
+func asciiLower(b []byte) []byte {
+	out := make([]byte, len(b))
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		out[i] = c
+	}
+	return out
+}
+
+// registryHostSpellings finds the other-case spellings of the supplied
+// registry's host in texts. Docker looks a credential up under the exact host
+// string an image names, so an image written as Reg.Example.COM misses the
+// file-store pin and the saved login kept under reg.example.com. server is the
+// normalized registry name; its targets are itself (it may carry a port) or,
+// for docker.io, the three Hub hostnames. Every substring of a text that equals
+// a target under ASCII case folding but isn't byte-equal to it is returned,
+// deduplicated and sorted, at most maxRegistryHostSpellings of them. There are
+// no word-boundary rules: each spelling folds to the supplied registry by
+// construction, so an over-match only adds a key for the same registry to a
+// private, request-scoped config.
+func registryHostSpellings(server string, texts ...[]byte) []string {
+	if server == "" {
+		return nil
+	}
+	targets := []string{server}
+	if server == "docker.io" {
+		targets = []string{"docker.io", "index.docker.io", "registry-1.docker.io"}
+	}
+	found := map[string]struct{}{}
+	for _, text := range texts {
+		lower := asciiLower(text)
+		for _, target := range targets {
+			needle := []byte(target)
+			for from := 0; from < len(lower); {
+				i := bytes.Index(lower[from:], needle)
+				if i < 0 {
+					break
+				}
+				at := from + i
+				if spelling := string(text[at : at+len(needle)]); spelling != target {
+					found[spelling] = struct{}{}
+				}
+				from = at + 1
+			}
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(found))
+	for spelling := range found {
+		out = append(out, spelling)
+	}
+	sort.Strings(out)
+	if len(out) > maxRegistryHostSpellings {
+		slog.Warn("registry host spellings truncated", "found", len(out), "kept", maxRegistryHostSpellings)
+		out = out[:maxRegistryHostSpellings]
+	}
+	return out
+}
+
+// stackRegistryTexts reads the files a Compose run for the request can take an
+// image host from: the first base and first override compose file Compose
+// would pick, .env.drydock and .env, and every file the request sent, read
+// back from disk so Dockerfiles and included fragments count. It is best
+// effort: a missing or unreadable file contributes nothing and never fails the
+// request, since Compose reports real file problems itself. The caller holds
+// the stack lock.
+func (cm *ComposeManager) stackRegistryTexts(req ComposeRequest) [][]byte {
+	root, err := os.OpenRoot(cm.stacksDir)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+
+	stackDir := effectiveStackDir(req)
+	seen := map[string]bool{}
+	var texts [][]byte
+	read := func(name string) bool {
+		rel, err := cm.rootedPath(stackDir, name)
+		if err != nil || seen[rel] {
+			return false
+		}
+		seen[rel] = true
+		data, err := readRootedFile(root, rel)
+		if err != nil {
+			return false
+		}
+		texts = append(texts, data)
+		return true
+	}
+	for _, names := range [][]string{composeBaseFiles, composeOverrideFiles} {
+		for _, name := range names {
+			// The first file that exists is the one Compose loads.
+			if read(name) {
+				break
+			}
+		}
+	}
+	read(".env.drydock")
+	read(".env")
+	files := make([]string, 0, len(req.Files))
+	for name := range req.Files {
+		files = append(files, name)
+	}
+	sort.Strings(files)
+	for _, name := range files {
+		read(name)
+	}
+	return texts
 }
 
 // operatorConfig is the operator's Docker config with its credential fields
@@ -228,13 +353,18 @@ func operatorDockerConfigDir() string {
 // CLI would have auto-selected) and so are the credHelpers and auths for every
 // other registry, but entries for the registry the request supplied are
 // dropped (credentials for Docker Hub are fanned out across its alias keys
-// after the login, see copyHubLogin), and the file store is forced for that registry (whether or not the
-// operator has a credsStore) so the request's login lands in this directory's
-// config.json rather than a shared store. The operator's own config is only
-// read, never written.
+// after the login, see copyRegistryLogin), and the file store is forced for
+// that registry (whether or not the operator has a credsStore) so the request's
+// login lands in this directory's config.json rather than a shared store.
+// Docker looks credentials up under the exact host string an image names, so
+// hostSpellings, other-case spellings of the supplied host found in the
+// request's files (see registryHostSpellings), get the same pin. A spelling
+// that doesn't normalize to the supplied registry is ignored, so every extra
+// key still names the one registry. The operator's own config is only read,
+// never written.
 //
 // The caller must call the returned cleanup on every exit path.
-func newRegistryConfigDir(operatorDir, rawServer string) (dir string, cleanup func(), err error) {
+func newRegistryConfigDir(operatorDir, rawServer string, hostSpellings ...string) (dir string, cleanup func(), err error) {
 	op := newOperatorConfig()
 	if operatorDir != "" {
 		raw, readErr := os.ReadFile(filepath.Join(operatorDir, "config.json")) // #nosec G304 -- operator-controlled Docker config path.
@@ -282,6 +412,14 @@ func newRegistryConfigDir(operatorDir, rawServer string) (dir string, cleanup fu
 	for _, key := range registryConfigKeys(supplied) {
 		helpers[key] = ""
 	}
+	for _, spelling := range hostSpellings {
+		if normalizeRegistryServer(spelling) != supplied {
+			continue
+		}
+		helpers[spelling] = ""
+		helpers["https://"+spelling] = ""
+		helpers["http://"+spelling] = ""
+	}
 
 	op.credHelpers, op.auths = helpers, auths
 	body := op.marshal()
@@ -315,14 +453,15 @@ func newRegistryConfigDir(operatorDir, rawServer string) (dir string, cleanup fu
 	return dir, cleanup, nil
 }
 
-// copyHubLogin copies the entry docker login saved for Docker Hub in the
-// request's config to every other key a Hub lookup can use. It copies what
-// Docker stored, not what the request carried: the login strips a trailing
+// copyRegistryLogin copies the entry docker login saved for server in the
+// request's config to every other key a lookup can use: the Docker Hub alias
+// keys for docker.io, plus each other-case spelling in hostSpellings. It copies
+// what Docker stored, not what the request carried: the login strips a trailing
 // line ending from the password and can save an identity credential in place
 // of it, so an entry built from the raw request could pass the login and still
 // fail the pull. The entry is copied verbatim and never logged. A login that
-// saved no Hub entry leaves the config as it is.
-func copyHubLogin(dir string) error {
+// saved no entry leaves the config as it is.
+func copyRegistryLogin(dir, server string, hostSpellings []string) error {
 	path := filepath.Join(dir, "config.json")
 	raw, err := os.ReadFile(path) // #nosec G304 -- request-scoped config path created by newRegistryConfigDir.
 	if err != nil {
@@ -332,10 +471,14 @@ func copyHubLogin(dir string) error {
 	if err != nil {
 		return err
 	}
-	entry, ok := op.auths[dockerHubConfigKey]
+	saveKey := server
+	if server == "docker.io" {
+		saveKey = dockerHubConfigKey
+	}
+	entry, ok := op.auths[saveKey]
 	if !ok {
 		for key, v := range op.auths {
-			if normalizeRegistryServer(key) == "docker.io" {
+			if normalizeRegistryServer(key) == server {
 				entry, ok = v, true
 				break
 			}
@@ -345,7 +488,16 @@ func copyHubLogin(dir string) error {
 		// Nothing was saved, so there is nothing to copy.
 		return nil
 	}
-	for _, key := range dockerHubAuthKeys {
+	var keys []string
+	if server == "docker.io" {
+		keys = append(keys, dockerHubAuthKeys...)
+	}
+	for _, spelling := range hostSpellings {
+		if normalizeRegistryServer(spelling) == server {
+			keys = append(keys, spelling)
+		}
+	}
+	for _, key := range keys {
 		op.auths[key] = append(json.RawMessage(nil), entry...)
 	}
 	body := op.marshal()
