@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -626,6 +627,65 @@ func TestReplayMarks_CarryForwardAndPrune(t *testing.T) {
 	d := marksCache(t, dir, start)
 	if d.marks.prior["1111111111111111"] != other {
 		t.Fatalf("carried mark lost: %v", d.marks.prior)
+	}
+}
+
+// A skew window past half a day keeps marks more than one day apart live, so
+// pruning against another key's highest mark must not drop them.
+func TestReplayMarks_WideWindowKeepsMarksPastADay(t *testing.T) {
+	const wide = 100000
+	start := marksBase
+	regA, _, pubA, privA := testSetup(t)
+	regB, _, pubB, privB := testSetup(t)
+	pinVerifyClock(t, start)
+	dir := t.TempDir()
+	newCache := func() *NonceLRU {
+		c := NewNonceLRUStartedAt(100, wide, start)
+		t.Cleanup(c.Close)
+		if err := c.EnableReplayMarks(dir); err != nil {
+			t.Fatalf("EnableReplayMarks: %v", err)
+		}
+		return c
+	}
+	verify := func(reg *KeyRegistry, c *NonceLRU, priv ed25519.PrivateKey, pub ed25519.PublicKey, ts int64) error {
+		_, err := VerifyRequestDetailed(signedFor(t, "v2", priv, pub, ts, randomNonce(t)), nil, reg, c, wide)
+		return err
+	}
+
+	tsA := start.Unix() + 30
+	tsB := tsA + replayMarksPruneSpan + 1 // more than a day above A, inside the window
+	c := newCache()
+	if err := verify(regA, c, privA, pubA, tsA); err != nil {
+		t.Fatal(err)
+	}
+	if err := verify(regB, c, privB, pubB, tsB); err != nil {
+		t.Fatal(err)
+	}
+	marks := readMarksFile(t, dir).Marks
+	if marks[keyIDOf(pubA)] != tsA || marks[keyIDOf(pubB)] != tsB {
+		t.Fatalf("marks = %v, want both kept (A=%d B=%d)", marks, tsA, tsB)
+	}
+
+	// A crash and restart: A's captured request is still inside the clock
+	// window and above the start floor, so only its mark refuses it.
+	wantSkew(t, verify(regA, newCache(), privA, pubA, tsA))
+}
+
+func TestReplayMarks_PruneSpan(t *testing.T) {
+	for _, tc := range []struct {
+		window int64
+		want   int64
+	}{
+		{60, replayMarksPruneSpan},
+		{43200, replayMarksPruneSpan},
+		{43201, 86402},
+		{100000, 200000},
+		{math.MaxInt64/2 + 1, math.MaxInt64},
+		{math.MaxInt64, math.MaxInt64},
+	} {
+		if got := (&replayMarks{window: tc.window}).pruneSpan(); got != tc.want {
+			t.Errorf("pruneSpan(window=%d) = %d, want %d", tc.window, got, tc.want)
+		}
 	}
 }
 

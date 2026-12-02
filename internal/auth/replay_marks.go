@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -23,9 +24,10 @@ const ReplayMarksFileName = "replay-marks.json"
 
 const (
 	maxReplayMarksBytes = 1024 * 1024
-	// replayMarksPruneSpan drops entries this many seconds below the highest
-	// mark when a snapshot is built. It is relative to the map, never to a
-	// clock, so a wrong agent clock cannot prune a live mark.
+	// replayMarksPruneSpan is the least span, in seconds, below the highest
+	// mark that an entry is kept when a snapshot is built. A wider skew window
+	// widens it, see pruneSpan. It is relative to the map, never to a clock, so
+	// a wrong agent clock cannot prune a live mark.
 	replayMarksPruneSpan = 86400
 	// replayMarksRetryAfter is how long a failed write holds off further
 	// synchronous writes.
@@ -284,8 +286,22 @@ func (m *replayMarks) flush() error {
 	return nil
 }
 
-// snapshotLocked copies cur without entries more than replayMarksPruneSpan
-// below the highest. The caller holds mu.
+// pruneSpan is how far below the highest mark an entry can sit and still be
+// needed. A mark protects timestamps at or below it, and those pass the clock
+// window only while they are within the skew window of the agent's clock. The
+// highest mark was accepted no earlier than one window before its timestamp, so
+// anything more than two windows below it has aged out for every key. The span
+// is never less than replayMarksPruneSpan, and it saturates for a window read
+// from a file.
+func (m *replayMarks) pruneSpan() int64 {
+	if m.window > math.MaxInt64/2 {
+		return math.MaxInt64
+	}
+	return max(replayMarksPruneSpan, 2*m.window)
+}
+
+// snapshotLocked copies cur without entries more than pruneSpan below the
+// highest. The caller holds mu.
 func (m *replayMarks) snapshotLocked() map[string]int64 {
 	var top int64
 	for _, v := range m.cur {
@@ -293,9 +309,10 @@ func (m *replayMarks) snapshotLocked() map[string]int64 {
 			top = v
 		}
 	}
+	span := m.pruneSpan()
 	snap := make(map[string]int64, len(m.cur))
 	for k, v := range m.cur {
-		if v >= top-replayMarksPruneSpan {
+		if v >= top-span {
 			snap[k] = v
 		}
 	}

@@ -514,8 +514,10 @@ func VerifyRequestDetailed(
 	if err := lru.Add(nonceHeader); err != nil {
 		return VerifyResult{}, err
 	}
-	// Record the high-water mark. A timestamp ahead of the clock is durable
-	// before this returns, so a crash cannot reopen its replay.
+	// Record the high-water mark. A timestamp ahead of the clock is written
+	// before this returns, so a crash cannot reopen its replay. That holds only
+	// when the write succeeds: on failure the request is still accepted, and
+	// writes back off for replayMarksRetryAfter.
 	lru.marks.record(kidHeader, tsUnix, now.Unix())
 
 	res := VerifyResult{KeyID: kidHeader, Version: version}
