@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"auths\":{\"ghcr.io\":{\"auth\":\"dTpw\"}},\"credsStore\":\"desktop\",\"credHelpers\":{\"gcr.io\":\"gcloud\"},\"currentContext\":\"default\"}")
