@@ -725,7 +725,9 @@ jobs:
   mutation-advisory:
     name: "Quality: Gremlins advisory mutators (${{ matrix.group }})"
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    # edge sets its own budget: it runs at a capped worker count (below), so
+    # its wall time is longer than the 20 minutes the other groups need.
+    timeout-minutes: ${{ matrix.timeout_minutes || 20 }}
 
     strategy:
       fail-fast: false
@@ -742,6 +744,20 @@ jobs:
             # Measured 82.56% in run 33901506579 (2026-09-04): killed 71,
             # lived 15 across ./internal/edge.
             floor: 80
+            # Runs with 2 workers and a 35 minute budget. Runs 46969231706
+            # (job 143778868609, 20:58:42 to 21:05:31) and 46801505866 (job
+            # 143188820939, 03:18:48 to 03:25:48) both lost this leg to
+            # "The runner has received a shutdown signal" (exit 143) about 7
+            # minutes in, with the same last completed mutant
+            # (key_rotation.go:70:36), while the gating edge leg stayed up for
+            # 34 minutes. The leg passed on 2026-11-29 (run 46324624017, 8.3
+            # min) before internal/edge gained proxy_connect.go and its tests
+            # on 2026-11-30, so the load that trips the runner's CPU or memory
+            # ceiling is the default one-worker-per-CPU fan-out over that
+            # larger test binary. Fewer workers is the remedy this file
+            # already applies to every other leg that hit the ceiling.
+            workers: 2
+            timeout_minutes: 35
             packages: |
               ./internal/edge|edge|85.54
           - group: generic
@@ -897,6 +913,11 @@ jobs:
               coefficient_args+=(--timeout-coefficient "${coefficient}")
             fi
 
+            worker_args=()
+            if [ -n "${MATRIX_WORKERS:-}" ]; then
+              worker_args+=(--workers "${MATRIX_WORKERS}")
+            fi
+
             scope_args=()
             case "${package}" in
               ./cmd/portwing)
@@ -912,6 +933,7 @@ jobs:
               "${advisory_flags[@]}" \
               "${default_mutator_flags[@]}" \
               "${coefficient_args[@]+"${coefficient_args[@]}"}" \
+              "${worker_args[@]+"${worker_args[@]}"}" \
               "${scope_args[@]+"${scope_args[@]}"}" \
               --output "${report}" \
               "${package}" 2>&1 | tee "mutation-advisory-${name}.txt"; then
@@ -1001,6 +1023,7 @@ jobs:
         env:
           GOFLAGS: ""
           PACKAGES: ${{ matrix.packages }}
+          MATRIX_WORKERS: ${{ matrix.workers }}
 
       - name: Upload advisory rows and reports
         if: always()
