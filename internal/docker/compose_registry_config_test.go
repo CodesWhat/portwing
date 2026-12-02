@@ -1219,6 +1219,45 @@ func TestExecute_HostOnlyInEnvVarsIsCovered(t *testing.T) {
 	wantSpellingKeys(t, cfg, "reg.example.com", "Reg.Example.COM")
 }
 
+// An image written ${HOST}:${PORT}/app has no file holding the whole address,
+// so the host found on its own is paired with the server's port.
+func TestExecute_HostAndPortInSeparateVariablesAreCovered(t *testing.T) {
+	cfg := runSpellingRequest(t, ComposeRequest{
+		Operation: "up",
+		Files:     map[string]string{"compose.yaml": "name: app\nservices:\n  web:\n    image: ${REGISTRY_HOST}:${REGISTRY_PORT}/team/app:1\n"},
+		EnvVars: map[string]string{
+			"REGISTRY_HOST": "Reg.Example.COM",
+			"REGISTRY_PORT": "5000",
+		},
+		RegistryAuth: &RegistryAuth{Server: "reg.example.com:5000", Username: "alice", Password: "pw"},
+	}, nil)
+	wantSpellingKeys(t, cfg, "reg.example.com:5000", "Reg.Example.COM:5000")
+	for _, key := range []string{"https://Reg.Example.COM:5000", "http://Reg.Example.COM:5000"} {
+		if got, ok := cfg.CredHelpers[key]; !ok || got != "" {
+			t.Errorf("credHelpers[%q] = %q (present %v), want the file-store pin", key, got, ok)
+		}
+	}
+}
+
+func TestSplitRegistryPort(t *testing.T) {
+	for _, tc := range []struct {
+		server, host, port string
+		ok                 bool
+	}{
+		{"reg.example.com:5000", "reg.example.com", "5000", true},
+		{"reg.example.com", "", "", false},
+		{"reg.example.com:", "", "", false},
+		{":5000", "", "", false},
+		{"reg.example.com:50a0", "", "", false},
+		{"", "", "", false},
+	} {
+		host, port, ok := splitRegistryPort(tc.server)
+		if host != tc.host || port != tc.port || ok != tc.ok {
+			t.Errorf("splitRegistryPort(%q) = %q, %q, %v; want %q, %q, %v", tc.server, host, port, ok, tc.host, tc.port, tc.ok)
+		}
+	}
+}
+
 func TestExecute_HostOnlyInOnDiskComposeFileIsCovered(t *testing.T) {
 	cfg := runSpellingRequest(t, ComposeRequest{
 		Operation:    "pull",
@@ -1301,7 +1340,15 @@ func TestRegistryHostSpellings(t *testing.T) {
 		{"deduplicated and sorted", "reg.example.com", []string{"REG.example.com/a", "Reg.example.com/b", "REG.example.com/c"}, []string{"REG.example.com", "Reg.example.com"}},
 		{"across texts", "reg.example.com", []string{"Reg.example.com", "REG.example.com"}, []string{"REG.example.com", "Reg.example.com"}},
 		{"port", "reg.example.com:5000", []string{"image: REG.example.com:5000/app\n"}, []string{"REG.example.com:5000"}},
-		{"port is part of the host", "reg.example.com:5000", []string{"image: Reg.Example.COM/app\n"}, nil},
+		// The host and the port can sit in different variables, so the host
+		// alone is paired with the port. An extra key for the same registry is
+		// harmless; a missing one drops the request's login.
+		{"host paired with the port", "reg.example.com:5000", []string{"image: Reg.Example.COM/app\n"}, []string{"Reg.Example.COM:5000"}},
+		{"host and port in separate variables", "reg.example.com:5000", []string{"REGISTRY_HOST=Reg.Example.COM\nREGISTRY_PORT=5000\n"}, []string{"Reg.Example.COM:5000"}},
+		{"port form and host form deduplicate", "reg.example.com:5000", []string{"Reg.Example.COM:5000 Reg.Example.COM"}, []string{"Reg.Example.COM:5000"}},
+		{"lowercase host with a port is already covered", "reg.example.com:5000", []string{"image: reg.example.com/app\n"}, nil},
+		{"non-numeric suffix is not a port", "reg.example.com:abc", []string{"image: Reg.Example.COM/app\n"}, nil},
+		{"trailing colon is not a port", "reg.example.com:", []string{"image: Reg.Example.COM/app\n"}, nil},
 		{"interpolation default", "reg.example.com", []string{"image: ${REGISTRY:-Reg.Example.COM}/app\n"}, []string{"Reg.Example.COM"}},
 		{"raw server", "reg.example.com", []string{"HTTPS://Reg.Example.COM"}, []string{"Reg.Example.COM"}},
 		{"hub index alias", "docker.io", []string{"image: Index.Docker.IO/library/nginx\n"}, []string{"Docker.IO", "Index.Docker.IO"}},

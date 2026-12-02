@@ -121,31 +121,40 @@ func asciiLower(b []byte) []byte {
 // normalized registry name; its targets are itself (it may carry a port) or,
 // for docker.io, the three Hub hostnames. Every substring of a text that equals
 // a target under ASCII case folding but isn't byte-equal to it is returned,
-// deduplicated and sorted, at most maxRegistryHostSpellings of them. There are
-// no word-boundary rules: each spelling folds to the supplied registry by
-// construction, so an over-match only adds a key for the same registry to a
-// private, request-scoped config.
+// deduplicated and sorted, at most maxRegistryHostSpellings of them.
+//
+// A server with a port is also searched by its host alone, and a mixed-case
+// host found that way is paired with the port. That covers an image written
+// ${HOST}:${PORT}/app, where the host and the port sit in different variables
+// and no text holds the whole address. There are no word-boundary rules: each
+// spelling folds to the supplied registry by construction, so an over-match
+// only adds a key for the same registry to a private, request-scoped config.
+// A host that Compose assembles from smaller pieces of the name itself isn't
+// found.
 func registryHostSpellings(server string, texts ...[]byte) []string {
 	if server == "" {
 		return nil
 	}
-	targets := []string{server}
+	type target struct{ needle, suffix string }
+	targets := []target{{server, ""}}
 	if server == "docker.io" {
-		targets = []string{"docker.io", "index.docker.io", "registry-1.docker.io"}
+		targets = []target{{"docker.io", ""}, {"index.docker.io", ""}, {"registry-1.docker.io", ""}}
+	} else if host, port, ok := splitRegistryPort(server); ok {
+		targets = append(targets, target{host, ":" + port})
 	}
 	found := map[string]struct{}{}
 	for _, text := range texts {
 		lower := asciiLower(text)
-		for _, target := range targets {
-			needle := []byte(target)
+		for _, t := range targets {
+			needle := []byte(t.needle)
 			for from := 0; from < len(lower); {
 				i := bytes.Index(lower[from:], needle)
 				if i < 0 {
 					break
 				}
 				at := from + i
-				if spelling := string(text[at : at+len(needle)]); spelling != target {
-					found[spelling] = struct{}{}
+				if spelling := string(text[at : at+len(needle)]); spelling != t.needle {
+					found[spelling+t.suffix] = struct{}{}
 				}
 				from = at + 1
 			}
@@ -160,10 +169,26 @@ func registryHostSpellings(server string, texts ...[]byte) []string {
 	}
 	sort.Strings(out)
 	if len(out) > maxRegistryHostSpellings {
-		slog.Warn("registry host spellings truncated", "found", len(out), "kept", maxRegistryHostSpellings)
+		slog.Warn("registry host spellings truncated; the rest keep the operator's credential lookup",
+			"found", len(out), "kept", maxRegistryHostSpellings)
 		out = out[:maxRegistryHostSpellings]
 	}
 	return out
+}
+
+// splitRegistryPort splits a normalized registry name that carries a numeric
+// port into its host and port.
+func splitRegistryPort(server string) (host, port string, ok bool) {
+	i := strings.LastIndexByte(server, ':')
+	if i <= 0 || i == len(server)-1 {
+		return "", "", false
+	}
+	for _, c := range server[i+1:] {
+		if c < '0' || c > '9' {
+			return "", "", false
+		}
+	}
+	return server[:i], server[i+1:], true
 }
 
 // stackRegistryTexts reads the files a Compose run for the request can take an
