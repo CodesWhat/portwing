@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- A signed request with an unknown key or malformed signature headers is now refused before any of the agent-wide pre-auth body pool is reserved for it. Before, the pool was charged first, so a few unauthenticated sources could hold all of it and every correctly signed request with a body got 429. These requests are answered as verification would answer them (401 with `X-Portwing-Reason`, or 429 once the source is locked out) and count as failed attempts. A body read that the client aborts before it completes now counts toward the source's stall budget, and a read that fails for any reason other than the size cap gets a 400 instead of 413.
+
 ## [v1.7.0] - 2026-11-30
 
 ### Security
