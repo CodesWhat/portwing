@@ -113,10 +113,7 @@ func (es *EventStream) run(ctx context.Context, ch chan<- DockerEvent) {
 		}
 
 		// Exponential backoff.
-		delay *= 2
-		if delay > es.maxDelay {
-			delay = es.maxDelay
-		}
+		delay = min(delay*2, es.maxDelay)
 	}
 }
 
