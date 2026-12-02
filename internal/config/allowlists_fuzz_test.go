@@ -92,6 +92,15 @@ func FuzzParseAllowlists(f *testing.F) {
 			if emptyHosts.Admits(probe) && !hosts.Admits(probe) {
 				t.Fatalf("adding %q to the host allowlist stopped admitting Host %q", entry, probe)
 			}
+			// Past the built-in rules, a Host gets in only by canonical equality
+			// with the entry, never as a prefix, suffix or substring.
+			if hosts.Admits(probe) && !emptyHosts.Admits(probe) {
+				want, _ := canonicalAllowedHost(entry)
+				got, ok := requestHost(probe)
+				if !ok || strings.ToLower(got) != want {
+					t.Fatalf("host allowlist [%q] admitted Host %q (host %q, entry key %q)", entry, probe, got, want)
+				}
+			}
 		}
 	})
 }
