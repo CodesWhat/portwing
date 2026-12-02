@@ -1181,7 +1181,13 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			// for another full read interval. A second concurrent read is
 			// refused.
 			//
-			// The body is also reserved from the agent-wide pool, with each
+			// The signature headers are checked first, before any body bytes
+			// are reserved or read, so a request with an unknown key or
+			// malformed signature metadata is answered the way verification
+			// would answer it without ever holding pool bytes, a slot or a
+			// read.
+			//
+			// The body is then reserved from the agent-wide pool, with each
 			// source held to a fraction of it, before anything is read. A
 			// source that can't get its share is refused like any other
 			// pre-auth overload. The reservation lasts until verification
@@ -1198,6 +1204,12 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 				return ok
 			}
 			hasBody := r.Body != nil && r.Body != http.NoBody
+			if hasBody {
+				if err := auth.PrecheckSignatureHeaders(r, ed.Registry); err != nil {
+					rejectSignatureFailure(w, r, rl, clientIP, auditor, reg, err, false)
+					return
+				}
+			}
 			if hasBody && !wantsLargeSignedBody(r) && !reserveBody() {
 				rejectLockedOut(w, r, clientIP, auditor, reg)
 				return
@@ -1253,14 +1265,6 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			if r.Body != nil {
 				limit := int64(maxSignedBodyBytes)
 				if wantsLargeSignedBody(r) {
-					// Header-only checks first, so a request with an unknown
-					// key or malformed signature metadata is answered the way
-					// verification would answer it, without ever holding a
-					// large slot or buffering its body.
-					if err := auth.PrecheckSignatureHeaders(r, ed.Registry); err != nil {
-						rejectSignatureFailure(w, r, rl, clientIP, auditor, reg, err, false)
-						return
-					}
 					releaseLarge, ok := rl.tryAcquireLargeSignedBody(clientIP)
 					if !ok {
 						w.Header().Set("Retry-After", "1")
@@ -1293,6 +1297,7 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 					slog.Warn("setting auth body read deadline", "error", err)
 				}
 				var err error
+				readStart := time.Now()
 				body, err = io.ReadAll(r.Body)
 				if closeErr := r.Body.Close(); closeErr != nil {
 					slog.Warn("closing request body", "error", closeErr)
@@ -1319,7 +1324,22 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 						rejectUnadmitted(w, r, "request body read timed out", http.StatusRequestTimeout)
 						return
 					}
-					http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+					var tooLarge *http.MaxBytesError
+					if errors.As(err, &tooLarge) {
+						http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+						return
+					}
+					// The client reset the connection or sent malformed
+					// chunking. One that held its reservation and slot for the
+					// reduced read allowance first counts toward the stall
+					// budget like a body that timed out, so aborting just ahead
+					// of the deadline doesn't make re-opening free. A quick
+					// abort records nothing.
+					if time.Since(readStart) >= overBudgetReadDeadline() && rl.recordStall(clientIP) {
+						rejectLockedOut(w, r, clientIP, auditor, reg)
+						return
+					}
+					rejectUnadmitted(w, r, "request body read failed", http.StatusBadRequest)
 					return
 				}
 				// Restore for downstream handlers.
