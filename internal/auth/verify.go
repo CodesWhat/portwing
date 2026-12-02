@@ -461,10 +461,15 @@ func VerifyRequestDetailed(
 	// (less a 1s grace), since its nonce cache cannot remember a nonce the
 	// previous process accepted. It reuses ErrTimestampSkew, so the status and
 	// reason don't change.
+	//
+	// The replay marks refuse a timestamp at or below the highest one the
+	// previous process accepted from this key, which covers what the floor
+	// cannot: a request dated ahead of the clock. Same status and reason.
 	tsTime := time.Unix(tsUnix, 0)
-	skew := timeNow().Sub(tsTime)
+	now := timeNow()
+	skew := now.Sub(tsTime)
 	maxSkew := time.Duration(maxSkewSeconds) * time.Second
-	if skew < -maxSkew || skew > maxSkew || lru.beforeStartFloor(tsTime) {
+	if skew < -maxSkew || skew > maxSkew || lru.beforeStartFloor(tsTime) || lru.marks.refuses(kidHeader, tsUnix) {
 		return VerifyResult{}, ErrTimestampSkew
 	}
 	if skew < 0 {
@@ -509,6 +514,9 @@ func VerifyRequestDetailed(
 	if err := lru.Add(nonceHeader); err != nil {
 		return VerifyResult{}, err
 	}
+	// Record the high-water mark. A timestamp ahead of the clock is durable
+	// before this returns, so a crash cannot reopen its replay.
+	lru.marks.record(kidHeader, tsUnix, now.Unix())
 
 	res := VerifyResult{KeyID: kidHeader, Version: version}
 	if version == 3 && policy.Locks != nil {

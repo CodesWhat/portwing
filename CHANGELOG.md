@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- A signed request captured before an agent restart can no longer be replayed once after it. The nonce cache is per process and the startup check only refuses timestamps older than the start, so a request dated ahead of the agent's clock (up to `MAX_CLOCK_SKEW_SECONDS`) verified again whenever the downtime was shorter than its lead. The agent now keeps the highest accepted timestamp per key in `replay-marks.json` under `STATE_DIR` and refuses that key's requests signed at or below it with the usual `timestamp-skew`. A fresh request still verifies at once after a restart; nothing is refused for a period after startup. A request dated ahead of the agent's clock is written to disk before it is accepted, so a crash can't reopen it, and the rest are saved at graceful shutdown. A request signed in the same second as the key's last accepted one is refused once and passes when re-signed. Without a writable `STATE_DIR` the start-time check is the only protection, as before, with one log line. A controller whose clock moved backwards across a restart is refused until it passes its old mark, at most about two skew windows.
+
 ## [v1.7.0] - 2026-11-30
 
 ### Security

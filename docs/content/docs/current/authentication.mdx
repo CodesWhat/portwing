@@ -116,8 +116,32 @@ timestamp could still verify. The cache doesn't survive a restart, so the agent
 refuses any request signed before it started (with one second of grace), which
 keeps a request the previous process accepted from being replayed once after
 the restart. That refusal is reported as `timestamp-skew`. A request signed
-after the agent came up verifies at once. A signature dated ahead of the
-controller's clock can outlast a restart, so use TLS and keep the clocks close.
+after the agent came up verifies at once.
+
+That start-time check can't catch a request dated ahead of the agent's clock,
+so the agent also keeps a replay mark per key: the highest signed timestamp it
+has accepted from that key, in `replay-marks.json` under `STATE_DIR`
+(mode `0600`). After a restart the agent refuses any request from that key
+signed at or below the mark, and reports it as `timestamp-skew`. This isn't a
+startup window. A fresh request, signed after the mark, verifies at once. A
+request signed in the same second as the key's last accepted one gets
+`timestamp-skew` once and passes when the controller signs it again.
+
+A request dated ahead of the agent's clock has its mark written to disk before
+the agent accepts it, so a crash (SIGKILL, OOM, power loss) can't reopen it. A
+request dated at or behind the agent's clock is saved when the agent shuts down
+gracefully. After a crash, one that was accepted in the last couple of seconds
+before the new process started can still replay once, the same gap the
+start-time check has. Keys that share one keypair share one mark. A controller
+running ahead of the agent's clock costs one small durable write per active
+second.
+
+Without a writable `STATE_DIR` the agent falls back to the start-time check
+alone and logs one line. If the controller's clock moves backwards across an
+agent restart, its requests are refused until its clock passes the old mark,
+which takes at most about two skew windows. The agent ignores a mark further
+ahead of its own start than the skew window allows, so a moved agent clock
+can't hold requests off for long.
 
 Version 2 signatures cover the method, request target, body hash, timestamp and
 nonce, but not which agent they're meant for, and each agent keeps its own

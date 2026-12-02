@@ -301,9 +301,22 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 					"reason", cfg.SignatureV3Unavailable, "locked_keys", len(held))
 			}
 		}
+		start := nonceCacheStart()
+		nonces := auth.NewNonceLRUStartedAt(cfg.NonceLRUSize, cfg.MaxClockSkewSeconds, start)
+		// Replay marks refuse a signed request the previous process already
+		// accepted, which the nonce cache and the startup floor cannot do for a
+		// forward-dated one. A zero start means a test turned the floor off.
+		if !start.IsZero() {
+			if cfg.StateDir == "" {
+				slog.Info("replay marks are off without a state directory: a forward-dated signed request can be replayed once after a restart; set STATE_DIR or mount a writable volume at /data/credentials")
+			} else if err := nonces.EnableReplayMarks(cfg.StateDir); err != nil {
+				slog.Warn("replay marks are not fully active; falling back to the start-time check where they are off",
+					"state_dir", cfg.StateDir, "error", err)
+			}
+		}
 		ed25519Cfg = Ed25519Config{
 			Registry:       reg,
-			Nonces:         auth.NewNonceLRUStartedAt(cfg.NonceLRUSize, cfg.MaxClockSkewSeconds, nonceCacheStart()),
+			Nonces:         nonces,
 			MaxSkewSeconds: cfg.MaxClockSkewSeconds,
 		}
 	}
@@ -1340,6 +1353,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// Stop the nonce LRU cleanup goroutine.
 		if s.ed25519.Nonces != nil {
 			s.ed25519.Nonces.Close()
+			// Persist what was accepted up to the signal, even if the drain
+			// below times out.
+			s.flushReplayMarks()
 		}
 
 		// net/http stops tracking a connection once a handler hijacks it, so
@@ -1358,8 +1374,21 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if err := s.waitForActiveHandlers(ctx); err != nil {
 		return err
 	}
+	// Requests accepted while draining.
+	s.flushReplayMarks()
 	s.auditCloseOnce.Do(s.auditor.Close)
 	return nil
+}
+
+// flushReplayMarks persists the replay marks. A failure is logged, never
+// returned: shutdown must not fail for it.
+func (s *Server) flushReplayMarks() {
+	if s.ed25519.Nonces == nil {
+		return
+	}
+	if err := s.ed25519.Nonces.FlushReplayMarks(); err != nil {
+		slog.Warn("could not persist replay marks at shutdown", "error", err)
+	}
 }
 
 // forwardContainerEvents streams raw Docker container events to the adapter for
