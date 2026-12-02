@@ -164,6 +164,7 @@ backpressure, and audit exporter health directly alertable.
 | `portwing_edge_controller_connected` | gauge | edge | `1` while the controller WebSocket is connected, otherwise `0`. |
 | `portwing_edge_reconnects_total` | counter | edge | Reconnect attempts scheduled after a controller disconnect or dial failure. |
 | `portwing_edge_backpressure_events_total` | counter | edge | Connections evicted because the bounded outbound frame queue filled. |
+| `portwing_edge_dropped_events_total` | counter | edge | Container lifecycle events dropped because the outbound queue was full, over its byte limit or closed. These are best-effort and are not replayed; the controller's next inventory poll still reports final state. |
 | `portwing_audit_buffer_records` | gauge | both | Records currently retained by the in-memory audit ring. |
 | `portwing_audit_buffer_capacity` | gauge | both | Configured audit ring capacity. |
 | `portwing_audit_sink_enabled` | gauge | both | `1` when a file/stdout/stderr audit sink is configured. |
@@ -171,8 +172,14 @@ backpressure, and audit exporter health directly alertable.
 
 Recommended alerts include sustained
 `portwing_edge_controller_connected == 0`, a reconnect rate above the expected
-maintenance baseline, any increase in backpressure events, and an audit buffer
+maintenance baseline, any increase in backpressure events or dropped events, and an audit buffer
 that remains at capacity while the exporter error counter rises.
+
+A dropped-events alert in PromQL:
+
+```text
+increase(portwing_edge_dropped_events_total[15m]) > 0
+```
 
 ### Sample output
 
