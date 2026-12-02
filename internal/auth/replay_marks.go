@@ -218,6 +218,10 @@ func (m *replayMarks) refuses(key string, ts int64) bool {
 // current second and above what is durable is written before record returns,
 // because the startup floor cannot cover it after a crash. Everything else
 // waits for the shutdown flush.
+//
+// Crash protection holds only while that write succeeds. When it fails, record
+// logs a warning, still lets the request stand, and skips further synchronous
+// writes for replayMarksRetryAfter; a crash in that interval can lose the mark.
 func (m *replayMarks) record(key string, ts, nowUnix int64) {
 	if m == nil {
 		return

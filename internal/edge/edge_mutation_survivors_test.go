@@ -624,7 +624,15 @@ func TestRunShutdownWaitsForAnActiveHealthConnection(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	time.Sleep(50 * time.Millisecond)
+	// Shutdown is under way, and a Shutdown that waits leaves the held
+	// connection open. A read that times out shows the server neither closed it
+	// nor answered it, which an abrupt Close would have. The read doubles as the
+	// bounded window in which an early return would show up in runDone.
+	_ = conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	var netErr net.Error
+	if n, err := conn.Read(make([]byte, 1)); !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("held connection read = (%d, %v), want a timeout while Shutdown waits on it", n, err)
+	}
 	select {
 	case err := <-runDone:
 		t.Fatalf("Run returned (%v) while a health connection was still in use", err)

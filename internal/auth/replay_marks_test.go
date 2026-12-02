@@ -674,42 +674,55 @@ func TestReplayMarks_CarryForwardAndPrune(t *testing.T) {
 // A skew window past half a day keeps marks more than one day apart live, so
 // pruning against another key's highest mark must not drop them.
 func TestReplayMarks_WideWindowKeepsMarksPastADay(t *testing.T) {
-	const wide = 100000
-	start := marksBase
-	regA, _, pubA, privA := testSetup(t)
-	regB, _, pubB, privB := testSetup(t)
-	pinVerifyClock(t, start)
-	dir := t.TempDir()
-	newCache := func() *NonceLRU {
-		c := NewNonceLRUStartedAt(100, wide, start)
-		t.Cleanup(c.Close)
-		if err := c.EnableReplayMarks(dir); err != nil {
-			t.Fatalf("EnableReplayMarks: %v", err)
-		}
-		return c
-	}
-	verify := func(reg *KeyRegistry, c *NonceLRU, priv ed25519.PrivateKey, pub ed25519.PublicKey, ts int64) error {
-		_, err := VerifyRequestDetailed(signedFor(t, "v2", priv, pub, ts, randomNonce(t)), nil, reg, c, wide)
-		return err
-	}
+	// The second case is the review scenario: a two-day window, key A at
+	// now+30s and key B at now+100000s. B sits 99970s above A, more than a day
+	// and well inside two windows, so saving B must keep A.
+	for _, tc := range []struct {
+		name       string
+		window     int
+		offA, offB int64
+	}{
+		{"just past a day apart", 100000, 30, 30 + replayMarksPruneSpan + 1},
+		{"two day window", 2 * 86400, 30, 100000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := marksBase
+			regA, _, pubA, privA := testSetup(t)
+			regB, _, pubB, privB := testSetup(t)
+			pinVerifyClock(t, start)
+			dir := t.TempDir()
+			newCache := func() *NonceLRU {
+				c := NewNonceLRUStartedAt(100, tc.window, start)
+				t.Cleanup(c.Close)
+				if err := c.EnableReplayMarks(dir); err != nil {
+					t.Fatalf("EnableReplayMarks: %v", err)
+				}
+				return c
+			}
+			verify := func(reg *KeyRegistry, c *NonceLRU, priv ed25519.PrivateKey, pub ed25519.PublicKey, ts int64) error {
+				_, err := VerifyRequestDetailed(signedFor(t, "v2", priv, pub, ts, randomNonce(t)), nil, reg, c, tc.window)
+				return err
+			}
 
-	tsA := start.Unix() + 30
-	tsB := tsA + replayMarksPruneSpan + 1 // more than a day above A, inside the window
-	c := newCache()
-	if err := verify(regA, c, privA, pubA, tsA); err != nil {
-		t.Fatal(err)
-	}
-	if err := verify(regB, c, privB, pubB, tsB); err != nil {
-		t.Fatal(err)
-	}
-	marks := readMarksFile(t, dir).Marks
-	if marks[keyIDOf(pubA)] != tsA || marks[keyIDOf(pubB)] != tsB {
-		t.Fatalf("marks = %v, want both kept (A=%d B=%d)", marks, tsA, tsB)
-	}
+			tsA := start.Unix() + tc.offA
+			tsB := start.Unix() + tc.offB
+			c := newCache()
+			if err := verify(regA, c, privA, pubA, tsA); err != nil {
+				t.Fatal(err)
+			}
+			if err := verify(regB, c, privB, pubB, tsB); err != nil {
+				t.Fatal(err)
+			}
+			marks := readMarksFile(t, dir).Marks
+			if marks[keyIDOf(pubA)] != tsA || marks[keyIDOf(pubB)] != tsB {
+				t.Fatalf("marks = %v, want both kept (A=%d B=%d)", marks, tsA, tsB)
+			}
 
-	// A crash and restart: A's captured request is still inside the clock
-	// window and above the start floor, so only its mark refuses it.
-	wantSkew(t, verify(regA, newCache(), privA, pubA, tsA))
+			// A crash and restart: A's captured request is still inside the clock
+			// window and above the start floor, so only its mark refuses it.
+			wantSkew(t, verify(regA, newCache(), privA, pubA, tsA))
+		})
+	}
 }
 
 func TestReplayMarks_PruneSpan(t *testing.T) {
