@@ -141,8 +141,10 @@ export function GetStarted() {
               <span className="y-c">$</span> <span className="y-v">docker run</span>
               {` -d \\
   --name portwing \\
+  --group-add $(stat -c '%g' /var/run/docker.sock) \\
   -v /var/run/docker.sock:/var/run/docker.sock \\
-  -p 3000:3000 \\
+  -v portwing-state:/data/credentials \\
+  -p 127.0.0.1:3000:3000 \\
   -e TOKEN=$(openssl rand -hex 24) \\
   `}
               <span className="y-v">
