@@ -131,6 +131,14 @@ spec:
               value: /etc/portwing/token
             - name: PORTWING_METRICS_AUTH_FILE
               value: /etc/portwing-metrics/credential
+            # The secret volumes below use defaultMode 0440 so the fsGroup
+            # (65532) can read them. 0400 can't work here: a non-root process
+            # can't read a root-owned 0400 file, and fsGroup only adds group
+            # access. Portwing warns on a group-readable credential file (and
+            # the next minor release refuses to start on one) unless this is
+            # set, so say plainly that the group read is intended.
+            - name: ALLOW_GROUP_READABLE_SECRETS
+              value: "true"
             - name: TLS_CERT
               value: /etc/portwing/tls/tls.crt
             - name: TLS_KEY

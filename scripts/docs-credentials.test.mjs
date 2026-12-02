@@ -365,6 +365,16 @@ test("observability setup creates every credential under umask 077", (t) => {
   assert.equal(readFileSync(join(box.work, "portwing_token.txt"), "utf8"), "existing\n");
 });
 
+test("kubernetes standard manifest accepts its group-readable secret mounts", () => {
+  // fsGroup plus defaultMode 0440 makes every mounted credential file
+  // group-readable by design. Without ALLOW_GROUP_READABLE_SECRETS=true the
+  // agent warns now and refuses to start in the next minor release.
+  const manifest = read("examples/kubernetes/standard.yaml");
+  assert.match(manifest, /fsGroup: 65532/);
+  assert.match(manifest, /defaultMode: 0440/);
+  assert.match(manifest, /- name: ALLOW_GROUP_READABLE_SECRETS\n\s+value: "true"/);
+});
+
 const kubernetesRecipes = [
   ["standard", "-subj /CN=portwing.portwing.svc", 3],
   ["edge", 'portwing keygen -pub-from "$staging', 1],
