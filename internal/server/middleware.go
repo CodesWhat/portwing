@@ -1297,7 +1297,6 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 					slog.Warn("setting auth body read deadline", "error", err)
 				}
 				var err error
-				readStart := time.Now()
 				body, err = io.ReadAll(r.Body)
 				if closeErr := r.Body.Close(); closeErr != nil {
 					slog.Warn("closing request body", "error", closeErr)
@@ -1330,12 +1329,13 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 						return
 					}
 					// The client reset the connection or sent malformed
-					// chunking. One that held its reservation and slot for the
-					// reduced read allowance first counts toward the stall
-					// budget like a body that timed out, so aborting just ahead
-					// of the deadline doesn't make re-opening free. A quick
-					// abort records nothing.
-					if time.Since(readStart) >= overBudgetReadDeadline() && rl.recordStall(clientIP) {
+					// chunking. That counts toward the stall budget like a
+					// body that timed out, however soon it happens: a key ID
+					// isn't secret, so a caller without the key can reach
+					// this read with a forged signature, and aborting just
+					// ahead of any threshold would make re-opening free and
+					// let a few sources hold the pool indefinitely.
+					if rl.recordStall(clientIP) {
 						rejectLockedOut(w, r, clientIP, auditor, reg)
 						return
 					}
