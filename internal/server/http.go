@@ -238,10 +238,11 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 	}
 
 	var verifier tokenVerifier
-	switch {
-	case cfg.Token != "":
+	// Plain ifs, not a switch: Go's coverage profile has no block for a case
+	// expression, so the mutation tool reads those as uncovered.
+	if cfg.Token != "" {
 		verifier = newRawTokenVerifier(cfg.Token)
-	case cfg.TokenHash != "":
+	} else if cfg.TokenHash != "" {
 		params, err := ParsePHC(cfg.TokenHash)
 		if err != nil {
 			return nil, fmt.Errorf("parsing TOKEN_HASH: %w", err)
@@ -410,13 +411,13 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 	// Load turns a non-positive PREAUTH_BODY_BUDGET_BYTES into -1, which
 	// disables it.
 	s.rateLimiter.SetPreAuthBodyBudget(cfg.PreAuthBodyBudget)
-	if len(cfg.TrustedProxies) > 0 {
-		nets, err := ParseTrustedProxies(cfg.TrustedProxies)
-		if err != nil {
-			return nil, fmt.Errorf("parsing TRUSTED_PROXIES: %w", err)
-		}
-		s.rateLimiter.SetTrustedProxies(nets)
+	// An empty list parses to no networks, which trusts no proxy, the same as
+	// never calling SetTrustedProxies.
+	nets, err := ParseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		return nil, fmt.Errorf("parsing TRUSTED_PROXIES: %w", err)
 	}
+	s.rateLimiter.SetTrustedProxies(nets)
 	if s.enroller != nil {
 		s.enroller.ActorResolver = s.rateLimiter.clientIP
 		// Counted before the audit ring sees the denial, which folds or drops
