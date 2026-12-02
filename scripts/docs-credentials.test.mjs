@@ -368,7 +368,7 @@ test("observability setup creates every credential under umask 077", (t) => {
 test("kubernetes standard manifest accepts its group-readable secret mounts", () => {
   // fsGroup plus defaultMode 0440 makes every mounted credential file
   // group-readable by design. Without ALLOW_GROUP_READABLE_SECRETS=true the
-  // agent warns now and refuses to start in the next minor release.
+  // agent warns in 1.7 and refuses to start in 1.8.
   const manifest = read("examples/kubernetes/standard.yaml");
   assert.match(manifest, /fsGroup: 65532/);
   assert.match(manifest, /defaultMode: 0440/);

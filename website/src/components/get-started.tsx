@@ -138,6 +138,9 @@ export function GetStarted() {
           </div>
           <pre>
             <code>
+              <span className="y-c"># Linux Docker host (the group lookup uses GNU stat)</span>
+              {`
+`}
               <span className="y-c">$</span> <span className="y-v">docker run</span>
               {` -d \\
   --name portwing \\
