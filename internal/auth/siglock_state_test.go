@@ -48,6 +48,37 @@ func TestSignatureLocks_InaccessibleParentIsFatal(t *testing.T) {
 	}
 }
 
+// A stat failure that is not "does not exist" must leave the in-memory locks
+// alone: an unreadable state directory is not evidence the lock went away.
+func TestSignatureLocks_StatFailureKeepsLocks(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions")
+	}
+	dir := t.TempDir()
+	locks, err := OpenSignatureLocks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "0123456789abcdef"
+	if _, err := locks.Lock(key, lockTestTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// #nosec G302 -- restore private test directory permissions for cleanup.
+		_ = os.Chmod(dir, 0o700)
+	})
+	since, ok := locks.LockedSince(key)
+	if !ok || !since.Equal(lockTestTime) {
+		t.Fatalf("LockedSince = %v, %v; want %v, true", since, ok, lockTestTime)
+	}
+	if locks.dirty {
+		t.Fatal("a failed stat must not mark the locks dirty")
+	}
+}
+
 func TestSignatureLocks_WorldReadableFileIsFatal(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
