@@ -53,7 +53,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A flood of unauthenticated requests can no longer push the audit ring's privileged records out. `auth_failure`, `rate_limited`, denied `enrollment` (a wrong or spent credential, or a refused plaintext transport) and pre-auth denied `api_request` records shared the 256-record buffer with everything else, so a few hundred bad requests overwrote what authenticated callers had done. Identical denials (same event, reason, source, route, outcome and status) within 10 seconds now fold into one record, and pre-auth records never hold more than a quarter of the buffer (rounded down, so a buffer under four records keeps none and `AUDIT_BUFFER_SIZE=1` can no longer lose its one control record to a single denial), dropping the oldest of their own first. The `AUDIT_LOG` sink and the auth-failure and rate-limit metrics still count every denial; only the buffer's copy is folded or dropped. Requests the origin or host guard refuses now also count in `portwing_auth_failures_total` under the reasons `origin_not_allowed` and `host_not_allowed`, so an operator with the sink off can tell them from other 403s. Denied enrollments count there too, under `enrollment_bad_credential`, `enrollment_spent` and `enrollment_transport_refused`. A request that authenticated only with the read-only `PORTWING_METRICS_AUTH_FILE` credential is budgeted the same way, so a scrape flood can't displace control records.
 - A Compose request with `registryAuth` no longer pulls as the operator when the agent's environment sets `DOCKER_AUTH_CONFIG`. The variable passed through to `docker login` and Compose, so an entry for the supplied registry in it could still supply the operator's credentials after the request's own login. The children now get `DOCKER_AUTH_CONFIG` with that registry and its aliases removed (decoded case-insensitively like the config file, so an `Auths` field beside `auths` can't keep it), other registries kept, and the variable dropped when none are left (or when it isn't valid JSON). Requests without `registryAuth` see it unchanged.
 
-
 ### Added
 
 - Audit ring and export records gain an optional `count` field, set on a coalesced pre-auth denial to the number of denials it stands for. It is omitted when a record stands for one, so a missing `count` means 1. Existing consumers that ignore unknown fields are unaffected.
@@ -121,7 +120,6 @@ v1.6.1 was tagged but never published: GoReleaser failed on the image build, so 
 
 ## [v1.6.0] - 2026-11-26
 
-
 ### Added
 
 - Edge tests pin how encoded dot segments are handled in proxied paths and the bounds of the response size cap. Test coverage only, no runtime change.
@@ -141,7 +139,6 @@ v1.6.1 was tagged but never published: GoReleaser failed on the image build, so 
 - BREAKING: macOS binaries and the Homebrew cask are no longer published. The binary wasn't Developer ID signed, so Gatekeeper blocked it on real Macs. On a Mac, run the container image with Docker Desktop, OrbStack or Colima. `scripts/install.sh` now exits with that pointer on macOS.
 
 ## [v1.5.0] - 2026-11-24
-
 
 ### Added
 
@@ -209,7 +206,6 @@ v1.6.1 was tagged but never published: GoReleaser failed on the image build, so 
 
 ## [v1.4.0] - 2026-11-19
 
-
 ### Added
 
 - Forward container die, oom, stop, start and restart events to Drydock as `dd:container_event` for state alerts, in Standard and Edge mode.
@@ -238,7 +234,6 @@ v1.6.1 was tagged but never published: GoReleaser failed on the image build, so 
   the old directory-name project are adopted rather than orphaned.
 
 ## [v1.3.0] - 2026-11-17
-
 
 ### Added
 
@@ -441,7 +436,6 @@ accepting version 2 and legacy signatures as before.
 The wire protocol is unchanged (`portwing/1.0`, `DrydockCompat` 1.4.0). The
 planned TLS-only enrollment is not part of this release.
 
-
 ### Added
 
 - Ed25519 request signature version 3 binds a signature to one agent. The
@@ -564,7 +558,6 @@ container images have no functional changes since v1.0.2.
   page's CSP allows for that route only.
 - Roadmap and internal audit notes now match the v1.0.2 release wording.
 
-
 ### Added
 
 - The website publishes a `security.txt` file under `/.well-known/` with the
@@ -646,7 +639,6 @@ container images have no functional changes since v1.0.2.
   including the sockguard proxy, which can step outside the allowlist.
 
 ## [v1.0.0-rc.2] - 2026-10-24
-
 
 ### Added
 
@@ -786,7 +778,6 @@ container images have no functional changes since v1.0.2.
 
 ## [v0.9.23] - 2026-10-07
 
-
 ### Added
 
 - **`ALLOWED_ORIGINS` lists the browser origins Portwing accepts.** A
@@ -874,7 +865,6 @@ container images have no functional changes since v1.0.2.
   with auth on.
 
 ## [v0.9.22] - 2026-10-04
-
 
 ### Added
 
@@ -1265,7 +1255,6 @@ container images have no functional changes since v1.0.2.
 
 ## [v0.9.12] - 2026-09-03
 
-
 ### Added
 
 - **ClusterFuzzLite now fuzzes the same ten targets against libFuzzer and
@@ -1622,7 +1611,6 @@ container images have no functional changes since v1.0.2.
 
 ## [v0.9.10] - 2026-08-27
 
-
 ### Added
 
 - **Privacy-first web analytics now records page exits and canonical paths.**
@@ -1719,7 +1707,6 @@ The output of a whole-app audit: five parallel review lanes plus an
 outside-family pass over the codebase at v0.9.8, every finding adversarially
 verified before it was accepted, and every accepted finding fixed. Nothing
 here is a feature request; each entry below traces to a confirmed defect.
-
 
 ### Added
 
@@ -1904,7 +1891,6 @@ here is a feature request; each entry below traces to a confirmed defect.
   seconds between the merge and the tag push.
 
 ## [v0.9.7] - 2026-08-21
-
 
 ### Added
 
@@ -2295,7 +2281,6 @@ here is a feature request; each entry below traces to a confirmed defect.
 
 ## [v0.9.6] - 2026-08-19
 
-
 ### Added
 
 - **Label-gated Greptile second-opinion review.** A new `Greptile second
@@ -2424,7 +2409,6 @@ here is a feature request; each entry below traces to a confirmed defect.
   this CVE and the no-OCSP-consumer rationale still holds.
 
 ## [v0.9.5] - 2026-08-16
-
 
 ### Added
 
@@ -2587,7 +2571,6 @@ here is a feature request; each entry below traces to a confirmed defect.
 
 ## [v0.9.0] - 2026-08-01
 
-
 ### Added
 
 - **Controller-owned Drydock watcher and update execution.** The `docker`
@@ -2666,7 +2649,6 @@ here is a feature request; each entry below traces to a confirmed defect.
 
 ## [v0.8.0] - 2026-07-28
 
-
 ### Added
 
 - **Mode-aware operations endpoints.** `/health` is now process-only liveness,
@@ -2705,7 +2687,6 @@ here is a feature request; each entry below traces to a confirmed defect.
 
 ## [v0.7.0] - 2026-07-20
 
-
 ### Added
 
 - **Edge log/delete request correlation**: the `dd:container_log_request` / `dd:container_log_response` and `dd:container_delete_request` / `dd:container_delete_response` pairs now carry an optional `requestId` that the agent echoes back on the response. This lets a controller correlate concurrent requests for the same container by id instead of matching responses in arrival order. This is an agent-side enablement: the Drydock controller must be updated to read the echoed `requestId` to benefit — its current FIFO-per-container fallback (which mismatches two in-flight requests for the same container) keeps working unchanged until then.
@@ -2734,7 +2715,6 @@ here is a feature request; each entry below traces to a confirmed defect.
 - **`FuzzEnvelope` added to every fuzz tier.** The wire-envelope fuzzer (`internal/protocol`), which exercises the `portwing/1.0` parser on the untrusted edge-WebSocket input path, existed but was wired into none of the coverage tiers. It now runs in the `ci-verify.yml` smoke tier, the nightly and monthly deep-fuzz matrices, and the lefthook pre-push hook, and is listed in the CONTRIBUTING local-fuzz instructions.
 
 ## [0.6.0] - 2026-07-10
-
 
 ### Added
 
@@ -2772,7 +2752,6 @@ here is a feature request; each entry below traces to a confirmed defect.
 
 ## [0.5.0] - 2026-06-23
 
-
 ### Added
 
 - **Application/request Prometheus metrics**: `/metrics` and `/_portwing/metrics` now also expose `portwing_http_requests_total{method,code}`, `portwing_http_request_duration_seconds` (histogram), `portwing_http_requests_in_flight` (gauge), `portwing_auth_failures_total{reason}`, and `portwing_rate_limited_total`. The endpoints and their existing build/host/per-container series are unchanged.
@@ -2809,7 +2788,6 @@ here is a feature request; each entry below traces to a confirmed defect.
 
 ## [0.4.0] - 2026-06-22
 
-
 ### Added
 
 - **Tier-3 monthly deep fuzz**: `quality-fuzz-monthly.yml` gives each of the five fuzz targets a 1-hour budget on the first of the month (dispatchable to longer budgets before a release), completing the smoke → nightly → monthly fuzz tiering. Crash corpora retain for 180 days.
@@ -2831,7 +2809,6 @@ here is a feature request; each entry below traces to a confirmed defect.
 
 ## [0.3.0] - 2026-06-15
 
-
 ### Added
 
 - **Startup banner**: the agent prints a centered truecolor half-block render of the logo plus a one-line `version · mode · adapter` summary at startup. Color is emitted only to a TTY (or under `FORCE_COLOR`) and suppressed under `NO_COLOR`, with ANSI escapes stripped so piped and log output stay clean.
@@ -2849,7 +2826,6 @@ here is a feature request; each entry below traces to a confirmed defect.
 - **Flaky fuzz smoke / gating CI**: the Go fuzzing harness intermittently failed with a spurious `context deadline exceeded` (no crash, no slow input — verified handlers stay sub-10ms on adversarial inputs). On many-core machines Go fuzzing's default one-worker-per-core saturates every core and starves the coordinator goroutine until a worker misses its sync deadline. Both the pre-push hook and the gating CI fuzz job now cap fuzz worker count to `max(1, min(4, cores-1))` so the coordinator always keeps a core, which *prevents* the starvation; CI additionally retries the residual known `-fuzztime` boundary race once as a backstop (never retrying a real crash).
 
 ## [0.2.0] - 2026-06-12
-
 
 ### Added
 
@@ -2879,7 +2855,6 @@ here is a feature request; each entry below traces to a confirmed defect.
 - **Version injection**: GoReleaser ldflags now correctly set `protocol.AgentVersion` at build time.
 
 ## [0.1.0] - 2025-06-01
-
 
 ### Added
 
