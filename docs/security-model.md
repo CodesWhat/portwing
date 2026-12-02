@@ -327,12 +327,17 @@ request carries `X-Portwing-Audience`.
    under `STATE_DIR` (mode `0600`) and, after a restart, refuses that key's
    requests signed at or below it with `timestamp-skew`. There is no refusal
    window: a request signed after the mark verifies at once, and one signed in the
-   same second as the last accepted request is refused once and passes when
-   re-signed. A request dated ahead of the agent's clock is persisted before it is
-   accepted, so a crash can't reopen it. Others are persisted at graceful
+   same second as the last accepted request is refused, and passes when re-signed
+   with a strictly later timestamp. A request dated ahead of the agent's clock is
+   persisted before it is accepted, so a crash can't reopen it, provided the write
+   succeeds. If it fails, the agent still accepts the request, logs a warning and
+   holds off further synchronous writes for 30 seconds, so a crash in that
+   interval can lose the mark and let the request replay once. Others are persisted at graceful
    shutdown; after a crash, a request accepted within about two seconds before the
    new process started can still replay once. Keys that share a keypair share a
-   mark. Without a writable `STATE_DIR` only the startup check applies. A
+   mark. With `STATE_DIR` unset, missing or not a directory, only the startup check
+   applies. With a readable but unwritable `STATE_DIR`, the agent still enforces
+   the marks it loads and records no new ones. A
    controller whose clock moved backwards across a restart is refused until it
    passes its old mark, at most about two skew windows.
 

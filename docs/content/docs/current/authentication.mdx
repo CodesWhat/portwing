@@ -125,10 +125,16 @@ has accepted from that key, in `replay-marks.json` under `STATE_DIR`
 signed at or below the mark, and reports it as `timestamp-skew`. This isn't a
 startup window. A fresh request, signed after the mark, verifies at once. A
 request signed in the same second as the key's last accepted one gets
-`timestamp-skew` once and passes when the controller signs it again.
+`timestamp-skew`, and passes once the controller signs it again with a later
+timestamp (timestamps are whole seconds, so it must be at least one second
+higher than the mark).
 
 A request dated ahead of the agent's clock has its mark written to disk before
-the agent accepts it, so a crash (SIGKILL, OOM, power loss) can't reopen it. A
+the agent accepts it, so a crash (SIGKILL, OOM, power loss) can't reopen it,
+as long as that write succeeds. If it fails (a full or failing disk), the agent
+still accepts the request, logs a warning, and holds off further synchronous
+writes for 30 seconds; a crash in that interval can lose the mark and let the
+request replay once. A graceful shutdown retries the write. A
 request dated at or behind the agent's clock is saved when the agent shuts down
 gracefully. After a crash, one that was accepted in the last couple of seconds
 before the new process started can still replay once, the same gap the
@@ -136,8 +142,11 @@ start-time check has. Keys that share one keypair share one mark. A controller
 running ahead of the agent's clock costs one small durable write per active
 second.
 
-Without a writable `STATE_DIR` the agent falls back to the start-time check
-alone and logs one line. If the controller's clock moves backwards across an
+If `STATE_DIR` is unset, missing or not a directory, the agent falls back to the
+start-time check alone and logs one line. If it exists and is readable but not
+writable (read-only, or world-writable), the agent still loads the marks it
+finds and refuses requests at or below them, but records no new ones, so only
+the start-time check covers requests accepted after that start. If the controller's clock moves backwards across an
 agent restart, its requests are refused until its clock passes the old mark,
 which takes at most about two skew windows. The agent ignores a mark further
 ahead of its own start than the skew window allows, so a moved agent clock
