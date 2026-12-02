@@ -1,6 +1,6 @@
 # Portwing Roadmap
 
-> Portwing is stable software. The current release line is `v1.7.0`.
+> Portwing is stable software. The current release line is `v1.7.1`.
 > The v1.2 line requires TLS for enrollment by default and uses a glibc-free
 > container runtime.
 > [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published. This roadmap describes
@@ -73,7 +73,7 @@ a calendar date:
   passed, including Verify Published and the cosign attestation, the
   per-platform Grype scans and the native package checks. The
   [sockguard tri-tool conformance run](https://github.com/CodesWhat/sockguard/actions/runs/40266007939)
-  passed with Drydock 1.7.0 and Sockguard 2.2.11. Managed rotation was run on
+  passed with Drydock v1.7.0 and Sockguard 2.2.11. Managed rotation was run on
   the NAS with Drydock 1.8.0-rc.1 against image digest
   `sha256:4ef115970be2ceacfb58cdc603745da509b7637a62501507a40f300633048c3e`,
   and the published image passed a smoke run on the mainframe. Each later release needs its own published-artifact verification;
@@ -188,7 +188,7 @@ packages are verified. See [CHANGELOG.md](CHANGELOG.md).
 
 **Next.** Drydock v1.9.0-rc.3 (prerelease) and later send the request-timeout
 hint and cancel. Enrollment isn't in a tagged Drydock release yet; see
-[COMPATIBILITY.md](COMPATIBILITY.md). Fixes after v1.7.0 ship in the next patch release.
+[COMPATIBILITY.md](COMPATIBILITY.md). Fixes after v1.7.1 ship in the next patch release.
 
 Controller-managed upgrade/rollback waves remain controller-owned. A controller can
 upgrade Portwing today with no agent change (the documented replacement sequence,

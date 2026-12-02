@@ -208,19 +208,19 @@ export function GetStarted() {
               <span className="y-c"># Debian / Ubuntu: verify the publisher, then install</span>
               {`
 cosign verify-blob \\
-  --certificate-identity=https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.7.0 \\
+  --certificate-identity=https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.7.1 \\
   --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\
-  --bundle=portwing_1.7.0_linux_amd64.deb.bundle portwing_1.7.0_linux_amd64.deb \\
-  && sudo apt install ./portwing_1.7.0_linux_amd64.deb
+  --bundle=portwing_1.7.1_linux_amd64.deb.bundle portwing_1.7.1_linux_amd64.deb \\
+  && sudo apt install ./portwing_1.7.1_linux_amd64.deb
 
 `}
               <span className="y-c"># Fedora / RHEL: same check, then install</span>
               {`
 cosign verify-blob \\
-  --certificate-identity=https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.7.0 \\
+  --certificate-identity=https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.7.1 \\
   --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\
-  --bundle=portwing_1.7.0_linux_amd64.rpm.bundle portwing_1.7.0_linux_amd64.rpm \\
-  && sudo rpm --install ./portwing_1.7.0_linux_amd64.rpm`}
+  --bundle=portwing_1.7.1_linux_amd64.rpm.bundle portwing_1.7.1_linux_amd64.rpm \\
+  && sudo rpm --install ./portwing_1.7.1_linux_amd64.rpm`}
             </code>
           </pre>
         </div>

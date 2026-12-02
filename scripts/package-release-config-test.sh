@@ -831,7 +831,7 @@ if [ -n "${stale_previous_version_matches}" ]; then
 			gsub(/\./, "\\.", esc)
 			gsub("v" esc "-rc\\.11", "", line)
 			gsub("Drydock v" esc, "", line)
-			gsub("\\| v[0-9.]+-rc\\.[0-9]+ \\| v" esc " \\|", "", line)
+			gsub("\\| v[0-9.]+(-rc\\.[0-9]+)? \\| v" esc " \\|", "", line)
 			gsub("\\[v" esc "\\]\\(https://github.com/CodesWhat/sockguard/", "", line)
 			if (index(line, previous) == 0) next
 		}
