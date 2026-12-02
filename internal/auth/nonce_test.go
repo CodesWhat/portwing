@@ -501,3 +501,20 @@ func TestNonceLRU_CapacityScanRunsWhenFrontExpiredMonotonic(t *testing.T) {
 		})
 	}
 }
+
+// A hand-built cache with no capacity has no front entry to inspect. The
+// precheck must not claim the front is unexpired, and Add still refuses
+// without recording anything.
+func TestNonceLRU_ZeroCapacityHasNoFrontAndRefuses(t *testing.T) {
+	t.Parallel()
+	lru := &NonceLRU{seen: map[string]time.Time{}, maxSize: 0, ttl: time.Minute}
+	if lru.frontUnexpiredMonotonic(time.Now()) {
+		t.Fatal("frontUnexpiredMonotonic = true on an empty cache, want false")
+	}
+	if err := lru.Add("n"); !errors.Is(err, ErrNonceCapacity) {
+		t.Fatalf("Add = %v, want ErrNonceCapacity", err)
+	}
+	if len(lru.seen) != 0 || lru.order.Len() != 0 {
+		t.Fatalf("cache recorded a nonce it refused: seen=%d order=%d", len(lru.seen), lru.order.Len())
+	}
+}
