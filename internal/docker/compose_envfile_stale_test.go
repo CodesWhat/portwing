@@ -112,6 +112,89 @@ func TestClearEnvFileWithEnvVarsRejected(t *testing.T) {
 	}
 }
 
+func TestRemoveEnvFileErrorPaths(t *testing.T) {
+	tests := []struct {
+		name    string
+		setup   func(t *testing.T) (stacksDir string)
+		req     ComposeRequest
+		wantErr string // empty means nil error
+	}{
+		{
+			name:    "stack dir escaping the stacks root is rejected",
+			setup:   func(t *testing.T) string { return t.TempDir() },
+			req:     ComposeRequest{StackName: "app", StackDir: "../x"},
+			wantErr: "escapes stacks directory",
+		},
+		{
+			name:  "missing stacks directory is not an error",
+			setup: func(t *testing.T) string { return filepath.Join(t.TempDir(), "does-not-exist") },
+			req:   ComposeRequest{StackName: "app"},
+		},
+		{
+			name: "stacks directory that is a regular file fails to open",
+			setup: func(t *testing.T) string {
+				f := filepath.Join(t.TempDir(), "stacks-file")
+				if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return f
+			},
+			req:     ComposeRequest{StackName: "app"},
+			wantErr: "opening stacks directory",
+		},
+		{
+			name: "non-empty .env.drydock directory fails to remove",
+			setup: func(t *testing.T) string {
+				dir := t.TempDir()
+				env := filepath.Join(dir, "app", ".env.drydock")
+				if err := os.MkdirAll(env, 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(env, "child"), []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return dir
+			},
+			req:     ComposeRequest{StackName: "app"},
+			wantErr: "directory not empty",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cm := &ComposeManager{stacksDir: tt.setup(t)}
+			err := cm.removeEnvFile(tt.req)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("expected nil, got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("error = %v, want containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// A clearEnvFile failure must surface as a failed response before compose runs.
+func TestClearEnvFileRemoveFailureReturnsErrorResponse(t *testing.T) {
+	run, envPath := stackHarness(t)
+	if err := os.Mkdir(envPath, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(envPath, "child"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, _ := run(ComposeRequest{Operation: "up", StackName: "app", ClearEnvFile: true})
+	if resp.Success || !strings.Contains(resp.Error, "clearing env file:") {
+		t.Fatalf("expected clearing env file failure, got %+v", resp)
+	}
+	if resp.Output != "" {
+		t.Errorf("compose must not run after a failed clear, output=%q", resp.Output)
+	}
+}
+
 func containsArg(args []string, want string) bool {
 	for _, a := range args {
 		if a == want {
