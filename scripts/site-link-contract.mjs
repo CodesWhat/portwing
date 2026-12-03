@@ -24,6 +24,7 @@ const EXTERNAL_HOSTS = new Map([
   ["opensource.org", null],
   ["docs.docker.com", null],
   ["docs.portainer.io", null],
+  ["www.portainer.io", null],
   ["komo.do", null],
   ["getarcane.app", null],
   ["crazymax.dev", null],
@@ -51,6 +52,9 @@ const THIRD_PARTY_GITHUB_OWNERS = new Set([
   "containrrr",
   "crazy-max",
   "dockmesh",
+  "quenary",
+  "coollabsio",
+  "advisories",
   "sigstore",
 ]);
 

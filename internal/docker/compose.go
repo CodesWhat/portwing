@@ -197,10 +197,7 @@ func composeLogsTail(requested int) int {
 	if requested <= 0 {
 		return defaultComposeLogsTail
 	}
-	if requested > maxComposeLogsTail {
-		return maxComposeLogsTail
-	}
-	return requested
+	return min(requested, maxComposeLogsTail)
 }
 
 // outputLimiter enforces a shared byte budget across a compose subprocess's
@@ -249,9 +246,8 @@ type boundedWriter struct {
 }
 
 func (w *boundedWriter) Write(p []byte) (int, error) {
-	if n := w.limiter.reserve(len(p)); n > 0 {
-		w.buf.Write(p[:n])
-	}
+	// A zero grant writes nothing, so there is no need to test for it.
+	w.buf.Write(p[:w.limiter.reserve(len(p))])
 	return len(p), nil
 }
 
@@ -441,8 +437,14 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		// can't replace or inherit another request's registry identity or
 		// touch the operator's config.
 		login := *req.RegistryAuth
-		login.Server = normalizeRegistryServer(login.Server)
-		configDir, cleanupConfig, err := newRegistryConfigDir(operatorDockerConfigDir(), login.Server)
+		rawServer := login.Server
+		login.Server = normalizeRegistryServer(rawServer)
+		// Compose looks credentials up under the exact host an image names,
+		// so other-case spellings of this host in the request's files get
+		// the same pin and login as the lowercase name.
+		texts := append([][]byte{[]byte(rawServer)}, cm.stackRegistryTexts(req)...)
+		spellings := registryHostSpellings(login.Server, texts...)
+		configDir, cleanupConfig, err := newRegistryConfigDir(operatorDockerConfigDir(), login.Server, spellings...)
 		if err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 		}
@@ -452,9 +454,10 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 		}
 		// Compose looks Hub credentials up under the image's literal domain,
-		// so what the login saved is copied to the other Hub keys.
-		if login.Server == "docker.io" {
-			if err := copyHubLogin(configDir); err != nil {
+		// so what the login saved is copied to the other Hub keys and to
+		// every other spelling of the host.
+		if login.Server == "docker.io" || len(spellings) > 0 {
+			if err := copyRegistryLogin(configDir, login.Server, spellings); err != nil {
 				return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 			}
 		}
@@ -914,14 +917,19 @@ func checkRootedTarget(root *os.Root, name string) error {
 			return fmt.Errorf("checking %q: %w", current, err)
 		}
 		last := i == len(parts)-1
-		switch {
-		case info.Mode()&os.ModeSymlink != 0 && last:
+		// Plain ifs, not a switch: Go's coverage profile has no block for a
+		// case expression, so the mutation tool reads those as uncovered.
+		isSymlink := info.Mode()&os.ModeSymlink != 0
+		if isSymlink && last {
 			return fmt.Errorf("refusing symlink file %q", current)
-		case info.Mode()&os.ModeSymlink != 0:
+		}
+		if isSymlink {
 			return fmt.Errorf("refusing symlink directory %q", current)
-		case last && !info.Mode().IsRegular():
+		}
+		if last && !info.Mode().IsRegular() {
 			return fmt.Errorf("refusing non-regular file %q", current)
-		case !last && !info.IsDir():
+		}
+		if !last && !info.IsDir() {
 			return fmt.Errorf("path component %q is not a directory", current)
 		}
 	}
@@ -1007,19 +1015,20 @@ func mkdirRootedNoSymlinks(root *os.Root, dir string) error {
 		}
 		current = filepath.Join(current, component)
 		info, err := root.Lstat(current)
-		switch {
-		case err == nil && info.Mode()&os.ModeSymlink != 0:
-			return fmt.Errorf("refusing symlink directory %q", current)
-		case err == nil && !info.IsDir():
-			return fmt.Errorf("path component %q is not a directory", current)
-		case err == nil:
-			continue
-		case os.IsNotExist(err):
-			if err := root.Mkdir(current, 0o750); err != nil {
-				return fmt.Errorf("creating directory %q: %w", current, err)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("refusing symlink directory %q", current)
 			}
-		default:
+			if !info.IsDir() {
+				return fmt.Errorf("path component %q is not a directory", current)
+			}
+			continue
+		}
+		if !os.IsNotExist(err) {
 			return fmt.Errorf("checking directory %q: %w", current, err)
+		}
+		if err := root.Mkdir(current, 0o750); err != nil {
+			return fmt.Errorf("creating directory %q: %w", current, err)
 		}
 	}
 	return nil
@@ -1068,12 +1077,13 @@ func (cm *ComposeManager) statRootedEnvFile(stackDir string) (string, error) {
 	defer func() { _ = root.Close() }()
 
 	info, err := root.Stat(rootedEnv)
-	switch {
-	case os.IsNotExist(err):
+	if os.IsNotExist(err) {
 		return "", nil
-	case err != nil:
+	}
+	if err != nil {
 		return "", fmt.Errorf("checking env file: %w", err)
-	case !info.Mode().IsRegular():
+	}
+	if !info.Mode().IsRegular() {
 		return "", nil
 	}
 

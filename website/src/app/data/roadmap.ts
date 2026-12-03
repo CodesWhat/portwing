@@ -222,7 +222,7 @@ export const roadmap: Milestone[] = [
       "dd:cancel: a controller can abandon one in-flight Edge request and free its slots",
       "Edge first-start enrollment with ENROLL_CODE: the agent generates its Ed25519 key and sends a single-use code in its signed hello",
       "macOS binaries and the Homebrew cask removed; on a Mac, run the container image",
-      "The Drydock controller side lands in Drydock's next minor",
+      "Drydock v1.9.0-rc.3 (prerelease) and later implement the timeout hint and cancel; Drydock v1.9.0-rc.4 (prerelease) and later support enrollment",
     ],
   },
   {

@@ -32,7 +32,7 @@ docker run -d --name portwing \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -e TOKEN="$TOKEN" \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.7.0
+  ghcr.io/codeswhat/portwing:1.7.1
 ```
 
 <Callout type="warn">
@@ -56,7 +56,7 @@ docker run -d --name portwing \
   -v /run/secrets/portwing-token:/run/secrets/portwing-token:ro \
   -e TOKEN_FILE=/run/secrets/portwing-token \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.7.0
+  ghcr.io/codeswhat/portwing:1.7.1
 ```
 
 This is appropriate for Docker secrets, Kubernetes secret volumes, or any orchestrator that can inject files but not env vars safely.
@@ -81,7 +81,7 @@ docker run -d --name portwing \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -e TOKEN_HASH="$HASH" \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.7.0
+  ghcr.io/codeswhat/portwing:1.7.1
 ```
 
 To keep the hash out of the environment entirely, write it to a file and use `TOKEN_HASH_FILE`:
@@ -116,8 +116,41 @@ timestamp could still verify. The cache doesn't survive a restart, so the agent
 refuses any request signed before it started (with one second of grace), which
 keeps a request the previous process accepted from being replayed once after
 the restart. That refusal is reported as `timestamp-skew`. A request signed
-after the agent came up verifies at once. A signature dated ahead of the
-controller's clock can outlast a restart, so use TLS and keep the clocks close.
+after the agent came up verifies at once.
+
+That start-time check can't catch a request dated ahead of the agent's clock,
+so the agent also keeps a replay mark per key: the highest signed timestamp it
+has accepted from that key, in `replay-marks.json` under `STATE_DIR`
+(mode `0600`). After a restart the agent refuses any request from that key
+signed at or below the mark, and reports it as `timestamp-skew`. This isn't a
+startup window. A fresh request, signed after the mark, verifies at once. A
+request signed in the same second as the key's last accepted one gets
+`timestamp-skew`, and passes once the controller signs it again with a later
+timestamp (timestamps are whole seconds, so it must be at least one second
+higher than the mark).
+
+A request dated ahead of the agent's clock has its mark written to disk before
+the agent accepts it, so a crash (SIGKILL, OOM, power loss) can't reopen it,
+as long as that write succeeds. If it fails (a full or failing disk), the agent
+still accepts the request, logs a warning, and holds off further synchronous
+writes for 30 seconds; a crash in that interval can lose the mark and let the
+request replay once. A graceful shutdown retries the write. A
+request dated at or behind the agent's clock is saved when the agent shuts down
+gracefully. After a crash, one that was accepted in the last couple of seconds
+before the new process started can still replay once, the same gap the
+start-time check has. Keys that share one keypair share one mark. A controller
+running ahead of the agent's clock costs one small durable write per active
+second.
+
+If `STATE_DIR` is unset, missing or not a directory, the agent falls back to the
+start-time check alone and logs one line. If it exists and is readable but not
+writable (read-only, or world-writable), the agent still loads the marks it
+finds and refuses requests at or below them, but records no new ones, so only
+the start-time check covers requests accepted after that start. If the controller's clock moves backwards across an
+agent restart, its requests are refused until its clock passes the old mark,
+which takes at most about two skew windows. The agent ignores a mark further
+ahead of its own start than the skew window allows, so a moved agent clock
+can't hold requests off for long.
 
 Version 2 signatures cover the method, request target, body hash, timestamp and
 nonce, but not which agent they're meant for, and each agent keeps its own
@@ -168,7 +201,7 @@ docker run -d --name portwing \
   -v portwing-state:/data/credentials \
   -e AUTHORIZED_KEYS=/etc/portwing/authorized_keys \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.7.0
+  ghcr.io/codeswhat/portwing:1.7.1
 ```
 
 The `portwing-state` volume keeps the agent ID and the signature version locks across restarts. The image pre-creates a writable `/data/credentials`, so without the volume version 3 is still enabled for the life of the container, but the agent ID and the downgrade locks are lost when the container is replaced. Mount the volume so they survive. See [Signature version 3](#signature-version-3-audience-bound).
@@ -218,8 +251,9 @@ reordering query parameters therefore invalidates the signature. For an empty
 body, use the SHA-256 of the empty string:
 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
 
-Unversioned legacy signatures remain accepted only for query-free requests.
-Any request with a query string must use signature version 2. This permits a
+Unversioned legacy signatures remain accepted only for query-free requests
+whose path needs no percent-escaping. Any request with a query string, or with
+a path that changes when escaped, must use signature version 2 or later. This permits a
 bounded migration without retaining query-tampering exposure.
 
 ### Signature version 3 (audience-bound)

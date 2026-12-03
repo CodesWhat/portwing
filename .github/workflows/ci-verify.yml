@@ -301,7 +301,7 @@ jobs:
       # this copy to that file. Other pushes fuzz nothing. None of these is a
       # required context.
       fuzzers-json: >-
-        ${{ (needs.changes.result == 'success' && needs.changes.outputs.fuzzers_json) || ((github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '[{"name":"FuzzParsePHC","pkg":"./internal/server/"},{"name":"FuzzParseTrustedProxies","pkg":"./internal/server/"},{"name":"FuzzParseImageRef","pkg":"./internal/adapter/"},{"name":"FuzzParseLabels","pkg":"./internal/adapter/drydock/"},{"name":"FuzzMCPHandler","pkg":"./internal/mcp/"},{"name":"FuzzEnvelope","pkg":"./internal/protocol/"},{"name":"FuzzVerifyRequest","pkg":"./internal/auth/"},{"name":"FuzzDecodeContainerLogStream","pkg":"./internal/docker/"},{"name":"FuzzComposeRequestValidate","pkg":"./internal/docker/"},{"name":"FuzzParseKeyLine","pkg":"./internal/auth/"},{"name":"FuzzEdgeRequestPath","pkg":"./internal/edge/"},{"name":"FuzzEdgeInboundFrames","pkg":"./internal/edge/"},{"name":"FuzzPrecheckSignatureHeaders","pkg":"./internal/auth/"},{"name":"FuzzDrydockPayloads","pkg":"./internal/adapter/drydock/"},{"name":"FuzzComposeStackInputs","pkg":"./internal/docker/"}]' || '[]') }}
+        ${{ (needs.changes.result == 'success' && needs.changes.outputs.fuzzers_json) || ((github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '[{"name":"FuzzParsePHC","pkg":"./internal/server/"},{"name":"FuzzParseTrustedProxies","pkg":"./internal/server/"},{"name":"FuzzParseImageRef","pkg":"./internal/adapter/"},{"name":"FuzzParseLabels","pkg":"./internal/adapter/drydock/"},{"name":"FuzzMCPHandler","pkg":"./internal/mcp/"},{"name":"FuzzEnvelope","pkg":"./internal/protocol/"},{"name":"FuzzVerifyRequest","pkg":"./internal/auth/"},{"name":"FuzzDecodeContainerLogStream","pkg":"./internal/docker/"},{"name":"FuzzComposeRequestValidate","pkg":"./internal/docker/"},{"name":"FuzzParseKeyLine","pkg":"./internal/auth/"},{"name":"FuzzEdgeRequestPath","pkg":"./internal/edge/"},{"name":"FuzzEdgeInboundFrames","pkg":"./internal/edge/"},{"name":"FuzzPrecheckSignatureHeaders","pkg":"./internal/auth/"},{"name":"FuzzDrydockPayloads","pkg":"./internal/adapter/drydock/"},{"name":"FuzzComposeStackInputs","pkg":"./internal/docker/"},{"name":"FuzzParseTimeoutHeader","pkg":"./internal/docker/"},{"name":"FuzzParseForwardedHop","pkg":"./internal/server/"},{"name":"FuzzParseCursor","pkg":"./internal/audit/"},{"name":"FuzzParseAllowlists","pkg":"./internal/config/"},{"name":"FuzzParseOperatorConfig","pkg":"./internal/docker/"}]' || '[]') }}
       run-govulncheck: true
       run-qlty: ${{ github.event_name != 'schedule' }}
       run-goreleaser: ${{ github.event_name != 'schedule' }}
@@ -409,7 +409,7 @@ jobs:
       go-version-file: go.mod
       go-cache-dependency-path: go.sum
       fuzzers-json: >-
-        ${{ (needs.changes.result == 'success' && needs.changes.outputs.fuzzers_json) || ((github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '[{"name":"FuzzParsePHC","pkg":"./internal/server/"},{"name":"FuzzParseTrustedProxies","pkg":"./internal/server/"},{"name":"FuzzParseImageRef","pkg":"./internal/adapter/"},{"name":"FuzzParseLabels","pkg":"./internal/adapter/drydock/"},{"name":"FuzzMCPHandler","pkg":"./internal/mcp/"},{"name":"FuzzEnvelope","pkg":"./internal/protocol/"},{"name":"FuzzVerifyRequest","pkg":"./internal/auth/"},{"name":"FuzzDecodeContainerLogStream","pkg":"./internal/docker/"},{"name":"FuzzComposeRequestValidate","pkg":"./internal/docker/"},{"name":"FuzzParseKeyLine","pkg":"./internal/auth/"},{"name":"FuzzEdgeRequestPath","pkg":"./internal/edge/"},{"name":"FuzzEdgeInboundFrames","pkg":"./internal/edge/"},{"name":"FuzzPrecheckSignatureHeaders","pkg":"./internal/auth/"},{"name":"FuzzDrydockPayloads","pkg":"./internal/adapter/drydock/"},{"name":"FuzzComposeStackInputs","pkg":"./internal/docker/"}]' || '[]') }}
+        ${{ (needs.changes.result == 'success' && needs.changes.outputs.fuzzers_json) || ((github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '[{"name":"FuzzParsePHC","pkg":"./internal/server/"},{"name":"FuzzParseTrustedProxies","pkg":"./internal/server/"},{"name":"FuzzParseImageRef","pkg":"./internal/adapter/"},{"name":"FuzzParseLabels","pkg":"./internal/adapter/drydock/"},{"name":"FuzzMCPHandler","pkg":"./internal/mcp/"},{"name":"FuzzEnvelope","pkg":"./internal/protocol/"},{"name":"FuzzVerifyRequest","pkg":"./internal/auth/"},{"name":"FuzzDecodeContainerLogStream","pkg":"./internal/docker/"},{"name":"FuzzComposeRequestValidate","pkg":"./internal/docker/"},{"name":"FuzzParseKeyLine","pkg":"./internal/auth/"},{"name":"FuzzEdgeRequestPath","pkg":"./internal/edge/"},{"name":"FuzzEdgeInboundFrames","pkg":"./internal/edge/"},{"name":"FuzzPrecheckSignatureHeaders","pkg":"./internal/auth/"},{"name":"FuzzDrydockPayloads","pkg":"./internal/adapter/drydock/"},{"name":"FuzzComposeStackInputs","pkg":"./internal/docker/"},{"name":"FuzzParseTimeoutHeader","pkg":"./internal/docker/"},{"name":"FuzzParseForwardedHop","pkg":"./internal/server/"},{"name":"FuzzParseCursor","pkg":"./internal/audit/"},{"name":"FuzzParseAllowlists","pkg":"./internal/config/"},{"name":"FuzzParseOperatorConfig","pkg":"./internal/docker/"}]' || '[]') }}
 
   node-ci:
     name: "Node CI"
@@ -787,6 +787,54 @@ jobs:
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "refs/heads/${BASE_REF}"
           git checkout FETCH_HEAD -- scripts/scan-secrets.sh .gitleaks.toml .gitleaksignore
+
+      - name: Carry reviewed gitleaks ignores on a release-line promotion
+        # A promotion (this repo's dev/v* into main) can never add an ignore
+        # entry otherwise: the restore above takes .gitleaksignore from main,
+        # which lacks entries that landed on the dev line. Every change on the
+        # dev line already passed its own PR Secrets gate against the dev
+        # policy, and the promotion diff shows the ignore change for review.
+        # So append only the head's missing entries. The scanner script and
+        # .gitleaks.toml stay from base, and fork PRs and every other branch
+        # keep the plain base-ref policy.
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          startsWith(github.event.pull_request.head.ref, 'dev/v') &&
+          github.base_ref == 'main'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [ "${HEAD_REPO}" != "${BASE_REPO}" ] || [ "${BASE_REF}" != "main" ]; then
+            echo "not a same-repo promotion into main; keeping the base-ref policy"
+            exit 0
+          fi
+          case "${HEAD_REF}" in
+            dev/v*) ;;
+            *)
+              echo "head is not a dev/v* release line; keeping the base-ref policy"
+              exit 0
+              ;;
+          esac
+          head_ignore="${RUNNER_TEMP:-/tmp}/head-gitleaksignore"
+          git show "${HEAD_SHA}:.gitleaksignore" > "${head_ignore}"
+          if [ -s .gitleaksignore ] && [ -n "$(tail -c1 .gitleaksignore)" ]; then
+            printf '\n' >> .gitleaksignore
+          fi
+          while IFS= read -r line || [ -n "${line}" ]; do
+            case "${line}" in
+              ''|'#'*) continue ;;
+            esac
+            if ! grep -qxF -- "${line}" .gitleaksignore; then
+              printf '%s\n' "${line}" >> .gitleaksignore
+              echo "appended ignore entry from ${HEAD_REF}: ${line}"
+            fi
+          done < "${head_ignore}"
 
       - name: Install Gitleaks
         env:

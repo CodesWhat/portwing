@@ -42,6 +42,9 @@ type NonceLRU struct {
 	// admissible before started can be replayed once after a restart. A zero
 	// value disables the startup floor. See beforeStartFloor.
 	started time.Time
+	// marks is the persisted per-key high-water mark of accepted timestamps, nil
+	// when off. See EnableReplayMarks.
+	marks *replayMarks
 }
 
 // beforeStartFloor reports whether a signed timestamp predates this process.
@@ -55,7 +58,9 @@ type NonceLRU struct {
 // whose clock is a hair behind, still verifies.
 //
 // A request signed with a timestamp ahead of the clock can stay admissible past
-// a restart; that forward-dated residual is on the roadmap.
+// a restart, because it is not older than the start. The replay marks cover
+// that: they refuse any timestamp at or below what the previous process
+// accepted from the same key. See EnableReplayMarks.
 func (l *NonceLRU) beforeStartFloor(ts time.Time) bool {
 	if l.started.IsZero() {
 		return false
@@ -119,7 +124,11 @@ func (l *NonceLRU) Add(nonce string) error {
 	}
 
 	if len(l.seen) >= l.maxSize {
-		l.evictExpiredLocked(l.clock())
+		now := l.clock()
+		if l.frontUnexpiredMonotonic(now) {
+			return ErrNonceCapacity
+		}
+		l.evictExpiredLocked(now)
 	}
 	if len(l.seen) >= l.maxSize {
 		return ErrNonceCapacity
@@ -137,6 +146,26 @@ func (l *NonceLRU) clock() time.Time {
 		return time.Now()
 	}
 	return l.now()
+}
+
+// frontUnexpiredMonotonic reports whether the oldest-inserted nonce is still
+// within the TTL on the monotonic clock, in which case no entry can have
+// expired and a full scan would free nothing. Insertion order is monotonic
+// order because the monotonic clock never goes back, so every later entry has
+// seen at most as much elapsed time as the front. A nonce is not expired at
+// exactly ttl, matching expired. Only the monotonic reading is used: after a
+// backward wall step an entry behind the front can be wall-expired, so the
+// wall clock cannot rule the scan out. The caller must hold l.mu.
+func (l *NonceLRU) frontUnexpiredMonotonic(now time.Time) bool {
+	front := l.order.Front()
+	if front == nil {
+		return false
+	}
+	seen := l.seen[front.Value.(string)]
+	if l.elapsed != nil {
+		return l.elapsed(seen, now) <= l.ttl
+	}
+	return now.Sub(seen) <= l.ttl
 }
 
 // expired reports whether a nonce recorded at seen may be evicted at now. It

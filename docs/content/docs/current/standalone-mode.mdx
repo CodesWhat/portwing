@@ -38,7 +38,7 @@ docker run -d \
   -e ADAPTER=generic \
   -e TOKEN_FILE=/run/secrets/portwing_token \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.7.0
+  ghcr.io/codeswhat/portwing:1.7.1
 ```
 
 `auth_header.txt` stays owner-only (`0600`) in your directory, and every client example below reads it with `curl -H "@$AUTH_HEADER_FILE"`.
@@ -73,7 +73,7 @@ curl -s -H "@$AUTH_HEADER_FILE" \
 
 ```json
 {
-  "agentVersion": "1.7.0",
+  "agentVersion": "1.7.1",
   "protocolName": "portwing",
   "protocolVersion": "1.0",
   "adapter": "generic"
@@ -174,7 +174,7 @@ curl -sf http://localhost:3000/_portwing/health
   "live": true,
   "ready": true,
   "mode": "standard",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "uptimeSeconds": 3842.7,
   "docker": "connected",
   "controller": "not_applicable"

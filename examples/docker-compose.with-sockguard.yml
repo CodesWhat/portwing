@@ -30,7 +30,7 @@
 
 services:
   sockguard:
-    image: ghcr.io/codeswhat/sockguard:2.4.6
+    image: ghcr.io/codeswhat/sockguard:3.0.0
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -47,7 +47,7 @@ services:
       - SOCKGUARD_LISTEN_SOCKET=/var/run/sockguard/sockguard.sock
 
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.7.0
+    image: ghcr.io/codeswhat/portwing:1.7.1
     restart: unless-stopped
     depends_on:
       - sockguard

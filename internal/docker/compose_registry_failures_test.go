@@ -93,7 +93,7 @@ func writeHubConfig(t *testing.T, body string) (dir string) {
 }
 
 func TestCopyHubLogin_MissingConfig(t *testing.T) {
-	err := copyHubLogin(t.TempDir())
+	err := copyRegistryLogin(t.TempDir(), "docker.io", nil)
 	if err == nil || !strings.Contains(err.Error(), "reading request docker config") {
 		t.Fatalf("err = %v, want a reading error", err)
 	}
@@ -101,8 +101,8 @@ func TestCopyHubLogin_MissingConfig(t *testing.T) {
 
 func TestCopyHubLogin_MalformedConfig(t *testing.T) {
 	dir := writeHubConfig(t, `{"auths":`)
-	if err := copyHubLogin(dir); err == nil {
-		t.Fatal("copyHubLogin accepted a config that is not valid JSON")
+	if err := copyRegistryLogin(dir, "docker.io", nil); err == nil {
+		t.Fatal("copyRegistryLogin accepted a config that is not valid JSON")
 	}
 }
 
@@ -112,7 +112,7 @@ func TestCopyHubLogin_EntrySavedUnderAliasKey(t *testing.T) {
 	entry := `{"auth":"b3A6cA=="}`
 	dir := writeHubConfig(t, `{"auths":{"ghcr.io":{"auth":"Z2g="},"registry-1.docker.io":`+entry+`}}`)
 
-	if err := copyHubLogin(dir); err != nil {
+	if err := copyRegistryLogin(dir, "docker.io", nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -136,7 +136,7 @@ func TestCopyHubLogin_ConfigNotWritable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := copyHubLogin(dir)
+	err := copyRegistryLogin(dir, "docker.io", nil)
 	if err == nil || !strings.Contains(err.Error(), "writing request docker config") {
 		t.Fatalf("err = %v, want a writing error", err)
 	}

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Portwing Agent API
-  version: 1.7.0
+  version: 1.7.1
   description: |
     Portwing is a lightweight remote Docker agent for the Drydock container
     monitoring platform. This specification covers the **Standard Mode** HTTP API
@@ -201,7 +201,7 @@ components:
         version:
           type: string
           description: Portwing agent version.
-          example: "1.7.0"
+          example: "1.7.1"
         uptimeSeconds:
           type: number
           minimum: 0
@@ -222,7 +222,7 @@ components:
         version:
           type: string
           description: Portwing agent version
-          example: "1.7.0"
+          example: "1.7.1"
         dockerVersion:
           type: string
           description: Docker Engine version string
@@ -721,7 +721,7 @@ components:
       properties:
         agentVersion:
           type: string
-          example: "1.7.0"
+          example: "1.7.1"
         protocolName:
           type: string
           example: "portwing"
@@ -974,7 +974,7 @@ paths:
                 live: true
                 ready: true
                 mode: standard
-                version: "1.7.0"
+                version: "1.7.1"
                 uptimeSeconds: 120
                 docker: connected
                 controller: not_applicable
@@ -989,7 +989,7 @@ paths:
                 live: true
                 ready: false
                 mode: standard
-                version: "1.7.0"
+                version: "1.7.1"
                 uptimeSeconds: 120
                 docker: disconnected
                 controller: not_applicable
@@ -1215,7 +1215,11 @@ paths:
       description: >
         Alias for `/_portwing/metrics`. Exposes Portwing agent metrics in
         Prometheus text exposition format (version 0.0.4). Bearer auth
-        required.
+        required. In standard mode, `GET` and `HEAD` on this route also accept
+        the separate read-only credential from `PORTWING_METRICS_AUTH_FILE`,
+        sent the same way as the standard credential. No other route accepts
+        it, including `/_portwing/metrics`, which answers it with the usual
+        401.
 
         Provided for compatibility with default Prometheus scrape configs
         that expect metrics at `/metrics`.
@@ -1563,7 +1567,7 @@ paths:
 
         **Example stream:**
         ```
-        data: {"type":"dd:ack","data":{"version":"1.7.0","os":"linux","arch":"amd64","cpus":4,"memoryGb":0,"uptimeSeconds":3600,"lastSeen":"2024-07-23T10:00:00Z","containers":{"total":5,"running":4,"stopped":1},"images":3,"capabilities":["dd:container-sync","dd:container-event","dd:logs","dd:request-timeout"]}}
+        data: {"type":"dd:ack","data":{"version":"1.7.1","os":"linux","arch":"amd64","cpus":4,"memoryGb":0,"uptimeSeconds":3600,"lastSeen":"2024-07-23T10:00:00Z","containers":{"total":5,"running":4,"stopped":1},"images":3,"capabilities":["dd:container-sync","dd:container-event","dd:logs","dd:request-timeout"]}}
 
         data: {"type":"dd:watcher-snapshot","data":{"watcher":{...WatcherComponent...},"containers":[{...Container...}]}}
 

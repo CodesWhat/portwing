@@ -1,0 +1,97 @@
+# Mutation equivalents
+
+Gremlins mutants that no test can kill, with the reason. Source: monthly run
+46801505866 (2026-12-02, dev/v1.0 at 8e8fb8fc). Line numbers are from that run.
+Everything else listed in that run is killed by the `*_mutation_survivors_test.go`
+file in its package, or was removed by a no-behaviour refactor described in the
+commit that made it.
+
+Floors are unchanged. Nothing here lowers one, and the real re-measure is the
+next CI Gremlins run.
+
+## Why a mutant is unkillable
+
+- **Constant or var initializer (NC).** Go's coverage profile has no block for a
+  package-level `const` or `var` initializer, so Gremlins reports its mutants
+  as not covered whatever the tests assert. Where a test pins the value it is
+  for the value's sake, not to clear the mutant.
+- **Same value at the boundary.** `>` against `>=` where both sides produce the
+  same result at the edge (a clamp to a cap, a `max`/`min` of equal values).
+  Where a refactor to `min`/`max` could remove the branch it was removed;
+  these are the ones left.
+- **Capacity hint.** `make(T, 0, n+1)` against `n-1` or `n*1`. Only the initial
+  capacity changes, never the contents.
+- **Exact clock equality.** A boundary that only differs when two clock reads
+  return the identical instant. Real clocks do not, and the code has no seam to
+  freeze both reads.
+- **Hardware or OS state.** A guard that needs a syscall result the test host
+  cannot produce.
+
+## edge
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| client.go:51, 58, 70, 84, 90, 103, 126, 134 | ARITHMETIC_BASE | const/var initializers (`maxReadSize`, `maxResponseBody`, `writeWait`, `streamStallTimeout`, `minStableConnection`, `maxRequestBodyStream`, `maxStreamedRequestBodyBytes`, `requestBodyStreamIdleTimeout`) |
+| client.go:2812, 2848, 2849, 2852 | ARITHMETIC_BASE | health and ops server timeout fields in a composite literal and const block, no coverage block |
+| tunnel.go:423, 470 | ARITHMETIC_BASE | `time.After(50 * time.Millisecond)` retry delay inside a select. A mutated delay only changes how long a failing write waits before the next of 10 attempts, and no test can observe that without a sleep over 100ms |
+| tunnel.go:684 | CONDITIONALS_BOUNDARY | `demux != nil && n > 0` against `n >= 0`. A zero-length read decodes to zero bytes and the output is identical |
+| tunnel.go:876 | CONDITIONALS_BOUNDARY | `count < maxExecSessions` inside a `sync.Map.Range`. The early stop only skips counting past the limit, and the function's boolean is `count >= maxExecSessions` either way |
+
+## docker
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| client.go:136, 141, 352 | ARITHMETIC_BASE | const initializers (`defaultDialTimeout`, `idleConnTimeout`, `maxDockerErrorBodyBytes`) |
+| compose.go:27, 184; compose_project.go:33 | ARITHMETIC_BASE | `composeStopGrace`, `maxComposeOutputBytes`, `maxComposeFileBytes` initializers |
+| compose_procgroup.go:20; compose_procgroup_linux.go:24, 26 | ARITHMETIC_BASE | `composeWaitDelaySlack`, `composeGroupReapTimeout`, `composeGroupProbeInterval` initializers |
+| deadline.go:22, 26 | ARITHMETIC_BASE | `MaxRequestTimeout`, `stopTimeoutMargin` initializers |
+| compose_procgroup_other.go:37, 42, 44 | NEGATION, ARITHMETIC_BASE | non-Linux build of the process group wrapper. It is not compiled into the Linux test binary the run measures |
+| compose.go:550, 764, 1242; compose_registry_config.go:88, 188, 361 | ARITHMETIC_BASE | `make` capacity hints |
+| compose.go:196 | CONDITIONALS_BOUNDARY | `requested > maxComposeLogsTail` against `>=`, both leave the cap |
+| compose_project.go:77 | CONDITIONALS_BOUNDARY | `len(prefix) > projectNamePrefixMax` against `>=`, a prefix of exactly the max is cut to the same string |
+| events.go:99 | CONDITIONALS_BOUNDARY | `time.Since(connectedAt) > 30s`, exact clock equality |
+| events.go:117 | CONDITIONALS_BOUNDARY | `delay > es.maxDelay` against `>=`, both leave `maxDelay` |
+| health_probe.go:48 | CONDITIONALS_BOUNDARY | `time.Since(p.at) < ttl`, exact clock equality |
+| deadline.go:65, 86 | CONDITIONALS_BOUNDARY | comparisons against the cap where equality yields the cap either way |
+
+## server
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| http.go:82, 1086; middleware.go:532, 533, 993 | ARITHMETIC_BASE | const/var initializers (`maxHijackBodyBytes`, `defaultHijackHalfCloseIdle`, `overBudgetReadFloor`, `overBudgetReadCeil`, `authBodyReadDeadline`) |
+| argon2.go:253 | NEGATION | `ConstantTimeCompare(...) == 1` on the second cache check inside a slow slot. Reaching it needs another request to prime the verifier between the first check and the slot acquire, which no test can sequence without a seam in production code |
+| middleware.go:244, 311, 337, 616, 640, 696, 765 | CONDITIONALS_BOUNDARY | `now.Sub(firstFail) > window` and `time.Since(firstFail) <= window`, exact clock equality. The file is under change in another PR and is left alone |
+| middleware.go:752, 757 | CONDITIONALS_BOUNDARY | `Equal(c.window) && compares > 0`. The count cannot be zero while the window still matches, so the boundary is unreachable |
+| middleware.go:956 | CONDITIONALS_BOUNDARY | `total < 0` against `<= 0`. A zero budget is replaced by the default on the line above, so `total` is never 0 here |
+| middleware.go:1613 | CONDITIONALS_BOUNDARY | `len(auth) > 7` against `>= 7`. A header of exactly the word Bearer and one space trims to an empty token, which is what the non-matching path returns too |
+| argon2.go:149 | CONDITIONALS_BOUNDARY | `len(p.Hash) > MaxUint32`, needs a 4 GiB input |
+
+## metrics
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| collector.go:77, 80 | ARITHMETIC_BASE | `dataRootTimeout`, `dataRootRetryInterval` initializers |
+| collector.go:377 | CONDITIONALS_BOUNDARY | `blockSize <= 0` in `collectDisk` needs a statfs that reports a zero block size |
+
+## mcp
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| mcp.go:48-52, 58, 59 | ARITHMETIC_BASE, INVERT_NEGATIVES | JSON-RPC error code constants |
+
+## pool
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| buffer.go:13 | ARITHMETIC_BASE | `StreamBufferSize` const initializer. A test asserts it is 32 KiB |
+
+## adapter
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| drydock/adapter.go:42, 54, 55; drydock/sse.go:26 | ARITHMETIC_BASE | const/var initializers (`maxContainerLogBytes`, `followLogWindow`, `followLogGrace`, `sseHeartbeatInterval`) |
+| drydock/adapter.go:628 | CONDITIONALS_BOUNDARY | `len(pending[idx]) > 0` against `>= 0`, appending zero bytes builds the same output |
+
+## banner
+
+None left after the `centerArt` refactor.

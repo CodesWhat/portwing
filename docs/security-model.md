@@ -137,7 +137,7 @@ it. Other registries keep the operator's helpers and logins. When the operator's
 does (lowercased, scheme and path removed, Docker Hub's `index.docker.io`,
 `registry-1.docker.io` and `https://index.docker.io/v1/` all `docker.io`), and
 the login argument, the file-store pin and the entries removed from the copy all
-come from that one name. If the agent's environment sets `DOCKER_AUTH_CONFIG`,
+come from that one name. Docker looks a credential up under the exact host spelling an image names, so any other-case spelling of that host found in `registryAuth.server`, the stack's compose files, `.env.drydock`, `.env` and the files the request sent (`Reg.Example.COM` for `reg.example.com`) also gets the file-store pin and a copy of the saved login, up to 32 spellings sorted by name. For a server with a port, a mixed-case host found on its own is paired with that port, so `${HOST}:${PORT}` with the host in one variable and the port in another is covered. A spelling past the 32nd is left out with a warning and resolves the way any other registry does, through the operator's credential helper or logins. A mixed-case host that appears only where the agent doesn't read, such as a Dockerfile already on disk that the request didn't send, a value taken from the agent's own environment, or a host Compose assembles from smaller pieces of the name itself, isn't covered, so write registry hosts in lowercase there. If the agent's environment sets `DOCKER_AUTH_CONFIG`,
 the Compose and `docker login` children get it with that registry removed
 (other registries stay, and the variable is dropped when none are left), so the
 environment can't hand Compose the operator's identity for it. Two overlapping deploys with different logins to
@@ -311,7 +311,7 @@ without the key learns nothing about lock state. An operator clears a lock with
 another agent reports `invalid-signature`, or `audience-mismatch` when the
 request carries `X-Portwing-Audience`.
 
-**Replay protection:** Two complementary mechanisms:
+**Replay protection:** Three complementary mechanisms:
 
 1. **Timestamp window:** Requests with `|now - timestamp| > MAX_CLOCK_SKEW_SECONDS`
    (default 60 s) are rejected with `X-Portwing-Reason: timestamp-skew`.
@@ -320,6 +320,26 @@ request carries `X-Portwing-Audience`.
    return `X-Portwing-Reason: replay`. A full cache with no expired entries
    returns HTTP 401 with `X-Portwing-Reason: nonce-capacity`; it never accepts
    a request without recording its nonce. The LRU is preserved across SIGHUP reloads.
+3. **Replay marks:** The nonce cache and the startup check (refuse a timestamp
+   older than the process start, with one second of grace) don't cover a request
+   dated ahead of the agent's clock, whose nonce the next process doesn't know.
+   The agent keeps the highest accepted timestamp per key in `replay-marks.json`
+   under `STATE_DIR` (mode `0600`) and, after a restart, refuses that key's
+   requests signed at or below it with `timestamp-skew`. There is no refusal
+   window: a request signed after the mark verifies at once, and one signed in the
+   same second as the last accepted request is refused, and passes when re-signed
+   with a strictly later timestamp. A request dated ahead of the agent's clock is
+   persisted before it is accepted, so a crash can't reopen it, provided the write
+   succeeds. If it fails, the agent still accepts the request, logs a warning and
+   holds off further synchronous writes for 30 seconds, so a crash in that
+   interval can lose the mark and let the request replay once. Others are persisted at graceful
+   shutdown; after a crash, a request accepted within about two seconds before the
+   new process started can still replay once. Keys that share a keypair share a
+   mark. With `STATE_DIR` unset, missing or not a directory, only the startup check
+   applies. With a readable but unwritable `STATE_DIR`, the agent still enforces
+   the marks it loads and records no new ones. A
+   controller whose clock moved backwards across a restart is refused until it
+   passes its old mark, at most about two skew windows.
 
 **Verification order in middleware:** If `X-Portwing-Signature` is present, Ed25519
 verification runs; if absent, the request falls through to the existing token

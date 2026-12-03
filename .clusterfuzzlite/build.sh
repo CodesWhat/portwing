@@ -113,6 +113,11 @@ build_fuzzer internal/edge FuzzEdgeInboundFrames
 build_fuzzer internal/auth FuzzPrecheckSignatureHeaders
 build_fuzzer internal/adapter/drydock FuzzDrydockPayloads
 build_fuzzer internal/docker FuzzComposeStackInputs
+build_fuzzer internal/docker FuzzParseTimeoutHeader
+build_fuzzer internal/server FuzzParseForwardedHop
+build_fuzzer internal/audit FuzzParseCursor
+build_fuzzer internal/config FuzzParseAllowlists
+build_fuzzer internal/docker FuzzParseOperatorConfig
 
 # No seeds are copied out of internal/*/testdata/fuzz/, even though every target
 # is now required to ship one there. Go writes those files with a

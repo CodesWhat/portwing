@@ -59,8 +59,8 @@ func TestSignatureLocks_StatFailureKeepsLocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const key = "0123456789abcdef"
-	if _, err := locks.Lock(key, lockTestTime); err != nil {
+	const lockID = "0123456789abcdef"
+	if _, err := locks.Lock(lockID, lockTestTime); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(dir, 0); err != nil {
@@ -70,7 +70,7 @@ func TestSignatureLocks_StatFailureKeepsLocks(t *testing.T) {
 		// #nosec G302 -- restore private test directory permissions for cleanup.
 		_ = os.Chmod(dir, 0o700)
 	})
-	since, ok := locks.LockedSince(key)
+	since, ok := locks.LockedSince(lockID)
 	if !ok || !since.Equal(lockTestTime) {
 		t.Fatalf("LockedSince = %v, %v; want %v, true", since, ok, lockTestTime)
 	}

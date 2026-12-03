@@ -42,6 +42,11 @@ const FUZZERS = [
   ["FuzzPrecheckSignatureHeaders", "./internal/auth/"],
   ["FuzzDrydockPayloads", "./internal/adapter/drydock/"],
   ["FuzzComposeStackInputs", "./internal/docker/"],
+  ["FuzzParseTimeoutHeader", "./internal/docker/"],
+  ["FuzzParseForwardedHop", "./internal/server/"],
+  ["FuzzParseCursor", "./internal/audit/"],
+  ["FuzzParseAllowlists", "./internal/config/"],
+  ["FuzzParseOperatorConfig", "./internal/docker/"],
 ];
 
 // The X1 canary promoted; branch protection now requires only the reusable

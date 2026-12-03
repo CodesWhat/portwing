@@ -156,12 +156,22 @@ func limiterKey(ip string) string {
 		return ip
 	}
 	addr = addr.WithZone("").Unmap()
+	// Build the key in a stack buffer and hand back the caller's string when it
+	// is already the key, which it is for every plain IPv4 address. That keeps
+	// this per-request call from allocating.
+	var buf [48]byte
+	var key []byte
 	if addr.Is4() {
-		return addr.String()
+		key = addr.AppendTo(buf[:0])
+	} else {
+		// Prefix only errors for a bit count outside 0-128, never for 64.
+		prefix, _ := addr.Prefix(64)
+		key = prefix.AppendTo(buf[:0])
 	}
-	// Prefix only errors for a bit count outside 0-128, never for 64.
-	prefix, _ := addr.Prefix(64)
-	return prefix.String()
+	if string(key) == ip {
+		return ip
+	}
+	return string(key)
 }
 
 type ipAttempts struct {
@@ -1181,7 +1191,13 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			// for another full read interval. A second concurrent read is
 			// refused.
 			//
-			// The body is also reserved from the agent-wide pool, with each
+			// The signature headers are checked first, before any body bytes
+			// are reserved or read, so a request with an unknown key or
+			// malformed signature metadata is answered the way verification
+			// would answer it without ever holding pool bytes, a slot or a
+			// read.
+			//
+			// The body is then reserved from the agent-wide pool, with each
 			// source held to a fraction of it, before anything is read. A
 			// source that can't get its share is refused like any other
 			// pre-auth overload. The reservation lasts until verification
@@ -1198,6 +1214,12 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 				return ok
 			}
 			hasBody := r.Body != nil && r.Body != http.NoBody
+			if hasBody {
+				if err := auth.PrecheckSignatureHeaders(r, ed.Registry); err != nil {
+					rejectSignatureFailure(w, r, rl, clientIP, auditor, reg, err, false)
+					return
+				}
+			}
 			if hasBody && !wantsLargeSignedBody(r) && !reserveBody() {
 				rejectLockedOut(w, r, clientIP, auditor, reg)
 				return
@@ -1253,14 +1275,6 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			if r.Body != nil {
 				limit := int64(maxSignedBodyBytes)
 				if wantsLargeSignedBody(r) {
-					// Header-only checks first, so a request with an unknown
-					// key or malformed signature metadata is answered the way
-					// verification would answer it, without ever holding a
-					// large slot or buffering its body.
-					if err := auth.PrecheckSignatureHeaders(r, ed.Registry); err != nil {
-						rejectSignatureFailure(w, r, rl, clientIP, auditor, reg, err, false)
-						return
-					}
 					releaseLarge, ok := rl.tryAcquireLargeSignedBody(clientIP)
 					if !ok {
 						w.Header().Set("Retry-After", "1")
@@ -1319,7 +1333,23 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 						rejectUnadmitted(w, r, "request body read timed out", http.StatusRequestTimeout)
 						return
 					}
-					http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+					var tooLarge *http.MaxBytesError
+					if errors.As(err, &tooLarge) {
+						http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+						return
+					}
+					// The client reset the connection or sent malformed
+					// chunking. That counts toward the stall budget like a
+					// body that timed out, however soon it happens: a key ID
+					// isn't secret, so a caller without the key can reach
+					// this read with a forged signature, and aborting just
+					// ahead of any threshold would make re-opening free and
+					// let a few sources hold the pool indefinitely.
+					if rl.recordStall(clientIP) {
+						rejectLockedOut(w, r, clientIP, auditor, reg)
+						return
+					}
+					rejectUnadmitted(w, r, "request body read failed", http.StatusBadRequest)
 					return
 				}
 				// Restore for downstream handlers.
