@@ -32,7 +32,7 @@
 <hr>
 
 > [!NOTE]
-> **The current release line is `v1.7.0`; [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published.** The stable container `latest` tag follows the latest published stable release. The semver guarantees in [STABILITY.md](STABILITY.md) already apply to the stable v1 line. v1.0 is the first stable line under the MIT license; v0.9.x and earlier remain AGPL-3.0 and are no longer supported. Wire compatibility remains `portwing/1.0` and `DrydockCompat` 1.4.0; full watcher/update feature compatibility requires Drydock `v1.6.0-rc.11+`. See [CHANGELOG.md](CHANGELOG.md) for the release notes.
+> **The current release line is `v1.7.1`; [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published.** The stable container `latest` tag follows the latest published stable release. The semver guarantees in [STABILITY.md](STABILITY.md) already apply to the stable v1 line. v1.0 is the first stable line under the MIT license; v0.9.x and earlier remain AGPL-3.0 and are no longer supported. Wire compatibility remains `portwing/1.0` and `DrydockCompat` 1.4.0; full watcher/update feature compatibility requires Drydock `v1.6.0-rc.11+`. See [CHANGELOG.md](CHANGELOG.md) for the release notes.
 
 Controller-assisted two-key rotation requires Portwing `v1.0` or later
 and Drydock `v1.8.0-rc.1` or later on the v1.8 line. Both sides require explicit
@@ -168,7 +168,7 @@ services:
       - SOCKGUARD_LISTEN_SOCKET=/var/run/sockguard/sockguard.sock
 
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.7.0
+    image: ghcr.io/codeswhat/portwing:1.7.1
     restart: unless-stopped
     depends_on:
       - sockguard
@@ -232,7 +232,7 @@ The image runs as UID 65532, so `group_add` with the Docker socket's group ID is
 ```yaml
 services:
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.7.0
+    image: ghcr.io/codeswhat/portwing:1.7.1
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -279,17 +279,17 @@ check passes. Download the package and its `.bundle` from the release, then:
 ```bash
 # Debian/Ubuntu
 cosign verify-blob \
-  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.7.0" \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.7.1" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
-  --bundle=portwing_1.7.0_linux_amd64.deb.bundle portwing_1.7.0_linux_amd64.deb \
-  && sudo apt install ./portwing_1.7.0_linux_amd64.deb
+  --bundle=portwing_1.7.1_linux_amd64.deb.bundle portwing_1.7.1_linux_amd64.deb \
+  && sudo apt install ./portwing_1.7.1_linux_amd64.deb
 
 # Fedora/RHEL
 cosign verify-blob \
-  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.7.0" \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.7.1" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
-  --bundle=portwing_1.7.0_linux_amd64.rpm.bundle portwing_1.7.0_linux_amd64.rpm \
-  && sudo rpm --install ./portwing_1.7.0_linux_amd64.rpm
+  --bundle=portwing_1.7.1_linux_amd64.rpm.bundle portwing_1.7.1_linux_amd64.rpm \
+  && sudo rpm --install ./portwing_1.7.1_linux_amd64.rpm
 ```
 
 Packages install the command and, on Linux, a hardened `portwing.service`; they
@@ -313,7 +313,7 @@ docker run -d \
   -v portwing-state:/data/credentials \
   -p 127.0.0.1:3000:3000 \
   -e TOKEN=$(openssl rand -hex 24) \
-  ghcr.io/codeswhat/portwing:1.7.0
+  ghcr.io/codeswhat/portwing:1.7.1
 ```
 
 Portwing now fails closed: Standard mode refuses to start without `TOKEN`,
@@ -504,7 +504,7 @@ High-level themes only; see [ROADMAP.md](ROADMAP.md) for direction and non-goals
 | **v1.3** ✅ | Native Client Certificates | Opt-in native Standard HTTPS client certificates, dedicated healthcheck credentials and unique capability advertisements. Existing request authentication is preserved |
 | **v1.4** ✅ | Container Lifecycle Events | Container die, oom, stop, start and restart events are forwarded to Drydock as `dd:container_event` for state alerts, in Standard and Edge mode |
 | **v1.5** ✅ | Correctness, Robustness and Gates | Completion-plan correctness fixes (spurious 429s, signed compose bodies, graceful shutdown, edge backpressure and upload budgets, compose deploy cancellation), stricter auth rate limiting, audit cursor generations and `key_id` on audit records, Compose deploy file modes, and tighter vulnerability gates |
-| **v1.6** ✅ | Timeouts, Cancel and Enrollment | `dd:request-timeout` per-request deadline hint, `dd:cancel` edge request cancellation, edge first-start enrollment with `ENROLL_CODE`, macOS binaries and the Homebrew cask removed (run the container image on a Mac), CI receipt reuse for promotion PRs. Drydock v1.9.0-rc.3 (prerelease) and later implement the timeout hint and cancel; enrollment isn't in a tagged Drydock release yet (see [COMPATIBILITY.md](COMPATIBILITY.md)) |
+| **v1.6** ✅ | Timeouts, Cancel and Enrollment | `dd:request-timeout` per-request deadline hint, `dd:cancel` edge request cancellation, edge first-start enrollment with `ENROLL_CODE`, macOS binaries and the Homebrew cask removed (run the container image on a Mac), CI receipt reuse for promotion PRs. Drydock v1.9.0-rc.3 (prerelease) and later implement the timeout hint and cancel; Drydock [v1.9.0-rc.4](https://github.com/CodesWhat/drydock/releases/tag/v1.9.0-rc.4) (prerelease) and later support enrollment (see [COMPATIBILITY.md](COMPATIBILITY.md)) |
 | **v1.7** ✅ | Audit Hardening and Verified Releases | The 2026-11-29 audit hardening in two waves (replay floor, audit ring, pre-auth upload pool, per-source bearer-guess limits), a read-only `PORTWING_METRICS_AUTH_FILE` credential for Prometheus, request-scoped Compose registry credentials, and releases published as a draft and promoted only after verification |
 | **Post-v1** | Demand-Driven | Controller-owned upgrade and rollback waves; transport changes require a demonstrated deployment failure |
 

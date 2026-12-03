@@ -80,7 +80,7 @@ services:
       - SOCKGUARD_LISTEN_SOCKET=/var/run/sockguard/sockguard.sock
 
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.7.0
+    image: ghcr.io/codeswhat/portwing:1.7.1
     restart: unless-stopped
     depends_on:
       - sockguard
@@ -369,7 +369,7 @@ Every release is built in GitHub Actions with reproducible flags (`CGO_ENABLED=0
 Verify a release before running it:
 
 ```bash
-VERSION=1.7.0
+VERSION=1.7.1
 
 # Verify the checksums file
 cosign verify-blob \
