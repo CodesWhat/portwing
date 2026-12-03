@@ -83,9 +83,21 @@ test("promotion ignore step is gated to same-repo dev/v* heads into main, after 
   );
 });
 
+// A hook runs this test with GIT_DIR and GIT_WORK_TREE set. Dropping every GIT_*
+// variable keeps the fixture repo from resolving to the outer repository.
+function isolatedEnv(dir) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
+  );
+  env.GIT_CONFIG_NOSYSTEM = "1";
+  env.HOME = dir;
+  return env;
+}
+
 function runStep({ headRepo, headRef, baseRef }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gitleaksignore-"));
-  const git = (...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+  const baseEnv = isolatedEnv(dir);
+  const git = (...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8", env: baseEnv });
   try {
     git("init", "-q");
     git("config", "user.email", "t@example.com");
@@ -100,7 +112,7 @@ function runStep({ headRepo, headRef, baseRef }) {
       cwd: dir,
       encoding: "utf8",
       env: {
-        ...process.env,
+        ...baseEnv,
         RUNNER_TEMP: dir,
         HEAD_SHA: headSha,
         HEAD_REF: headRef,
