@@ -87,9 +87,14 @@ test("promotion ignore step is gated to same-repo dev/v* heads into main, after 
 // variable keeps the fixture repo from resolving to the outer repository.
 function isolatedEnv(dir) {
   const env = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")),
+    Object.entries(process.env).filter(
+      ([name]) => !name.startsWith("GIT_") && name !== "XDG_CONFIG_HOME",
+    ),
   );
+  const emptyConfig = path.join(dir, "empty-gitconfig");
+  fs.writeFileSync(emptyConfig, "");
   env.GIT_CONFIG_NOSYSTEM = "1";
+  env.GIT_CONFIG_GLOBAL = emptyConfig;
   env.HOME = dir;
   return env;
 }
@@ -104,7 +109,7 @@ function runStep({ headRepo, headRef, baseRef }) {
     git("config", "user.name", "t");
     fs.writeFileSync(path.join(dir, ".gitleaksignore"), `# head\n${BASE_ENTRY}\n${NEW_ENTRY}\n`);
     git("add", ".gitleaksignore");
-    git("commit", "-q", "-m", "head");
+    git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "head");
     const headSha = git("rev-parse", "HEAD").stdout.trim();
     // Base file has no trailing newline, as a restored file may not.
     fs.writeFileSync(path.join(dir, ".gitleaksignore"), `# base\n${BASE_ENTRY}`);
