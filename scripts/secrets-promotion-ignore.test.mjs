@@ -83,16 +83,33 @@ test("promotion ignore step is gated to same-repo dev/v* heads into main, after 
   );
 });
 
+// A hook runs this test with GIT_DIR and GIT_WORK_TREE set. Dropping every GIT_*
+// variable keeps the fixture repo from resolving to the outer repository.
+function isolatedEnv(dir) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => !name.startsWith("GIT_") && name !== "XDG_CONFIG_HOME",
+    ),
+  );
+  const emptyConfig = path.join(dir, "empty-gitconfig");
+  fs.writeFileSync(emptyConfig, "");
+  env.GIT_CONFIG_NOSYSTEM = "1";
+  env.GIT_CONFIG_GLOBAL = emptyConfig;
+  env.HOME = dir;
+  return env;
+}
+
 function runStep({ headRepo, headRef, baseRef }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gitleaksignore-"));
-  const git = (...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+  const baseEnv = isolatedEnv(dir);
+  const git = (...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8", env: baseEnv });
   try {
     git("init", "-q");
     git("config", "user.email", "t@example.com");
     git("config", "user.name", "t");
     fs.writeFileSync(path.join(dir, ".gitleaksignore"), `# head\n${BASE_ENTRY}\n${NEW_ENTRY}\n`);
     git("add", ".gitleaksignore");
-    git("commit", "-q", "-m", "head");
+    git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "head");
     const headSha = git("rev-parse", "HEAD").stdout.trim();
     // Base file has no trailing newline, as a restored file may not.
     fs.writeFileSync(path.join(dir, ".gitleaksignore"), `# base\n${BASE_ENTRY}`);
@@ -100,7 +117,7 @@ function runStep({ headRepo, headRef, baseRef }) {
       cwd: dir,
       encoding: "utf8",
       env: {
-        ...process.env,
+        ...baseEnv,
         RUNNER_TEMP: dir,
         HEAD_SHA: headSha,
         HEAD_REF: headRef,
