@@ -425,9 +425,31 @@ function assertAdvisoryJob(source, entries) {
   // mutators. The invocation must expand both arrays literally.
   assert.match(
     advisory,
-    /^ {12}if ! gremlins unleash --tags="" \\\n^ {14}"\$\{advisory_flags\[@\]\}" \\\n^ {14}"\$\{default_mutator_flags\[@\]\}" \\\n^ {14}"\$\{coefficient_args\[@\]\+"\$\{coefficient_args\[@\]\}"\}" \\\n^ {14}"\$\{scope_args\[@\]\+"\$\{scope_args\[@\]\}"\}" \\\n^ {14}--output "\$\{report\}" \\\n^ {14}"\$\{package\}" 2>&1 \| tee "mutation-advisory-\$\{name\}\.txt"; then$/mu,
+    /^ {12}if ! "\$\{resource_cap\[@\]\+"\$\{resource_cap\[@\]\}"\}" gremlins unleash --tags="" \\\n^ {14}"\$\{advisory_flags\[@\]\}" \\\n^ {14}"\$\{default_mutator_flags\[@\]\}" \\\n^ {14}"\$\{coefficient_args\[@\]\+"\$\{coefficient_args\[@\]\}"\}" \\\n^ {14}"\$\{worker_args\[@\]\+"\$\{worker_args\[@\]\}"\}" \\\n^ {14}"\$\{scope_args\[@\]\+"\$\{scope_args\[@\]\}"\}" \\\n^ {14}--output "\$\{report\}" \\\n^ {14}"\$\{package\}" 2>&1 \| tee "mutation-advisory-\$\{name\}\.txt"; then$/mu,
     "the advisory job must expand advisory_flags and default_mutator_flags on the unleash invocation",
   );
+
+  // A runaway mutant (the TIMED OUT INVERT_LOOPCTRL and INVERT_LOGICAL ones in
+  // internal/edge) kept running until the runner VM died, in runs 46801505866,
+  // 46969231706 and 46983642304. The edge group must run gremlins inside a
+  // capped cgroup scope, must refuse to run uncapped if the scope cannot start,
+  // and the cap must keep the kernel's OOM kill off the scope as a whole.
+  assert.match(
+    advisory,
+    /MATRIX_MEMORY_MAX_GB: \$\{\{ matrix\.memory_max_gb \}\}/u,
+    "the advisory step must read matrix.memory_max_gb",
+  );
+  for (const fragment of [
+    "systemd-run --scope",
+    '-p "MemoryMax=${MATRIX_MEMORY_MAX_GB}G"',
+    "-p MemorySwapMax=0",
+    "-p CPUQuota=300%",
+    "-p OOMPolicy=continue",
+    '--uid="$(id -u)" --gid="$(id -g)"',
+    "refusing to run uncapped",
+  ]) {
+    assert.ok(advisory.includes(fragment), `the advisory step must carry ${fragment}`);
+  }
 
   // mutationRunStep is checked for step-level continue-on-error above, but
   // that check is scoped to the gating job's own step. continue-on-error on
@@ -548,6 +570,11 @@ function assertAdvisoryMatrix(advisory, entries) {
 
   const groupBlocks = strategy.split(/\n {10}- group: /u).slice(1);
   assert.ok(groupBlocks.length > 0, "the advisory matrix must declare at least one group");
+  const edgeBlock = groupBlocks.find((block) => block.startsWith("edge\n"));
+  assert.ok(
+    edgeBlock !== undefined && /^ {12}memory_max_gb: \d+$/mu.test(edgeBlock),
+    "the edge advisory group must set memory_max_gb",
+  );
 
   const seenPackages = new Map();
   const groupsFound = new Map();
@@ -1379,13 +1406,18 @@ test("mutation contract rejects an advisory mutator in the gating run", () => {
 
 test("mutation contract rejects an advisory job that drops the flags expansion", () => {
   const source = workflow.replace(
-    `            if ! gremlins unleash --tags="" \\\n              "${advisoryFlagsExpansion}" \\\n`,
-    '            if ! gremlins unleash --tags="" \\\n',
+    `            if ! "\${resource_cap[@]+"\${resource_cap[@]}"}" gremlins unleash --tags="" \\\n              "${advisoryFlagsExpansion}" \\\n`,
+    '            if ! "${resource_cap[@]+"${resource_cap[@]}"}" gremlins unleash --tags="" \\\n',
   );
   assertMutationFailure(
     source,
     "the advisory job must expand advisory_flags and default_mutator_flags on the unleash invocation",
   );
+});
+
+test("mutation contract rejects an advisory job that drops the memory cap", () => {
+  const source = workflow.replace("              -p MemorySwapMax=0\n", "");
+  assertMutationFailure(source, "the advisory step must carry -p MemorySwapMax=0");
 });
 
 test("mutation contract rejects continue-on-error on the advisory step", () => {
@@ -1709,11 +1741,11 @@ test("mutation contract rejects an advisory group missing fail-fast: false", () 
 test("mutation contract rejects an advisory job that reverts to a single job", () => {
   const source = workflow
     .replace(
-      `    name: "Quality: Gremlins advisory mutators (${matrixGroup})"\n    runs-on: ubuntu-26.04\n    timeout-minutes: 20\n`,
+      `    name: "Quality: Gremlins advisory mutators (${matrixGroup})"\n    runs-on: ubuntu-26.04\n    # edge sets its own budget: it runs at a capped worker count (below), so\n    # its wall time is longer than the 20 minutes the other groups need.\n    timeout-minutes: \${{ matrix.timeout_minutes || 20 }}\n`,
       '    name: "Quality: Gremlins advisory mutators"\n    runs-on: ubuntu-26.04\n    timeout-minutes: 120\n',
     )
     .replace(
-      "\n    strategy:\n      fail-fast: false\n      matrix:\n        include:\n          - group: server\n            # PW-6.8: measured 95.77% efficacy on the 6 extra mutators in run\n            # 33901506579 (2026-09-04): killed 68, lived 3 across\n            # ./internal/server. Floor is floor(measured) - 2pp of slack.\n            floor: 93\n            packages: |\n              ./internal/server|server|84.74\n          - group: edge\n            # Measured 82.56% in run 33901506579 (2026-09-04): killed 71,\n            # lived 15 across ./internal/edge.\n            floor: 80\n            packages: |\n              ./internal/edge|edge|85.54\n          - group: generic\n            # Measured 83.33% in run 33901506579 (2026-09-04): killed 5,\n            # lived 1 across ./internal/generic.\n            floor: 81\n            packages: |\n              ./internal/generic|generic|99.00\n          - group: misc-a\n            # adapter-drydock hit the same cliff as pool and protocol: run\n            # 33848880338 generated 32 extra mutants and TIMED OUT 30 of\n            # them under the default timeout coefficient (coverage-gather\n            # time x 3), scoring 0 killed/0 lived with efficacy unmeasured.\n            # drydock's tests are slow relative to its coverage gather, so\n            # it gets the same |40 coefficient.\n            #\n            # Measured 94.02% in run 33901506579 (2026-09-04): killed 110,\n            # lived 7 summed across adapter, adapter-drydock, auth and audit.\n            floor: 92\n            packages: |\n              ./internal/adapter|adapter|93.78\n              ./internal/adapter/drydock|adapter-drydock|82.50|40\n              ./internal/auth|auth|91.77\n              ./internal/audit|audit|90.53\n          - group: misc-b\n            # Measured 94.52% in run 33901506579 (2026-09-04): killed 138,\n            # lived 8 summed across docker, mcp and metrics.\n            floor: 92\n            packages: |\n              ./internal/docker|docker|93.48\n              ./internal/mcp|mcp|93.78\n              ./internal/metrics|metrics|90.00\n          - group: misc-c\n            # Measured 92.86% in run 33901506579 (2026-09-04): killed 39,\n            # lived 3 summed across portwing, banner, config, log, pool and\n            # protocol.\n            #\n            # config needs the |40 coefficient too: run 46324624017 gathered\n            # its coverage in 160 ms, so the default budget (gather x 3) was\n            # under half a second and all 74 mutants TIMED OUT. That left the\n            # advisory entry unmeasured and the survivors record complete:false.\n            floor: 90\n            packages: |\n              ./cmd/portwing|portwing|100\n              ./internal/banner|banner|76.92\n              ./internal/config|config|97.75|40\n              ./internal/log|log|100\n              ./internal/pool|pool|50.00|40\n              ./internal/protocol|protocol|100|40\n",
+      "\n    strategy:\n      fail-fast: false\n      matrix:\n        include:\n          - group: server\n            # PW-6.8: measured 95.77% efficacy on the 6 extra mutators in run\n            # 33901506579 (2026-09-04): killed 68, lived 3 across\n            # ./internal/server. Floor is floor(measured) - 2pp of slack.\n            floor: 93\n            packages: |\n              ./internal/server|server|84.74\n          - group: edge\n            # Measured 82.56% in run 33901506579 (2026-09-04): killed 71,\n            # lived 15 across ./internal/edge.\n            floor: 80\n            # Runs with 2 workers, a 35 minute budget and a cgroup cap on the\n            # whole gremlins process tree (memory_max_gb plus a CPU quota,\n            # applied by the step below). Runs 46801505866, 46969231706 and\n            # 46983642304 (edge jobs 143188820939, 143778868609, 143831320287)\n            # all lost this leg to exit 143 (\"The runner has received a\n            # shutdown signal\") while the gating edge leg stayed up for 34\n            # minutes. Each of those runs timed out exactly two mutants,\n            # client.go:1701:23 INVERT_LOGICAL and client.go:1866:5\n            # INVERT_LOOPCTRL (a break turned into a continue in the response\n            # read loop), and died 2.5 to 5 minutes later with the log silent\n            # between mutant reports. Two workers only moved the kill from\n            # minute 7 to minute 10. Run 46994754694, with the cap on, timed\n            # out the same mutants, never used more than 1.8 GB of the\n            # runner's 16, and finished in 19 minutes. So memory is not what\n            # takes the runner down; the runaway mutants (gremlins cancels only\n            # `go test` at its deadline) most likely starve the runner agent of\n            # CPU, and the quota is what leaves it a vCPU.\n            workers: 2\n            timeout_minutes: 35\n            memory_max_gb: 10\n            packages: |\n              ./internal/edge|edge|85.54\n          - group: generic\n            # Measured 83.33% in run 33901506579 (2026-09-04): killed 5,\n            # lived 1 across ./internal/generic.\n            floor: 81\n            packages: |\n              ./internal/generic|generic|99.00\n          - group: misc-a\n            # adapter-drydock hit the same cliff as pool and protocol: run\n            # 33848880338 generated 32 extra mutants and TIMED OUT 30 of\n            # them under the default timeout coefficient (coverage-gather\n            # time x 3), scoring 0 killed/0 lived with efficacy unmeasured.\n            # drydock's tests are slow relative to its coverage gather, so\n            # it gets the same |40 coefficient.\n            #\n            # Measured 94.02% in run 33901506579 (2026-09-04): killed 110,\n            # lived 7 summed across adapter, adapter-drydock, auth and audit.\n            floor: 92\n            packages: |\n              ./internal/adapter|adapter|93.78\n              ./internal/adapter/drydock|adapter-drydock|82.50|40\n              ./internal/auth|auth|91.77\n              ./internal/audit|audit|90.53\n          - group: misc-b\n            # Measured 94.52% in run 33901506579 (2026-09-04): killed 138,\n            # lived 8 summed across docker, mcp and metrics.\n            floor: 92\n            packages: |\n              ./internal/docker|docker|93.48\n              ./internal/mcp|mcp|93.78\n              ./internal/metrics|metrics|90.00\n          - group: misc-c\n            # Measured 92.86% in run 33901506579 (2026-09-04): killed 39,\n            # lived 3 summed across portwing, banner, config, log, pool and\n            # protocol.\n            #\n            # config needs the |40 coefficient too: run 46324624017 gathered\n            # its coverage in 160 ms, so the default budget (gather x 3) was\n            # under half a second and all 74 mutants TIMED OUT. That left the\n            # advisory entry unmeasured and the survivors record complete:false.\n            floor: 90\n            packages: |\n              ./cmd/portwing|portwing|100\n              ./internal/banner|banner|76.92\n              ./internal/config|config|97.75|40\n              ./internal/log|log|100\n              ./internal/pool|pool|50.00|40\n              ./internal/protocol|protocol|100|40\n",
       "",
     );
   assertMutationFailure(source, "the advisory job must be a matrix of package groups");
