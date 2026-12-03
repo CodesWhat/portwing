@@ -55,8 +55,14 @@ test("promotion ignore step is gated to same-repo dev/v* heads into main, after 
     /git checkout FETCH_HEAD -- scripts\/scan-secrets\.sh \.gitleaks\.toml \.gitleaksignore/u,
   );
   assert.ok(step, "missing promotion ignore step");
-  assert.ok(secrets.indexOf(restore) < secrets.indexOf(step), "must run after the base-ref restore");
-  assert.ok(secrets.indexOf(step) < secrets.indexOf("- name: Scan secrets"), "must run before the scan");
+  assert.ok(
+    secrets.indexOf(restore) < secrets.indexOf(step),
+    "must run after the base-ref restore",
+  );
+  assert.ok(
+    secrets.indexOf(step) < secrets.indexOf("- name: Scan secrets"),
+    "must run before the scan",
+  );
   const condition = step
     .match(/if: >-\n((?: {10}.*\n)+)/u)?.[1]
     .replace(/\s+/gu, " ")
@@ -70,7 +76,11 @@ test("promotion ignore step is gated to same-repo dev/v* heads into main, after 
   );
   assert.ok(runBody, "missing run body");
   assert.doesNotMatch(runBody, /\$\{\{/u, "values must come through env, never inline expressions");
-  assert.doesNotMatch(runBody, /scan-secrets\.sh|\.gitleaks\.toml/u, "script and toml stay from base");
+  assert.doesNotMatch(
+    runBody,
+    /scan-secrets\.sh|\.gitleaks\.toml/u,
+    "script and toml stay from base",
+  );
 });
 
 function runStep({ headRepo, headRef, baseRef }) {
@@ -80,10 +90,7 @@ function runStep({ headRepo, headRef, baseRef }) {
     git("init", "-q");
     git("config", "user.email", "t@example.com");
     git("config", "user.name", "t");
-    fs.writeFileSync(
-      path.join(dir, ".gitleaksignore"),
-      `# head\n${BASE_ENTRY}\n${NEW_ENTRY}\n`,
-    );
+    fs.writeFileSync(path.join(dir, ".gitleaksignore"), `# head\n${BASE_ENTRY}\n${NEW_ENTRY}\n`);
     git("add", ".gitleaksignore");
     git("commit", "-q", "-m", "head");
     const headSha = git("rev-parse", "HEAD").stdout.trim();
@@ -122,8 +129,14 @@ test("promotion ignore step appends only the head's missing entries and logs the
 
 for (const [label, args] of [
   ["a fork head", { headRepo: "someone/portwing", headRef: "dev/v1.0", baseRef: "main" }],
-  ["a non-release head branch", { headRepo: "CodesWhat/portwing", headRef: "feature/x", baseRef: "main" }],
-  ["a base other than main", { headRepo: "CodesWhat/portwing", headRef: "dev/v1.0", baseRef: "dev/v1.0" }],
+  [
+    "a non-release head branch",
+    { headRepo: "CodesWhat/portwing", headRef: "feature/x", baseRef: "main" },
+  ],
+  [
+    "a base other than main",
+    { headRepo: "CodesWhat/portwing", headRef: "dev/v1.0", baseRef: "dev/v1.0" },
+  ],
 ]) {
   test(`promotion ignore step leaves the base policy untouched for ${label}`, () => {
     const { result, ignore } = runStep(args);
