@@ -343,9 +343,19 @@ components:
             `DOCKER_HOST`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH`,
             `DOCKER_TLS_VERIFY`, `DOCKER_CONTEXT`, `HOME`, `SHELL`,
             `BASH_ENV`, `ENV`, `CDPATH`, `IFS`.
+            An omitted or empty `envVars` keeps the `.env.drydock` from the
+            previous deploy and still passes it as `--env-file`; use
+            `clearEnvFile` to remove it.
           example:
             DATABASE_URL: "postgres://..."
             APP_PORT: "8080"
+        clearEnvFile:
+          type: boolean
+          default: false
+          description: >
+            Remove the stack's `.env.drydock` and do not pass `--env-file`
+            for this run. A missing file is not an error. Rejected together
+            with non-empty `envVars` or a `files` entry for `.env.drydock`.
         files:
           type: object
           additionalProperties:

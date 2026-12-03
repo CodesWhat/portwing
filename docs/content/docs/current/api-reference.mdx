@@ -558,6 +558,7 @@ The agent applies these checks before running any Compose command:
 
 - Stack path is resolved to an absolute path and verified to stay within `STACKS_DIR` (path-traversal protection).
 - `envVars` keys must match `^[a-zA-Z_][a-zA-Z0-9_]*$` and are checked against a denylist that includes `LD_PRELOAD`, `PATH`, `DOCKER_HOST`, `HOME`, `SHELL`, and related variables.
+- Omitting `envVars` (or sending it empty) keeps the `.env.drydock` from the previous deploy and still passes it as `--env-file`. Send `"clearEnvFile": true` to remove the file and skip `--env-file` for that run; it can't be combined with non-empty `envVars`. It also can't be combined with a `files` entry for `.env.drydock`.
 - Service names must not start with `-` (flag-injection prevention).
 - Registry credentials are passed via `--password-stdin` and never appear in the process argument list.
 - Files written into the stack directory are path-resolved and verified to remain within the stacks directory.
