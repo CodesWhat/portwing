@@ -115,7 +115,7 @@ spec:
         # supplementalGroups: [999]
       containers:
         - name: portwing
-          image: ghcr.io/codeswhat/portwing:1.7.0
+          image: ghcr.io/codeswhat/portwing:1.7.1
           imagePullPolicy: Always
           ports:
             - name: http
@@ -131,6 +131,13 @@ spec:
               value: /etc/portwing/token
             - name: PORTWING_METRICS_AUTH_FILE
               value: /etc/portwing-metrics/credential
+            # With fsGroup set, the kubelet gives secret files to that group
+            # and adds group read, so they're group-readable whatever
+            # defaultMode says (0400 becomes 0440). Portwing 1.7 warns on a
+            # group-readable credential file and 1.8 refuses to start on one
+            # unless this is set.
+            - name: ALLOW_GROUP_READABLE_SECRETS
+              value: "true"
             - name: TLS_CERT
               value: /etc/portwing/tls/tls.crt
             - name: TLS_KEY

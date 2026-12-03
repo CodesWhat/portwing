@@ -736,6 +736,34 @@ func TestMkdirRootedNoSymlinks_SymlinkComponentRejected(t *testing.T) {
 	}
 }
 
+// A directory that can't be created is reported with the component that failed.
+// Not parallel and skipped as root, like the other permission-bit tests.
+func TestMkdirRootedNoSymlinks_CreateFailureIsWrapped(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: a read-only directory doesn't deny root, so mkdir can't fail")
+	}
+
+	dir := t.TempDir()
+	readOnly := filepath.Join(dir, "ro")
+	if err := os.Mkdir(readOnly, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(readOnly, 0o750) }) //nolint:errcheck,gosec // restoring a directory's own mode, not creating a file
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+
+	err = mkdirRootedNoSymlinks(root, "ro/child")
+	if err == nil {
+		t.Fatal("mkdirRootedNoSymlinks: expected an error creating a directory inside a read-only one")
+	}
+	if !strings.Contains(err.Error(), `creating directory "ro/child"`) || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("mkdirRootedNoSymlinks error = %v, want a wrapped permission error naming ro/child", err)
+	}
+}
+
 // containsAll returns true if slice contains all the given strings.
 func containsAll(slice []string, targets ...string) bool {
 	for _, target := range targets {

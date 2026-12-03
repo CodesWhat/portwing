@@ -23,15 +23,15 @@ export.
 ```bash
 # Append to a dedicated file (opened append-only, mode 0600)
 docker run -e AUDIT_LOG=/var/log/portwing-audit.log \
-  ghcr.io/codeswhat/portwing:1.7.0
+  ghcr.io/codeswhat/portwing:1.7.1
 
 # Write to stdout — useful when a log aggregator already captures container stdout
 docker run -e AUDIT_LOG=stdout \
-  ghcr.io/codeswhat/portwing:1.7.0
+  ghcr.io/codeswhat/portwing:1.7.1
 
 # Write to stderr
 docker run -e AUDIT_LOG=stderr \
-  ghcr.io/codeswhat/portwing:1.7.0
+  ghcr.io/codeswhat/portwing:1.7.1
 ```
 
 <Callout type="info">
@@ -211,7 +211,7 @@ Set `AUDIT_BUFFER_SIZE=0` to disable the in-memory buffer entirely. This does no
 
 Anyone who can reach the port can write `auth_failure` and `rate_limited` records, denied `enrollment` records (a wrong or already used enrollment credential, or an attempt over a transport enrollment refuses), and requests the origin or host guard refuses before authentication (a denied `api_request` with no `key_id`). A successful enrollment is a privileged record and isn't budgeted. So is a request that authenticated with the standard credential. A request that authenticated only with the read-only `PORTWING_METRICS_AUTH_FILE` credential (a scrape of `/metrics`) is budgeted and coalesced the same way, because a scraper's credential shouldn't be able to push out control records. So the buffer admits those pre-auth denials under two rules, which keep a flood of them from pushing out the records that describe what authenticated callers did:
 
-- **Coalescing.** A denial with the same event, reason, source and route (`method` and `path`) as a pre-auth record at most 10 seconds old is folded into that record instead of taking a slot. The record gets a `count` field and keeps the first denial's `ts` and its cursor.
+- **Coalescing.** A denial with the same event, reason, source, route (`method` and `path`), outcome and status as a pre-auth record at most 10 seconds old is folded into that record instead of taking a slot. The record gets a `count` field and keeps the first denial's `ts` and its cursor.
 - **Budget.** Pre-auth records never hold more than a quarter of the buffer (64 of the default 256). Past that, the oldest pre-auth record is dropped to make room, so a flood costs the privileged records at most that quarter, and only once the buffer is full. The share is the buffer size divided by four, rounded down, so a buffer under four records (`AUDIT_BUFFER_SIZE` of 1 to 3) holds no pre-auth records at all and they only reach the sink and the counters.
 
 The sink isn't affected: `AUDIT_LOG` still gets one line for every denial, and `portwing_auth_failures_total` and `portwing_rate_limited_total` still count every one. A request the origin or host guard refuses is counted in `portwing_auth_failures_total` under the reason `origin_not_allowed` or `host_not_allowed` before the buffer sees it. A denied enrollment is counted the same way, under `enrollment_bad_credential` (a wrong credential), `enrollment_spent` (the credential was already used) or `enrollment_transport_refused` (a transport enrollment refuses). So those totals stay exact with the sink disabled and the buffer's copy dropped. Only the buffer's copy is folded or dropped. A dropped pre-auth record leaves a gap in the cursor sequence that the export endpoint doesn't report as a conflict, so use the sink or the metrics for an exact count of denials.

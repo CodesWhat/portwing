@@ -74,9 +74,7 @@ func deriveProjectName(relStackDir string) string {
 
 	prefix := invalidProjectChars.ReplaceAllString(strings.ToLower(rel), "-")
 	prefix = strings.Trim(prefix, "-")
-	if len(prefix) > projectNamePrefixMax {
-		prefix = strings.Trim(prefix[:projectNamePrefixMax], "-")
-	}
+	prefix = strings.Trim(prefix[:min(len(prefix), projectNamePrefixMax)], "-")
 	if prefix == "" {
 		prefix = "stack"
 	}

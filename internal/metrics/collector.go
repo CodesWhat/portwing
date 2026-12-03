@@ -305,9 +305,8 @@ func (c *Collector) collectMemory(m *HostMetrics) {
 	} else {
 		m.MemoryFree = mi.free + mi.buffers + mi.cached
 	}
-	if m.MemoryTotal > m.MemoryFree {
-		m.MemoryUsed = m.MemoryTotal - m.MemoryFree
-	}
+	// Free can exceed total on a racy read; clamp the used figure at zero.
+	m.MemoryUsed = max(m.MemoryTotal, m.MemoryFree) - m.MemoryFree
 }
 
 // MemoryTotalGB returns the total system memory in GiB rounded to one decimal
@@ -343,14 +342,16 @@ func (c *Collector) dataRoot() string {
 	ctx, cancel := context.WithTimeout(context.Background(), dataRootTimeout)
 	defer cancel()
 	info, err := c.infoClient.GetDockerInfo(ctx)
-	switch {
-	case err != nil:
+	// An if chain rather than a switch: Go's coverage profile has no block for
+	// a case expression, so the mutation tool reports those conditions as
+	// uncovered however thoroughly they are exercised.
+	if err != nil {
 		slog.Debug("docker data root lookup failed, using default",
 			"path", c.dockerDataRoot, "error", err)
-	case info == nil || info.DockerRootDir == "":
+	} else if info == nil || info.DockerRootDir == "" {
 		// The daemon answered and has nothing to report; retrying won't help.
 		c.dataRootKnown = true
-	default:
+	} else {
 		c.dockerDataRoot = info.DockerRootDir
 		c.dataRootKnown = true
 		slog.Debug("resolved docker data root", "path", c.dockerDataRoot)

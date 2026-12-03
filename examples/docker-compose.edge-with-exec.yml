@@ -1,7 +1,7 @@
 # Portwing edge mode + sockguard, with exec enabled — the bundle for
 # drydock's edge exec feature.
 #
-# Requires Sockguard 2.4.1 or newer in enforce mode. Containers labeled
+# Requires Sockguard 2.4.10 or newer in enforce mode. Containers labeled
 # com.sockguard.exec=deny cannot be exec targets. Preserve this label on the
 # proxy (including custom images) and add it to other protected containers.
 # Exec still grants arbitrary commands inside unprotected workloads. Use
@@ -45,7 +45,7 @@
 
 services:
   sockguard:
-    image: ghcr.io/codeswhat/sockguard:2.4.6
+    image: ghcr.io/codeswhat/sockguard:3.0.0
     labels:
       com.sockguard.exec: "deny"
     restart: unless-stopped
@@ -64,7 +64,7 @@ services:
       - SOCKGUARD_LISTEN_SOCKET=/var/run/sockguard/sockguard.sock
 
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.7.0
+    image: ghcr.io/codeswhat/portwing:1.7.1
     restart: unless-stopped
     depends_on:
       - sockguard

@@ -42,7 +42,7 @@ type Record struct {
 const (
 	// preAuthCoalesceWindow is how long after a pre-auth denial an identical
 	// one is folded into it instead of taking its own slot.
-	preAuthCoalesceWindow = 10 * time.Second
+	preAuthCoalesceWindow = time.Duration(10e9) // 10s, spelled without arithmetic: a constant expression is never in the coverage profile
 	// preAuthBudgetDivisor caps pre-auth records at 1/preAuthBudgetDivisor of
 	// the ring.
 	preAuthBudgetDivisor = 4

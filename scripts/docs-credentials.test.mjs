@@ -44,18 +44,6 @@ function blockContaining(path, needle, lang = "bash") {
   return block;
 }
 
-// Comment lines of a file with the leading "#   " removed.
-function commentedBlock(path, startNeedle) {
-  const lines = read(path).split("\n");
-  const start = lines.findIndex((line) => line.includes(startNeedle));
-  assert.ok(start >= 0, `${path} must contain: ${startNeedle}`);
-  const out = [];
-  for (let i = start; i < lines.length && /^#( |$)/.test(lines[i]); i += 1) {
-    out.push(lines[i].replace(/^#( {1,3})?/, ""));
-  }
-  return out.join("\n");
-}
-
 // A sandbox with stub tools on PATH. Every stub appends its argument list to
 // calls.log and, when it writes a credential through stdout, records the file
 // mode at that moment (the mode at the first write).
@@ -375,6 +363,16 @@ test("observability setup creates every credential under umask 077", (t) => {
   const again = runBash(box, setup);
   assert.notEqual(again.status, 0);
   assert.equal(readFileSync(join(box.work, "portwing_token.txt"), "utf8"), "existing\n");
+});
+
+test("kubernetes standard manifest accepts its group-readable secret mounts", () => {
+  // fsGroup plus defaultMode 0440 makes every mounted credential file
+  // group-readable by design. Without ALLOW_GROUP_READABLE_SECRETS=true the
+  // agent warns in 1.7 and refuses to start in 1.8.
+  const manifest = read("examples/kubernetes/standard.yaml");
+  assert.match(manifest, /fsGroup: 65532/);
+  assert.match(manifest, /defaultMode: 0440/);
+  assert.match(manifest, /- name: ALLOW_GROUP_READABLE_SECRETS\n\s+value: "true"/);
 });
 
 const kubernetesRecipes = [

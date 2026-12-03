@@ -28,6 +28,16 @@ func TestLimiterKeyShapes(t *testing.T) {
 	}
 }
 
+// A plain IPv4 address is already its own key, so the per-request lookup must
+// not allocate. The comparison keeps the key correct for forms that need a
+// rewrite (mapped, zoned, IPv6 prefixes), which TestLimiterKeyShapes covers.
+func TestLimiterKeyPlainIPv4DoesNotAllocate(t *testing.T) {
+	ip := "192.0.2.10"
+	if got := testing.AllocsPerRun(100, func() { _ = limiterKey(ip) }); got != 0 {
+		t.Fatalf("limiterKey(%q) allocated %v times, want 0", ip, got)
+	}
+}
+
 func TestRateLimiterIPv6SharesBudgetWithinSlash64(t *testing.T) {
 	t.Parallel()
 	rl := NewRateLimiter()

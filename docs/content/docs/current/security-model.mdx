@@ -63,13 +63,15 @@ The hardened compose file (`examples/docker-compose.with-sockguard.yml`) demonst
 ```yaml
 services:
   sockguard:
-    image: ghcr.io/codeswhat/sockguard:2.4.6
+    image: ghcr.io/codeswhat/sockguard:3.0.0
     restart: unless-stopped
     read_only: true
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
+    group_add:
+      - "${DOCKER_SOCK_GID:?set to the GID of /var/run/docker.sock}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./sockguard.yaml:/etc/sockguard/sockguard.yaml:ro
@@ -78,7 +80,7 @@ services:
       - SOCKGUARD_LISTEN_SOCKET=/var/run/sockguard/sockguard.sock
 
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.7.0
+    image: ghcr.io/codeswhat/portwing:1.7.1
     restart: unless-stopped
     depends_on:
       - sockguard
@@ -89,8 +91,9 @@ services:
       - no-new-privileges:true
     tmpfs:
       - /tmp
+    user: "65532:65532"
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - sockguard-socket:/var/run/sockguard:ro
       - portwing-stacks:/data/stacks
@@ -111,8 +114,15 @@ volumes:
   portwing-state:
 ```
 
+Sockguard needs the numeric group ID of the host Docker socket to open it, so export
+`DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)` before `docker compose up`.
+Portwing needs no `group_add` here, because it only talks to Sockguard's filtered
+socket. The port is published on loopback only. For remote access, configure
+Portwing TLS before widening that bind, or put a TLS-terminating reverse proxy in
+front.
+
 The baseline preset denies exec. The optional exec bundle requires
-[Sockguard 2.4.1 or newer](https://github.com/CodesWhat/sockguard/releases/tag/v2.4.1)
+[Sockguard 2.4.10 or newer](https://github.com/CodesWhat/sockguard/releases/tag/v2.4.10)
 in enforce mode: exec create and start are refused when the target container
 has `com.sockguard.exec=deny`. The official Sockguard image carries this label,
 and the exec Compose bundle also sets it explicitly so custom image overrides
@@ -148,10 +158,11 @@ Ed25519 key auth is the recommended option for production. Per-request signature
 
 When `AUTHORIZED_KEYS` is configured, each client has a distinct Ed25519 keypair. Signature version 2 requests carry `X-Portwing-Key-ID`, `X-Portwing-Timestamp`, `X-Portwing-Nonce`, `X-Portwing-Signature`, and `X-Portwing-Signature-Version: 2`. The agent signs `METHOD\nREQUEST-TARGET\nbody-sha256-hex\ntimestamp\nnonce`, where the request target contains the escaped path and exact raw query string. Unversioned signatures remain accepted only for query-free requests.
 
-Replay protection uses two complementary mechanisms:
+Replay protection uses three complementary mechanisms:
 
 1. **Timestamp window** — requests with a timestamp skew greater than `MAX_CLOCK_SKEW_SECONDS` (default 60 s) are rejected with `X-Portwing-Reason: timestamp-skew`.
 2. **Nonce LRU** — an in-memory cache (capacity `NONCE_LRU_SIZE`, default 10,000) tracks nonces within the timestamp window. Repeated nonces return `X-Portwing-Reason: replay`.
+3. **Replay marks**: the nonce cache and the startup check (refuse a timestamp older than the process start, with one second of grace) don't cover a request dated ahead of the agent's clock, whose nonce the next process doesn't know. The agent keeps the highest accepted timestamp per key in `replay-marks.json` under `STATE_DIR` (mode `0600`) and, after a restart, refuses that key's requests signed at or below it with `timestamp-skew`. There is no refusal window: a request signed after the mark verifies at once, and one signed in the same second as the last accepted request is refused, and passes when re-signed with a strictly later timestamp. A request dated ahead of the agent's clock is persisted before it is accepted, so a crash can't reopen it, provided the write succeeds. If it fails, the agent still accepts the request, logs a warning and holds off further synchronous writes for 30 seconds, so a crash in that interval can lose the mark and let the request replay once. Others are persisted at graceful shutdown; after a crash, a request accepted within about two seconds before the new process started can still replay once. Keys that share a keypair share a mark. With `STATE_DIR` unset, missing or not a directory, only the startup check applies. With a readable but unwritable `STATE_DIR`, the agent still enforces the marks it loads and records no new ones. A controller whose clock moved backwards across a restart is refused until it passes its old mark, at most about two skew windows.
 
 Version 2 signatures don't name the agent they're for, and each agent keeps its own nonce cache, so a captured request can be replayed against a different agent that trusts the same key within the skew window. Version 3 signatures bind the agent ID into the signed bytes, and once a key signs version 3 the agent refuses that key's version 2 and legacy signatures (the downgrade lock; `SIGNATURE_MIN_VERSION=3` applies it to every key). See [Authentication](/authentication#signature-version-3-audience-bound). Use TLS for Standard-mode traffic and give each agent its own controller key where that matters.
 
@@ -259,11 +270,11 @@ the stacks directory.
 
 The denylist covers dynamic linker hijacking (`LD_*`), shell init-file injection (`BASH_ENV`, `ENV`), and Docker socket redirection (`DOCKER_HOST`, `DOCKER_CONTEXT`).
 
-**Registry login isolation.** A request that supplies `registryAuth` logs in and runs Compose against its own `DOCKER_CONFIG`: a private directory (`0700`, `config.json` `0600`) under the temp directory, removed when the request ends however it ends. It holds a copy of the operator's config with the supplied registry's `credHelpers` and `auths` entries dropped, so the request's login is the one Compose uses for that registry. That registry is also pinned to the file store, with or without an operator `credsStore`, so Docker never auto-selects a host credential helper for it. Other registries keep the operator's helpers and logins. When the operator's config has no credential state at all, the host helper the CLI would auto-detect (`osxkeychain`, `secretservice`, `pass` or `wincred`) is written into the copy's `credsStore`, so those registries still resolve through it. The config's credential fields are read the way the Docker CLI reads them, case-insensitively (`credhelpers` and `Auths` count), every spelling is merged and removed from the copy, and one canonical field of each is written. For Docker Hub the request's login is also written under `docker.io`, `index.docker.io`, `registry-1.docker.io` and `https://index.docker.io/v1/`, because Compose looks up the literal domain an image names. The registry is named once, the way `docker login` does (lowercased, scheme and path removed, Docker Hub's `index.docker.io`, `registry-1.docker.io` and `https://index.docker.io/v1/` all `docker.io`), and the login argument, the file-store pin and the entries removed from the copy all come from that one name. If the agent's environment sets `DOCKER_AUTH_CONFIG`, the Compose and `docker login` children get it with that registry removed (other registries stay, and the variable is dropped when none are left), so the environment can't hand Compose the operator's identity for it. Two overlapping deploys with different logins to the same registry can't replace each other's identity, and the login is never written to the operator's config. Requests without `registryAuth` use the operator's config as before.
+**Registry login isolation.** A request that supplies `registryAuth` logs in and runs Compose against its own `DOCKER_CONFIG`: a private directory (`0700`, `config.json` `0600`) under the temp directory, removed when the request ends however it ends. It holds a copy of the operator's config with the supplied registry's `credHelpers` and `auths` entries dropped, so the request's login is the one Compose uses for that registry. That registry is also pinned to the file store, with or without an operator `credsStore`, so Docker never auto-selects a host credential helper for it. Other registries keep the operator's helpers and logins. When the operator's config has no credential state at all, the host helper the CLI would auto-detect (`osxkeychain`, `secretservice`, `pass` or `wincred`) is written into the copy's `credsStore`, so those registries still resolve through it. The config's credential fields are read the way the Docker CLI reads them, case-insensitively (`credhelpers` and `Auths` count), every spelling is merged and removed from the copy, and one canonical field of each is written. For Docker Hub the request's login is also written under `docker.io`, `index.docker.io`, `registry-1.docker.io` and `https://index.docker.io/v1/`, because Compose looks up the literal domain an image names. The registry is named once, the way `docker login` does (lowercased, scheme and path removed, Docker Hub's `index.docker.io`, `registry-1.docker.io` and `https://index.docker.io/v1/` all `docker.io`), and the login argument, the file-store pin and the entries removed from the copy all come from that one name. Docker looks a credential up under the exact host spelling an image names, so any other-case spelling of that host found in `registryAuth.server`, the stack's compose files, `.env.drydock`, `.env` and the files the request sent (`Reg.Example.COM` for `reg.example.com`) also gets the file-store pin and a copy of the saved login, up to 32 spellings sorted by name. For a server with a port, a mixed-case host found on its own is paired with that port, so `${HOST}:${PORT}` with the host in one variable and the port in another is covered. A spelling past the 32nd is left out with a warning and resolves the way any other registry does, through the operator's credential helper or logins. A mixed-case host that appears only where the agent doesn't read, such as a Dockerfile already on disk that the request didn't send, a value taken from the agent's own environment, or a host Compose assembles from smaller pieces of the name itself, isn't covered, so write registry hosts in lowercase there. If the agent's environment sets `DOCKER_AUTH_CONFIG`, the Compose and `docker login` children get it with that registry removed (other registries stay, and the variable is dropped when none are left), so the environment can't hand Compose the operator's identity for it. Two overlapping deploys with different logins to the same registry can't replace each other's identity, and the login is never written to the operator's config. Requests without `registryAuth` use the operator's config as before.
 
 **Service-name flag-injection filter.** Service names in `ComposeRequest.Services` are rejected if they start with `-`. Docker Compose passes service names as positional arguments; a name like `--privileged` would be interpreted as a flag, potentially escalating privileges or altering Compose behaviour.
 
-These controls structurally prevent the class of root RCE via compose inputs demonstrated in Coolify (CVE-2025-64419 and CVE-2025-66209 through CVE-2025-66213).
+These controls structurally prevent the class of root RCE via compose inputs demonstrated in Coolify (CVE-2025-64419 and CVE-2025-66209 through CVE-2025-66213), which are command-injection bugs: CVE-2025-64419 through docker-compose.yaml parameters, the rest through other operator-supplied names and paths. They don't inspect a Compose file for privileged or host-mount directives such as `privileged: true` or a Docker socket bind. Coolify's 2026-12-01 advisory ([GHSA-8g8g-9pv7-8jmg](https://github.com/coollabsio/coolify/security/advisories/GHSA-8g8g-9pv7-8jmg)), "Incomplete Docker Compose validation allows host compromise and cross-tenant access", is in that second class. That class is contained only when Portwing runs behind Sockguard with one of its presets, which inspect container-create bodies and deny host binds by default. Without Sockguard the agent doesn't block it.
 
 ---
 
@@ -358,7 +369,7 @@ Every release is built in GitHub Actions with reproducible flags (`CGO_ENABLED=0
 Verify a release before running it:
 
 ```bash
-VERSION=1.7.0
+VERSION=1.7.1
 
 # Verify the checksums file
 cosign verify-blob \

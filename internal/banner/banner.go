@@ -73,15 +73,10 @@ func displayWidth(s string) int {
 // wider than the art, the block is returned unchanged so piped output and
 // narrow terminals fall back to the left-aligned rendering.
 func centerArt(block string, cols int) string {
-	if cols <= 0 {
-		return block
-	}
 	lines := strings.Split(strings.TrimRight(block, "\n"), "\n")
 	maxw := 0
 	for _, ln := range lines {
-		if w := displayWidth(ln); w > maxw {
-			maxw = w
-		}
+		maxw = max(maxw, displayWidth(ln))
 	}
 	if cols <= maxw {
 		return block

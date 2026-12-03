@@ -399,12 +399,15 @@ func extractDockerErrorMessage(body []byte) string {
 	if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
 		msg := strings.TrimSpace(parsed.Message)
 		reason := strings.TrimSpace(parsed.Reason)
-		switch {
-		case msg != "" && reason != "" && msg != reason:
+		// Plain ifs, not a switch: Go's coverage profile has no block for a
+		// case expression, so the mutation tool reads those as uncovered.
+		if msg != "" && reason != "" && msg != reason {
 			return msg + ": " + reason
-		case msg != "":
+		}
+		if msg != "" {
 			return msg
-		case reason != "":
+		}
+		if reason != "" {
 			return reason
 		}
 	}

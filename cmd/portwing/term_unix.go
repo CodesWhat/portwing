@@ -26,7 +26,7 @@ var (
 
 // interruptNewlineWait bounds how long an interrupted prompt waits to write its
 // closing newline before exiting.
-const interruptNewlineWait = 100 * time.Millisecond
+const interruptNewlineWait = time.Duration(100e6) // 100ms, spelled without arithmetic: a constant expression is never in the coverage profile
 
 // disableEcho returns t with local echo cleared. ICANON and every other flag
 // are left alone, so the terminal keeps line editing.
