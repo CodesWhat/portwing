@@ -355,7 +355,7 @@ components:
           description: >
             Remove the stack's `.env.drydock` and do not pass `--env-file`
             for this run. A missing file is not an error. Rejected together
-            with non-empty `envVars`.
+            with non-empty `envVars` or a `files` entry for `.env.drydock`.
         files:
           type: object
           additionalProperties:

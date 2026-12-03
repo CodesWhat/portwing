@@ -112,6 +112,35 @@ func TestClearEnvFileWithEnvVarsRejected(t *testing.T) {
 	}
 }
 
+func TestClearEnvFileWithEnvDrydockFileRejected(t *testing.T) {
+	tests := []struct {
+		name    string
+		files   map[string]string
+		wantErr bool
+	}{
+		{"plain", map[string]string{".env.drydock": "A=b"}, true},
+		{"dot slash", map[string]string{"./.env.drydock": "A=b"}, true},
+		{"dotdot", map[string]string{"sub/../.env.drydock": "A=b"}, true},
+		{"unrelated file", map[string]string{"compose.yaml": "services: {}"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			run, envPath := stackHarness(t)
+			resp, _ := run(ComposeRequest{Operation: "up", StackName: "app", ClearEnvFile: true, Files: tt.files})
+			if tt.wantErr {
+				if resp.Success || !strings.Contains(resp.Error, "clearEnvFile conflicts with files") {
+					t.Fatalf("expected conflict rejection, got %+v", resp)
+				}
+			} else if !resp.Success {
+				t.Fatalf("unrelated file should stay valid: %+v", resp)
+			}
+			if _, err := os.Stat(envPath); !os.IsNotExist(err) {
+				t.Errorf("env file should not exist (stat err=%v)", err)
+			}
+		})
+	}
+}
+
 func TestRemoveEnvFileErrorPaths(t *testing.T) {
 	tests := []struct {
 		name    string

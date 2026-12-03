@@ -527,6 +527,13 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 	if req.ClearEnvFile && len(req.EnvVars) > 0 {
 		return "", fmt.Errorf("clearEnvFile and envVars are mutually exclusive")
 	}
+	if req.ClearEnvFile {
+		for relPath := range req.Files {
+			if filepath.Clean(relPath) == ".env.drydock" {
+				return "", fmt.Errorf("clearEnvFile conflicts with files[%q]", relPath)
+			}
+		}
+	}
 
 	// Validate env var keys and values.
 	for key, val := range req.EnvVars {
