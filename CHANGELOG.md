@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Startup now refuses credential files with group or world read access, group or world write access, or a non-regular file type. Use mode `0600` or `0400` for the bearer, enrollment and metrics credential files. `ALLOW_GROUP_READABLE_SECRETS=true` still permits group read access for Docker and Kubernetes secret mounts.
+- The website and docs use DOMPurify 3.5.1 to pick up the [GHSA-hrxw-jjj6-2g2j](https://github.com/advisories/GHSA-hrxw-jjj6-2g2j) fix.
 
 ## [v1.7.1] - 2026-12-02
 
