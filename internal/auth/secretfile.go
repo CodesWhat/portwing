@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime"
 )
 
 // ReadSecretFile follows symlinks for mounted secrets and validates the opened
@@ -39,11 +38,8 @@ func readOpenedSecretFile(file *os.File, kind string, allowGroupRead bool) ([]by
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s %q is not a regular file (mode %s)", kind, path, info.Mode())
 	}
-	if err := validateCredentialPermissions(path, kind, info.Mode()); err != nil {
+	if err := validateCredentialPermissions(path, kind, info.Mode(), allowGroupRead); err != nil {
 		return nil, err
-	}
-	if !allowGroupRead && runtime.GOOS != "windows" && info.Mode().Perm()&0o040 != 0 {
-		return nil, fmt.Errorf("%s %q is group-readable (mode %04o): restrict permissions to 0600, or set ALLOW_GROUP_READABLE_SECRETS=true for a group-readable mount", kind, path, info.Mode().Perm())
 	}
 	return io.ReadAll(file)
 }
