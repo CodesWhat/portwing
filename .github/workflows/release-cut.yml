@@ -125,7 +125,7 @@ jobs:
           if [ -n "${VERSION_INPUT}" ]; then
             # Explicit override: normalize an optional leading "v" and validate semver.
             next_version="${VERSION_INPUT#v}"
-            if ! echo "${next_version}" | grep -qE '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$'; then
+            if ! grep -qE '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$' <<< "${next_version}"; then
               echo "::error::Invalid version '${VERSION_INPUT}'. Expected MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH-rc.N (optionally v-prefixed)."
               exit 1
             fi
@@ -144,10 +144,10 @@ jobs:
             header_scope='(\([A-Za-z0-9._/-]+\))?'
             bump="patch"
             while IFS= read -r subject; do
-              if echo "${subject}" | grep -qE "${header_prefix}${header_types}${header_scope}!:[[:space:]]"; then
+              if grep -qE "${header_prefix}${header_types}${header_scope}!:[[:space:]]" <<< "${subject}"; then
                 bump="major"
                 break
-              elif echo "${subject}" | grep -qE "${header_prefix}feat${header_scope}!?:[[:space:]]"; then
+              elif grep -qE "${header_prefix}feat${header_scope}!?:[[:space:]]" <<< "${subject}"; then
                 if [ "${bump}" != "major" ]; then
                   bump="minor"
                 fi
