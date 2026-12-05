@@ -27,7 +27,12 @@ func ReadSecretFile(path, kind string, allowGroupRead bool) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	info, err = file.Stat()
+	return readOpenedSecretFile(file, kind, allowGroupRead)
+}
+
+func readOpenedSecretFile(file *os.File, kind string, allowGroupRead bool) ([]byte, error) {
+	path := file.Name()
+	info, err := file.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("checking the opened %s file: %w", kind, err)
 	}

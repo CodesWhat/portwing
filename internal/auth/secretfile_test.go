@@ -69,6 +69,16 @@ func TestReadSecretFile(t *testing.T) {
 		}
 	})
 
+	t.Run("permission denied opening a regular file", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can open files without read permission")
+		}
+		name := write("unreadable", 0)
+		if data, err := ReadSecretFile(name, "TOKEN_FILE", false); data != nil || !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("ReadSecretFile error = %v, want permission denied", err)
+		}
+	})
+
 	t.Run("symlink is judged by its target", func(t *testing.T) {
 		target := write("link-target", 0o644)
 		link := filepath.Join(dir, "link")
@@ -86,4 +96,26 @@ func TestReadSecretFile(t *testing.T) {
 			t.Fatalf("ReadSecretFile failed to load a group-readable mount: %v", err)
 		}
 	})
+}
+
+func TestReadOpenedSecretFile(t *testing.T) {
+	dir, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dir.Close() })
+	if data, err := readOpenedSecretFile(dir, "TOKEN_FILE", false); data != nil || err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("reading an open directory: error = %v, want not a regular file", err)
+	}
+
+	file, err := os.CreateTemp(t.TempDir(), "secret-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := readOpenedSecretFile(file, "TOKEN_FILE", false); data != nil || !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("checking a closed descriptor: error = %v, want closed file", err)
+	}
 }
