@@ -38,8 +38,9 @@ func TestReadSecretFile(t *testing.T) {
 		{"owner read only", 0o400, false, ""},
 		{"group readable", 0o640, false, "group-readable"},
 		{"group readable allowed", 0o640, true, ""},
-		{"world readable", 0o644, false, "world-readable"},
-		{"world readable not excused by the override", 0o644, true, "world-readable"},
+		{"world readable", 0o644, false, "restrict permissions to 0600 before loading"},
+		{"world readable not excused by the override", 0o644, true, "restrict permissions to 0600 or 0640 before loading"},
+		{"group readable and writable", 0o660, false, "restrict permissions to 0600 before loading"},
 		{"group writable", 0o620, true, "group/world-writable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

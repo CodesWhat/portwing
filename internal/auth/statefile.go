@@ -44,7 +44,7 @@ func openManagedStateFile(path, kind string) (*os.File, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("%s %q is not a regular file (mode %s)", kind, path, info.Mode())
 	}
-	if err := validateCredentialPermissions(path, kind, info.Mode()); err != nil {
+	if err := validateCredentialPermissions(path, kind, info.Mode(), true); err != nil {
 		_ = f.Close()
 		return nil, err
 	}

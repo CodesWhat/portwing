@@ -206,32 +206,31 @@ func openCredentialFile(path, kind string) (*os.File, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("%s %q is not a regular file (mode %s)", kind, path, info.Mode())
 	}
-	if err := validateCredentialPermissions(path, kind, info.Mode()); err != nil {
+	if err := validateCredentialPermissions(path, kind, info.Mode(), true); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
 	return f, nil
 }
 
-func validateCredentialPermissions(path, kind string, mode os.FileMode) error {
+func validateCredentialPermissions(path, kind string, mode os.FileMode, allowGroupRead bool) error {
 	if runtime.GOOS == "windows" {
 		return nil
 	}
-	// Refuse if any other (world) read bit is set: mode & 0004.
-	// Group read (0040) is allowed so 0640 is fine; world read (0004) is not.
-	if mode&0o004 != 0 {
-		return fmt.Errorf(
-			"%s %q is world-readable (mode %04o): "+
-				"restrict permissions to 0600 or 0640 before loading",
-			kind, path, mode.Perm(),
-		)
+
+	mode = mode.Perm()
+	safeModes := "0600"
+	if allowGroupRead {
+		safeModes = "0600 or 0640"
 	}
-	if mode.Perm()&0o022 != 0 {
-		return fmt.Errorf(
-			"%s %q is group/world-writable (mode %04o): "+
-				"remove group and other write permissions before loading",
-			kind, path, mode.Perm(),
-		)
+	switch {
+	case mode&0o004 != 0:
+		return fmt.Errorf("%s %q is world-readable (mode %04o): restrict permissions to %s before loading", kind, path, mode, safeModes)
+	case mode&0o022 != 0:
+		return fmt.Errorf("%s %q is group/world-writable (mode %04o): restrict permissions to %s before loading", kind, path, mode, safeModes)
+	case !allowGroupRead && mode&0o040 != 0:
+		return fmt.Errorf("%s %q is group-readable (mode %04o): restrict permissions to 0600, or set ALLOW_GROUP_READABLE_SECRETS=true for a group-readable mount", kind, path, mode)
+	default:
+		return nil
 	}
-	return nil
 }
