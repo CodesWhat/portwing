@@ -169,16 +169,17 @@ expect_release_contract_failure \
 restore_release_workflows
 
 for recipe in Dockerfile Dockerfile.armv7 Dockerfile.release; do
+	compression_pin="$(grep -Eo 'github[.]com/klauspost/compress@v[0-9.]+' "${recipe}")"
 	cp "${recipe}" "${fixture}/${recipe}"
-	sed -i.bak 's/compress@v1.20.2/compress@v1.19.2/' "${fixture}/${recipe}"
-	printf '\n# was github.com/klauspost/compress@v1.20.2\n' >>"${fixture}/${recipe}"
+	sed -i.bak 's/compress@v[0-9.]*/compress@v1.19.2/' "${fixture}/${recipe}"
+	printf '\n# was %s\n' "${compression_pin}" >>"${fixture}/${recipe}"
 	expect_release_contract_failure "Compose must build with patched compression" "A stale compression comment must not hide a downgrade"
 	cp "${recipe}" "${fixture}/${recipe}"
-	sed -i.bak -e 's/compress@v1.20.2/compress@v1.19.2/' \
-		-e 's|WORKDIR /compose|WORKDIR /compose # was github.com/klauspost/compress@v1.20.2|' "${fixture}/${recipe}"
+	sed -i.bak -e 's/compress@v[0-9.]*/compress@v1.19.2/' \
+		-e "s|WORKDIR /compose|WORKDIR /compose # was ${compression_pin}|" "${fixture}/${recipe}"
 	expect_release_contract_failure "Compose must build with patched compression" "An inline compression comment must not hide a downgrade"
 	cp "${recipe}" "${fixture}/${recipe}"
-	printf '\nRUN go get github.com/klauspost/compress@v1.20.2\n' >>"${fixture}/${recipe}"
+	printf '\nRUN go get %s\n' "${compression_pin}" >>"${fixture}/${recipe}"
 	expect_release_contract_failure "Compose must build with patched compression" "A duplicate active compression pin must fail"
 	cp "${recipe}" "${fixture}/${recipe}"
 done
@@ -911,7 +912,7 @@ for recipe in Dockerfile Dockerfile.armv7 Dockerfile.release; do
 	sed -i.bak 's/ alpine-release/ /' "${fixture}/${recipe}"
 	expect_release_contract_failure "ARM rootfs must retain Alpine distro metadata" "Missing ARM distro metadata must fail"
 	cp "${recipe}" "${fixture}/${recipe}"
-	sed -i.bak 's/compress@v1.20.2/compress@v1.19.2/' "${fixture}/${recipe}"
+	sed -i.bak 's/compress@v[0-9.]*/compress@v1.19.2/' "${fixture}/${recipe}"
 	expect_release_contract_failure "Compose must build with patched compression" "A vulnerable Compose compression dependency must fail"
 	cp "${recipe}" "${fixture}/${recipe}"
 	sed -i.bak 's/containerd\/v2@v[0-9.]*/containerd\/v2@v2.3.4/' "${fixture}/${recipe}"
