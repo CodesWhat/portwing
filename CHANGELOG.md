@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `clearEnvFile` on compose deploys removes a stale `.env.drydock` and skips `--env-file` for that run. Omitted or empty `envVars` still keep the previous file, and `clearEnvFile` together with non-empty `envVars` is rejected.
 
+### Changed
+
+- The bundled Docker Compose plugin moves to v5.8.1. Scheduled jobs require Docker Engine 29.10 or newer with the jobs extension enabled and a direct HTTP/2-capable path to it.
+
 ## [v1.7.1] - 2026-12-02
 
 ### Security

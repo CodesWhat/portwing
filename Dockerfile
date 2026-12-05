@@ -16,21 +16,21 @@ RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/g
     CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOARM=7 \
     go build -trimpath -ldflags="-s -w" -o /portwing ./cmd/portwing
 
-# Compose v5.5.1 with patched containerd, x/net and OpenTelemetry, isolated from Portwing modules.
+# Compose v5.8.1 with explicit containerd, compression, x/net and OpenTelemetry pins, isolated from Portwing modules.
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS compose-builder
-ADD --checksum=sha256:c72877db37172d8ee55f565e4fed20067af89015e986b190768fd4ee621025f2 https://github.com/docker/compose/archive/5f94fb0aa42a2cd1248c6e6c7fafb87546b9c8de.tar.gz /tmp/compose.tar.gz
+ADD --checksum=sha256:186a0cd4ba95a5a9b98f4768d86d3ea29b9e8d96ec09df0eec50f4bf6be8deaf https://github.com/docker/compose/archive/60046ef6022f64924562cb01806aaee0353ea5a1.tar.gz /tmp/compose.tar.gz
 ARG TARGETARCH
 WORKDIR /compose
 RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/go/pkg/mod set -eu; \
     tar -xzf /tmp/compose.tar.gz --strip-components=1 \
-    && go get github.com/containerd/containerd/v2@v2.3.7 \
-        golang.org/x/net@v0.63.0 github.com/klauspost/compress@v1.20.2 \
+    && go get github.com/containerd/containerd/v2@v2.4.2 \
+        golang.org/x/net@v0.63.0 github.com/klauspost/compress@v1.20.5 \
         go.opentelemetry.io/otel@v1.47.0 go.opentelemetry.io/otel/sdk@v1.47.0 \
         go.opentelemetry.io/otel/trace@v1.47.0 \
     && go mod tidy \
     && go mod verify \
     && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOARM=7 go build -trimpath -tags e2e \
-        -ldflags="-w -X github.com/docker/compose/v5/internal.Version=v5.5.1-portwing.8" \
+        -ldflags="-w -X github.com/docker/compose/v5/internal.Version=v5.8.1-portwing.1" \
         -o /docker-compose ./cmd
 
 FROM scratch AS docker-amd64
