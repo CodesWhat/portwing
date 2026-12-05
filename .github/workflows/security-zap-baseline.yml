@@ -54,7 +54,7 @@ jobs:
       # still sees the egress, and as the runner's uid so the output stays readable.
       - name: Build the site export
         env:
-          PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:766137e2d9caad4744187e53cdc89320ba6f2eb57cff097374020944b44dd0a9
+          PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.65.2-noble@sha256:3f936b2fe433744e8e63bb238a2659b9eb1fdd201d7aa65e4c43f2a84726f97c
         run: |
           docker run --rm --user "$(id -u):$(id -g)" \
             --env CI=true --env HOME=/tmp/home \
