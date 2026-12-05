@@ -592,19 +592,17 @@ func splitCSV(s string) []string {
 // for mounts that cannot be tightened (a shared Docker or Kubernetes group).
 const secretFilePermissionOverride = "ALLOW_GROUP_READABLE_SECRETS"
 
-// loadSecretFile reads a secret from the file named by the envName variable.
-// A group- or world-readable file, or one that is not a regular file, is
-// warned about but still read: the next minor release will refuse it.
 func loadSecretFile(envName, path string) (string, error) {
-	if problem := auth.SecretFilePermissionProblem(path, envName, getEnvBool(secretFilePermissionOverride, false)); problem != "" {
-		slog.Warn("secret file permissions are too open and the next minor release will refuse to start with them; restrict the file to 0600, or set "+secretFilePermissionOverride+"=true to allow a group-readable file", "env", envName, "problem", problem)
+	data, err := auth.ReadSecretFile(path, envName, getEnvBool(secretFilePermissionOverride, false))
+	if err != nil {
+		return "", err
 	}
-	return loadTokenFile(path)
+	return strings.TrimSpace(string(data)), nil
 }
 
 // loadMetricsAuth reads the optional read-only /metrics credential named by
-// PORTWING_METRICS_AUTH_FILE. It is read like the standard secret files
-// (permission warning included). An empty file, or one holding the same value
+// PORTWING_METRICS_AUTH_FILE. It is read like the standard secret files.
+// An empty file, or one holding the same value
 // as TOKEN, is refused: either would leave the scraper with no separate
 // credential while looking configured. So is one equal to the armed
 // ENROLLMENT_TOKEN, which would let the scraper enroll a signing key. A match

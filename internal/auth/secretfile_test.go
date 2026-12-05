@@ -3,6 +3,7 @@
 package auth
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,7 +11,7 @@ import (
 	"testing"
 )
 
-func TestSecretFilePermissionProblem(t *testing.T) {
+func TestReadSecretFile(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX permission bits")
 	}
@@ -42,29 +43,39 @@ func TestSecretFilePermissionProblem(t *testing.T) {
 		{"group writable", 0o620, true, "group/world-writable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := SecretFilePermissionProblem(write(strings.ReplaceAll(tc.name, " ", "_"), tc.mode), "TOKEN_FILE", tc.allowGroup)
+			got, err := ReadSecretFile(write(strings.ReplaceAll(tc.name, " ", "_"), tc.mode), "TOKEN_FILE", tc.allowGroup)
 			if tc.want == "" {
-				if got != "" {
-					t.Fatalf("problem = %q, want none", got)
+				if err != nil || string(got) != "secret\n" {
+					t.Fatalf("ReadSecretFile failed to load valid input: %v", err)
 				}
 				return
 			}
-			if !strings.Contains(got, tc.want) || !strings.Contains(got, "TOKEN_FILE") {
-				t.Fatalf("problem = %q, want it to name TOKEN_FILE and %q", got, tc.want)
+			if len(got) != 0 || err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "TOKEN_FILE") {
+				t.Fatalf("ReadSecretFile error = %v, want TOKEN_FILE and %q", err, tc.want)
 			}
 		})
 	}
 
 	t.Run("directory is not a regular file", func(t *testing.T) {
-		got := SecretFilePermissionProblem(dir, "TOKEN_FILE", true)
-		if !strings.Contains(got, "not a regular file") {
-			t.Fatalf("problem = %q, want a not-a-regular-file report", got)
+		_, err := ReadSecretFile(dir, "TOKEN_FILE", true)
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("ReadSecretFile error = %v, want not a regular file", err)
 		}
 	})
 
-	t.Run("missing path is left to the reader", func(t *testing.T) {
-		if got := SecretFilePermissionProblem(filepath.Join(dir, "absent"), "TOKEN_FILE", false); got != "" {
-			t.Fatalf("problem = %q, want none for a missing file", got)
+	t.Run("missing path", func(t *testing.T) {
+		if _, err := ReadSecretFile(filepath.Join(dir, "absent"), "TOKEN_FILE", false); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("ReadSecretFile error = %v, want missing file", err)
+		}
+	})
+
+	t.Run("permission denied opening a regular file", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can open files without read permission")
+		}
+		name := write("unreadable", 0)
+		if data, err := ReadSecretFile(name, "TOKEN_FILE", false); data != nil || !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("ReadSecretFile error = %v, want permission denied", err)
 		}
 	})
 
@@ -74,8 +85,37 @@ func TestSecretFilePermissionProblem(t *testing.T) {
 		if err := os.Symlink(target, link); err != nil {
 			t.Skipf("symlinks unavailable: %v", err)
 		}
-		if got := SecretFilePermissionProblem(link, "TOKEN_FILE", false); !strings.Contains(got, "world-readable") {
-			t.Fatalf("problem = %q, want the target's world-readable mode reported", got)
+		if _, err := ReadSecretFile(link, "TOKEN_FILE", false); err == nil || !strings.Contains(err.Error(), "world-readable") {
+			t.Fatalf("ReadSecretFile error = %v, want the target's world-readable mode reported", err)
+		}
+		// #nosec G302 -- the fixture represents a group-readable secret mount.
+		if err := os.Chmod(target, 0o440); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := ReadSecretFile(link, "TOKEN_FILE", true); err != nil || string(data) != "secret\n" {
+			t.Fatalf("ReadSecretFile failed to load a group-readable mount: %v", err)
 		}
 	})
+}
+
+func TestReadOpenedSecretFile(t *testing.T) {
+	dir, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dir.Close() })
+	if data, err := readOpenedSecretFile(dir, "TOKEN_FILE", false); data != nil || err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("reading an open directory: error = %v, want not a regular file", err)
+	}
+
+	file, err := os.CreateTemp(t.TempDir(), "secret-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := readOpenedSecretFile(file, "TOKEN_FILE", false); data != nil || !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("checking a closed descriptor: error = %v, want closed file", err)
+	}
 }
