@@ -7,9 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Security
-
-- Startup now refuses credential files with group or world read access, group or world write access, or a non-regular file type. Use mode `0600` or `0400` for the bearer, enrollment and metrics credential files. `ALLOW_GROUP_READABLE_SECRETS=true` still permits group read access for Docker and Kubernetes secret mounts.
+## [v1.8.0] - 2026-12-05
 
 ### Added
 
@@ -22,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The bundled Sockguard presets now match Sockguard 3.0.0. Drydock can reattach a recreated container to its additional networks through the proxy, subject to Sockguard's endpoint configuration policy.
+
+### Security
+
+- Startup now refuses credential files with group or world read access, group or world write access, or a non-regular file type. Use mode `0600` or `0400` for the bearer, enrollment and metrics credential files. `ALLOW_GROUP_READABLE_SECRETS=true` still permits group read access for Docker and Kubernetes secret mounts.
 
 ## [v1.7.1] - 2026-12-02
 

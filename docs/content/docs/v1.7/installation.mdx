@@ -1,0 +1,234 @@
+---
+title: Native Installation
+description: Install, verify, configure, upgrade, and remove Portwing with deb or rpm packages.
+---
+
+<Callout type="info">
+The documentation site can update before a release finishes publishing. Confirm
+the version is available on the [GitHub releases page](https://github.com/CodesWhat/portwing/releases)
+before using its image or package commands. If publication is still running, use
+the latest completed release.
+</Callout>
+
+Portwing releases ship native packages in addition to the multi-architecture
+container image and tar archives:
+
+- `deb` packages for Linux `amd64`, `arm64`, and `armv7`;
+- `rpm` packages for Linux `amd64`, `arm64`, and `armv7`.
+
+Prereleases remain available from the GitHub release page but do not move the
+stable container `latest` tag.
+
+There are no macOS binaries or Homebrew cask. On a Mac, run the container image
+with Docker Desktop, OrbStack, or Colima; see [Getting Started](/getting-started).
+
+<Callout type="warn">
+Installing Portwing does not make Docker access safe by itself. A process that
+can use the Docker socket effectively has root-equivalent control of the host.
+Use strong authentication, TLS in standard mode, and the
+[sockguard deployment](/getting-started) when you need an API allowlist.
+</Callout>
+
+## Verify before installing
+
+Every native package is listed in `checksums.txt`. The release pipeline signs
+both that checksum manifest and each `deb`/`rpm` artifact with keyless Sigstore
+bundles. Native packages install as root, so check the signature before you run
+the installer. The commands below chain the two with `&&`, so a failed
+`cosign verify-blob` stops the install. The check pins the identity to the
+release workflow for the tag you selected, which is what catches an asset that
+was replaced or uploaded outside that workflow.
+
+To check the checksum manifest as well, follow
+[Release Verification](/verification). The release workflow also installs the
+published `amd64` deb and rpm in clean distribution containers.
+
+## Debian and Ubuntu
+
+Download the package for your architecture and its signature bundle from the
+[GitHub release](https://github.com/CodesWhat/portwing/releases), verify it, and
+install it only if the check passes. For example:
+
+```bash
+VERSION=1.7.1
+PKG="portwing_${VERSION}_linux_amd64.deb"
+gh release download "v${VERSION}" \
+  --repo CodesWhat/portwing \
+  --pattern "${PKG}" \
+  --pattern "${PKG}.bundle"
+
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle="${PKG}.bundle" \
+  "${PKG}" \
+  && sudo apt install "./${PKG}"
+portwing version
+```
+
+Use `linux_arm64.deb` on 64-bit Arm or `linux_armv7.deb` on 32-bit Arm.
+
+## Fedora, RHEL, and compatible distributions
+
+Download the matching package and its signature bundle, then verify and install
+it the same way:
+
+```bash
+VERSION=1.7.1
+PKG="portwing_${VERSION}_linux_amd64.rpm"
+gh release download "v${VERSION}" \
+  --repo CodesWhat/portwing \
+  --pattern "${PKG}" \
+  --pattern "${PKG}.bundle"
+
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle="${PKG}.bundle" \
+  "${PKG}" \
+  && sudo rpm --install "./${PKG}"
+portwing version
+```
+
+Use `linux_arm64.rpm` on 64-bit Arm or `linux_armv7.rpm` on 32-bit Arm.
+
+## Install script
+
+`scripts/install.sh` installs the release binary, a config template and a
+service unit on Linux. It refuses to run on macOS, where Portwing ships only as
+a container image. It checks what it downloads before it
+extracts anything or calls `sudo`:
+
+- `checksums.txt` must list the archive and its SHA-256 must match. The script
+  uses `sha256sum` or `shasum -a 256`, and stops if neither exists,
+  the archive has no line, or the hash differs.
+- It verifies `checksums.txt` against the release's keyless bundle with
+  `cosign`, using the `release.yml@refs/tags/<tag>` identity and the GitHub
+  Actions OIDC issuer. A missing `cosign`, a missing bundle or a rejected
+  signature stops the install. The checksum comes from the same release as the
+  archive, so on its own it only catches a corrupted download.
+- To install without `cosign` anyway, set `PORTWING_REQUIRE_SIGNATURE=0`. The
+  script warns and installs on the checksum alone. A `cosign` that rejects the
+  bundle still stops the install in that mode.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/codeswhat/portwing/main/scripts/install.sh | bash
+```
+
+To verify by hand, follow [Release Verification](/verification).
+
+## Configure the systemd service
+
+Native Linux packages install:
+
+- `/usr/bin/portwing`;
+- `/usr/lib/systemd/system/portwing.service`;
+- `/etc/portwing/` for operator-owned configuration;
+- `/data/stacks/` for Compose stack state.
+
+The package creates no state directory. Signature version 3 needs a writable,
+persistent one for the agent ID and the downgrade locks, and setting `AGENT_ID`
+does not replace it. The agent checks only that the directory is writable, so
+persistence is the operator's responsibility. Without a writable directory the
+agent serves version 2 and legacy signatures only and refuses version 3
+(`agent-id-not-persistent`, or `state-not-writable` when it has an ID). The
+configuration commands below create `/var/lib/portwing`, set `STATE_DIR` in
+`/etc/portwing/config` and add the directory to the unit's `ReadWritePaths` in a
+drop-in.
+The unit sets no `User=`, so it runs as root and root ownership is right; if
+you add a service user, own the directory with it. `AGENT_ID` stays optional. See [Authentication](/authentication#signature-version-3-audience-bound).
+
+The package deliberately does **not** enable or start `portwing.service`.
+Portwing fails closed without authentication, so create the configuration first:
+
+```bash
+sudo install -d -m 0750 /etc/portwing
+sudo install -d -m 0700 /var/lib/portwing
+sudo sh -c 'umask 077; cat > /etc/portwing/config' <<'EOF'
+TOKEN_FILE=/etc/portwing/token
+PORT=3000
+BIND_ADDRESS=127.0.0.1
+LOG_LEVEL=info
+STATE_DIR=/var/lib/portwing
+EOF
+sudo install -d /etc/systemd/system/portwing.service.d
+printf '[Service]\nReadWritePaths=/var/lib/portwing\n' | sudo tee /etc/systemd/system/portwing.service.d/state.conf >/dev/null
+openssl rand -hex 32 | sudo tee /etc/portwing/token >/dev/null
+sudo chmod 0600 /etc/portwing/config /etc/portwing/token
+sudo systemctl enable --now portwing.service
+```
+
+The packaged unit runs as root by default because Docker socket access is
+privileged on typical Linux hosts. It applies `NoNewPrivileges`,
+`ProtectSystem=strict`, `ProtectHome`, and a narrow writable stacks directory.
+If your host provides a dedicated socket-owning group or a filtered sockguard
+socket, add a systemd drop-in with `User=`, `Group=`, and `DOCKER_SOCKET`
+appropriate for that host. Do not assume that membership in the `docker` group
+is a meaningful privilege boundary.
+
+## Upgrade
+
+Verify the new package before installing it, the same as a first install. Set
+`VERSION` to the release you are moving to.
+
+Debian or Ubuntu:
+
+```bash
+VERSION=1.7.1
+PKG="portwing_${VERSION}_linux_amd64.deb"
+gh release download "v${VERSION}" \
+  --repo CodesWhat/portwing \
+  --pattern "${PKG}" \
+  --pattern "${PKG}.bundle"
+
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle="${PKG}.bundle" \
+  "${PKG}" \
+  && sudo apt install "./${PKG}" \
+  && sudo systemctl restart portwing.service
+```
+
+Fedora, RHEL, or compatible distributions:
+
+```bash
+VERSION=1.7.1
+PKG="portwing_${VERSION}_linux_amd64.rpm"
+gh release download "v${VERSION}" \
+  --repo CodesWhat/portwing \
+  --pattern "${PKG}" \
+  --pattern "${PKG}.bundle"
+
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle="${PKG}.bundle" \
+  "${PKG}" \
+  && sudo rpm --upgrade "./${PKG}" \
+  && sudo systemctl restart portwing.service
+```
+
+Review the [changelog](https://github.com/CodesWhat/portwing/blob/main/CHANGELOG.md)
+and [stability policy](/stability-policy) before upgrading between
+releases.
+
+## Uninstall
+
+Debian or Ubuntu:
+
+```bash
+sudo systemctl disable --now portwing.service
+sudo apt remove portwing
+```
+
+Fedora, RHEL, or compatible distributions:
+
+```bash
+sudo systemctl disable --now portwing.service
+sudo rpm --erase portwing
+```
+
+Package removal does not delete operator-created secrets in `/etc/portwing` or
+Compose data in `/data/stacks`. Remove those directories separately only after
+confirming you no longer need their contents.

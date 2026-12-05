@@ -1,6 +1,6 @@
 # Portwing Roadmap
 
-> Portwing is stable software. The current release line is `v1.7.1`.
+> Portwing is stable software. The current release line is `v1.8.0`.
 > The v1.2 line requires TLS for enrollment by default and uses a glibc-free
 > container runtime.
 > [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published. This roadmap describes
@@ -188,7 +188,7 @@ packages are verified. See [CHANGELOG.md](CHANGELOG.md).
 
 **Next.** Drydock v1.9.0-rc.3 (prerelease) and later send the request-timeout
 hint and cancel. Drydock [v1.9.0-rc.4](https://github.com/CodesWhat/drydock/releases/tag/v1.9.0-rc.4) (prerelease) and later support
-enrollment; see [COMPATIBILITY.md](COMPATIBILITY.md). Fixes after v1.7.1 ship in the next patch release.
+enrollment; see [COMPATIBILITY.md](COMPATIBILITY.md).
 
 Controller-managed upgrade/rollback waves remain controller-owned. A controller can
 upgrade Portwing today with no agent change (the documented replacement sequence,

@@ -833,6 +833,11 @@ if [ -n "${stale_previous_version_matches}" ]; then
 			gsub("Drydock v" esc, "", line)
 			gsub("\\| v[0-9.]+(-rc\\.[0-9]+)? \\| v" esc " \\|", "", line)
 			gsub("\\[v" esc "\\]\\(https://github.com/CodesWhat/sockguard/", "", line)
+			# Watchtower uses its own release numbers in the comparison and migration guides.
+			if ($0 ~ /^(README[.]md|docs\/migrating-from-watchtower[.]md|docs\/content\/docs\/current\/(competitive-landscape|migrating-from-watchtower)[.]mdx|website\/src\/lib\/comparison-route-data\/watchtower[.]tsx):/) {
+				gsub("Watchtower v" esc, "", line)
+				gsub("https://github[.]com/containrrr/watchtower/(releases/tag|blob)/v" esc, "", line)
+			}
 			if (index(line, previous) == 0) next
 		}
 		{ print }
