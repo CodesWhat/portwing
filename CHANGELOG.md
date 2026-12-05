@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `clearEnvFile` on compose deploys removes a stale `.env.drydock` and skips `--env-file` for that run. Omitted or empty `envVars` still keep the previous file, and `clearEnvFile` together with non-empty `envVars` is rejected.
 
+### Fixed
+
+- The bundled Sockguard presets now match Sockguard 3.0.0. Drydock can reattach a recreated container to its additional networks through the proxy, subject to Sockguard's endpoint configuration policy.
+
 ## [v1.7.1] - 2026-12-02
 
 ### Security
