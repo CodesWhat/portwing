@@ -4,7 +4,7 @@
 
 Watchtower (containrrr/watchtower) was archived on **17 December 2025**. The
 GitHub repository is now read-only. No future releases, bug fixes, or security
-updates are planned. The final release is v1.7.1 (November 2023).
+updates are planned. The final release is Watchtower v1.7.1 (November 2023).
 
 Source: Bobby Borisov, "Docker Update Tool Watchtower Reaches End of
 Maintenance," *Linuxiac*, 23 December 2025.

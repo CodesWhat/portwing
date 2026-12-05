@@ -809,6 +809,20 @@ expect_release_contract_failure \
 	"an exempt peer reference must not hide a stale Portwing image tag on the same line"
 mv "${releasing_peer_backup}" "${fixture}/RELEASING.md"
 
+watchtower_guide="${fixture}/docs/content/docs/current/competitive-landscape.mdx"
+watchtower_backup="${watchtower_guide}.peer-backup"
+cp "${watchtower_guide}" "${watchtower_backup}"
+printf '\n[Watchtower v%s](https://github.com/containrrr/watchtower/releases/tag/v%s).\n' "${previous_version}" "${previous_version}" >>"${watchtower_guide}"
+if ! (cd "${fixture}" && bash scripts/package-release-config-test.sh >/dev/null); then
+	echo "FAIL: Watchtower comparison evidence must keep its own release version" >&2
+	exit 1
+fi
+printf 'Watchtower v%s and Portwing v%s.\n' "${previous_version}" "${previous_version}" >>"${watchtower_guide}"
+expect_release_contract_failure \
+	"FAIL: stale references to v${previous_version} remain outside the changelog" \
+	"a Watchtower version must not hide a stale Portwing version on the same line"
+mv "${watchtower_backup}" "${watchtower_guide}"
+
 releasing_stale_backup="${fixture}/RELEASING.md.stale-version-backup"
 cp "${fixture}/RELEASING.md" "${releasing_stale_backup}"
 printf '\nStale reference to v%s.\n' "${previous_version}" >>"${fixture}/RELEASING.md"

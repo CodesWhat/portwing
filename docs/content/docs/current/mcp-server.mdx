@@ -53,10 +53,10 @@ Authentication follows the same bearer-token scheme used by all other Portwing e
 
 The MCP endpoint is always active when Portwing is running — it is not gated by a separate flag or environment variable. Configure access using the standard token variables (`TOKEN`, `TOKEN_FILE`, or `TOKEN_HASH`). See [Configuration](/configuration) for the full variable reference.
 
-```bash
-# Minimal example: run Portwing with a token and connect an MCP client
-docker run -e TOKEN=mysecrettoken -p 127.0.0.1:3000:3000 ghcr.io/codeswhat/portwing:1.7.1
-```
+For a local setup, follow the [standalone deployment guide](/standalone-mode#enabling-the-generic-adapter)
+to generate a credential, mount it read-only, and bind Portwing to loopback.
+Then connect your MCP client to `http://127.0.0.1:3000/_portwing/mcp` with
+the credential from that setup.
 
 ---
 

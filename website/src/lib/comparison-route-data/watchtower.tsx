@@ -9,7 +9,7 @@ Auto-update containers|Yes (pull + restart on schedule)|No (Drydock handles upda
 Remote Docker API proxy|No, an updater client for local or remote Docker|Yes (full Docker API proxy with auth)|self
 Provides an authenticated Docker management endpoint|No; remote Docker client connections support TLS|Yes, with Ed25519 signing or configured shared secret|self
 Management request audit|Updater logs; no management proxy|Structured request records and cursor export|tie
-Workload image signature enforcement|Not documented in upstream v1.7.1|Controller or admission-policy responsibility|tie
+Workload image signature enforcement|Not documented in Watchtower v1.7.1|Controller or admission-policy responsibility|tie
 Published release evidence|Not established by this review; upstream is archived|Cosign signatures + CycloneDX SBOM + SLSA provenance|tie
 Default-deny socket filter|No|Yes (with sockguard)|self
 Prometheus metrics|Yes (opt-in, experimental)|Yes|tie
@@ -62,7 +62,8 @@ bot|MCP Server (AI-Native)|Portwing ships five read-only MCP tools for container
       handle centralized update workflows with Portwing as the agent on each host. The archived
       containrrr project's maintained successor is{" "}
       <a href="https://github.com/nicholas-fedor/watchtower">nicholas-fedor/watchtower</a> (v1.24.3,
-      2026-11-30); this comparison covers the archived v1.7.1 release, reviewed December 2, 2026.
+      2026-11-30); this comparison covers the archived Watchtower v1.7.1 release, reviewed December
+      2, 2026.
     </p>
   ),
   migrationTitle: "Using Watchtower today?",

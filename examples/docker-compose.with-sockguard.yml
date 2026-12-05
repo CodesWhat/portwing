@@ -47,7 +47,7 @@ services:
       - SOCKGUARD_LISTEN_SOCKET=/var/run/sockguard/sockguard.sock
 
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.7.1
+    image: ghcr.io/codeswhat/portwing:1.8.0
     restart: unless-stopped
     depends_on:
       - sockguard
