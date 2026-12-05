@@ -10,8 +10,6 @@ import (
 	"testing"
 )
 
-const secretFileWarning = "secret file permissions are too open"
-
 // writeSecretFile writes content to a new file in a temp dir with exactly mode.
 func writeSecretFile(t *testing.T, content string, mode os.FileMode) string {
 	t.Helper()
@@ -40,10 +38,7 @@ func clearSecretFileEnv(t *testing.T) {
 	t.Setenv("STATE_DIR", t.TempDir())
 }
 
-// TestSecretFilePermissionWarnings checks that every secret _FILE input warns
-// about an open file but still loads it. It fails without the permission check
-// because no warning is logged.
-func TestSecretFilePermissionWarnings(t *testing.T) {
+func TestSecretFilePermissions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX permission bits")
 	}
@@ -84,7 +79,7 @@ func TestSecretFilePermissionWarnings(t *testing.T) {
 		for _, mode := range []struct {
 			name string
 			perm os.FileMode
-			warn string
+			want string
 		}{
 			{"owner only", 0o600, ""},
 			{"group readable", 0o640, "group-readable"},
@@ -92,38 +87,27 @@ func TestSecretFilePermissionWarnings(t *testing.T) {
 		} {
 			t.Run(tc.env+"/"+mode.name, func(t *testing.T) {
 				clearSecretFileEnv(t)
-				logs := captureLogs(t)
 				setEnv(t, tc.env, writeSecretFile(t, tc.content+"\n", mode.perm))
 				setEnv(t, tc.extra...)
 				cfg, err := Load()
-				if err != nil {
-					t.Fatalf("Load must still accept the file this release: %v", err)
-				}
-				tc.verify(t, cfg)
-
-				out := logs.String()
-				if mode.warn == "" {
-					if strings.Contains(out, secretFileWarning) {
-						t.Fatalf("0600 file must not warn, logs: %s", out)
+				if mode.want == "" {
+					if err != nil {
+						t.Fatalf("Load: %v", err)
 					}
+					tc.verify(t, cfg)
 					return
 				}
-				if !strings.Contains(out, secretFileWarning) || !strings.Contains(out, mode.warn) || !strings.Contains(out, tc.env) {
-					t.Fatalf("want a %s warning naming %s, logs: %s", mode.warn, tc.env, out)
+				if err == nil || !strings.Contains(err.Error(), mode.want) || !strings.Contains(err.Error(), tc.env) {
+					t.Fatalf("Load error = %v, want %s and %s", err, mode.want, tc.env)
 				}
-				if strings.Contains(out, tc.content) {
-					t.Fatalf("the warning must not leak the secret, logs: %s", out)
-				}
-				if !strings.Contains(out, "ALLOW_GROUP_READABLE_SECRETS") {
-					t.Fatalf("the warning must name the override, logs: %s", out)
+				if strings.Contains(err.Error(), tc.content) {
+					t.Fatal("Load error exposed the credential")
 				}
 			})
 		}
 	}
 }
 
-// TestSecretFileGroupReadableOverride checks ALLOW_GROUP_READABLE_SECRETS
-// silences the group-readable warning only. A world-readable file still warns.
 func TestSecretFileGroupReadableOverride(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX permission bits")
@@ -131,53 +115,45 @@ func TestSecretFileGroupReadableOverride(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		perm os.FileMode
-		warn bool
+		want string
 	}{
-		{"group readable", 0o640, false},
-		{"world readable", 0o644, true},
+		{"group readable", 0o640, ""},
+		{"world readable", 0o644, "world-readable"},
+		{"group writable", 0o620, "group/world-writable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clearSecretFileEnv(t)
-			logs := captureLogs(t)
 			setEnv(t, "TOKEN_FILE", writeSecretFile(t, "file-secret", tc.perm), "ALLOW_GROUP_READABLE_SECRETS", "true")
-			if _, err := Load(); err != nil {
-				t.Fatalf("Load: %v", err)
+			cfg, err := Load()
+			if tc.want == "" {
+				if err != nil || cfg.Token != "file-secret" {
+					t.Fatalf("Load did not read the group-readable file: %v", err)
+				}
+				return
 			}
-			if got := strings.Contains(logs.String(), secretFileWarning); got != tc.warn {
-				t.Fatalf("warned = %v, want %v, logs: %s", got, tc.warn, logs.String())
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Load error = %v, want %s", err, tc.want)
 			}
 		})
 	}
 }
 
-// TestSecretFileNotRegularWarns checks a directory named as a secret file is
-// reported as not a regular file (the read then fails with its own error).
-func TestSecretFileNotRegularWarns(t *testing.T) {
+func TestSecretFileRejectsDirectory(t *testing.T) {
 	clearSecretFileEnv(t)
-	logs := captureLogs(t)
-	setEnv(t, "TOKEN_FILE", t.TempDir())
-	if _, err := Load(); err == nil {
-		t.Fatal("reading a directory must fail")
-	}
-	if !strings.Contains(logs.String(), "not a regular file") {
-		t.Fatalf("want a not-a-regular-file warning, logs: %s", logs.String())
+	setEnv(t, "TOKEN_FILE", t.TempDir(), "ALLOW_GROUP_READABLE_SECRETS", "true")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("Load error = %v, want not a regular file", err)
 	}
 }
 
-// TestTokenHashFileIsNotSecretChecked pins that a hash file, which holds no
-// credential, is read without the permission warning.
 func TestTokenHashFileIsNotSecretChecked(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX permission bits")
 	}
 	clearSecretFileEnv(t)
-	logs := captureLogs(t)
 	hash := "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g"
 	setEnv(t, "TOKEN_HASH_FILE", writeSecretFile(t, hash, 0o644))
 	if _, err := Load(); err != nil {
 		t.Fatalf("Load: %v", err)
-	}
-	if strings.Contains(logs.String(), secretFileWarning) {
-		t.Fatalf("a hash file must not warn, logs: %s", logs.String())
 	}
 }

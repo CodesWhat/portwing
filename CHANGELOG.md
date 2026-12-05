@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Startup now refuses credential files with group or world read access, group or world write access, or a non-regular file type. Use mode `0600` or `0400` for the bearer, enrollment and metrics credential files. `ALLOW_GROUP_READABLE_SECRETS=true` still permits group read access for Docker and Kubernetes secret mounts.
+
 ### Added
 
 - `clearEnvFile` on compose deploys removes a stale `.env.drydock` and skips `--env-file` for that run. Omitted or empty `envVars` still keep the previous file, and `clearEnvFile` together with non-empty `envVars` is rejected.

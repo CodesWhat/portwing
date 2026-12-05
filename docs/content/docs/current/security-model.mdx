@@ -172,13 +172,12 @@ world-readable and group/world-writable credential files are refused; mode
 made on the opened descriptor to prevent a path-swap race. Hot reload on
 `SIGHUP` adds or removes keys without restarting; the nonce LRU is preserved.
 
-The secret files named by `TOKEN_FILE`, `DD_AGENT_SECRET_FILE`,
-`ENROLLMENT_TOKEN_FILE`, `ENROLL_CODE_FILE` and `PORTWING_METRICS_AUTH_FILE` get a stricter startup check. A
-group- or world-readable file, a group/world-writable file or a path that isn't
-a regular file logs a warning and is still read. The next minor release refuses
-to start on them. `ALLOW_GROUP_READABLE_SECRETS=true` allows a group-readable
-file for mounts that can't be tightened; it never excuses a world-readable or
-writable one. See [Secret file permissions](/configuration#secret-file-permissions).
+Starting with v1.8, Portwing checks the opened files named by `TOKEN_FILE`,
+`DD_AGENT_SECRET_FILE`, `ENROLLMENT_TOKEN_FILE`, `ENROLL_CODE_FILE` and
+`PORTWING_METRICS_AUTH_FILE`. Startup fails if the file is group- or
+world-readable, group- or world-writable, or non-regular.
+`ALLOW_GROUP_READABLE_SECRETS=true` permits group read access for mounted
+secrets. See [Secret file permissions](/configuration#secret-file-permissions).
 
 See [Authentication](/authentication) for the full setup guide, header format, key rotation, and migration path from token auth.
 
