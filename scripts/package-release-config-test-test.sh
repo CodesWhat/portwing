@@ -812,7 +812,7 @@ mv "${releasing_peer_backup}" "${fixture}/RELEASING.md"
 watchtower_guide="${fixture}/docs/content/docs/current/competitive-landscape.mdx"
 watchtower_backup="${watchtower_guide}.peer-backup"
 cp "${watchtower_guide}" "${watchtower_backup}"
-printf '\n[Watchtower v%s](https://github.com/containrrr/watchtower/releases/tag/v%s).\n' 	"${previous_version}" "${previous_version}" >>"${watchtower_guide}"
+printf '\n[Watchtower v%s](https://github.com/containrrr/watchtower/releases/tag/v%s).\n' "${previous_version}" "${previous_version}" >>"${watchtower_guide}"
 if ! (cd "${fixture}" && bash scripts/package-release-config-test.sh >/dev/null); then
 	echo "FAIL: Watchtower comparison evidence must keep its own release version" >&2
 	exit 1
