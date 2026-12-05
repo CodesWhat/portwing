@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -581,6 +582,13 @@ func TestRunShutdownWaitsForAnActiveHealthConnection(t *testing.T) {
 		Port:              "0",
 		SkipDFCollection:  true,
 	})
+	probe := &readinessDocker{entered: make(chan struct{}), release: make(chan struct{})}
+	c.dockerClient = probe
+	c.readiness.Timeout = 10 * time.Second
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(probe.release) }) }
+	defer release()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	runDone := make(chan error, 1)
@@ -588,37 +596,30 @@ func TestRunShutdownWaitsForAnActiveHealthConnection(t *testing.T) {
 	waitForHealthServer(t, c, "/health")
 	addr := c.HealthAddr().String()
 
-	// Start a request and leave its header block unfinished. net/http treats
-	// that connection as in use, so Shutdown has to wait for it instead of
-	// giving up the instant its own deadline is checked.
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close() }()
-	if _, err := io.WriteString(conn, "GET /health HTTP/1.1\r\nHost: "+addr+"\r\n"); err != nil {
+	if _, err := io.WriteString(conn, "GET /ready HTTP/1.1\r\nHost: "+addr+"\r\nConnection: close\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
-	// The listener hands connections out in order, so once a second request
-	// has been served the first connection is certainly tracked. Without this
-	// a loaded machine can cancel while it still sits in the accept backlog,
-	// where Shutdown never sees it.
-	resp, err := http.Get("http://" + addr + "/health")
-	if err != nil {
-		t.Fatal(err)
+	select {
+	case <-probe.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("readiness request never reached the Docker ping")
 	}
-	_ = resp.Body.Close()
 	cancel()
 	// Shutdown closes the listener first, so a refused dial shows Run has
 	// entered shutdown. Only then does an empty runDone mean it is waiting on
 	// the held connection and not that it hasn't been scheduled yet.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		probe, dialErr := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+		probeConn, dialErr := net.DialTimeout("tcp", addr, 200*time.Millisecond)
 		if dialErr != nil {
 			break
 		}
-		_ = probe.Close()
+		_ = probeConn.Close()
 		if time.Now().After(deadline) {
 			t.Fatal("the health listener was still accepting 5s after cancel; Run never started shutting down")
 		}
@@ -639,13 +640,14 @@ func TestRunShutdownWaitsForAnActiveHealthConnection(t *testing.T) {
 	default:
 	}
 
-	// Finish the request. The server was already shutting down and drops it,
-	// which releases the connection and lets Shutdown return cleanly.
-	if _, err := io.WriteString(conn, "\r\n"); err != nil {
+	release()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	_, _ = io.Copy(io.Discard, conn)
+	response, err := io.ReadAll(conn)
+	if err != nil || !bytes.HasPrefix(response, []byte("HTTP/1.1 503 ")) {
+		t.Fatalf("readiness response = (%q, %v), want 503 while the controller is unavailable", response, err)
+	}
 
 	select {
 	case err := <-runDone:
