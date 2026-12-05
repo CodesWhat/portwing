@@ -1,10 +1,10 @@
-# Copy of sockguard/app/configs/portwing.yaml at v2.4.2.
+# Copy of sockguard/app/configs/portwing.yaml at v3.0.0.
 # Sockguard — Portwing Preset
 #
 # Optimized for the Portwing Docker agent (https://github.com/CodesWhat/portwing).
 # Allows: container list/inspect/stats/top/changes/logs, lifecycle (start/stop/
 #         restart/kill/rename/update/wait/create/remove), image pull/inspect/
-#         remove, /events, narrow network/volume/distribution reads, Swarm
+#         remove, /events, narrow network read + connect, volume/distribution reads, Swarm
 #         service reads.
 # Denies: exec, build, secrets, plugins, raw archive/export/attach streams.
 #
@@ -21,17 +21,19 @@
 # Redaction posture — redact_mount_paths and redact_container_env are DISABLED
 # here because in the production tri-tool topology (sockguard → Portwing → drydock)
 # Portwing forwards container inspect data to drydock whose update detection reads
-# HostConfig.Binds and Config.Env to recreate containers. If sockguard redacts
-# those fields to "<redacted>", drydock faithfully forwards the placeholder into
-# POST /containers/create and dockerd rejects with 400. Operators running Portwing
+# HostConfig.Binds and Config.Env to recreate containers. Environment redaction
+# clears Config.Env, so recreation loses the original environment. Mount-path
+# redaction replaces sensitive host-path bind sources with "<redacted>"; replaying those binds into
+# POST /containers/create makes dockerd reject the create with 400. Operators running Portwing
 # in standalone mode (not paired with drydock) can safely flip both to true:
 #
 #   response:
 #     redact_mount_paths: true
 #     redact_container_env: true
 #
-# redact_network_topology is also disabled for the same reason: drydock's clone
-# logic reconstructs NetworkMode from the inspect spec.
+# redact_network_topology is also disabled so drydock sees the real attached
+# addresses in the inspect spec. NetworkMode and network IDs are not redacted
+# in v3.0 either way.
 #
 # Exec: this preset denies all exec paths. To allow interactive exec sessions
 # through Portwing (e.g. for a terminal-over-websocket feature), use the
@@ -84,6 +86,11 @@ request_body:
   container_remove:
     allow_force: true
   container_create:
+    # cgroup v1 hosts only (e.g. Synology): a recreate replays
+    # HostConfig.CgroupnsMode "host", which is denied by default. Uncomment
+    # to allow it only while GET /info reports CgroupVersion "1" on every
+    # upstream endpoint (there "host" is the daemon default, so nothing widens).
+    # allow_host_cgroupns_on_cgroup_v1: true
     allowed_bind_mounts: []
     allowed_runtimes:
       - runc
@@ -160,10 +167,18 @@ rules:
   - match: { method: DELETE, path: "/images/**" }
     action: allow
 
-  # Network read — list + inspect only.
+  # Network read — list + inspect. Plus connect: drydock (behind Portwing)
+  # re-attaches a recreated container's extra networks via
+  # POST /networks/{id}/connect. The endpoint-config policy is the default
+  # (Aliases only): static IPs, MAC pinning, links, driver options and
+  # gateway priority in the connect body are denied unless
+  # request_body.network is widened. Network create/disconnect/remove stay
+  # denied.
   - match: { method: GET, path: "/networks" }
     action: allow
   - match: { method: GET, path: "/networks/*" }
+    action: allow
+  - match: { method: POST, path: "/networks/*/connect" }
     action: allow
 
   # Volume read — list + inspect only.

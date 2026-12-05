@@ -119,6 +119,7 @@ func TestSockguardPresetsAllowCanonicalPathsPortwingNeeds(t *testing.T) {
 			{"GET", "/v1.47/containers/abc/json"},
 			{"GET", "/v1.47.0/containers/abc/stats"},
 			{"POST", "/images/create"},
+			{"POST", "/v1.47/networks/extra/connect"},
 		} {
 			if d := sockguardMatch(t, preset, p[0], p[1]); d.Decision != "allow" {
 				t.Errorf("%s: %s %s decision = %q, want allow", preset, p[0], p[1], d.Decision)
