@@ -492,6 +492,14 @@ non-root container user must read.
 
 `operation` is required and must be one of: `up`, `down`, `pull`, `ps`, `logs`, `restart`, `stop`, `start`. `stackName` is required.
 
+Starting with Portwing v1.8, the bundled Compose plugin understands top-level
+`jobs:`. Scheduled jobs require Docker Engine 29.10 or newer, the
+`org.mobyproject.jobs.v0` extension enabled, and an HTTP/2-capable path to the
+engine. Compose refuses `up` before creating resources when scheduled jobs
+are configured and that support is unavailable. The bundled Sockguard
+presets don't expose the jobs extension. Portwing's Compose API has no
+manual job trigger operation.
+
 `registryAuth` is optional. When present, the agent runs `docker login` and the
 Compose command against a private, request-scoped Docker config that is removed
 when the request ends. It's a copy of the agent's own Docker config minus any

@@ -545,7 +545,7 @@ for dockerfile in Dockerfile Dockerfile.armv7 Dockerfile.release; do
 		echo "FAIL: ${dockerfile} must use the shell-free Portwing healthcheck" >&2
 		failures=$((failures + 1))
 	fi
-	if ! grep -Fq 'github.com/containerd/containerd/v2@v2.3.7' "${dockerfile}"; then
+	if ! grep -Fq 'github.com/containerd/containerd/v2@v2.4.2' "${dockerfile}"; then
 		echo "FAIL: ${dockerfile} Compose must build with patched containerd" >&2
 		failures=$((failures + 1))
 	fi
@@ -554,7 +554,7 @@ for dockerfile in Dockerfile Dockerfile.armv7 Dockerfile.release; do
 			sed -E 's/[[:space:]]#.*$//' |
 			grep -oE 'github[.]com/klauspost/compress@v[0-9]+[.][0-9]+[.][0-9]+([-+][0-9A-Za-z.+-]*)?' || true
 	)"
-	if [ "${compression_pins}" != 'github.com/klauspost/compress@v1.20.2' ]; then
+	if [ "${compression_pins}" != 'github.com/klauspost/compress@v1.20.5' ]; then
 		echo "FAIL: ${dockerfile} Compose must build with patched compression" >&2
 		failures=$((failures + 1))
 	fi
