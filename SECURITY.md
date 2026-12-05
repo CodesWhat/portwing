@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security fixes are shipped on the **latest stable release line**. The v1.7
+Security fixes are shipped on the **latest stable release line**. The v1.8
 line keeps the existing wire protocol. Enrollment requires TLS, either natively
 or through a trusted proxy reporting HTTPS; `ALLOW_INSECURE_ENROLLMENT=true`
 opts in to plaintext for trusted local testing. Review
@@ -10,7 +10,8 @@ opts in to plaintext for trusted local testing. Review
 
 | Version | Supported |
 | --- | --- |
-| 1.7.x (latest stable) | :white_check_mark: |
+| 1.8.x (latest stable) | :white_check_mark: |
+| 1.7.x | :x: |
 | 1.6.x | :x: |
 | 1.5.x | :x: |
 | 1.4.x | :x: |

@@ -1,4 +1,4 @@
-# Copy of sockguard/app/configs/portwing-with-exec.yaml at v2.4.2.
+# Copy of sockguard/app/configs/portwing-with-exec.yaml at v3.0.0.
 # Sockguard — Portwing with Exec Preset
 #
 # Extends the portwing preset with exec support for interactive terminal access
@@ -82,6 +82,11 @@ request_body:
   container_remove:
     allow_force: true
   container_create:
+    # cgroup v1 hosts only (e.g. Synology): a recreate replays
+    # HostConfig.CgroupnsMode "host", which is denied by default. Uncomment
+    # to allow it only while GET /info reports CgroupVersion "1" on every
+    # upstream endpoint (there "host" is the daemon default, so nothing widens).
+    # allow_host_cgroupns_on_cgroup_v1: true
     allowed_bind_mounts: []
     allowed_runtimes:
       - runc
@@ -168,10 +173,18 @@ rules:
   - match: { method: DELETE, path: "/images/**" }
     action: allow
 
-  # Network read — list + inspect only.
+  # Network read — list + inspect. Plus connect: drydock (behind Portwing)
+  # re-attaches a recreated container's extra networks via
+  # POST /networks/{id}/connect. The endpoint-config policy is the default
+  # (Aliases only): static IPs, MAC pinning, links, driver options and
+  # gateway priority in the connect body are denied unless
+  # request_body.network is widened. Network create/disconnect/remove stay
+  # denied.
   - match: { method: GET, path: "/networks" }
     action: allow
   - match: { method: GET, path: "/networks/*" }
+    action: allow
+  - match: { method: POST, path: "/networks/*/connect" }
     action: allow
 
   # Volume read — list + inspect only.

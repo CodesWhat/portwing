@@ -74,7 +74,7 @@ For the complete variable reference, see [Configuration](/configuration).
 ```yaml
 services:
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.7.1
+    image: ghcr.io/codeswhat/portwing:1.8.0
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -127,6 +127,15 @@ Edge mode is active when **both** of the following are true:
 Setting `DRYDOCK_URL` without `PRIVATE_KEY_FILE` is rejected at startup with a fatal error — the Drydock controller endpoint is Ed25519-only, so the agent enforces `PRIVATE_KEY_FILE` at startup rather than looping forever on a rejected hello. `TOKEN` and `AUTHORIZED_KEYS` are not accepted for edge mode.
 
 Edge mode's trust in the controller is TLS-only and one-directional. The signed hello lets the controller verify Portwing, but nothing verifies the controller's identity in return, so a plaintext `http://` or `ws://` `DRYDOCK_URL` would let an on-path attacker complete the handshake and drive dockerd. Portwing fails closed on a plaintext `DRYDOCK_URL` unless `ALLOW_INSECURE_EDGE_URL=true` is set, which is for trusted local testing only. Always use `https://` or `wss://` against a real controller.
+
+BuildKit's bidirectional `/session` and `/grpc` transports are unavailable
+over Edge. The Edge request bridge forwards Docker HTTP requests without
+their upgrade headers. A Sockguard build preset does not change that
+transport limit.
+
+Revoking a Portwing signing key in Drydock v1.7.1 closes the active Edge
+connections using it. [Drydock's revoke handler](https://github.com/CodesWhat/drydock/blob/f81d55984c843a930775e9a8719121612ec636ba/app/api/portwing.ts)
+calls the disconnect path after removing the key.
 
 ### Edge mode environment variables
 
@@ -204,7 +213,7 @@ On `SIGINT` or `SIGTERM` the agent closes all active exec sessions and sends a W
 ```yaml
 services:
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.7.1
+    image: ghcr.io/codeswhat/portwing:1.8.0
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]

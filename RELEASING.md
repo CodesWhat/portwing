@@ -272,7 +272,7 @@ Go to **Actions → Release: Cut** → **Run workflow** on `main`. The workflow:
 - Validates the CHANGELOG entry is non-empty for the computed tag
 - Creates and pushes an annotated tag using the repo bot identity
 
-For a release candidate, pass an explicit version such as `1.7.1-rc.1`.
+For a release candidate, pass an explicit version such as `1.8.0-rc.1`.
 Use that exact version in the newest dated changelog heading and the current
 release references. The same checks run before the tag is pushed. GoReleaser
 marks it as a prerelease and leaves the stable container `latest` tag
@@ -395,9 +395,10 @@ the Git-backed deployment or update its GitHub status.
    **Static runtime on every platform.** The images retain Alpine 3.24 release
    metadata and CA certificates alongside static binaries. Docker CLI 29.10.1
    is an official per-architecture download pinned by SHA256 and built with Go
-   1.27.4. Compose is built from checksum-pinned upstream 5.5.1 source with
-   containerd 2.3.7, x/net 0.63.0, compression 1.20.2, OpenTelemetry 1.47.0 and Go 1.27.4, identifies
-   itself as `v5.5.1-portwing.8`, and runs directly or as a CLI plugin.
+   1.27.4. Compose is built from checksum-pinned upstream 5.8.1 source with
+   containerd 2.4.2, x/net 0.63.0, compression 1.20.5, OpenTelemetry 1.47.0
+   and Go 1.27.4. It identifies itself as `v5.8.1-portwing.1` and runs
+   directly or as a CLI plugin.
    The recipes omit glibc packages and BusyBox. Image health checks use
    `portwing healthcheck` for HTTP/TLS probes, with HTTPS pinned to the
    configured `TLS_CERT` leaf. Source-image checks verify static linkage,

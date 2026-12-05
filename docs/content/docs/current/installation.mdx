@@ -50,7 +50,7 @@ Download the package for your architecture and its signature bundle from the
 install it only if the check passes. For example:
 
 ```bash
-VERSION=1.7.1
+VERSION=1.8.0
 PKG="portwing_${VERSION}_linux_amd64.deb"
 gh release download "v${VERSION}" \
   --repo CodesWhat/portwing \
@@ -74,7 +74,7 @@ Download the matching package and its signature bundle, then verify and install
 it the same way:
 
 ```bash
-VERSION=1.7.1
+VERSION=1.8.0
 PKG="portwing_${VERSION}_linux_amd64.rpm"
 gh release download "v${VERSION}" \
   --repo CodesWhat/portwing \
@@ -174,7 +174,7 @@ Verify the new package before installing it, the same as a first install. Set
 Debian or Ubuntu:
 
 ```bash
-VERSION=1.7.1
+VERSION=1.8.0
 PKG="portwing_${VERSION}_linux_amd64.deb"
 gh release download "v${VERSION}" \
   --repo CodesWhat/portwing \
@@ -193,7 +193,7 @@ cosign verify-blob \
 Fedora, RHEL, or compatible distributions:
 
 ```bash
-VERSION=1.7.1
+VERSION=1.8.0
 PKG="portwing_${VERSION}_linux_amd64.rpm"
 gh release download "v${VERSION}" \
   --repo CodesWhat/portwing \

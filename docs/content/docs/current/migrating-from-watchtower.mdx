@@ -3,7 +3,7 @@ title: Migrating from Watchtower
 description: Replace an archived Watchtower installation with Drydock + Portwing — including architecture differences, label mapping, and a step-by-step cutover.
 ---
 
-Watchtower (`containrrr/watchtower`) was archived on **17 December 2025**. The repository is now read-only. No future releases, bug fixes, or security updates are planned. The final release is v1.7.1 (November 2023).
+Watchtower (`containrrr/watchtower`) was archived on **17 December 2025**. The repository is now read-only. No future releases, bug fixes, or security updates are planned. The final release is Watchtower v1.7.1 (November 2023).
 
 Running an archived, unpatched tool with full access to the Docker socket is a security liability. This guide shows how to replace Watchtower with the Drydock ecosystem:
 
@@ -29,7 +29,7 @@ Drydock + Portwing invert the model. Portwing runs on each host and exposes the 
 | Container exec / terminal | No | Yes (WebSocket) |
 | Container filtering | Label `com.centurylinklabs.watchtower.enable` | Label `dd.watch=true` |
 | Self-hosted server required | No | Yes (Drydock) |
-| Image size (compressed) | ~6 MB (v1.7.1, linux/amd64) | Depends on tag and platform; includes Docker/Compose clients, plus a separate Drydock server |
+| Image size (compressed) | ~6 MB (Watchtower v1.7.1, linux/amd64) | Depends on tag and platform; includes Docker/Compose clients, plus a separate Drydock server |
 
 <Callout type="warn">
 Portwing does **not** automatically pull and recreate containers on a schedule. That decision is made by the Drydock controller through its UI and notification pipeline — not by the agent. If you relied on Watchtower's fully autonomous update loop, you will need to configure update policies in Drydock.
@@ -73,7 +73,7 @@ Use this when the Drydock controller can reach your host directly — no NAT.
 # docker-compose.yml
 services:
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.7.1
+    image: ghcr.io/codeswhat/portwing:1.8.0
     restart: unless-stopped
     # The image runs as non-root UID 65532; grant the Docker socket's group:
     #   export DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)
@@ -129,7 +129,7 @@ Edge mode is production supported under the stable `portwing/1.0` protocol. Dryd
 # docker-compose.yml
 services:
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.7.1
+    image: ghcr.io/codeswhat/portwing:1.8.0
     restart: unless-stopped
     # The image runs as non-root UID 65532; grant the Docker socket's group:
     #   export DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)
