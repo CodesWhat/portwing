@@ -62,7 +62,8 @@ bot|MCP Server (AI-Native)|Portwing ships five read-only MCP tools for container
       handle centralized update workflows with Portwing as the agent on each host. The archived
       containrrr project's maintained successor is{" "}
       <a href="https://github.com/nicholas-fedor/watchtower">nicholas-fedor/watchtower</a> (v1.24.3,
-      2026-11-30); this comparison covers the archived Watchtower v1.7.1 release, reviewed December 2, 2026.
+      2026-11-30); this comparison covers the archived Watchtower v1.7.1 release, reviewed December
+      2, 2026.
     </p>
   ),
   migrationTitle: "Using Watchtower today?",
