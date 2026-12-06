@@ -27,7 +27,10 @@ type Record struct {
 	ExecID     string    `json:"exec_id,omitempty"`
 	KeyID      string    `json:"key_id,omitempty"`
 	Reason     string    `json:"reason,omitempty"`
-	// Count is how many identical pre-auth denials this record stands for.
+	// Count is how many identical pre-auth denials this record stands for,
+	// counting only denials not yet exported: once an export has returned the
+	// record it is never folded into again, so summing Count across export pages
+	// is exact.
 	// It is omitted for a record that stands for one, so a missing count means
 	// 1, and it is only written on a coalesced record, which always has 2 or
 	// more. Ts is the first of them. See ring.push.
@@ -82,6 +85,18 @@ func sameDenial(a, b Record) bool {
 		a.Outcome == b.Outcome && a.Status == b.Status && a.Budgeted == b.Budgeted
 }
 
+// denialKey is the identity coalesceLocked compares: the fields sameDenial
+// checks. It keys the index of the newest foldable record for each denial.
+type denialKey struct {
+	event, reason, actor, method, path, outcome string
+	status                                      int
+	budgeted                                    bool
+}
+
+func keyOf(r *Record) denialKey {
+	return denialKey{r.Event, r.Reason, r.Actor, r.Method, r.Path, r.Outcome, r.Status, r.Budgeted}
+}
+
 // ring is a fixed-capacity buffer of Records kept in insertion order. It is
 // safe for concurrent use via its embedded mutex.
 //
@@ -92,6 +107,19 @@ func sameDenial(a, b Record) bool {
 // instead of being found by walking the ring. A pre-auth record leaves the ring
 // only as the oldest pre-auth record (budget eviction, or being the oldest
 // record overall when the ring wraps), which is why a plain FIFO is enough.
+//
+// byDenial maps each denial identity to the slot of its newest stored pre-auth
+// record, so a fold looks its target up in O(1). Because records leave oldest
+// first, the entry for an identity only ever goes when its newest record goes.
+// Record times are assumed non-decreasing in insertion order, as they are for
+// time.Now stamps, which makes the newest match the same record a newest-first
+// walk would have found.
+//
+// exported is the export watermark: the highest cursor any export response has
+// returned. A record at or below it is never folded into, because an exporter
+// may already be past it and would miss the increment. A later identical denial
+// takes a new record instead, so each record's Count covers only denials not
+// yet exported and summing counts across export pages is exact.
 type ring struct {
 	mu       sync.Mutex
 	buf      []Record
@@ -109,6 +137,9 @@ type ring struct {
 	pre     []int // FIFO of pre-auth record slots, oldest first
 	preHead int   // index in pre of the oldest queued slot
 	preLen  int   // queued slots; always equal to preAuth
+
+	byDenial map[denialKey]int // newest stored pre-auth record slot per identity
+	exported uint64            // export watermark: highest cursor returned by an export
 }
 
 // newRing creates a ring buffer with the given capacity.
@@ -121,6 +152,7 @@ func newRing(capacity int) *ring {
 		last:     -1,
 		capacity: capacity,
 		pre:      make([]int, preAuthBudget(capacity)),
+		byDenial: make(map[denialKey]int, preAuthBudget(capacity)),
 	}
 }
 
@@ -168,6 +200,7 @@ func (rb *ring) push(r Record) {
 		if isPreAuthDenial(rb.buf[slot]) {
 			rb.preAuth--
 			rb.popPreAuth()
+			rb.forgetDenial(slot)
 		}
 		rb.unlink(slot)
 	} else {
@@ -181,6 +214,7 @@ func (rb *ring) push(r Record) {
 		rb.preAuth++
 		rb.pre[(rb.preHead+rb.preLen)%len(rb.pre)] = slot
 		rb.preLen++
+		rb.byDenial[keyOf(&r)] = slot
 	}
 }
 
@@ -240,25 +274,36 @@ func (rb *ring) popPreAuth() int {
 	return slot
 }
 
-// coalesceLocked folds r into a stored pre-auth record that is the same denial
-// and no more than preAuthCoalesceWindow older, and reports whether it did.
-// Records are walked newest first and the walk stops at the first one outside
-// the window. The caller must hold rb.mu.
-func (rb *ring) coalesceLocked(r Record) bool {
-	for slot := rb.last; slot >= 0; slot = rb.prev[slot] {
-		rec := &rb.buf[slot]
-		if r.Time.Sub(rec.Time) >= preAuthCoalesceWindow {
-			return false
-		}
-		if isPreAuthDenial(*rec) && sameDenial(*rec, r) {
-			if rec.Count == 0 {
-				rec.Count = 1
-			}
-			rec.Count++
-			return true
-		}
+// forgetDenial drops slot's index entry when slot is the newest record of its
+// identity. Records leave oldest first, so an older record of the same identity
+// is never left behind. The caller must hold rb.mu and call it before the slot's
+// contents change.
+func (rb *ring) forgetDenial(slot int) {
+	key := keyOf(&rb.buf[slot])
+	if rb.byDenial[key] == slot {
+		delete(rb.byDenial, key)
 	}
-	return false
+}
+
+// coalesceLocked folds r into the newest stored pre-auth record that is the
+// same denial, no more than preAuthCoalesceWindow older, and above the export
+// watermark, and reports whether it did. A record at or below the watermark may
+// already have been exported, so it is left as it was and the caller stores r
+// as a new record. The caller must hold rb.mu.
+func (rb *ring) coalesceLocked(r Record) bool {
+	slot, ok := rb.byDenial[keyOf(&r)]
+	if !ok {
+		return false
+	}
+	rec := &rb.buf[slot]
+	if r.Time.Sub(rec.Time) >= preAuthCoalesceWindow || rec.Cursor <= rb.exported {
+		return false
+	}
+	if rec.Count == 0 {
+		rec.Count = 1
+	}
+	rec.Count++
+	return true
 }
 
 // removeOldestPreAuthLocked drops the oldest stored pre-auth record in O(1):
@@ -269,6 +314,7 @@ func (rb *ring) removeOldestPreAuthLocked() {
 		return
 	}
 	slot := rb.popPreAuth()
+	rb.forgetDenial(slot)
 	rb.unlink(slot)
 	rb.buf[slot] = Record{}
 	rb.free = append(rb.free, slot)
@@ -291,11 +337,28 @@ func retainedDisplay(value string, limit int) string {
 
 // recordsAfter returns records with a cursor greater than after, oldest-first,
 // capped at limit. It also returns the retained cursor window so callers can
-// detect when a requested cursor has already been overwritten.
+// detect when a requested cursor has already been overwritten. It only reads;
+// exportAfter is the variant an export response uses.
 func (rb *ring) recordsAfter(after uint64, limit int) ([]Record, uint64, uint64) {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
+	return rb.recordsAfterLocked(after, limit)
+}
 
+// exportAfter is recordsAfter for an export response: it also raises the export
+// watermark to the highest cursor it returns, under the same lock, so no fold
+// can land in a record between it being read and the watermark covering it.
+func (rb *ring) exportAfter(after uint64, limit int) ([]Record, uint64, uint64) {
+	rb.mu.Lock()
+	defer rb.mu.Unlock()
+	out, oldest, latest := rb.recordsAfterLocked(after, limit)
+	if n := len(out); n > 0 && out[n-1].Cursor > rb.exported {
+		rb.exported = out[n-1].Cursor
+	}
+	return out, oldest, latest
+}
+
+func (rb *ring) recordsAfterLocked(after uint64, limit int) ([]Record, uint64, uint64) {
 	if rb.size == 0 {
 		return []Record{}, 0, rb.nextCur
 	}
