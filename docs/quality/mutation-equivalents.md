@@ -2,8 +2,9 @@
 
 Gremlins mutants that no test can kill, with the reason. Source: monthly run
 46801505866 (2026-12-02, dev/v1.0 at 8e8fb8fc), re-checked against run
-47454012585 (13469549). The edge, metrics, mcp, pool, banner and auth lines are
-from the first run; the docker, server and adapter lines were re-keyed on
+47454012585 (13469549). The metrics, mcp, pool, banner and auth lines are
+from the first run. The edge lines were re-keyed on 2026-12-06 to dev/v1.0 at
+b36167d9. The docker, server and adapter lines were re-keyed on
 2026-12-06 to the current code at bf635f42 (integ/maint-2026-12-06). Match by
 code, not number. Nothing reads this file: `scripts/ci/mutation-gate.sh` only
 compares a report's efficacy and coverage to per-package floors. Everything else
@@ -37,10 +38,10 @@ next CI Gremlins run.
 | Location | Mutant | Why |
 | --- | --- | --- |
 | client.go:51, 58, 70, 84, 90, 103, 126, 134 | ARITHMETIC_BASE | const/var initializers (`maxReadSize`, `maxResponseBody`, `writeWait`, `streamStallTimeout`, `minStableConnection`, `maxRequestBodyStream`, `maxStreamedRequestBodyBytes`, `requestBodyStreamIdleTimeout`) |
-| client.go:2812, 2848, 2849, 2852 | ARITHMETIC_BASE | health and ops server timeout fields in a composite literal and const block, no coverage block |
+| client.go:2838, 2874, 2875, 2878 | ARITHMETIC_BASE | health and ops server timeout fields in a composite literal and var block (`ReadHeaderTimeout`, `opsReadTimeout`, `opsIdleTimeout`, `opsWriteIdleTimeout`), no coverage block |
 | tunnel.go:423, 470 | ARITHMETIC_BASE | `time.After(50 * time.Millisecond)` retry delay inside a select. A mutated delay only changes how long a failing write waits before the next of 10 attempts, and no test can observe that without a sleep over 100ms |
-| tunnel.go:684 | CONDITIONALS_BOUNDARY | `demux != nil && n > 0` against `n >= 0`. A zero-length read decodes to zero bytes and the output is identical |
-| tunnel.go:876 | CONDITIONALS_BOUNDARY | `count < maxExecSessions` inside a `sync.Map.Range`. The early stop only skips counting past the limit, and the function's boolean is `count >= maxExecSessions` either way |
+| tunnel.go:681 | CONDITIONALS_BOUNDARY | `demux != nil && n > 0` against `n >= 0`. A zero-length read decodes to zero bytes and the output is identical |
+| tunnel.go:873 | CONDITIONALS_BOUNDARY | `count < maxExecSessions` inside a `sync.Map.Range`. The early stop only skips counting past the limit, and the function's boolean is `count >= maxExecSessions` either way |
 
 ## docker
 
