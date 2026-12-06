@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `dd:container-event` messages for a `die` now carry `actorAttributes.restarting` when the Docker daemon reports it (Engine API 1.57 and later). The value is the daemon's own `"true"` or `"false"` string, so Drydock reads agent and local events the same way. It is left out when the daemon doesn't send it, and Portwing never adds it.
+
+### Changed
+
+- `AUDIT_BUFFER_SIZE` now has a maximum of 65536 records, and a larger value is refused at startup. The audit ring is allocated up front, so an unbounded size was an unbounded allocation.
+
+### Fixed
+
+- The generic `/api/v1/events` stream no longer lists the daemon's `restarting` attribute on a `die` event under `labels`. It isn't a container label, so it is dropped like `exitCode` and `signal`.
+- Audit export no longer undercounts a burst of identical pre-auth denials. A denial used to fold into a stored record even after an export had returned it, so an exporter already past that record never saw the increment. The ring now remembers the highest record an export has returned and stores a new record instead of folding into one at or below it. Each record's `count` covers denials not yet exported, so summing `count` across pages is exact, and the export format is unchanged.
+- Folding an identical pre-auth denial no longer walks the audit ring under its lock. The lookup is constant time now, so a flood of distinct denials inside the 10 second window doesn't cost more as `AUDIT_BUFFER_SIZE` grows. Which record a denial folds into is unchanged.
+- A controller `DRYDOCK_URL` with an uppercase or mixed-case scheme (`HTTPS://`, `Wss://`) now connects like its lowercase form. The `http`/`https` to `ws`/`wss` rewrite was case-sensitive, so `HTTPS://` reached the dialer unconverted and failed.
+- Evicting the oldest pre-auth audit record no longer walks and shifts the whole ring under its lock. It is a constant-time queue pop now, so the cost no longer grows with `AUDIT_BUFFER_SIZE`. Which record goes, and the cursors and counts the audit API returns, are unchanged.
+
+### Security
+
+- A signed request is no longer charged its whole declared body against the pre-auth body pool before a byte is read. It takes a 64 KiB grant up front, after it has won one of its source's pre-auth slots, and the charge grows as bytes arrive, never past its declared length. Connections that are still waiting for a slot hold none of the pool, so one source holds grants for at most as many requests as it has pre-auth slots (16 by default) however many connections it opens. Before, a caller with a known key ID could declare a large body, send almost nothing, and hold up to a quarter of the 128 MiB pool per source, so a few dozen rotating sources could get every signed request with a body refused with 429. A request declaring more than its source's share is still refused before the read, and a charge that can't grow mid-read is refused with the same 429, audit record and metric, so a large upload can be refused partway through when its source's share or the pool fills. The controller should retry. The counting reader also no longer takes the pool lock on reads that stay within what the request already holds.
+
 ## [v1.8.0] - 2026-12-05
 
 ### Added

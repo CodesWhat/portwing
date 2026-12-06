@@ -1,10 +1,15 @@
 # Mutation equivalents
 
 Gremlins mutants that no test can kill, with the reason. Source: monthly run
-46801505866 (2026-12-02, dev/v1.0 at 8e8fb8fc). Line numbers are from that run.
-Everything else listed in that run is killed by the `*_mutation_survivors_test.go`
-file in its package, or was removed by a no-behaviour refactor described in the
-commit that made it.
+46801505866 (2026-12-02, dev/v1.0 at 8e8fb8fc), re-checked against run
+47454012585 (13469549). The edge, metrics, mcp, pool, banner and auth lines are
+from the first run; the docker, server and adapter lines were re-keyed on
+2026-12-06 to the current code at bf635f42 (integ/maint-2026-12-06). Match by
+code, not number. Nothing reads this file: `scripts/ci/mutation-gate.sh` only
+compares a report's efficacy and coverage to per-package floors. Everything else
+listed in those runs is killed by the `*_mutation_survivors_test.go` file in its
+package, or was removed by a no-behaviour refactor described in the commit that
+made it.
 
 Floors are unchanged. Nothing here lowers one, and the real re-measure is the
 next CI Gremlins run.
@@ -42,28 +47,28 @@ next CI Gremlins run.
 | Location | Mutant | Why |
 | --- | --- | --- |
 | client.go:136, 141, 352 | ARITHMETIC_BASE | const initializers (`defaultDialTimeout`, `idleConnTimeout`, `maxDockerErrorBodyBytes`) |
-| compose.go:27, 184; compose_project.go:33 | ARITHMETIC_BASE | `composeStopGrace`, `maxComposeOutputBytes`, `maxComposeFileBytes` initializers |
+| compose.go:27, 188; compose_project.go:33 | ARITHMETIC_BASE | `composeStopGrace`, `maxComposeOutputBytes`, `maxComposeFileBytes` initializers |
 | compose_procgroup.go:20; compose_procgroup_linux.go:24, 26 | ARITHMETIC_BASE | `composeWaitDelaySlack`, `composeGroupReapTimeout`, `composeGroupProbeInterval` initializers |
 | deadline.go:22, 26 | ARITHMETIC_BASE | `MaxRequestTimeout`, `stopTimeoutMargin` initializers |
 | compose_procgroup_other.go:37, 42, 44 | NEGATION, ARITHMETIC_BASE | non-Linux build of the process group wrapper. It is not compiled into the Linux test binary the run measures |
-| compose.go:550, 764, 1242; compose_registry_config.go:88, 188, 361 | ARITHMETIC_BASE | `make` capacity hints |
-| compose.go:196 | CONDITIONALS_BOUNDARY | `requested > maxComposeLogsTail` against `>=`, both leave the cap |
-| compose_project.go:77 | CONDITIONALS_BOUNDARY | `len(prefix) > projectNamePrefixMax` against `>=`, a prefix of exactly the max is cut to the same string |
+| compose.go:574, 788, 1299; compose_registry_config.go:92, 338 | ARITHMETIC_BASE | `make` capacity hints |
+| compose_registry_config.go:150 | CONDITIONALS_BOUNDARY | `from < len(lower)` against `<=` in `registryHostSpellings`. At `from == len(lower)` `bytes.Index` of the non-empty needle returns -1 and the loop breaks, so the same spellings are found |
 | events.go:99 | CONDITIONALS_BOUNDARY | `time.Since(connectedAt) > 30s`, exact clock equality |
-| events.go:117 | CONDITIONALS_BOUNDARY | `delay > es.maxDelay` against `>=`, both leave `maxDelay` |
 | health_probe.go:48 | CONDITIONALS_BOUNDARY | `time.Since(p.at) < ttl`, exact clock equality |
-| deadline.go:65, 86 | CONDITIONALS_BOUNDARY | comparisons against the cap where equality yields the cap either way |
+
+The cap comparisons in `compose.go` (logs tail), `compose_project.go` (name prefix), `events.go` (backoff) and `deadline.go` are `min`/`max` now, so their old boundary rows are gone.
 
 ## server
 
 | Location | Mutant | Why |
 | --- | --- | --- |
-| http.go:82, 1086; middleware.go:532, 533, 993 | ARITHMETIC_BASE | const/var initializers (`maxHijackBodyBytes`, `defaultHijackHalfCloseIdle`, `overBudgetReadFloor`, `overBudgetReadCeil`, `authBodyReadDeadline`) |
+| http.go:82, 1100; middleware.go:543, 544, 1120 | ARITHMETIC_BASE | const/var initializers (`maxHijackBodyBytes`, `defaultHijackHalfCloseIdle`, `overBudgetReadFloor`, `overBudgetReadCeil`, `authBodyReadDeadline`) |
 | argon2.go:253 | NEGATION | `ConstantTimeCompare(...) == 1` on the second cache check inside a slow slot. Reaching it needs another request to prime the verifier between the first check and the slot acquire, which no test can sequence without a seam in production code |
-| middleware.go:244, 311, 337, 616, 640, 696, 765 | CONDITIONALS_BOUNDARY | `now.Sub(firstFail) > window` and `time.Since(firstFail) <= window`, exact clock equality. The file is under change in another PR and is left alone |
-| middleware.go:752, 757 | CONDITIONALS_BOUNDARY | `Equal(c.window) && compares > 0`. The count cannot be zero while the window still matches, so the boundary is unreachable |
-| middleware.go:956 | CONDITIONALS_BOUNDARY | `total < 0` against `<= 0`. A zero budget is replaced by the default on the line above, so `total` is never 0 here |
-| middleware.go:1613 | CONDITIONALS_BOUNDARY | `len(auth) > 7` against `>= 7`. A header of exactly the word Bearer and one space trims to an empty token, which is what the non-matching path returns too |
+| middleware.go:322, 348, 627, 651, 707, 776 | CONDITIONALS_BOUNDARY | `now.Sub(firstFail) > window` and `time.Since(firstFail) <= window`, exact clock equality |
+| middleware.go:763, 768 | CONDITIONALS_BOUNDARY | `Equal(c.window) && compares > 0`. The count cannot be zero while the window still matches, so the boundary is unreachable |
+| middleware.go:948 | CONDITIONALS_BOUNDARY | `r.ContentLength < limit` against `<=` in `preAuthBodyWant`. At `ContentLength == limit` the function returns the declared length or the limit, which are the same number |
+| middleware.go:985, 1000 | CONDITIONALS_BOUNDARY | `total < 0` against `<= 0` in `preAuthBodyFits` and `beginPreAuthBody`. `poolTotalLocked` swaps a zero budget for the default, so `total` is never 0 here |
+| middleware.go:1785 | CONDITIONALS_BOUNDARY | `len(auth) > 7` against `>= 7`. A header of exactly the word Bearer and one space trims to an empty token, which is what the non-matching path returns too |
 | argon2.go:149 | CONDITIONALS_BOUNDARY | `len(p.Hash) > MaxUint32`, needs a 4 GiB input |
 
 ## metrics
@@ -95,3 +100,33 @@ next CI Gremlins run.
 ## banner
 
 None left after the `centerArt` refactor.
+
+## auth
+
+Source: run 47454012585 (Gremlins, default mutators, 37 LIVED and 6 NOT COVERED
+at 13469549). Line numbers are from that run; match by code. The rest of that
+run's survivors are killed by `internal/auth/*_mutation_survivors_test.go`.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| siglock.go:23; enroll.go:25, 30; replay_marks.go:26, 34; rotation.go:37 | ARITHMETIC_BASE | const/var initializers (`maxSignatureLocksBytes`, `maxEnrollmentBodyBytes`, `enrollmentBodyReadDeadline`, `maxReplayMarksBytes`, `replayMarksRetryAfter`, `maxRotationStateBytes`). Exact-size tests pin the caps for their own sake, but Gremlins reports the mutants not covered regardless |
+| nonce.go:184 | CONDITIONALS_BOUNDARY | `now.Sub(seen) > l.ttl` in `expired` against `>=`. The line above returns false unless the wall clock is strictly past `seen+ttl`, and with no elapsed hook `Sub` is that same wall difference unless a real clock step separates the two readings, which no test can produce |
+| nonce.go:205 | ARITHMETIC_BASE | `l.ttl / 2` against `l.ttl * 2` in the cleanup interval. A TTL under 5 s clamps to 10 s either way, and telling 30 s from 120 s apart takes a wait longer than any test should sleep |
+| nonce.go:206 | CONDITIONALS_BOUNDARY | `interval < 10*time.Second` against `<=`. At exactly 10 s both give 10 s |
+| replay_marks.go:110 | CONDITIONALS_BOUNDARY | `file.Window > m.window` against `>=`, both leave the same window |
+| replay_marks.go:233 | CONDITIONALS_BOUNDARY | `ts > m.durable[key]` against `>=` in `needSync`. The write path re-checks `ts <= m.durable[key]` under the lock and returns, so the only difference is one extra lock round trip |
+| replay_marks.go:311 | CONDITIONALS_BOUNDARY | `v > top` against `>=` when finding the highest mark, same value either way |
+| rotation.go:235, 257 | ARITHMETIC_BASE | `make` capacity hints (`len(...)+1`, `len(roots)+len(rotations)`). A negative hint is treated as zero, and the contents never change |
+| siglock.go:321 | CONDITIONALS_BOUNDARY | `out[i].KeyID < out[j].KeyID` against `<=` in `List`. The keys come from a map, so no two compare equal |
+| keys.go:181 | CONDITIONALS_BOUNDARY | `len(parts) > 2` against `>= 2` in `parseKeyLine`. A line of exactly two fields has `parts[2:]` empty, so the comment is the empty string either way |
+| verify.go:475 | CONDITIONALS_BOUNDARY | `skew < 0` against `<= 0`. Negating zero is zero |
+
+## audit
+
+Source: run 47454012585 (7 lived). Two are killed in `mutation_survivors_test.go`, two were loop bounds in the old O(n) scan inside `removeOldestPreAuthLocked`, which 8d0b0224 replaced with an O(1) slot queue, so they no longer exist.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| http_export.go:35 | CONDITIONALS_BOUNDARY | `len(rawCursor) > 0` against `>= 0`. A `cursor` key parsed from a URL always carries at least one value, so the empty-slice branch is unreachable |
+| http_export.go:119 | CONDITIONALS_BOUNDARY | `i >= 0` against `> 0` in `parseCursor`. A dot at index 0 either fails the empty-epoch check or, with the mutant, fails `ParseUint` on the whole string, so both return an error |
+| ring.go:262 (now :399) | CONDITIONALS_BOUNDARY | `limit < n` against `<=` in `records`. At equality `n = limit` assigns the same value |

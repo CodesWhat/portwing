@@ -184,7 +184,23 @@ of, a shared pre-auth upload pool, and per-source limits on bearer guesses.
 `/metrics` and nothing else. Compose requests that carry `registryAuth` now log
 in with request-scoped registry credentials instead of sharing login state.
 Releases are published as a draft and promoted only after the image and
-packages are verified. See [CHANGELOG.md](CHANGELOG.md).
+packages are verified. A follow-up patch release fixed
+[GHSA-x9mf-hwwc-68p3](https://github.com/CodesWhat/portwing/security/advisories/GHSA-x9mf-hwwc-68p3):
+unauthenticated callers could hold the pre-auth body pool and get signed
+requests refused with 429. See [CHANGELOG.md](CHANGELOG.md).
+
+**Shipped in v1.8: compose env and secret file checks.** `clearEnvFile` on a
+compose deploy removes a stale `.env.drydock` and skips `--env-file` for that
+run. The bundled Docker Compose plugin moves to v5.8.1 and the bundled Sockguard
+presets match Sockguard 3.0.0. Startup now refuses credential files that world
+can read, that group or world can write, or that aren't regular files. Secret
+files (`TOKEN_FILE`, `DD_AGENT_SECRET_FILE`, `ENROLLMENT_TOKEN_FILE`,
+`ENROLL_CODE_FILE`, `PORTWING_METRICS_AUTH_FILE`) are also refused when group
+can read them, so use mode `0600` or `0400`.
+`ALLOW_GROUP_READABLE_SECRETS=true` still permits group read for those secret
+files on Docker and Kubernetes secret mounts. Private keys and state files
+accept mode `0640` whether or not that setting is on. See
+[CHANGELOG.md](CHANGELOG.md).
 
 **Next.** Drydock v1.9.0-rc.3 (prerelease) and later send the request-timeout
 hint and cancel. Drydock [v1.9.0-rc.4](https://github.com/CodesWhat/drydock/releases/tag/v1.9.0-rc.4) (prerelease) and later support

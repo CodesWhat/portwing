@@ -69,18 +69,23 @@ func ServeExportHTTP(w http.ResponseWriter, r *http.Request, logger *Logger, met
 		http.Error(w, "audit cursor belongs to a previous buffer generation", http.StatusConflict)
 		return
 	}
-	records, stats := logger.RecordsAfter(cursor, limit)
+	var records []Record
+	if cursorProvided {
+		records, stats = logger.RecordsAfterChecked(cursor, limit)
+	} else {
+		records, stats = logger.RecordsAfter(cursor, limit)
+	}
 	setExportMetrics(metrics, stats)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Portwing-Oldest-Cursor", strconv.FormatUint(stats.OldestCursor, 10))
 	w.Header().Set("X-Portwing-Latest-Cursor", strconv.FormatUint(stats.LatestCursor, 10))
-	if cursorProvided && stats.OldestCursor > 0 && cursor < stats.OldestCursor-1 {
+	if cursorProvided && cursorBehindWindow(cursor, stats.OldestCursor) {
 		w.Header().Set("X-Portwing-Next-Cursor", FormatCursor(stats.Epoch, ResetCursor(stats)))
 		recordExport(logger, metrics, false)
 		http.Error(w, "audit cursor is older than the retained buffer", http.StatusConflict)
 		return
 	}
-	if cursorProvided && cursor > stats.LatestCursor {
+	if cursorProvided && cursorAheadOfWindow(cursor, stats.LatestCursor) {
 		w.Header().Set("X-Portwing-Next-Cursor", FormatCursor(stats.Epoch, ResetCursor(stats)))
 		recordExport(logger, metrics, false)
 		http.Error(w, "audit cursor is newer than the current buffer generation", http.StatusConflict)

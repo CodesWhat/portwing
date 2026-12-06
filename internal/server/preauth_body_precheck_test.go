@@ -345,7 +345,7 @@ func TestForgedSignatureAbortsCannotHoldPoolOnceStallBudgetSpent(t *testing.T) {
 		}
 	}
 	reserved, _ := bodyReserved(rl)
-	if want := int64(len(attackers)) * maxSignedBodyBytes; reserved != want {
+	if want := int64(len(attackers)) * preAuthBodyGrant; reserved != want {
 		t.Fatalf("pool holds %d bytes with every attacker reading, want %d", reserved, want)
 	}
 

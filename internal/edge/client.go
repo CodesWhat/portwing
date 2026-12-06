@@ -604,6 +604,30 @@ func (c *Client) proxyFunc() func(*http.Request) (*url.URL, error) {
 	}
 }
 
+// controllerWebSocketURL builds the controller's WebSocket endpoint from the
+// configured base URL. RFC 3986 schemes are case-insensitive, so HTTPS://,
+// Wss:// and the like are treated exactly like their lowercase forms: http(s)
+// maps to ws(s) and the scheme comes out lowercase. Anything else is left
+// as-is for the dialer to reject.
+func controllerWebSocketURL(base string) string {
+	wsURL := base + "/api/portwing/ws"
+	i := strings.Index(wsURL, "://")
+	if i < 0 {
+		return wsURL
+	}
+	scheme := strings.ToLower(wsURL[:i])
+	switch scheme {
+	case "https":
+		scheme = "wss"
+	case "http":
+		scheme = "ws"
+	case "wss", "ws":
+	default:
+		return wsURL
+	}
+	return scheme + wsURL[i:]
+}
+
 // controllerProxy resolves the proxy for the controller dial, or nil for a
 // direct connection. The selector sees the same request shape gorilla would
 // give it, so NO_PROXY and the scheme check behave as they always have.
@@ -705,9 +729,7 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	}
 
 	// Build WebSocket URL.
-	wsURL := c.cfg.DrydockURL + "/api/portwing/ws"
-	wsURL = strings.Replace(wsURL, "https://", "wss://", 1)
-	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
+	wsURL := controllerWebSocketURL(c.cfg.DrydockURL)
 
 	dialer := newControllerDialer(tlsConfig)
 	proxyURL, err := c.controllerProxy(wsURL)

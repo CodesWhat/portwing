@@ -42,6 +42,24 @@ func TestContainerEventFromDocker(t *testing.T) {
 			want:   protocol.DDContainerEventMessage{ContainerID: "abc", Name: "web", Action: "die", ExitCode: intPtr(137), Time: 1700000000123},
 		},
 		{
+			name:   "die with restarting true passes through unchanged",
+			event:  containerEvent("die", "abc", map[string]string{"name": "web", "exitCode": "1", "restarting": "true"}),
+			wantOK: true,
+			want:   protocol.DDContainerEventMessage{ContainerID: "abc", Name: "web", Action: "die", ExitCode: intPtr(1), ActorAttributes: map[string]string{"restarting": "true"}, Time: 1700000000123},
+		},
+		{
+			name:   "die with restarting false passes through unchanged",
+			event:  containerEvent("die", "abc", map[string]string{"name": "web", "exitCode": "0", "restarting": "false"}),
+			wantOK: true,
+			want:   protocol.DDContainerEventMessage{ContainerID: "abc", Name: "web", Action: "die", ExitCode: intPtr(0), ActorAttributes: map[string]string{"restarting": "false"}, Time: 1700000000123},
+		},
+		{
+			name:   "restarting on a non-die action is not forwarded",
+			event:  containerEvent("stop", "abc", map[string]string{"name": "web", "restarting": "true"}),
+			wantOK: true,
+			want:   protocol.DDContainerEventMessage{ContainerID: "abc", Name: "web", Action: "stop", Time: 1700000000123},
+		},
+		{
 			name:   "die without exit code",
 			event:  containerEvent("die", "abc", map[string]string{"name": "web"}),
 			wantOK: true,
@@ -296,5 +314,40 @@ func TestBroadcastContainerEventNeverBlocks(t *testing.T) {
 	<-done
 	if got := len(slow.events); got != 1 {
 		t.Fatalf("slow client buffer = %d, want unchanged 1", got)
+	}
+}
+
+func TestContainerEventRestartingJSON(t *testing.T) {
+	t.Parallel()
+
+	with, ok := ContainerEventFromDocker(containerEvent("die", "abc", map[string]string{"name": "web", "restarting": "true"}))
+	if !ok {
+		t.Fatal("die not forwarded")
+	}
+	raw, err := json.Marshal(with)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	attrs, _ := got["actorAttributes"].(map[string]any)
+	if v, ok := attrs["restarting"].(string); !ok || v != "true" {
+		t.Fatalf("actorAttributes.restarting = %#v, want string \"true\"", attrs["restarting"])
+	}
+
+	without, _ := ContainerEventFromDocker(containerEvent("die", "abc", map[string]string{"name": "web"}))
+	raw, err = json.Marshal(without)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, present := func() (any, bool) {
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		v, ok := m["actorAttributes"]
+		return v, ok
+	}(); present {
+		t.Fatalf("actorAttributes present when daemon omitted restarting: %s", raw)
 	}
 }

@@ -290,6 +290,8 @@ Failed authentication attempts are tracked per remote source in a fixed one-minu
 | Per-source enrollment cap | 2 in-flight enrollment requests (32 agent-wide) |
 | Agent-wide cold Argon2 cap | 2 derivations; excess requests return HTTP 429 before allocation. A locked-out source gets one cold recovery comparison per window (one at a time agent-wide, inside the cap) until the first success; another caller on the same address can spend it first |
 
+When the table of tracked sources is full, a new source can't be tracked, and the limiter fails closed instead of letting it through unmetered. Every untracked source shares one allowance of 10 bearer comparisons per window, spent only by wrong guesses. Once that allowance is gone, bearer requests from untracked sources get 429 without being compared, even with a correct credential, until the window ends. Sources already in the table, and valid Ed25519 signatures, are unaffected. A flood of fresh addresses can therefore lock other new bearer callers out for the rest of the window, but it can't test guesses faster than 10 a window.
+
 Malformed and oversized enrollment bodies use a separate per-IP abuse window,
 while bad enrollment credentials use the authentication-failure window.
 
@@ -310,7 +312,7 @@ while bad enrollment credentials use the authentication-failure window.
 | Compose logs tail | 500 lines | Clamp the `logs` operation's `--tail`, which is otherwise unbounded |
 | Compose combined output | 10 MB | Bound buffered stdout+stderr from a compose subprocess |
 | Ed25519 signed-request body | 1 MiB (32 MiB for `POST /_portwing/compose`, at most 4 such bodies buffered at once, agent-wide) | Bound body buffering before signature verification |
-| Ed25519 unauthenticated body pool | 128 MiB agent-wide (`PREAUTH_BODY_BUDGET_BYTES`), at most 1/4 per source; each request is charged its full body allowance; non-positive disables | Stop unauthenticated sources from filling memory with buffered signed bodies. A request that would exceed its share or the pool's remaining bytes gets 429 before its body is read |
+| Ed25519 unauthenticated body pool | 128 MiB agent-wide (`PREAUTH_BODY_BUDGET_BYTES`), at most 1/4 per source; each request is charged a 64 KiB grant up front and then the bytes that arrive, up to its allowance; non-positive disables | Stop unauthenticated sources from filling memory with buffered signed bodies, without letting a caller that declares a large body and sends little hold the pool. A request whose allowance is more than its share gets 429 before its body is read, and one whose charge would pass its share or the pool's remaining bytes gets 429 mid-read. The allowance is the declared length capped at the route's body limit (1 MiB, or 32 MiB for compose), or that limit when the length is unknown, so a declared length past the limit on an ordinary route isn't a pre-read 429 and ends in 413 once the body passes the limit. The grant is taken only after the request wins one of its source's pre-auth slots, so idle connections waiting for a slot hold none of the pool. A body can be refused with 429 partway through an upload when the source's share or the pool fills, for example a 32 MiB compose upload from a source that also has other bodies in flight, so the controller should retry |
 | Ed25519 auth body read | 10 s deadline | Stop a slow-trickled body from holding a handler before authentication |
 | Enrollment request body | 64 KiB | Bound unauthenticated JSON parsing |
 | Cold Argon2id derivations | 2 | Bound memory-hard verification across the agent |

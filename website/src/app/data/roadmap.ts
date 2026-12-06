@@ -238,6 +238,17 @@ export const roadmap: Milestone[] = [
     ],
   },
   {
+    version: "v1.8",
+    title: "Compose Env and Secret File Checks",
+    emoji: "🔐",
+    status: "released",
+    items: [
+      "clearEnvFile on compose deploys removes a stale .env.drydock and skips --env-file for that run",
+      "Bundled Docker Compose plugin moves to v5.8.1 and the bundled Sockguard presets match Sockguard 3.0.0",
+      "Startup refuses credential files that world can read or that group or world can write; secret files (TOKEN_FILE, DD_AGENT_SECRET_FILE, ENROLLMENT_TOKEN_FILE, ENROLL_CODE_FILE, PORTWING_METRICS_AUTH_FILE) are also refused when group can read them unless ALLOW_GROUP_READABLE_SECRETS=true; private keys and state files accept mode 0640",
+    ],
+  },
+  {
     version: "Post-v1",
     title: "Demand-Driven",
     emoji: "🧭",

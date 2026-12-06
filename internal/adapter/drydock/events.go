@@ -54,6 +54,11 @@ func ContainerEventFromDocker(ev docker.DockerEvent) (protocol.DDContainerEventM
 		if code, err := strconv.Atoi(ev.Actor.Attributes["exitCode"]); err == nil {
 			msg.ExitCode = &code
 		}
+		// Docker API 1.57+ marks a die that is followed by a restart. Pass
+		// the daemon's string through untouched, and never invent it.
+		if restarting, ok := ev.Actor.Attributes["restarting"]; ok {
+			msg.ActorAttributes = map[string]string{"restarting": restarting}
+		}
 	}
 	if action == "oom" {
 		oom := true
