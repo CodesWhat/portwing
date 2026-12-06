@@ -115,3 +115,13 @@ run's survivors are killed by `internal/auth/*_mutation_survivors_test.go`.
 | siglock.go:321 | CONDITIONALS_BOUNDARY | `out[i].KeyID < out[j].KeyID` against `<=` in `List`. The keys come from a map, so no two compare equal |
 | keys.go:181 | CONDITIONALS_BOUNDARY | `len(parts) > 2` against `>= 2` in `parseKeyLine`. A line of exactly two fields has `parts[2:]` empty, so the comment is the empty string either way |
 | verify.go:475 | CONDITIONALS_BOUNDARY | `skew < 0` against `<= 0`. Negating zero is zero |
+
+## audit
+
+Source: run 47454012585 (7 lived). Two are killed in `mutation_survivors_test.go`, two were loop bounds in the old O(n) scan inside `removeOldestPreAuthLocked`, which 8d0b0224 replaced with an O(1) slot queue, so they no longer exist.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| http_export.go:35 | CONDITIONALS_BOUNDARY | `len(rawCursor) > 0` against `>= 0`. A `cursor` key parsed from a URL always carries at least one value, so the empty-slice branch is unreachable |
+| http_export.go:119 | CONDITIONALS_BOUNDARY | `i >= 0` against `> 0` in `parseCursor`. A dot at index 0 either fails the empty-epoch check or, with the mutant, fails `ParseUint` on the whole string, so both return an error |
+| ring.go:262 (now :399) | CONDITIONALS_BOUNDARY | `limit < n` against `<=` in `records`. At equality `n = limit` assigns the same value |

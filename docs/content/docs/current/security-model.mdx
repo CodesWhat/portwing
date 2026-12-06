@@ -290,6 +290,8 @@ Failed authentication attempts are tracked per remote source in a fixed one-minu
 | Per-source enrollment cap | 2 in-flight enrollment requests (32 agent-wide) |
 | Agent-wide cold Argon2 cap | 2 derivations; excess requests return HTTP 429 before allocation. A locked-out source gets one cold recovery comparison per window (one at a time agent-wide, inside the cap) until the first success; another caller on the same address can spend it first |
 
+When the table of tracked sources is full, a new source can't be tracked, and the limiter fails closed instead of letting it through unmetered. Every untracked source shares one allowance of 10 bearer comparisons per window, spent only by wrong guesses. Once that allowance is gone, bearer requests from untracked sources get 429 without being compared, even with a correct credential, until the window ends. Sources already in the table, and valid Ed25519 signatures, are unaffected. A flood of fresh addresses can therefore lock other new bearer callers out for the rest of the window, but it can't test guesses faster than 10 a window.
+
 Malformed and oversized enrollment bodies use a separate per-IP abuse window,
 while bad enrollment credentials use the authentication-failure window.
 
