@@ -134,12 +134,18 @@ func TestPreAuthBodyGrantRefusalReleasesAdmissionSlot(t *testing.T) {
 	})
 	waitForBodyReserved(t, rl, grants*preAuthBodyGrant)
 
-	refused := forgedSignedRequest(t, priv, newAbortBody(), "203.0.113.9:2000")
+	// A finite body that is never meant to be read: a regression that admits
+	// the request reaches it and fails the assertions instead of blocking.
+	probe := &readProbe{}
+	refused := forgedSignedRequest(t, priv, probe, "203.0.113.9:2000")
 	refused.ContentLength = declared
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, refused)
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("request past its source's share: status %d, want 429", rec.Code)
+	}
+	if probe.read.Load() {
+		t.Fatal("the refused request's body was read")
 	}
 
 	rl.preAuthMu.Lock()

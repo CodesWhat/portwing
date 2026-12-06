@@ -28,8 +28,32 @@ import (
 // a channel carrying the response code once the request ends.
 func trickleRequest(t *testing.T, h http.Handler, priv ed25519.PrivateKey, addr string, declared int64, sent int) (*io.PipeWriter, <-chan int) {
 	t.Helper()
+	pw, done, _ := trickleRequestCounted(t, h, priv, addr, declared, sent)
+	return pw, done
+}
+
+// countingReader counts the bytes the request body has delivered to the
+// middleware.
+type countingReader struct {
+	r io.Reader
+	n atomic.Int64
+}
+
+func (c *countingReader) Read(b []byte) (int, error) {
+	n, err := c.r.Read(b)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+// trickleRequestCounted is trickleRequest that also reports how many body bytes
+// the middleware has read. The pipe reader is closed once the request ends, so
+// a writer still sending to a request that was refused early gets an error
+// instead of blocking.
+func trickleRequestCounted(t *testing.T, h http.Handler, priv ed25519.PrivateKey, addr string, declared int64, sent int) (*io.PipeWriter, <-chan int, *atomic.Int64) {
+	t.Helper()
 	pr, pw := io.Pipe()
-	req := httptest.NewRequest(http.MethodPost, "/", pr)
+	counted := &countingReader{r: pr}
+	req := httptest.NewRequest(http.MethodPost, "/", io.NopCloser(counted))
 	req.ContentLength = declared
 	req.RemoteAddr = addr
 	signEd25519Request(t, req, nil, priv, time.Now().Unix(), freshNonce(t))
@@ -38,11 +62,12 @@ func trickleRequest(t *testing.T, h http.Handler, priv ed25519.PrivateKey, addr 
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		done <- rec.Code
+		_ = pr.Close()
 	}()
 	if sent > 0 {
 		go func() { _, _ = pw.Write(make([]byte, sent)) }()
 	}
-	return pw, done
+	return pw, done, &counted.n
 }
 
 func TestPreAuthBodyTricklersHoldOnlyTheInitialGrant(t *testing.T) {
@@ -146,13 +171,23 @@ func TestPreAuthBodyChargeFollowsArrivedBytes(t *testing.T) {
 	prev := int64(0)
 	for _, s := range steps {
 		if _, err := pw.Write(body[prev:s.sent]); err != nil {
-			t.Fatal(err)
+			select {
+			case code := <-done:
+				t.Fatalf("request ended with %d before the body was sent (write: %v)", code, err)
+			default:
+				t.Fatal(err)
+			}
 		}
 		prev = s.sent
 		waitForBodyReserved(t, rl, min(s.want, size))
 	}
 	if _, err := pw.Write(body[prev:]); err != nil {
-		t.Fatal(err)
+		select {
+		case code := <-done:
+			t.Fatalf("request ended with %d before the body was sent (write: %v)", code, err)
+		default:
+			t.Fatal(err)
+		}
 	}
 	_ = pw.Close()
 	select {
@@ -244,7 +279,7 @@ func TestPreAuthBodyGrowthRefusalMatchesUpFrontRefusal(t *testing.T) {
 			base, _ := bodyReserved(rl)
 
 			const size = 200 << 10
-			_, done := trickleRequest(t, h, priv, "203.0.113.30:1", size, size)
+			_, done, delivered := trickleRequestCounted(t, h, priv, "203.0.113.30:1", size, size)
 			select {
 			case code := <-done:
 				if code != http.StatusTooManyRequests {
@@ -252,6 +287,12 @@ func TestPreAuthBodyGrowthRefusalMatchesUpFrontRefusal(t *testing.T) {
 				}
 			case <-time.After(3 * time.Second):
 				t.Fatal("request never ended")
+			}
+			// An up-front refusal of the declared body would also answer 429
+			// with the same audit record and metric. Only a refusal during
+			// the read has delivered more than the initial grant by now.
+			if got := delivered.Load(); got <= preAuthBodyGrant {
+				t.Fatalf("body delivered %d bytes before the 429, want more than the %d initial grant", got, preAuthBodyGrant)
 			}
 
 			recs := l.Records(0)
