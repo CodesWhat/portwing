@@ -99,6 +99,7 @@ The cap comparisons in `compose.go` (logs tail), `compose_project.go` (name pref
 | --- | --- | --- |
 | drydock/adapter.go:42, 54, 55; drydock/sse.go:26 | ARITHMETIC_BASE | const/var initializers (`maxContainerLogBytes`, `followLogWindow`, `followLogGrace`, `sseHeartbeatInterval`) |
 | drydock/adapter.go:628 | CONDITIONALS_BOUNDARY | `len(pending[idx]) > 0` against `>= 0`, appending zero bytes builds the same output |
+| drydock/adapter.go:668 | CONDITIONALS_BOUNDARY | `i < utf8.UTFMax` against `<=` in `incompleteUTF8Suffix`. With four bytes in the tail a UTF-8 lead byte is always a full rune or invalid, which `FullRune` also reports as full, so the extra pass returns 0 like the loop exit |
 
 ## banner
 
