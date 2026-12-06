@@ -103,3 +103,34 @@ func TestServeExportHTTPCursorJustBehindOldestIsServed(t *testing.T) {
 		t.Fatalf("cursor 1 status = %d, want 409", rr.Code)
 	}
 }
+
+// An empty ring has no oldest cursor, so a same-generation cursor against it
+// is served an empty page instead of being called stale.
+func TestServeExportHTTPCursorOnEmptyRingIsServed(t *testing.T) {
+	t.Parallel()
+	logger := newExportTestLogger(t, 4)
+	epoch := logger.Stats().Epoch
+
+	rr := httptest.NewRecorder()
+	url := "/_portwing/audit/export?cursor=" + FormatCursor(epoch, 0)
+	ServeExportHTTP(rr, httptest.NewRequest(http.MethodGet, url, nil), logger, &exportMetricsRecorder{})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+	if got := rr.Header().Get("X-Portwing-Record-Count"); got != "0" {
+		t.Fatalf("record count = %q, want 0", got)
+	}
+}
+
+// An empty ring reports a zero oldest cursor and does not index the slot table.
+func TestRingStatsEmptyHasNoOldestCursor(t *testing.T) {
+	t.Parallel()
+	logger := newExportTestLogger(t, 4)
+	if s := logger.Stats(); s.Records != 0 || s.OldestCursor != 0 || s.LatestCursor != 0 {
+		t.Fatalf("empty stats = %+v, want zero records and cursors", s)
+	}
+	logger.ring.push(privilegedRecord(preAuthTestEpoch, 0))
+	if s := logger.Stats(); s.Records != 1 || s.OldestCursor != 1 || s.LatestCursor != 1 {
+		t.Fatalf("one-record stats = %+v, want oldest=latest=1", s)
+	}
+}
