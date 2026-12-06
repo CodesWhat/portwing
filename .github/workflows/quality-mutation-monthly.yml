@@ -61,12 +61,17 @@ jobs:
             # (13 in 33288345891, 6 in 33672715580) and a timed-out mutant is
             # scored as neither killed nor lived. Floors are the lower of the
             # two measurements, not the better one.
-            efficacy: 82.50
-            mcover: 91.95
+            # Raised in the 2026-12-06 ratchet from run 47698979387: seven
+            # samples, efficacy basis 91.96 with a 6.25pp buffer, mutator
+            # coverage basis 95.49 minus 1pp.
+            efficacy: 85.71
+            mcover: 94.49
           - name: audit
             package: ./internal/audit
             # Run43346075905: seven qualified samples, min91.53 minus1pp.
-            efficacy: 90.53
+            # Raised in the 2026-12-06 ratchet from run 47698979387: basis 95.45
+            # with a 1.78pp buffer.
+            efficacy: 93.67
             mcover: 100
           - name: auth
             package: ./internal/auth
@@ -785,9 +790,9 @@ jobs:
             floor: 92
             packages: |
               ./internal/adapter|adapter|93.78
-              ./internal/adapter/drydock|adapter-drydock|82.50|40
+              ./internal/adapter/drydock|adapter-drydock|85.71|40
               ./internal/auth|auth|91.77
-              ./internal/audit|audit|90.53
+              ./internal/audit|audit|93.67
           - group: misc-b
             # Measured 94.52% in run 33901506579 (2026-09-04): killed 138,
             # lived 8 summed across docker, mcp and metrics.
