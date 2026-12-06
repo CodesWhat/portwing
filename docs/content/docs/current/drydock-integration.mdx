@@ -145,6 +145,7 @@ One raw Docker container lifecycle event per message, for controller-side state 
 | `action` | Docker's own name: `die`, `oom`, `stop`, `start` or `restart`. Everything else, including `kill`, is not forwarded. |
 | `exitCode` | Only on `die`, from the event's `exitCode` attribute. Omitted when absent. |
 | `oomKilled` | `true`, only on `oom`. |
+| `actorAttributes` | Only on `die`, and only when the daemon sends a `restarting` attribute (Docker Engine API 1.57 and later). Holds `{"restarting": "true"}` or `{"restarting": "false"}`, the daemon's own string, unchanged. Omitted on older daemons; Portwing never fills it in. |
 | `time` | Unix milliseconds. |
 
 A user stop emits `kill`, `die`, `stop`. Portwing forwards the `die` and the following `stop` as separate messages and never drops a `stop` after a `die`. Events that fire while the Docker event stream is reconnecting, or in Edge mode while no controller is connected, are not replayed; the poll-diff inventory still reports final state.

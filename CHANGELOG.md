@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `dd:container-event` messages for a `die` now carry `actorAttributes.restarting` when the Docker daemon reports it (Engine API 1.57 and later). The value is the daemon's own `"true"` or `"false"` string, so Drydock reads agent and local events the same way. It is left out when the daemon doesn't send it, and Portwing never adds it.
+
 ### Changed
 
 - `AUDIT_BUFFER_SIZE` now has a maximum of 65536 records, and a larger value is refused at startup. The audit ring is allocated up front, so an unbounded size was an unbounded allocation.
