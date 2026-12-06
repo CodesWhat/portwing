@@ -950,45 +950,142 @@ func preAuthBodyWant(r *http.Request) int64 {
 	return limit
 }
 
-// reservePreAuthBody takes the full want bytes from the agent-wide pool on
-// behalf of ip, without blocking. The charge is never clamped: it refuses a
-// request bigger than the per-source share, a source that would exceed its
-// share, and a pool without want bytes left, so the pool's total always bounds
-// what is buffered. The returned release is idempotent and must run on every
-// exit path.
-func (rl *RateLimiter) reservePreAuthBody(ip string, want int64) (func(), bool) {
+// preAuthBodyGrant is the pool charge a signed request takes up front, and the
+// step its charge grows by as body bytes arrive. A caller that declares a big
+// body but sends almost nothing holds only this much.
+const preAuthBodyGrant int64 = 64 << 10
+
+// errPreAuthBodyRefused is what the counting reader returns when the pool
+// refuses the next step of growth, so the middleware can answer it the way it
+// answers a refusal before the read.
+var errPreAuthBodyRefused = errors.New("pre-auth body pool refused growth")
+
+// preAuthBodyCharge is one request's hold on the pre-auth body pool. It starts
+// at a small grant and grows as the body arrives, never past want. All fields
+// are guarded by the limiter's bodyBudgetMu.
+type preAuthBodyCharge struct {
+	rl       *RateLimiter
+	key      string
+	want     int64
+	held     int64
+	disabled bool
+	released bool
+}
+
+// beginPreAuthBody opens a charge for a body of up to want bytes from ip,
+// without blocking. It refuses a request bigger than the per-source share
+// outright, without taking anything, and otherwise takes min(want,
+// preAuthBodyGrant) if the source and the pool have room for it. A disabled
+// pool never refuses.
+func (rl *RateLimiter) beginPreAuthBody(ip string, want int64) (*preAuthBodyCharge, bool) {
 	rl.bodyBudgetMu.Lock()
 	defer rl.bodyBudgetMu.Unlock()
-	total := rl.bodyBudget
-	if total == 0 {
-		total = defaultPreAuthBodyBudget
-	}
+	total := rl.poolTotalLocked()
 	if total < 0 {
-		return func() {}, true
+		return &preAuthBodyCharge{rl: rl, disabled: true}, true
 	}
 	share := max(total/preAuthBodyShareDivisor, 1)
 	n := max(want, 1)
-	key := limiterKey(ip)
-	if n > share || rl.bodyBySource[key]+n > share || rl.bodyReserved+n > total {
+	if n > share {
 		return nil, false
+	}
+	c := &preAuthBodyCharge{rl: rl, key: limiterKey(ip), want: n}
+	if !c.tryAddLocked(min(n, preAuthBodyGrant)) {
+		return nil, false
+	}
+	return c, true
+}
+
+// poolTotalLocked is the pool size in force: the default when unset, negative
+// when disabled.
+func (rl *RateLimiter) poolTotalLocked() int64 {
+	if rl.bodyBudget == 0 {
+		return defaultPreAuthBodyBudget
+	}
+	return rl.bodyBudget
+}
+
+// tryAddLocked charges delta more bytes to the source and the pool, refusing
+// when either would pass its limit. Callers hold bodyBudgetMu.
+func (c *preAuthBodyCharge) tryAddLocked(delta int64) bool {
+	rl := c.rl
+	total := rl.poolTotalLocked()
+	share := max(total/preAuthBodyShareDivisor, 1)
+	if rl.bodyBySource[c.key]+delta > share || rl.bodyReserved+delta > total {
+		return false
 	}
 	if rl.bodyBySource == nil {
 		rl.bodyBySource = make(map[string]int64)
 	}
-	rl.bodyBySource[key] += n
-	rl.bodyReserved += n
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			rl.bodyBudgetMu.Lock()
-			defer rl.bodyBudgetMu.Unlock()
-			rl.bodyReserved -= n
-			if rl.bodyBySource[key] -= n; rl.bodyBySource[key] <= 0 {
-				delete(rl.bodyBySource, key)
-			}
-		})
-	}, true
+	rl.bodyBySource[c.key] += delta
+	rl.bodyReserved += delta
+	c.held += delta
+	return true
 }
+
+// grow makes the charge cover read bytes of body. It takes a full grant at a
+// time, or just what is needed when a grant doesn't fit, and refuses when the
+// body has passed want or neither fits the source's share and the pool.
+func (c *preAuthBodyCharge) grow(read int64) bool {
+	c.rl.bodyBudgetMu.Lock()
+	defer c.rl.bodyBudgetMu.Unlock()
+	if c.disabled {
+		return true
+	}
+	if c.released {
+		return false
+	}
+	if read <= c.held {
+		return true
+	}
+	if read > c.want {
+		return false
+	}
+	target := min(c.want, max(c.held+preAuthBodyGrant, read))
+	if c.tryAddLocked(target - c.held) {
+		return true
+	}
+	return target > read && c.tryAddLocked(read-c.held)
+}
+
+// release returns everything the charge holds. It is idempotent and must run on
+// every exit path.
+func (c *preAuthBodyCharge) release() {
+	c.rl.bodyBudgetMu.Lock()
+	defer c.rl.bodyBudgetMu.Unlock()
+	if c.released || c.disabled {
+		c.released = true
+		return
+	}
+	c.released = true
+	c.rl.bodyReserved -= c.held
+	if c.rl.bodyBySource[c.key] -= c.held; c.rl.bodyBySource[c.key] <= 0 {
+		delete(c.rl.bodyBySource, c.key)
+	}
+	c.held = 0
+}
+
+// preAuthBodyReader charges a request's pool hold as its body arrives. It sits
+// over the size-capped, deadline-bound reader, so what it counts is what
+// verification reads.
+type preAuthBodyReader struct {
+	rc     io.ReadCloser
+	charge *preAuthBodyCharge
+	read   int64
+}
+
+func (p *preAuthBodyReader) Read(b []byte) (int, error) {
+	n, err := p.rc.Read(b)
+	if n > 0 {
+		p.read += int64(n)
+		if !p.charge.grow(p.read) {
+			return 0, errPreAuthBodyRefused
+		}
+	}
+	return n, err
+}
+
+func (p *preAuthBodyReader) Close() error { return p.rc.Close() }
 
 // authBodyReadDeadline bounds how long the Ed25519 auth path may block
 // reading the (MaxBytesReader-capped) request body. This read happens before
@@ -1197,19 +1294,25 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			// would answer it without ever holding pool bytes, a slot or a
 			// read.
 			//
-			// The body is then reserved from the agent-wide pool, with each
-			// source held to a fraction of it, before anything is read. A
-			// source that can't get its share is refused like any other
-			// pre-auth overload. The reservation lasts until verification
-			// ends, the same as the per-source slot below. A large compose
-			// body reserves after it wins its large slot, so a second large
-			// body from one source is still turned away by that slot first.
+			// The body is then charged to the agent-wide pool, with each
+			// source held to a fraction of it. A request that declares more
+			// than its source's share is refused before anything is read, and
+			// the rest take only a small grant up front and grow the charge
+			// as bytes arrive, so a caller that declares a big body and sends
+			// little holds little. A source that can't get its share is
+			// refused like any other pre-auth overload, mid-read included.
+			// The charge lasts until verification ends, the same as the
+			// per-source slot below. A large compose body is charged after it
+			// wins its large slot, so a second large body from one source is
+			// still turned away by that slot first.
 			releaseBytes := func() {}
 			defer func() { releaseBytes() }()
+			var bodyCharge *preAuthBodyCharge
 			reserveBody := func() bool {
-				release, ok := rl.reservePreAuthBody(clientIP, preAuthBodyWant(r))
+				charge, ok := rl.beginPreAuthBody(clientIP, preAuthBodyWant(r))
 				if ok {
-					releaseBytes = release
+					bodyCharge = charge
+					releaseBytes = charge.release
 				}
 				return ok
 			}
@@ -1289,6 +1392,9 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 					limit = maxSignedComposeBodyBytes
 				}
 				r.Body = http.MaxBytesReader(w, r.Body, limit)
+				if bodyCharge != nil {
+					r.Body = &preAuthBodyReader{rc: r.Body, charge: bodyCharge}
+				}
 
 				// The stall table can have filled while this request waited for
 				// admission or its large slot. Check again before the read
@@ -1318,6 +1424,13 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 					slog.Warn("clearing auth body read deadline", "error", clearErr)
 				}
 				if err != nil {
+					if errors.Is(err, errPreAuthBodyRefused) {
+						// The pool had no room for the next bytes of this
+						// body. That is the same overload as a refusal before
+						// the read, not a stall or a credential failure.
+						rejectLockedOut(w, r, clientIP, auditor, reg)
+						return
+					}
 					if isDeadlineExceeded(err) {
 						// A stalled body is not a credential failure: it must
 						// not spend the failure budget, or a slow controller

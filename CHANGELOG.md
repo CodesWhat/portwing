@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A controller `DRYDOCK_URL` with an uppercase or mixed-case scheme (`HTTPS://`, `Wss://`) now connects like its lowercase form. The `http`/`https` to `ws`/`wss` rewrite was case-sensitive, so `HTTPS://` reached the dialer unconverted and failed.
 - Evicting the oldest pre-auth audit record no longer walks and shifts the whole ring under its lock. It is a constant-time queue pop now, so the cost no longer grows with `AUDIT_BUFFER_SIZE`. Which record goes, and the cursors and counts the audit API returns, are unchanged.
 
+### Security
+
+- A signed request is no longer charged its whole declared body against the pre-auth body pool before a byte is read. It takes a 64 KiB grant up front and the charge grows as bytes arrive, never past its declared length. Before, a caller with a known key ID could declare a large body, send almost nothing, and hold up to a quarter of the 128 MiB pool per source, so a few dozen rotating sources could get every signed request with a body refused with 429. A request declaring more than its source's share is still refused before the read, and a charge that can't grow mid-read is refused with the same 429, audit record and metric.
+
 ## [v1.8.0] - 2026-12-05
 
 ### Added
