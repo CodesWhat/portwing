@@ -39,7 +39,7 @@ func TestPreAuthBodyRefusalRepliesWithoutWaitingOutTheReadDeadline(t *testing.T)
 	const declared = 200 << 10
 	const sent = 180 << 10
 	pr, pw := io.Pipe()
-	defer pw.Close()
+	defer func() { _ = pw.Close() }()
 	req, err := http.NewRequest(http.MethodPost, srv.URL+"/", pr)
 	if err != nil {
 		t.Fatal(err)
