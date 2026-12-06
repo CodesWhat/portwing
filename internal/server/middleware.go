@@ -1443,7 +1443,16 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 				}
 				var err error
 				body, err = io.ReadAll(r.Body)
-				if closeErr := r.Body.Close(); closeErr != nil {
+				if err != nil {
+					// Closing a body net/http still has bytes for reads the
+					// remainder (up to 256 KiB, or any chunked rest) to keep
+					// the connection reusable, and that read waits out the
+					// deadline still armed. A refused or half-sent body must
+					// not hold its reply or its pool charge for that long, so
+					// expire the deadline before the Close.
+					_ = rc.SetReadDeadline(time.Now())
+				}
+				if closeErr := r.Body.Close(); closeErr != nil && err == nil {
 					slog.Warn("closing request body", "error", closeErr)
 				}
 				// Clear the deadline so it doesn't linger onto downstream
