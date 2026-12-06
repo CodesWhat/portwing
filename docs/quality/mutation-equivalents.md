@@ -79,7 +79,7 @@ The cap comparisons in `compose.go` (logs tail), `compose_project.go` (name pref
 | Location | Mutant | Why |
 | --- | --- | --- |
 | collector.go:77, 80 | ARITHMETIC_BASE | `dataRootTimeout`, `dataRootRetryInterval` initializers |
-| collector.go:377 | CONDITIONALS_BOUNDARY | `blockSize <= 0` in `collectDisk` needs a statfs that reports a zero block size |
+| collector.go:378 | CONDITIONALS_BOUNDARY | `blockSize <= 0` in `collectDisk` needs a statfs that reports a zero block size |
 
 ## mcp
 
