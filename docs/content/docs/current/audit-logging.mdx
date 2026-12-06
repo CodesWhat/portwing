@@ -179,7 +179,7 @@ This means audit coverage begins at the perimeter: you can alert on `auth_failur
 
 ## In-memory ring buffer and pull endpoint
 
-Portwing maintains an in-memory ring buffer of the most recent audit records for pull-based retrieval. The buffer size is controlled by `AUDIT_BUFFER_SIZE` (default `256`). It is independent of `AUDIT_LOG` — records are added to the ring buffer regardless of whether a file or stream sink is configured.
+Portwing maintains an in-memory ring buffer of the most recent audit records for pull-based retrieval. The buffer size is controlled by `AUDIT_BUFFER_SIZE` (default `256`, maximum `65536`; a larger value is refused at startup). It is independent of `AUDIT_LOG` — records are added to the ring buffer regardless of whether a file or stream sink is configured.
 
 ### GET /_portwing/audit
 

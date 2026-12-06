@@ -377,6 +377,10 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("ALLOWED_HOSTS: %w", err)
 	}
 
+	if cfg.AuditBufferSize > MaxAuditBufferSize {
+		return nil, fmt.Errorf("AUDIT_BUFFER_SIZE must be at most %d records, got %d", MaxAuditBufferSize, cfg.AuditBufferSize)
+	}
+
 	for _, setting := range []struct {
 		name      string
 		value     *int
@@ -421,6 +425,13 @@ func Load() (*Config, error) {
 
 	return cfg, nil
 }
+
+// MaxAuditBufferSize is the largest AUDIT_BUFFER_SIZE accepted. The ring is
+// allocated up front and walked in full by the export and coalescing paths, so
+// an unbounded size is an unbounded allocation and a per-request cost an
+// unauthenticated caller can drive. 65536 records is far past any useful
+// pull-based retention window.
+const MaxAuditBufferSize = 65536
 
 // MaxIntervalSeconds is the largest seconds value that survives every
 // time.Duration conversion applied to an interval. The tightest is edge mode's
@@ -491,7 +502,7 @@ func getURLScheme(rawURL string) string {
 	if err != nil {
 		return ""
 	}
-	return parsed.Scheme
+	return strings.ToLower(parsed.Scheme)
 }
 
 func (c *Config) IsEdgeMode() bool {
