@@ -349,13 +349,38 @@ func (rb *ring) recordsAfter(after uint64, limit int) ([]Record, uint64, uint64)
 // watermark to the highest cursor it returns, under the same lock, so no fold
 // can land in a record between it being read and the watermark covering it.
 func (rb *ring) exportAfter(after uint64, limit int) ([]Record, uint64, uint64) {
+	return rb.exportAfterChecked(after, limit, false)
+}
+
+// exportAfterChecked is exportAfter for a request that supplied a cursor. When
+// validate is set and after is outside the retained window, the request will be
+// answered 409 and nothing is delivered, so the watermark stays where it was
+// and a later identical denial still folds. The window check and the raise
+// share one lock hold, so no fold slips in between a delivered read and the
+// raise.
+func (rb *ring) exportAfterChecked(after uint64, limit int, validate bool) ([]Record, uint64, uint64) {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
 	out, oldest, latest := rb.recordsAfterLocked(after, limit)
+	if validate && (cursorBehindWindow(after, oldest) || cursorAheadOfWindow(after, latest)) {
+		return out, oldest, latest
+	}
 	if n := len(out); n > 0 && out[n-1].Cursor > rb.exported {
 		rb.exported = out[n-1].Cursor
 	}
 	return out, oldest, latest
+}
+
+// cursorBehindWindow reports whether cursor is older than the oldest retained
+// record by more than the one cursor an exporter legitimately sits just below.
+func cursorBehindWindow(cursor, oldest uint64) bool {
+	return oldest > 0 && cursor < oldest-1
+}
+
+// cursorAheadOfWindow reports whether cursor is newer than anything this buffer
+// generation has issued.
+func cursorAheadOfWindow(cursor, latest uint64) bool {
+	return cursor > latest
 }
 
 func (rb *ring) recordsAfterLocked(after uint64, limit int) ([]Record, uint64, uint64) {

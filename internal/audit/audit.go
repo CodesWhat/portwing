@@ -259,11 +259,22 @@ func (l *Logger) Records(limit int) []Record {
 // export read, so it also raises the ring's export watermark: records it
 // returns are never folded into again.
 func (l *Logger) RecordsAfter(after uint64, limit int) ([]Record, Stats) {
+	return l.recordsAfter(after, limit, false)
+}
+
+// RecordsAfterChecked is RecordsAfter for a request that supplied a cursor. The
+// watermark is raised only when the cursor is inside the retained window, so a
+// read the caller answers with 409 freezes nothing.
+func (l *Logger) RecordsAfterChecked(after uint64, limit int) ([]Record, Stats) {
+	return l.recordsAfter(after, limit, true)
+}
+
+func (l *Logger) recordsAfter(after uint64, limit int, validate bool) ([]Record, Stats) {
 	stats := l.Stats()
 	if l.ring == nil {
 		return []Record{}, stats
 	}
-	records, oldest, latest := l.ring.exportAfter(after, limit)
+	records, oldest, latest := l.ring.exportAfterChecked(after, limit, validate)
 	stats.OldestCursor = oldest
 	stats.LatestCursor = latest
 	return records, stats

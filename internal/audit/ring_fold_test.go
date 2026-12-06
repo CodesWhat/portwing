@@ -298,3 +298,60 @@ func BenchmarkRingFold(b *testing.B) {
 		})
 	}
 }
+
+// An export answered 409 delivers nothing, so it must not freeze the records it
+// would have returned: a later identical denial still folds into its record.
+func TestRejectedExportDoesNotFreezeRecords(t *testing.T) {
+	t.Parallel()
+	logger, cleanup, err := New("", 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	for i := 0; i < 12; i++ {
+		logger.APIRequest("10.0.0.1", "POST", fmt.Sprintf("/containers/%d/restart", i), OutcomeAllowed, 204, 1)
+	}
+	logger.AuthFailure("203.0.113.9", "GET", "/_portwing/info")
+	stats := logger.Stats()
+	if stats.OldestCursor < 3 {
+		t.Fatalf("oldest cursor %d: the ring never wrapped, so the cursor below can't be stale", stats.OldestCursor)
+	}
+
+	rr := httptest.NewRecorder()
+	ServeExportHTTP(rr, httptest.NewRequest(http.MethodGet, "/x?cursor="+FormatCursor(stats.Epoch, 1), nil), logger, nil)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("stale cursor: status %d, want 409", rr.Code)
+	}
+	rr = httptest.NewRecorder()
+	ServeExportHTTP(rr, httptest.NewRequest(http.MethodGet, "/x?cursor="+FormatCursor(stats.Epoch, stats.LatestCursor+5), nil), logger, nil)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("cursor ahead of the buffer: status %d, want 409", rr.Code)
+	}
+
+	logger.AuthFailure("203.0.113.9", "GET", "/_portwing/info")
+	denials := authFailures(logger)
+	if len(denials) != 1 || sumCounts(denials) != 2 {
+		t.Fatalf("denials = %+v, want one record standing for 2 after the rejected exports", denials)
+	}
+
+	// A delivered export does freeze them, as before.
+	rr = httptest.NewRecorder()
+	ServeExportHTTP(rr, httptest.NewRequest(http.MethodGet, "/x?cursor="+FormatCursor(stats.Epoch, stats.OldestCursor-1), nil), logger, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("in-window cursor: status %d, want 200", rr.Code)
+	}
+	logger.AuthFailure("203.0.113.9", "GET", "/_portwing/info")
+	if got := len(authFailures(logger)); got != 2 {
+		t.Fatalf("denial records after a delivered export = %d, want a new record", got)
+	}
+}
+
+func authFailures(logger *Logger) []Record {
+	var out []Record
+	for _, rec := range logger.Records(0) {
+		if rec.Event == EventAuthFailure {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
