@@ -238,6 +238,17 @@ export const roadmap: Milestone[] = [
     ],
   },
   {
+    version: "v1.8",
+    title: "Compose Env and Secret File Checks",
+    emoji: "🔐",
+    status: "released",
+    items: [
+      "clearEnvFile on compose deploys removes a stale .env.drydock for one run",
+      "Bundled Docker Compose plugin moves to v5.8.1 and the bundled Sockguard presets match Sockguard 3.0.0",
+      "Startup refuses credential files that group or world can read or write; use mode 0600 or 0400",
+    ],
+  },
+  {
     version: "Post-v1",
     title: "Demand-Driven",
     emoji: "🧭",
