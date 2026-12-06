@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- A signed request is no longer charged its whole declared body against the pre-auth body pool before a byte is read. It takes a 64 KiB grant up front and the charge grows as bytes arrive, never past its declared length. Before, a caller with a known key ID could declare a large body, send almost nothing, and hold up to a quarter of the 128 MiB pool per source, so a few dozen rotating sources could get every signed request with a body refused with 429. A request declaring more than its source's share is still refused before the read, and a charge that can't grow mid-read is refused with the same 429, audit record and metric.
+
 ### Changed
 
 - `AUDIT_BUFFER_SIZE` now has a maximum of 65536 records, and a larger value is refused at startup. The audit ring is allocated up front, so an unbounded size was an unbounded allocation.
