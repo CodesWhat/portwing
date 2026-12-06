@@ -321,15 +321,18 @@ type DDContainerRemovedMessage struct {
 
 // DDContainerEventMessage is a raw Docker container lifecycle event (die, oom,
 // stop, start, restart) forwarded one-to-one for controller-side state alerts.
-// ExitCode is set only on die and OOMKilled only on oom. Time is Unix
+// ExitCode is set only on die and OOMKilled only on oom. ActorAttributes
+// carries the daemon's restarting attribute (Docker API 1.57+) unchanged on
+// die, and is omitted when the daemon doesn't send it. Time is Unix
 // milliseconds.
 type DDContainerEventMessage struct {
-	ContainerID string `json:"containerId"`
-	Name        string `json:"name"`
-	Action      string `json:"action"`
-	ExitCode    *int   `json:"exitCode,omitempty"`
-	OOMKilled   *bool  `json:"oomKilled,omitempty"`
-	Time        int64  `json:"time"`
+	ContainerID     string            `json:"containerId"`
+	Name            string            `json:"name"`
+	Action          string            `json:"action"`
+	ExitCode        *int              `json:"exitCode,omitempty"`
+	OOMKilled       *bool             `json:"oomKilled,omitempty"`
+	ActorAttributes map[string]string `json:"actorAttributes,omitempty"`
+	Time            int64             `json:"time"`
 }
 
 type DDComponentSyncMessage struct {
