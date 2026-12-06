@@ -19,6 +19,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/codeswhat/portwing/internal/audit"
@@ -961,15 +962,30 @@ const preAuthBodyGrant int64 = 64 << 10
 var errPreAuthBodyRefused = errors.New("pre-auth body pool refused growth")
 
 // preAuthBodyCharge is one request's hold on the pre-auth body pool. It starts
-// at a small grant and grows as the body arrives, never past want. All fields
-// are guarded by the limiter's bodyBudgetMu.
+// at a small grant and grows as the body arrives, never past want. held is
+// changed only under the limiter's bodyBudgetMu but is atomic so the reader can
+// check it without the lock; disabled is fixed at creation, and the other
+// fields are guarded by bodyBudgetMu.
 type preAuthBodyCharge struct {
 	rl       *RateLimiter
 	key      string
 	want     int64
-	held     int64
+	held     atomic.Int64
 	disabled bool
 	released bool
+}
+
+// preAuthBodyFits reports whether a body of up to want bytes is within one
+// source's share of the pool. It takes nothing, so it can run before
+// admission.
+func (rl *RateLimiter) preAuthBodyFits(want int64) bool {
+	rl.bodyBudgetMu.Lock()
+	defer rl.bodyBudgetMu.Unlock()
+	total := rl.poolTotalLocked()
+	if total < 0 {
+		return true
+	}
+	return max(want, 1) <= max(total/preAuthBodyShareDivisor, 1)
 }
 
 // beginPreAuthBody opens a charge for a body of up to want bytes from ip,
@@ -1019,7 +1035,7 @@ func (c *preAuthBodyCharge) tryAddLocked(delta int64) bool {
 	}
 	rl.bodyBySource[c.key] += delta
 	rl.bodyReserved += delta
-	c.held += delta
+	c.held.Add(delta)
 	return true
 }
 
@@ -1027,25 +1043,29 @@ func (c *preAuthBodyCharge) tryAddLocked(delta int64) bool {
 // time, or just what is needed when a grant doesn't fit, and refuses when the
 // body has passed want or neither fits the source's share and the pool.
 func (c *preAuthBodyCharge) grow(read int64) bool {
-	c.rl.bodyBudgetMu.Lock()
-	defer c.rl.bodyBudgetMu.Unlock()
-	if c.disabled {
+	// Most reads land inside what the charge already holds, so check that
+	// without the pool-wide lock. release zeroes held, so a released charge
+	// never passes this for a body with bytes in it.
+	if c.disabled || read <= c.held.Load() {
 		return true
 	}
+	c.rl.bodyBudgetMu.Lock()
+	defer c.rl.bodyBudgetMu.Unlock()
 	if c.released {
 		return false
 	}
-	if read <= c.held {
+	held := c.held.Load()
+	if read <= held {
 		return true
 	}
 	if read > c.want {
 		return false
 	}
-	target := min(c.want, max(c.held+preAuthBodyGrant, read))
-	if c.tryAddLocked(target - c.held) {
+	target := min(c.want, max(held+preAuthBodyGrant, read))
+	if c.tryAddLocked(target - held) {
 		return true
 	}
-	return target > read && c.tryAddLocked(read-c.held)
+	return target > read && c.tryAddLocked(read-held)
 }
 
 // release returns everything the charge holds. It is idempotent and must run on
@@ -1058,11 +1078,11 @@ func (c *preAuthBodyCharge) release() {
 		return
 	}
 	c.released = true
-	c.rl.bodyReserved -= c.held
-	if c.rl.bodyBySource[c.key] -= c.held; c.rl.bodyBySource[c.key] <= 0 {
+	held := c.held.Swap(0)
+	c.rl.bodyReserved -= held
+	if c.rl.bodyBySource[c.key] -= held; c.rl.bodyBySource[c.key] <= 0 {
 		delete(c.rl.bodyBySource, c.key)
 	}
-	c.held = 0
 }
 
 // preAuthBodyReader charges a request's pool hold as its body arrives. It sits
@@ -1301,10 +1321,13 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			// as bytes arrive, so a caller that declares a big body and sends
 			// little holds little. A source that can't get its share is
 			// refused like any other pre-auth overload, mid-read included.
-			// The charge lasts until verification ends, the same as the
-			// per-source slot below. A large compose body is charged after it
-			// wins its large slot, so a second large body from one source is
-			// still turned away by that slot first.
+			// The grant is taken only once the request holds its per-source
+			// slot, so a source holds grants for at most as many requests as
+			// it has slots, however many connections it opens and leaves
+			// idle behind the admission queue. The charge lasts until
+			// verification ends, the same as that slot. A large compose body
+			// is charged after it also wins its large slot, so a second large
+			// body from one source is still turned away by that slot first.
 			releaseBytes := func() {}
 			defer func() { releaseBytes() }()
 			var bodyCharge *preAuthBodyCharge
@@ -1323,7 +1346,9 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 					return
 				}
 			}
-			if hasBody && !wantsLargeSignedBody(r) && !reserveBody() {
+			// A body bigger than the source's share can never be charged.
+			// This check takes nothing, so it runs before admission.
+			if hasBody && !wantsLargeSignedBody(r) && !rl.preAuthBodyFits(preAuthBodyWant(r)) {
 				rejectLockedOut(w, r, clientIP, auditor, reg)
 				return
 			}
@@ -1377,6 +1402,10 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			var body []byte
 			if r.Body != nil {
 				limit := int64(maxSignedBodyBytes)
+				if hasBody && !wantsLargeSignedBody(r) && !reserveBody() {
+					rejectLockedOut(w, r, clientIP, auditor, reg)
+					return
+				}
 				if wantsLargeSignedBody(r) {
 					releaseLarge, ok := rl.tryAcquireLargeSignedBody(clientIP)
 					if !ok {
