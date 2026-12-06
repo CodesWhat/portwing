@@ -255,13 +255,15 @@ func (l *Logger) Records(limit int) []Record {
 }
 
 // RecordsAfter returns retained records with a cursor greater than after in
-// oldest-first export order, along with the current buffer window.
+// oldest-first export order, along with the current buffer window. It is the
+// export read, so it also raises the ring's export watermark: records it
+// returns are never folded into again.
 func (l *Logger) RecordsAfter(after uint64, limit int) ([]Record, Stats) {
 	stats := l.Stats()
 	if l.ring == nil {
 		return []Record{}, stats
 	}
-	records, oldest, latest := l.ring.recordsAfter(after, limit)
+	records, oldest, latest := l.ring.exportAfter(after, limit)
 	stats.OldestCursor = oldest
 	stats.LatestCursor = latest
 	return records, stats
