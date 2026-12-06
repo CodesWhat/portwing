@@ -184,7 +184,7 @@ of, a shared pre-auth upload pool, and per-source limits on bearer guesses.
 `/metrics` and nothing else. Compose requests that carry `registryAuth` now log
 in with request-scoped registry credentials instead of sharing login state.
 Releases are published as a draft and promoted only after the image and
-packages are verified. v1.7.1 was a security patch for
+packages are verified. A follow-up patch release fixed
 [GHSA-x9mf-hwwc-68p3](https://github.com/CodesWhat/portwing/security/advisories/GHSA-x9mf-hwwc-68p3):
 unauthenticated callers could hold the pre-auth body pool and get signed
 requests refused with 429. See [CHANGELOG.md](CHANGELOG.md).
