@@ -268,6 +268,7 @@ var syntheticKeys = map[string]bool{
 	"image":                             true,
 	"exitCode":                          true,
 	"signal":                            true,
+	"restarting":                        true,
 	"execID":                            true,
 	"maintainer":                        true,
 	"org.opencontainers.image.created":  true,

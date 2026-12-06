@@ -733,6 +733,27 @@ func TestFilterLabelsAllSynthetic(t *testing.T) {
 	}
 }
 
+// The daemon's die-event restarting attribute is not a container label.
+func TestFilterLabelsDropsRestartingAttribute(t *testing.T) {
+	t.Parallel()
+
+	got := filterLabels(map[string]string{
+		"name":            "my-container",
+		"exitCode":        "1",
+		"restarting":      "true",
+		"com.example.app": "backend",
+	})
+	if _, found := got["restarting"]; found {
+		t.Fatalf("restarting leaked into labels: %v", got)
+	}
+	if got["com.example.app"] != "backend" || len(got) != 1 {
+		t.Fatalf("labels = %v, want only com.example.app", got)
+	}
+	if got := filterLabels(map[string]string{"restarting": "false"}); got != nil {
+		t.Fatalf("restarting alone: expected nil, got %v", got)
+	}
+}
+
 func TestFilterLabelsMixed(t *testing.T) {
 	t.Parallel()
 

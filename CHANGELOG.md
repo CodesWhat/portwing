@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The generic `/api/v1/events` stream no longer lists the daemon's `restarting` attribute on a `die` event under `labels`. It isn't a container label, so it is dropped like `exitCode` and `signal`.
 - Audit export no longer undercounts a burst of identical pre-auth denials. A denial used to fold into a stored record even after an export had returned it, so an exporter already past that record never saw the increment. The ring now remembers the highest record an export has returned and stores a new record instead of folding into one at or below it. Each record's `count` covers denials not yet exported, so summing `count` across pages is exact, and the export format is unchanged.
 - Folding an identical pre-auth denial no longer walks the audit ring under its lock. The lookup is constant time now, so a flood of distinct denials inside the 10 second window doesn't cost more as `AUDIT_BUFFER_SIZE` grows. Which record a denial folds into is unchanged.
 - A controller `DRYDOCK_URL` with an uppercase or mixed-case scheme (`HTTPS://`, `Wss://`) now connects like its lowercase form. The `http`/`https` to `ws`/`wss` rewrite was case-sensitive, so `HTTPS://` reached the dialer unconverted and failed.
