@@ -47,6 +47,13 @@ func runWithWatchdog(m *testing.M) int {
 }
 
 func watchdogLimit() time.Duration {
+	// Fuzz and benchmark runs keep their own deadline. A monthly fuzz leg sets
+	// -timeout a little above its fuzztime, so 75% of it would cut the leg short.
+	for _, name := range []string{"test.fuzz", "test.bench"} {
+		if g := flag.Lookup(name); g != nil && g.Value.String() != "" {
+			return 0
+		}
+	}
 	f := flag.Lookup("test.timeout")
 	if f == nil {
 		return 0
