@@ -15,8 +15,9 @@ import (
 // plus two seconds and cancels the whole run at the budget, so a mutant that
 // leaves a handler spinning or a test blocked is scored TIMED OUT, neither
 // killed nor lived, even when tests have already failed. Exiting non-zero a
-// quarter of the way early reports that hang as the failure it is. The file is
-// excluded from the integration build, which runs under its own -timeout.
+// quarter of the way early reports that hang as the failure it is. Edge's
+// integration runs finish in under a minute against -timeout=10m, so the
+// watchdog builds under every tag.
 const watchdogShare = 0.75
 
 // TestMain fails the package run when it outlives its watchdog share of the go
