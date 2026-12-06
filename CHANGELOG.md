@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `AUDIT_BUFFER_SIZE` now has a maximum of 65536 records, and a larger value is refused at startup. The audit ring is allocated up front, so an unbounded size was an unbounded allocation.
+
+### Fixed
+
+- A controller `DRYDOCK_URL` with an uppercase or mixed-case scheme (`HTTPS://`, `Wss://`) now connects like its lowercase form. The `http`/`https` to `ws`/`wss` rewrite was case-sensitive, so `HTTPS://` reached the dialer unconverted and failed.
+- Evicting the oldest pre-auth audit record no longer walks and shifts the whole ring under its lock. It is a constant-time queue pop now, so the cost no longer grows with `AUDIT_BUFFER_SIZE`. Which record goes, and the cursors and counts the audit API returns, are unchanged.
+
 ## [v1.8.0] - 2026-12-05
 
 ### Added
