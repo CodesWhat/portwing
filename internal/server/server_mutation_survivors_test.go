@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -740,7 +741,7 @@ func TestPreAuthBodyReaderZeroByteReadSkipsTheCharge(t *testing.T) {
 	c.release()
 	r := &preAuthBodyReader{rc: io.NopCloser(strings.NewReader("")), charge: c, read: 5}
 	n, err := r.Read(make([]byte, 8))
-	if n != 0 || err != io.EOF {
+	if n != 0 || !errors.Is(err, io.EOF) {
 		t.Fatalf("Read = (%d, %v), want (0, EOF)", n, err)
 	}
 }
