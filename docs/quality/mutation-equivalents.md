@@ -69,7 +69,9 @@ The cap comparisons in `compose.go` (logs tail), `compose_project.go` (name pref
 | middleware.go:763, 768 | CONDITIONALS_BOUNDARY | `Equal(c.window) && compares > 0`. The count cannot be zero while the window still matches, so the boundary is unreachable |
 | middleware.go:948 | CONDITIONALS_BOUNDARY | `r.ContentLength < limit` against `<=` in `preAuthBodyWant`. At `ContentLength == limit` the function returns the declared length or the limit, which are the same number |
 | middleware.go:985, 1000 | CONDITIONALS_BOUNDARY | `total < 0` against `<= 0` in `preAuthBodyFits` and `beginPreAuthBody`. `poolTotalLocked` swaps a zero budget for the default, so `total` is never 0 here |
-| middleware.go:1785 | CONDITIONALS_BOUNDARY | `len(auth) > 7` against `>= 7`. A header of exactly the word Bearer and one space trims to an empty token, which is what the non-matching path returns too |
+| middleware.go:1794 | CONDITIONALS_BOUNDARY | `len(auth) > 7` against `>= 7`. A header of exactly the word Bearer and one space trims to an empty token, which is what the non-matching path returns too |
+| middleware.go:1058 | CONDITIONALS_BOUNDARY | `read <= held` against `<` in `grow`, the re-check under the pool lock. It only differs when another goroutine raised `held` to exactly `read` between the lock-free check and the lock, and the fall-through then charges `target - held` and still returns true. No test can sequence that without a seam in production code |
+| middleware.go:1068 | CONDITIONALS_BOUNDARY | `target > read` against `>=` in `grow`. At equality the second `tryAddLocked(read-held)` repeats the call that just failed with the same amount under the same lock, so it fails again |
 | argon2.go:149 | CONDITIONALS_BOUNDARY | `len(p.Hash) > MaxUint32`, needs a 4 GiB input |
 
 ## metrics
