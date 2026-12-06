@@ -95,3 +95,23 @@ next CI Gremlins run.
 ## banner
 
 None left after the `centerArt` refactor.
+
+## auth
+
+Source: run 47454012585 (Gremlins, default mutators, 37 LIVED and 6 NOT COVERED
+at 13469549). Line numbers are from that run; match by code. The rest of that
+run's survivors are killed by `internal/auth/*_mutation_survivors_test.go`.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| siglock.go:23; enroll.go:25, 30; replay_marks.go:26, 34; rotation.go:37 | ARITHMETIC_BASE | const/var initializers (`maxSignatureLocksBytes`, `maxEnrollmentBodyBytes`, `enrollmentBodyReadDeadline`, `maxReplayMarksBytes`, `replayMarksRetryAfter`, `maxRotationStateBytes`). Exact-size tests pin the caps for their own sake, but Gremlins reports the mutants not covered regardless |
+| nonce.go:184 | CONDITIONALS_BOUNDARY | `now.Sub(seen) > l.ttl` in `expired` against `>=`. The line above returns false unless the wall clock is strictly past `seen+ttl`, and with no elapsed hook `Sub` is that same wall difference unless a real clock step separates the two readings, which no test can produce |
+| nonce.go:205 | ARITHMETIC_BASE | `l.ttl / 2` against `l.ttl * 2` in the cleanup interval. A TTL under 5 s clamps to 10 s either way, and telling 30 s from 120 s apart takes a wait longer than any test should sleep |
+| nonce.go:206 | CONDITIONALS_BOUNDARY | `interval < 10*time.Second` against `<=`. At exactly 10 s both give 10 s |
+| replay_marks.go:110 | CONDITIONALS_BOUNDARY | `file.Window > m.window` against `>=`, both leave the same window |
+| replay_marks.go:233 | CONDITIONALS_BOUNDARY | `ts > m.durable[key]` against `>=` in `needSync`. The write path re-checks `ts <= m.durable[key]` under the lock and returns, so the only difference is one extra lock round trip |
+| replay_marks.go:311 | CONDITIONALS_BOUNDARY | `v > top` against `>=` when finding the highest mark, same value either way |
+| rotation.go:235, 257 | ARITHMETIC_BASE | `make` capacity hints (`len(...)+1`, `len(roots)+len(rotations)`). A negative hint is treated as zero, and the contents never change |
+| siglock.go:321 | CONDITIONALS_BOUNDARY | `out[i].KeyID < out[j].KeyID` against `<=` in `List`. The keys come from a map, so no two compare equal |
+| keys.go:181 | CONDITIONALS_BOUNDARY | `len(parts) > 2` against `>= 2` in `parseKeyLine`. A line of exactly two fields has `parts[2:]` empty, so the comment is the empty string either way |
+| verify.go:475 | CONDITIONALS_BOUNDARY | `skew < 0` against `<= 0`. Negating zero is zero |
