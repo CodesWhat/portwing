@@ -8,6 +8,6 @@
     "./contract": "./src/contract.ts"
   },
   "dependencies": {
-    "posthog-js": "1.454.2"
+    "posthog-js": "1.456.5"
   }
 }
