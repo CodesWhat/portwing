@@ -7,10 +7,10 @@ Questions, ideas, or help? Use [GitHub Discussions](https://github.com/CodesWhat
 ## Getting started
 
 1. **Fork** the repository and clone your fork.
-2. **Install Go 1.26+**:
+2. **Install Go 1.26.11+**:
 
    ```bash
-   go version  # should be 1.26+
+   go version  # should be 1.26.11+
    ```
 
 3. **Download dependencies**:

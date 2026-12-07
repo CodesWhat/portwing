@@ -1,11 +1,11 @@
 module github.com/codeswhat/portwing
 
-go 1.26.0
+go 1.26.11
 
 toolchain go1.27.4
 
 require (
-	github.com/compose-spec/compose-go/v2 v2.16.2
+	github.com/compose-spec/compose-go/v2 v2.17.0
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	go.yaml.in/yaml/v4 v4.0.0
