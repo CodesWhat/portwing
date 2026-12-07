@@ -128,7 +128,7 @@ async function actionPublished(dep, ghApi) {
 async function publishedAt(dep, { fetchJson, ghApi }) {
   try {
     if (dep.ecosystem === "npm") {
-      const doc = await fetchJson(`https://registry.npmjs.org/${dep.name.replace("/", "%2F")}`);
+      const doc = await fetchJson(`https://registry.npmjs.org/${dep.name.replaceAll("/", "%2F")}`);
       return doc?.time?.[dep.version] ?? null;
     }
     if (dep.ecosystem === "go") {
