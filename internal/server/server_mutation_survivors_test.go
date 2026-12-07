@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/signal"
@@ -763,5 +764,78 @@ func TestOverflowWindowOpenKeepsWindowAtExactBoundary(t *testing.T) {
 	next := start.Add(rl.window + time.Nanosecond)
 	if got := rl.overflowWindowOpen(next); !got.Equal(next) || rl.overflowCompares != 0 {
 		t.Fatalf("window past rl.window did not restart: start=%v compares=%d", got, rl.overflowCompares)
+	}
+}
+
+// The one cold recovery comparison goes only to a tracked source that is at
+// its failure limit and has not used it. A source that is unknown, still under
+// the limit, or already holding the reservation gets nothing.
+func TestReserveRecoveryRefusesUnlessLockedAndUnused(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+
+	if _, ok := rl.reserveRecovery("203.0.113.1"); ok {
+		t.Fatal("an untracked source got a recovery comparison")
+	}
+
+	rl.RecordFailure("203.0.113.2")
+	if _, ok := rl.reserveRecovery("203.0.113.2"); ok {
+		t.Fatal("a source under the failure limit got a recovery comparison")
+	}
+
+	lockOut(rl, "203.0.113.3")
+	if _, ok := rl.reserveRecovery("203.0.113.3"); !ok {
+		t.Fatal("a locked-out source was refused its recovery comparison")
+	}
+	if _, ok := rl.reserveRecovery("203.0.113.3"); ok {
+		t.Fatal("a second recovery comparison was handed out in one window")
+	}
+}
+
+// Handing a reservation back works only for the window it was taken in, and
+// only for a source the limiter still tracks.
+func TestReleaseRecoveryNeedsTheMatchingWindow(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+
+	// An untracked source has nothing to release.
+	rl.releaseRecovery("203.0.113.9", time.Now())
+
+	const ip = "203.0.113.4"
+	lockOut(rl, ip)
+	window, ok := rl.reserveRecovery(ip)
+	if !ok {
+		t.Fatal("locked-out source was refused its recovery comparison")
+	}
+	rl.releaseRecovery(ip, window.Add(-time.Second))
+	if _, ok := rl.reserveRecovery(ip); ok {
+		t.Fatal("a reservation from another window released this window's")
+	}
+	rl.releaseRecovery(ip, window)
+	if _, ok := rl.reserveRecovery(ip); !ok {
+		t.Fatal("the matching window's release did not hand the reservation back")
+	}
+}
+
+// A signed request without a body is not charged to the pre-auth body pool,
+// however small the pool is. Only a request that carries a body is.
+func TestAuthMiddlewareBodylessSignedRequestTakesNoBodyCharge(t *testing.T) {
+	t.Parallel()
+	ed, priv := setupEd25519(t)
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	rl.SetPreAuthBodyBudget(4 * preAuthBodyShareDivisor)
+	var got atomic.Int64
+	h := rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, drainHandler(&got))
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "203.0.113.30:1"
+	signEd25519Request(t, req, nil, priv, time.Now().Unix(), freshNonce(t))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bodyless signed request: status %d, want 200", rec.Code)
 	}
 }

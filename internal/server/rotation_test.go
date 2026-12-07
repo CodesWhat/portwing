@@ -150,6 +150,10 @@ func TestRotationReservedRoutesAndValidation(t *testing.T) {
 				{"GET", "/_portwing/auth/rotation/prepare", "", 405},
 				{"POST", "/_portwing/auth/rotation/prepare", `{}`, 400},
 				{"POST", "/_portwing/auth/rotation/prepare", `{"public_key":"bad"}`, 400},
+				// 32 decoded bytes followed by a character outside the alphabet:
+				// the decode fails after producing a key-sized prefix.
+				{"POST", "/_portwing/auth/rotation/prepare", `{"public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=!"}`, 400},
+				{"POST", "/_portwing/auth/rotation/prepare", `{"public_key":"AAAAAAAAAAAAAAAAAAAAAA=="}`, 400},
 				{"POST", "/_portwing/auth/rotation/abort", `{} {}`, 400},
 				{"POST", "/_portwing/auth/rotation/abort", `{"unknown":true}`, 400},
 				{"POST", "/_portwing/auth/rotation/commit", "{}", 200},
