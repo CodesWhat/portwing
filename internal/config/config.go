@@ -427,10 +427,11 @@ func Load() (*Config, error) {
 }
 
 // MaxAuditBufferSize is the largest AUDIT_BUFFER_SIZE accepted. The ring is
-// allocated up front and walked in full by the export and coalescing paths, so
-// an unbounded size is an unbounded allocation and a per-request cost an
-// unauthenticated caller can drive. 65536 records is far past any useful
-// pull-based retention window.
+// allocated up front and walked in full by every audit export, so an unbounded
+// size is an unbounded allocation and a per-request cost an unauthenticated
+// caller can drive. Coalescing pre-auth denials is an O(1) index lookup and does
+// not scale with the size. 65536 records is far past any useful pull-based
+// retention window.
 const MaxAuditBufferSize = 65536
 
 // MaxIntervalSeconds is the largest seconds value that survives every

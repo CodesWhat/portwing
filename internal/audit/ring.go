@@ -75,18 +75,11 @@ func isPreAuthDenial(r Record) bool {
 	return false
 }
 
-// sameDenial reports whether a and b are the same refusal for coalescing:
-// same event, reason, source, route, outcome, status and budgeted flag. The
-// last three keep a budgeted 200 metrics scrape and a 403 guard denial on the
-// same route from folding into one record that reports the wrong result.
-func sameDenial(a, b Record) bool {
-	return a.Event == b.Event && a.Reason == b.Reason && a.Actor == b.Actor &&
-		a.Method == b.Method && a.Path == b.Path &&
-		a.Outcome == b.Outcome && a.Status == b.Status && a.Budgeted == b.Budgeted
-}
-
-// denialKey is the identity coalesceLocked compares: the fields sameDenial
-// checks. It keys the index of the newest foldable record for each denial.
+// denialKey is the identity coalesceLocked compares: event, reason, source,
+// route, outcome, status and budgeted flag. The last three keep a budgeted 200
+// metrics scrape and a 403 guard denial on the same route from folding into one
+// record that reports the wrong result. It keys the index of the newest foldable
+// record for each denial.
 type denialKey struct {
 	event, reason, actor, method, path, outcome string
 	status                                      int
@@ -132,11 +125,10 @@ type ring struct {
 	size     int   // number of valid entries currently stored
 	capacity int
 	nextCur  uint64 // cursor assigned to the next record
-	preAuth  int    // number of pre-auth denial records currently stored
+	preAuth  int    // pre-auth denial records stored; also the length of the pre queue
 
 	pre     []int // FIFO of pre-auth record slots, oldest first
 	preHead int   // index in pre of the oldest queued slot
-	preLen  int   // queued slots; always equal to preAuth
 
 	byDenial map[denialKey]int // newest stored pre-auth record slot per identity
 	exported uint64            // export watermark: highest cursor returned by an export
@@ -198,7 +190,6 @@ func (rb *ring) push(r Record) {
 		// it is the oldest pre-auth record, so it is the queue front.
 		slot = rb.first
 		if isPreAuthDenial(rb.buf[slot]) {
-			rb.preAuth--
 			rb.popPreAuth()
 			rb.forgetDenial(slot)
 		}
@@ -211,9 +202,8 @@ func (rb *ring) push(r Record) {
 	rb.buf[slot] = r
 	rb.linkNewest(slot)
 	if preAuth {
+		rb.pre[(rb.preHead+rb.preAuth)%len(rb.pre)] = slot
 		rb.preAuth++
-		rb.pre[(rb.preHead+rb.preLen)%len(rb.pre)] = slot
-		rb.preLen++
 		rb.byDenial[keyOf(&r)] = slot
 	}
 }
@@ -266,11 +256,12 @@ func (rb *ring) unlink(slot int) {
 	rb.size--
 }
 
-// popPreAuth drops the front of the pre-auth queue and returns its slot.
+// popPreAuth drops the front of the pre-auth queue, decrements the pre-auth
+// tally, and returns its slot.
 func (rb *ring) popPreAuth() int {
 	slot := rb.pre[rb.preHead]
 	rb.preHead = (rb.preHead + 1) % len(rb.pre)
-	rb.preLen--
+	rb.preAuth--
 	return slot
 }
 
@@ -310,7 +301,7 @@ func (rb *ring) coalesceLocked(r Record) bool {
 // it is the pre-auth queue front, and unlinking it leaves the ring ordered and
 // contiguous. The caller must hold rb.mu.
 func (rb *ring) removeOldestPreAuthLocked() {
-	if rb.preLen == 0 {
+	if rb.preAuth == 0 {
 		return
 	}
 	slot := rb.popPreAuth()
@@ -318,7 +309,6 @@ func (rb *ring) removeOldestPreAuthLocked() {
 	rb.unlink(slot)
 	rb.buf[slot] = Record{}
 	rb.free = append(rb.free, slot)
-	rb.preAuth--
 }
 
 // retainedDisplay owns its storage so even a short request-line substring cannot
@@ -338,24 +328,19 @@ func retainedDisplay(value string, limit int) string {
 // recordsAfter returns records with a cursor greater than after, oldest-first,
 // capped at limit. It also returns the retained cursor window so callers can
 // detect when a requested cursor has already been overwritten. It only reads;
-// exportAfter is the variant an export response uses.
+// exportAfterChecked is the variant an export response uses.
 func (rb *ring) recordsAfter(after uint64, limit int) ([]Record, uint64, uint64) {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
 	return rb.recordsAfterLocked(after, limit)
 }
 
-// exportAfter is recordsAfter for an export response: it also raises the export
-// watermark to the highest cursor it returns, under the same lock, so no fold
-// can land in a record between it being read and the watermark covering it.
-func (rb *ring) exportAfter(after uint64, limit int) ([]Record, uint64, uint64) {
-	return rb.exportAfterChecked(after, limit, false)
-}
-
-// exportAfterChecked is exportAfter for a request that supplied a cursor. When
-// validate is set and after is outside the retained window, the request will be
-// answered 409 and nothing is delivered, so the watermark stays where it was
-// and a later identical denial still folds. The window check and the raise
+// exportAfterChecked is the export read: it raises the export watermark to the
+// highest cursor it returns, under the same lock, so no fold can land in a
+// record between it being read and the watermark covering it. validate is false
+// for a request without a cursor. When validate is set and after is outside the
+// retained window, the request will be answered 409 and nothing is delivered,
+// so the watermark stays where it was and a later identical denial still folds. The window check and the raise
 // share one lock hold, so no fold slips in between a delivered read and the
 // raise.
 func (rb *ring) exportAfterChecked(after uint64, limit int, validate bool) ([]Record, uint64, uint64) {
