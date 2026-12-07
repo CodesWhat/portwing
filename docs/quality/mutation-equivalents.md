@@ -128,6 +128,23 @@ run's survivors are killed by `internal/auth/*_mutation_survivors_test.go`.
 | keys.go:181 | CONDITIONALS_BOUNDARY | `len(parts) > 2` against `>= 2` in `parseKeyLine`. A line of exactly two fields has `parts[2:]` empty, so the comment is the empty string either way |
 | verify.go:475 | CONDITIONALS_BOUNDARY | `skew < 0` against `<= 0`. Negating zero is zero |
 
+## Advisory mutators: auth, server and the rest
+
+Source: advisory run 47854383780 (the six default-off mutators) at c2e345b7, for `auth`, `server`, `config`, `mcp`, `audit`, `banner`, `generic`, `metrics` and `cmd/portwing`. Line numbers are from that run; match by code. The rest of that run's survivors in these packages are killed by the new tests next to each file's existing tests.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| auth rotation.go:277 | INVERT_LOOPCTRL | `continue` against `break` on an empty key in `overlayRotationKeys`. `Current` is validated to 32 bytes just above, so only the last element, `Pending`, can be empty, and ending the inner loop there is the same as running out of elements |
+| auth replay_marks.go:300 | INVERT_LOOPCTRL | `break` against `continue` in `flush` once `dirty` is set. The loop only sets `dirty` and the flag is already true, so the remaining iterations change nothing |
+| banner tty_unix.go:42 | INVERT_BITWISE | `fi.Mode()&os.ModeCharDevice == 0` against `\|`. The mutant skips the early return for files and pipes, and `TIOCGWINSZ` on those fails with `ENOTTY`, which returns 0 on the next lines. The early return is a shortcut, not a different answer |
+| config agentid.go:90 | INVERT_LOGICAL | `errors.Is(err, ErrStateUnavailable) && id != ""` against `\|\|`. `LoadOrCreateAgentID` returns a non-empty ID only together with `ErrStateUnavailable`, so the two operands always agree |
+| mcp mcp.go:497 | INVERT_LOGICAL | `err != nil \|\| fields == nil` in `validRPCError` against `&&`. A decode into `map[string]json.RawMessage` that errors always leaves the map nil, so whenever the left side is true so is the right |
+| mcp mcp.go:526 | INVERT_LOOPCTRL | `continue` against `break` in `firstNonSpace`. `break` inside a `switch` leaves only the switch, so the loop carries on exactly as with `continue` |
+| portwing main.go:303 | INVERT_LOGICAL | `ok && isCharDevice(f)` against `\|\|` in `runHashToken`. A nil or non-character-device file takes `readSecretLine`, which sees `ENOTTY` from the termios call and falls back to the same prompt and plain read |
+| server http.go:415 | INVERT_LOOPCTRL | `continue` against `break` after a failed SIGHUP reload. `break` leaves the `select`, nothing follows it in the `for`, and both skip the success log |
+| server http.go:1449 | INVERT_LOOPCTRL | `continue` against `break` after a failed container refresh. Same shape as above: `break` leaves the `select` and the next tick starts the loop again |
+| audit ring.go:83 | INVERT_LOGICAL | `sameDenial` was replaced by the `denialKey` struct comparison (`keyOf`), so the `&&` chain no longer exists |
+
 ## audit
 
 Source: run 47454012585 (7 lived). Two are killed in `mutation_survivors_test.go`, two were loop bounds in the old O(n) scan inside `removeOldestPreAuthLocked`, which 8d0b0224 replaced with an O(1) slot queue, so they no longer exist.
