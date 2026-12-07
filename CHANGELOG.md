@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Folding an identical pre-auth denial no longer walks the audit ring under its lock. The lookup is constant time now, so a flood of distinct denials inside the 10 second window doesn't cost more as `AUDIT_BUFFER_SIZE` grows. Which record a denial folds into is unchanged.
 - A controller `DRYDOCK_URL` with an uppercase or mixed-case scheme (`HTTPS://`, `Wss://`) now connects like its lowercase form. The `http`/`https` to `ws`/`wss` rewrite was case-sensitive, so `HTTPS://` reached the dialer unconverted and failed.
 - Evicting the oldest pre-auth audit record no longer walks and shifts the whole ring under its lock. It is a constant-time queue pop now, so the cost no longer grows with `AUDIT_BUFFER_SIZE`. Which record goes, and the cursors and counts the audit API returns, are unchanged.
+- A controller whose clock runs ahead of the agent no longer causes a replay-marks file write every second. The crash-protection write is rounded up 10 seconds, and a graceful shutdown still writes exact marks, so there's no refusal window after a clean restart.
 
 ### Security
 
