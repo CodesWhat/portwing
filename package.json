@@ -25,11 +25,11 @@
     "check:web": "node scripts/node-version-contract.mjs && npm run test:web && npm run lint && npm run knip && npm run build && npm run docs:export-contract && npm run links:web && npm run budget:web && npm run lighthouse"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.9",
+    "@biomejs/biome": "2.6.10",
     "@playwright/test": "1.65.2",
     "chrome-launcher": "1.2.3",
-    "knip": "6.50.0",
-    "lighthouse": "13.5.0",
+    "knip": "6.51.0",
+    "lighthouse": "13.7.0",
     "remark-mdx": "3.1.1",
     "remark-parse": "11.0.0",
     "remark-stringify": "11.0.0",

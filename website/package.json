@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@codeswhat/public-analytics": "*",
-    "next": "16.4.6",
+    "next": "16.5.0",
     "postcss": "^8.5.31",
     "react": "^19.2.8",
     "react-dom": "^19.2.8"
