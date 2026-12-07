@@ -42,6 +42,7 @@ next CI Gremlins run.
 | tunnel.go:423, 470 | ARITHMETIC_BASE | `time.After(50 * time.Millisecond)` retry delay inside a select. A mutated delay only changes how long a failing write waits before the next of 10 attempts, and no test can observe that without a sleep over 100ms |
 | tunnel.go:681 | CONDITIONALS_BOUNDARY | `demux != nil && n > 0` against `n >= 0`. A zero-length read decodes to zero bytes and the output is identical |
 | tunnel.go:873 | CONDITIONALS_BOUNDARY | `count < maxExecSessions` inside a `sync.Map.Range`. The early stop only skips counting past the limit, and the function's boolean is `count >= maxExecSessions` either way |
+| client.go:615 | CONDITIONALS_BOUNDARY | `i < 0` against `<= 0` in `controllerWebSocketURL`. An index of 0 means the URL starts with `://`, so the scheme is empty, hits the default case and returns `wsURL` unchanged, the same as the early return |
 
 ## docker
 
@@ -69,7 +70,9 @@ The cap comparisons in `compose.go` (logs tail), `compose_project.go` (name pref
 | middleware.go:763, 768 | CONDITIONALS_BOUNDARY | `Equal(c.window) && compares > 0`. The count cannot be zero while the window still matches, so the boundary is unreachable |
 | middleware.go:948 | CONDITIONALS_BOUNDARY | `r.ContentLength < limit` against `<=` in `preAuthBodyWant`. At `ContentLength == limit` the function returns the declared length or the limit, which are the same number |
 | middleware.go:985, 1000 | CONDITIONALS_BOUNDARY | `total < 0` against `<= 0` in `preAuthBodyFits` and `beginPreAuthBody`. `poolTotalLocked` swaps a zero budget for the default, so `total` is never 0 here |
-| middleware.go:1785 | CONDITIONALS_BOUNDARY | `len(auth) > 7` against `>= 7`. A header of exactly the word Bearer and one space trims to an empty token, which is what the non-matching path returns too |
+| middleware.go:1794 | CONDITIONALS_BOUNDARY | `len(auth) > 7` against `>= 7`. A header of exactly the word Bearer and one space trims to an empty token, which is what the non-matching path returns too |
+| middleware.go:1058 | CONDITIONALS_BOUNDARY | `read <= held` against `<` in `grow`, the re-check under the pool lock. It only differs when another goroutine raised `held` to exactly `read` between the lock-free check and the lock, and the fall-through then charges `target - held` and still returns true. No test can sequence that without a seam in production code |
+| middleware.go:1068 | CONDITIONALS_BOUNDARY | `target > read` against `>=` in `grow`. At equality the second `tryAddLocked(read-held)` repeats the call that just failed with the same amount under the same lock, so it fails again |
 | argon2.go:149 | CONDITIONALS_BOUNDARY | `len(p.Hash) > MaxUint32`, needs a 4 GiB input |
 
 ## metrics
@@ -77,7 +80,7 @@ The cap comparisons in `compose.go` (logs tail), `compose_project.go` (name pref
 | Location | Mutant | Why |
 | --- | --- | --- |
 | collector.go:77, 80 | ARITHMETIC_BASE | `dataRootTimeout`, `dataRootRetryInterval` initializers |
-| collector.go:377 | CONDITIONALS_BOUNDARY | `blockSize <= 0` in `collectDisk` needs a statfs that reports a zero block size |
+| collector.go:378 | CONDITIONALS_BOUNDARY | `blockSize <= 0` in `collectDisk` needs a statfs that reports a zero block size |
 
 ## mcp
 
@@ -97,6 +100,7 @@ The cap comparisons in `compose.go` (logs tail), `compose_project.go` (name pref
 | --- | --- | --- |
 | drydock/adapter.go:42, 54, 55; drydock/sse.go:26 | ARITHMETIC_BASE | const/var initializers (`maxContainerLogBytes`, `followLogWindow`, `followLogGrace`, `sseHeartbeatInterval`) |
 | drydock/adapter.go:628 | CONDITIONALS_BOUNDARY | `len(pending[idx]) > 0` against `>= 0`, appending zero bytes builds the same output |
+| drydock/adapter.go:668 | CONDITIONALS_BOUNDARY | `i < utf8.UTFMax` against `<=` in `incompleteUTF8Suffix`. With four bytes in the tail a UTF-8 lead byte is always a full rune or invalid, which `FullRune` also reports as full, so the extra pass returns 0 like the loop exit |
 
 ## banner
 
@@ -129,5 +133,6 @@ Source: run 47454012585 (7 lived). Two are killed in `mutation_survivors_test.go
 | Location | Mutant | Why |
 | --- | --- | --- |
 | http_export.go:35 | CONDITIONALS_BOUNDARY | `len(rawCursor) > 0` against `>= 0`. A `cursor` key parsed from a URL always carries at least one value, so the empty-slice branch is unreachable |
-| http_export.go:119 | CONDITIONALS_BOUNDARY | `i >= 0` against `> 0` in `parseCursor`. A dot at index 0 either fails the empty-epoch check or, with the mutant, fails `ParseUint` on the whole string, so both return an error |
-| ring.go:262 (now :399) | CONDITIONALS_BOUNDARY | `limit < n` against `<=` in `records`. At equality `n = limit` assigns the same value |
+| http_export.go:124 | CONDITIONALS_BOUNDARY | `i >= 0` against `> 0` in `parseCursor`. A dot at index 0 either fails the empty-epoch check or, with the mutant, fails `ParseUint` on the whole string, so both return an error |
+| ring.go:424 | CONDITIONALS_BOUNDARY | `limit < n` against `<=` in `records`. At equality `n = limit` assigns the same value |
+| ring.go:368 | CONDITIONALS_BOUNDARY | `out[n-1].Cursor > rb.exported` against `>=` in `exportAfterChecked`. At equality the watermark is assigned the value it already holds |

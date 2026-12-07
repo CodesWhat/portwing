@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -676,5 +677,71 @@ func TestPollContainersLogsTickNotifyFailure(t *testing.T) {
 	runPoll(t, a, ctx, cancel, func() bool { return logs.hasMessage("container refresh notify failed") })
 	if got := a.notifyCalls.Load(); got < 2 {
 		t.Fatalf("notify ran %d times, want the initial pass and at least one tick", got)
+	}
+}
+
+// The per-source share is a quarter of the pool, so a body one byte over it is
+// refused and one exactly at it is admitted, on both the pre-admission check and
+// the charge itself.
+func TestPreAuthBodyShareIsAQuarterOfThePool(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	const share = 2 * preAuthBodyGrant
+	rl.SetPreAuthBodyBudget(share * preAuthBodyShareDivisor)
+
+	if !rl.preAuthBodyFits(share) {
+		t.Fatal("a body of exactly the share must fit")
+	}
+	if rl.preAuthBodyFits(share + 1) {
+		t.Fatal("a body one byte over the share must not fit")
+	}
+	if c, ok := rl.beginPreAuthBody("203.0.113.7", share+1); ok {
+		c.release()
+		t.Fatal("a charge one byte over the share must be refused")
+	}
+	c, ok := rl.beginPreAuthBody("203.0.113.7", share)
+	if !ok {
+		t.Fatal("a charge of exactly the share must be admitted")
+	}
+	c.release()
+}
+
+// A zero-byte read is already covered by what a released charge holds (nothing),
+// so it passes the lock-free check on equality instead of reaching the locked
+// path that refuses a released charge.
+func TestPreAuthBodyReleasedChargeZeroReadPassesWithoutLock(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	rl.SetPreAuthBodyBudget(400)
+
+	c, ok := rl.beginPreAuthBody("203.0.113.8", 50)
+	if !ok {
+		t.Fatal("charge refused")
+	}
+	c.release()
+	if !c.grow(0) {
+		t.Fatal("a zero-byte read on a released charge must pass the lock-free check")
+	}
+}
+
+// A zero-length read from the body doesn't ask the pool for anything, so it
+// can't turn a clean EOF into a refusal on a released charge.
+func TestPreAuthBodyReaderZeroByteReadSkipsTheCharge(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	rl.SetPreAuthBodyBudget(400)
+
+	c, ok := rl.beginPreAuthBody("203.0.113.9", 50)
+	if !ok {
+		t.Fatal("charge refused")
+	}
+	c.release()
+	r := &preAuthBodyReader{rc: io.NopCloser(strings.NewReader("")), charge: c, read: 5}
+	n, err := r.Read(make([]byte, 8))
+	if n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("Read = (%d, %v), want (0, EOF)", n, err)
 	}
 }
