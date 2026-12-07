@@ -141,7 +141,7 @@ func TestRingFoldIndexMatchesLinearScan(t *testing.T) {
 					after = ref.next - uint64(rng.Intn(4))
 				}
 				limit := rng.Intn(3)
-				rb.exportAfter(after, limit)
+				rb.exportAfterChecked(after, limit, false)
 				ref.export(after, limit)
 			}
 
@@ -225,7 +225,7 @@ func TestFoldStillHappensBeforeExport(t *testing.T) {
 	if recs := rb.records(0); len(recs) != 1 || recs[0].Count != 3 {
 		t.Fatalf("records = %+v, want one with count 3", recs)
 	}
-	recs, _, _ := rb.exportAfter(0, 0)
+	recs, _, _ := rb.exportAfterChecked(0, 0, false)
 	if len(recs) != 1 || recs[0].Count != 3 {
 		t.Fatalf("export = %+v", recs)
 	}
@@ -252,7 +252,7 @@ func TestExportedRecordsRespectBudget(t *testing.T) {
 	d := preAuthDenial(preAuthTestEpoch, "a", "/a")
 	for i := 0; i < 10; i++ {
 		rb.push(d)
-		rb.exportAfter(0, 0)
+		rb.exportAfterChecked(0, 0, false)
 	}
 	if preAuth, _ := countPreAuth(rb.records(0)); preAuth != 2 || rb.preAuth != 2 {
 		t.Fatalf("pre-auth records = %d (tally %d), want 2", preAuth, rb.preAuth)
@@ -355,3 +355,6 @@ func authFailures(logger *Logger) []Record {
 	}
 	return out
 }
+
+// sameDenial reports whether a and b share a denial identity.
+func sameDenial(a, b Record) bool { return keyOf(&a) == keyOf(&b) }
