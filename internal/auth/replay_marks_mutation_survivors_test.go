@@ -176,3 +176,34 @@ func TestReplayMarks_PruneSpanSaturationEdge(t *testing.T) {
 		}
 	}
 }
+
+// A marks file that is simply absent (missing, or under a path component that
+// is not a directory) is the first-start case and stays silent. A file that
+// exists but cannot be used is warned about.
+func TestLoadReplayMarks_AbsentFileIsSilent(t *testing.T) {
+	const warning = "ignoring replay marks file"
+	dir := t.TempDir()
+	notDir := filepath.Join(dir, "plain-file")
+	if err := os.WriteFile(notDir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		path     string
+		wantWarn bool
+	}{
+		{"missing", filepath.Join(dir, "marks.json"), false},
+		{"parent is a file", filepath.Join(notDir, "marks.json"), false},
+		{"corrupt", notDir, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureSlog(t)
+			if _, ok := loadReplayMarks(tc.path); ok {
+				t.Fatal("loaded marks from an unusable path")
+			}
+			if got := strings.Contains(logs(), warning); got != tc.wantWarn {
+				t.Fatalf("warned = %v, want %v: %q", got, tc.wantWarn, logs())
+			}
+		})
+	}
+}

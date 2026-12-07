@@ -297,3 +297,36 @@ func TestKeyRegistry_EmptyPath(t *testing.T) {
 		t.Errorf("expected 0 keys for empty path")
 	}
 }
+
+// Blank lines and comments are skipped silently. Only a line that fails to
+// parse earns the malformed-line warning.
+func TestParseAuthorizedKeys_SkippedLinesAreNotMalformed(t *testing.T) {
+	logs := captureSlog(t)
+	_, b64 := genPubKeyB64(t)
+	path := writeKeyFile(t, "\n# a comment\ned25519 "+b64+" good\n", 0o600)
+	keys, err := parseAuthorizedKeys(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 1 {
+		t.Fatalf("keys = %d, want 1", len(keys))
+	}
+	if out := logs(); strings.Contains(out, "malformed") {
+		t.Fatalf("blank and comment lines must not warn: %q", out)
+	}
+}
+
+// A duplicate key ID is skipped, and the lines after it still load.
+func TestParseAuthorizedKeys_DuplicateDoesNotStopLoading(t *testing.T) {
+	t.Parallel()
+	_, first := genPubKeyB64(t)
+	_, second := genPubKeyB64(t)
+	content := "ed25519 " + first + " one\ned25519 " + first + " dup\ned25519 " + second + " two\n"
+	keys, err := parseAuthorizedKeys(writeKeyFile(t, content, 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 2 {
+		t.Fatalf("keys = %d, want 2: a duplicate must not end the load", len(keys))
+	}
+}

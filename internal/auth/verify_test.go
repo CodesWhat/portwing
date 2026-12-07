@@ -207,6 +207,25 @@ func TestVerifyRequest_LegacyCompatibilityIsQueryFreeOnly(t *testing.T) {
 			t.Fatalf("expected legacy query signature rejection, got: %v", err)
 		}
 	})
+	t.Run("bare question mark is a query", func(t *testing.T) {
+		reg, lru, pub, priv := testSetup(t)
+		req := httptest.NewRequest(http.MethodGet, "/v1.44/info?", nil)
+		if !req.URL.ForceQuery || req.URL.RawQuery != "" {
+			t.Fatalf("test setup: ForceQuery=%v RawQuery=%q", req.URL.ForceQuery, req.URL.RawQuery)
+		}
+		// Signed over the bare path, the way a legacy signer would, so only
+		// the query rule can reject it.
+		ts, nonce := time.Now().Unix(), randomNonce(t)
+		msg := CanonicalMessage(req.Method, req.URL.Path, BodyHashHex(nil), ts, nonce)
+		keyID := KeyIDForPublicKey(pub)
+		req.Header.Set(HeaderKeyID, keyID)
+		req.Header.Set(HeaderTimestamp, strconv.FormatInt(ts, 10))
+		req.Header.Set(HeaderNonce, nonce)
+		req.Header.Set(HeaderSignature, base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, msg)))
+		if _, err := VerifyRequest(req, nil, reg, lru, 60); !errors.Is(err, ErrBadSignature) {
+			t.Fatalf("expected legacy rejection of a bare question mark, got: %v", err)
+		}
+	})
 }
 
 // copySignatureHeaders returns a request for target carrying the signature
