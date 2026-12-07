@@ -25,6 +25,17 @@ on:
       - 'internal/edge/**'
       - 'internal/integration/**'
       - 'cmd/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'internal/protocol/**'
+      - 'internal/mcp/**'
+      - 'internal/audit/**'
+      - 'internal/pool/**'
+      - 'internal/generic/**'
+      - 'internal/log/**'
+      - 'internal/metrics/**'
+      - 'Dockerfile*'
+      - '.goreleaser.yml'
       - '.github/workflows/quality-integration.yml'
 
 permissions:
