@@ -205,7 +205,7 @@ for p in "${pids[@]}"; do wait "$p" || fail=1; done
 SIGNED_FAIL=0
 if [ "$SIGNED_DURATION" != "0s" ] && [ "$SIGNED_DURATION" != "0m" ]; then
 	echo "soak: signed phase for $SIGNED_DURATION (key id $KEY_ID)…"
-	"$BINDIR/loadgen" -base "$BASE" -scenario signed -signing-key "$KEYDIR/signing.pem" -key-id "$KEY_ID" 		-path /api/v1/containers -concurrency "$CONCURRENCY" -duration "$SIGNED_DURATION" -rate 50 >>"$SUMMARY" || SIGNED_FAIL=1
+	"$BINDIR/loadgen" -base "$BASE" -scenario signed -signing-key "$KEYDIR/signing.pem" -key-id "$KEY_ID" -path /api/v1/containers -concurrency "$CONCURRENCY" -duration "$SIGNED_DURATION" -rate 50 >>"$SUMMARY" || SIGNED_FAIL=1
 fi
 
 kill "$SAMPLER_PID" 2>/dev/null || true
