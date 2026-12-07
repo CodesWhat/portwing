@@ -88,6 +88,34 @@ func TestRunHealthcheckRejectsRedirect(t *testing.T) {
 	}
 }
 
+// The probe caps response headers at 64 KiB, so a runaway answer from the
+// local endpoint fails the check instead of being buffered.
+func TestRunHealthcheckRejectsOversizedHeaders(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		size     int
+		wantCode int
+	}{
+		{"small header", 1 << 10, 0},
+		{"header past 64 KiB", 100 << 10, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Padding", strings.Repeat("a", tc.size))
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+			_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+			t.Setenv("PORT", port)
+			t.Setenv("TLS_CERT", "")
+			var out bytes.Buffer
+			if code := run([]string{"portwing", "healthcheck"}, strings.NewReader(""), &out, &out); code != tc.wantCode {
+				t.Fatalf("exit = %d, want %d: %s", code, tc.wantCode, &out)
+			}
+		})
+	}
+}
+
 func TestRunHealthcheckTimeout(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1); <-r.Context().Done() }))

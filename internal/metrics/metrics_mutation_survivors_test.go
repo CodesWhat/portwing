@@ -5,6 +5,7 @@ package metrics
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/codeswhat/portwing/internal/docker"
 )
@@ -262,6 +264,45 @@ func TestCollectContainersReportsCPUSeconds(t *testing.T) {
 	}
 	if got[0].cpu != 2.5 {
 		t.Fatalf("cpu = %v, want 2.5 seconds", got[0].cpu)
+	}
+}
+
+// A stats failure drops that container and nothing else: the worker keeps
+// taking jobs. With more containers than workers, one worker quitting on its
+// first failure would leave the producer blocked with nobody to receive.
+type failingStatsClient struct {
+	containers int
+	okID       string
+}
+
+func (c *failingStatsClient) ListContainers(context.Context, bool) ([]docker.ContainerJSON, error) {
+	out := make([]docker.ContainerJSON, c.containers)
+	for i := range out {
+		out[i] = docker.ContainerJSON{ID: fmt.Sprintf("c%d", i), Image: "img"}
+	}
+	return out, nil
+}
+
+func (c *failingStatsClient) ContainerStats(_ context.Context, id string) (*docker.ContainerStatsResponse, error) {
+	if id != c.okID {
+		return nil, errors.New("stats unavailable")
+	}
+	return &docker.ContainerStatsResponse{}, nil
+}
+
+func TestCollectContainersSurvivesStatsFailures(t *testing.T) {
+	t.Parallel()
+	const containers = 20 // more than the eight workers
+	client := &failingStatsClient{containers: containers, okID: fmt.Sprintf("c%d", containers-1)}
+	done := make(chan []containerResult, 1)
+	go func() { done <- collectContainers(context.Background(), client) }()
+	select {
+	case got := <-done:
+		if len(got) != 1 || got[0].id != client.okID {
+			t.Fatalf("collected %+v, want only %s", got, client.okID)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("collectContainers stalled after stats failures")
 	}
 }
 
