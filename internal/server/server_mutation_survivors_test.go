@@ -839,3 +839,28 @@ func TestAuthMiddlewareBodylessSignedRequestTakesNoBodyCharge(t *testing.T) {
 		t.Fatalf("bodyless signed request: status %d, want 200", rec.Code)
 	}
 }
+
+// A source takes the shared overflow allowance only when it is untracked and
+// the table is full. An untracked source with room to be tracked, and a tracked
+// source in a full table, are both handled on their own entry.
+func TestReserveLockedComparisonOverflowNeedsUntrackedAndFullTable(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	rl.maxIPs = 2
+
+	c, ok := rl.reserveLockedComparison("203.0.113.1")
+	if !ok || c.held || c.overflow {
+		t.Fatalf("untracked source with room in the table: got %+v ok=%v, want no reservation", c, ok)
+	}
+
+	lockOut(rl, "203.0.113.2")
+	rl.RecordFailure("203.0.113.3")
+	c, ok = rl.reserveLockedComparison("203.0.113.2")
+	if !ok || !c.held || c.overflow || c.key == "" {
+		t.Fatalf("tracked locked source in a full table: got %+v ok=%v, want its own reservation", c, ok)
+	}
+	if rl.overflowCompares != 0 {
+		t.Fatalf("tracked source drew from the shared overflow allowance: %d", rl.overflowCompares)
+	}
+}
