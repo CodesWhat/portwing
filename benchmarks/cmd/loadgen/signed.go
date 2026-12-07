@@ -90,6 +90,7 @@ func classify(r, unsignedShare, badSigShare float64) string {
 }
 
 func randClass(unsignedShare, badSigShare float64) string {
+	// #nosec G404 -- picks the benchmark request class; not security-relevant, signing nonces use crypto/rand.
 	return classify(mrand.Float64(), unsignedShare, badSigShare)
 }
 
