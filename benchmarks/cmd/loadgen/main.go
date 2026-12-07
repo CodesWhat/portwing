@@ -33,6 +33,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/codeswhat/portwing/internal/auth"
 )
 
 type result struct {
@@ -52,6 +54,8 @@ type result struct {
 	LatencyP90Micros int64            `json:"latency_p90_us"`
 	LatencyP99Micros int64            `json:"latency_p99_us"`
 	LatencyMaxMicros int64            `json:"latency_max_us"`
+	// Signed breaks the run down by request class for -scenario signed.
+	Signed map[string]classCounts `json:"signed,omitempty"`
 }
 
 type options struct {
@@ -64,6 +68,13 @@ type options struct {
 	Scenario    string
 	Mode        string
 	SSEHold     time.Duration
+
+	// Signed scenario (-scenario signed).
+	Signer        *signedSigner
+	UnsignedShare float64
+	BadSigShare   float64
+	stats         *signedStats
+	pacer         *pacer
 }
 
 func main() {
@@ -77,12 +88,18 @@ func execute(args []string, stdout, stderr io.Writer) int {
 		base        = flags.String("base", "http://127.0.0.1:3000", "base URL of the Portwing server")
 		method      = flags.String("method", "GET", "HTTP method")
 		path        = flags.String("path", "/_portwing/health", "request path")
-		auth        = flags.String("auth", "", "bearer token (sent as Authorization: Bearer …)")
+		bearer      = flags.String("auth", "", "bearer token (sent as Authorization: Bearer …)")
 		concurrency = flags.Int("concurrency", 20, "concurrent workers")
 		duration    = flags.Duration("duration", 20*time.Second, "run duration")
 		scenario    = flags.String("scenario", "custom", "label for this run")
 		mode        = flags.String("mode", "req", "req | sse")
 		sseHold     = flags.Duration("sse-hold", time.Second, "how long each sse connection is held before close")
+		signingKey  = flags.String("signing-key", "", "signed scenario: path to the Ed25519 private key (PEM) to sign with")
+		keyID       = flags.String("key-id", "", "signed scenario: key id the agent's authorized_keys resolves to (default: derived from the signing key)")
+		unsignedPct = flags.Float64("unsigned-share", 0.10, "signed scenario: share of requests sent unsigned")
+		badSigPct   = flags.Float64("bad-sig-share", 0.10, "signed scenario: share of requests sent with a corrupted signature")
+		genKeypair  = flags.String("gen-keypair", "", "write a throwaway signing.pem and authorized_keys into this existing directory, print the key id, and exit")
+		rate        = flags.Float64("rate", defaultSignedRate, "signed scenario: total requests per second across all workers (0 is unlimited, which overruns the agent's nonce cache)")
 		max429Ratio = flags.Float64("max-429-ratio", defaultMax429Ratio, "fraction of requests allowed to be HTTP 429 (rate limited) before the run fails; 0 makes any 429 fatal, 1 never fails on 429")
 	)
 	if err := flags.Parse(args); err != nil {
@@ -91,6 +108,15 @@ func execute(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
+	if *genKeypair != "" {
+		id, err := writeKeypair(*genKeypair)
+		if err != nil {
+			fmt.Fprintf(stderr, "loadgen: %v\n", err)
+			return 1
+		}
+		fmt.Fprintln(stdout, id)
+		return 0
+	}
 	// NaN compares false against everything, so a bare range check would let
 	// `-max-429-ratio NaN` through and then `ratio > NaN` would never fire.
 	if math.IsNaN(*max429Ratio) || *max429Ratio < 0 || *max429Ratio > 1 {
@@ -98,17 +124,54 @@ func execute(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	out := run(options{
+	opts := options{
 		Base:        *base,
 		Method:      *method,
 		Path:        *path,
-		Auth:        *auth,
+		Auth:        *bearer,
 		Concurrency: *concurrency,
 		Duration:    *duration,
 		Scenario:    *scenario,
 		Mode:        *mode,
 		SSEHold:     *sseHold,
-	})
+	}
+	if *scenario == scenarioSigned {
+		if *mode != "req" {
+			fmt.Fprintf(stderr, "loadgen: -scenario signed needs -mode req, got %q\n", *mode)
+			return 2
+		}
+		if *signingKey == "" {
+			fmt.Fprintln(stderr, "loadgen: -scenario signed needs -signing-key")
+			return 2
+		}
+		if err := validateShares(*unsignedPct, *badSigPct); err != nil {
+			fmt.Fprintf(stderr, "loadgen: %v\n", err)
+			return 2
+		}
+		priv, err := auth.LoadPrivateKey(*signingKey)
+		if err != nil {
+			fmt.Fprintf(stderr, "loadgen: %v\n", err)
+			return 2
+		}
+		signer, err := newSignedSigner(priv, *keyID)
+		if err != nil {
+			fmt.Fprintf(stderr, "loadgen: %v\n", err)
+			return 2
+		}
+		opts.Signer = signer
+		opts.UnsignedShare = *unsignedPct
+		opts.BadSigShare = *badSigPct
+		opts.stats = newSignedStats()
+		if *rate < 0 || math.IsNaN(*rate) || math.IsInf(*rate, 0) {
+			fmt.Fprintf(stderr, "loadgen: -rate must be a finite number >= 0, got %v\n", *rate)
+			return 2
+		}
+		opts.pacer = newPacer(*rate)
+	}
+	out := run(opts)
+	if opts.stats != nil {
+		out.Signed = opts.stats.snapshot()
+	}
 
 	if err := json.NewEncoder(stdout).Encode(out); err != nil {
 		fmt.Fprintf(stderr, "loadgen: encode: %v\n", err)
@@ -116,7 +179,16 @@ func execute(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stderr, "%-18s mode=%-3s conc=%-3d rps=%.0f p50=%dus p99=%dus max=%dus errs=%d\n",
 		out.Scenario, out.Mode, out.Concurrency, out.RPS, out.LatencyP50Micros, out.LatencyP99Micros, out.LatencyMaxMicros, out.ErrorRequests)
-	if err := resultFailure(out, *max429Ratio); err != nil {
+	if out.Signed != nil {
+		v, u, b := out.Signed[classValid], out.Signed[classUnsigned], out.Signed[classBadSig]
+		fmt.Fprintf(stderr, "signed: valid total=%d 2xx=%d 401=%d 429=%d other=%d | unsigned total=%d 401=%d 429=%d other=%d | bad_sig total=%d 401=%d 429=%d other=%d\n",
+			v.Total, v.Ok2xx, v.N401, v.N429, v.Other, u.Total, u.N401, u.N429, u.Ok2xx+u.Other, b.Total, b.N401, b.N429, b.Ok2xx+b.Other)
+	}
+	failure := resultFailure
+	if out.Signed != nil {
+		failure = signedFailure
+	}
+	if err := failure(out, *max429Ratio); err != nil {
 		fmt.Fprintf(stderr, "loadgen: %v\n", err)
 		return 1
 	}
@@ -290,6 +362,20 @@ func doReq(client *http.Client, opts options, recordErr func(error), recordOK fu
 		recordErr(err)
 		return
 	}
+	class := ""
+	opts.pacer.wait()
+	if opts.Signer != nil {
+		// The signed scenario never sends the bearer credential: it is the
+		// signature path under test.
+		req.Header.Del("Authorization")
+		class = randClass(opts.UnsignedShare, opts.BadSigShare)
+		if class != classUnsigned {
+			if err := opts.Signer.sign(req, class == classBadSig); err != nil {
+				recordErr(err)
+				return
+			}
+		}
+	}
 	t0 := time.Now()
 	resp, err := client.Do(req)
 	micros := time.Since(t0).Microseconds()
@@ -305,6 +391,9 @@ func doReq(client *http.Client, opts options, recordErr func(error), recordOK fu
 	if err := resp.Body.Close(); err != nil {
 		recordErr(err)
 		return
+	}
+	if class != "" {
+		opts.stats.record(class, resp.StatusCode)
 	}
 	recordOK(resp.StatusCode, micros)
 }
