@@ -18,6 +18,12 @@ cd "${module_directory}"
 
 go mod verify
 
+if ! tidy_diff="$(go mod tidy -diff 2>&1)"; then
+	echo "go.mod/go.sum are not tidy; run 'go mod tidy' and commit:" >&2
+	echo "${tidy_diff}" >&2
+	exit 1
+fi
+
 format_diff="$(gofmt -l .)"
 if [ -n "${format_diff}" ]; then
 	echo "gofmt differences found; run 'gofmt -w .' and commit:" >&2
@@ -43,7 +49,7 @@ if [ "${#packages[@]}" -eq 0 ]; then
 fi
 
 coverage_file="${artifact_directory}/coverage.out"
-go test -race -covermode=atomic -coverprofile="${coverage_file}" ${packages[@]+"${packages[@]}"}
+go test -race -shuffle=on -covermode=atomic -coverprofile="${coverage_file}" ${packages[@]+"${packages[@]}"}
 
 # Raised from 96 to 97 on 2026-09-02. dev/v0.9 measures 97.4% (run
 # 33684784256, job 100429523414, commit 7f61a77) and measured 97.3% for the
