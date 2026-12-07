@@ -7,8 +7,9 @@
 //
 // Usage: node scripts/ci/renovate-age-check.mjs <pr-number> [--min-days N]
 // Exit:  1 if any dependency is YOUNG, 2 if any is UNKNOWN and none is YOUNG, else 0.
-// Image references in Dockerfiles and compose files are listed as UNCHECKED and
-// do not change the exit code.
+// Image references in Dockerfiles and compose files pinned as name:tag@sha256:digest
+// are checked against Docker Hub. Other registries are listed as UNCHECKED and do
+// not change the exit code.
 
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
@@ -121,6 +122,39 @@ async function actionPublished(dep, ghApi) {
   );
 }
 
+const IMAGE_REF = /^([^:@]+)(?::([^:@/]+))?@(sha256:[0-9a-f]+)$/u;
+
+/**
+ * Splits a pinned Docker Hub reference into repository path, tag and digest.
+ * Returns null for other registries and for references without a digest.
+ */
+function parseHubImage(ref) {
+  const m = IMAGE_REF.exec(ref);
+  if (!m) {
+    return null;
+  }
+  let path = m[1].replace(/^(?:index\.)?docker\.io\//u, "");
+  const parts = path.split("/");
+  if (parts.length > 1 && (parts[0].includes(".") || parts[0] === "localhost")) {
+    return null;
+  }
+  if (parts.length === 1) {
+    path = `library/${path}`;
+  }
+  return { path, tag: m[2] ?? "latest", digest: m[3] };
+}
+
+async function imagePublished(image, fetchJson) {
+  const tag = await fetchJson(
+    `https://hub.docker.com/v2/repositories/${image.path}/tags/${encodeURIComponent(image.tag)}`,
+  );
+  if (tag?.digest === image.digest) {
+    return tag.last_updated ?? null;
+  }
+  const match = tag?.images?.find((entry) => entry?.digest === image.digest);
+  return match?.last_pushed ?? null;
+}
+
 /**
  * Looks up the publish time. `fetchJson(url)` and `ghApi(path)` are injected so
  * tests never touch the network. Returns an ISO string or null.
@@ -140,6 +174,9 @@ async function publishedAt(dep, { fetchJson, ghApi }) {
     if (dep.ecosystem === "action") {
       return await actionPublished(dep, ghApi);
     }
+    if (dep.ecosystem === "image") {
+      return await imagePublished(parseHubImage(dep.name), fetchJson);
+    }
   } catch {
     return null;
   }
@@ -150,7 +187,7 @@ async function publishedAt(dep, { fetchJson, ghApi }) {
 export async function evaluate(deps, { now, minDays, fetchJson, ghApi }) {
   const rows = [];
   for (const dep of deps) {
-    if (dep.ecosystem === "image") {
+    if (dep.ecosystem === "image" && !parseHubImage(dep.name)) {
       rows.push({ ...dep, published: null, ageDays: null, status: "UNCHECKED" });
       continue;
     }
