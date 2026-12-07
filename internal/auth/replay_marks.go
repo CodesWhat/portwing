@@ -257,6 +257,13 @@ func (m *replayMarks) record(key string, ts, nowUnix int64) {
 		return
 	}
 	snap := m.snapshotLocked()
+	// Keep padding other keys have not consumed yet, so this write does not
+	// drop their crash protection.
+	for k, d := range m.durable {
+		if v, ok := snap[k]; ok && d > v {
+			snap[k] = d
+		}
+	}
 	if padded := min(ts+replayMarksSyncLead, nowUnix+m.window); padded > snap[key] {
 		snap[key] = padded
 	}
@@ -285,8 +292,10 @@ func (m *replayMarks) flush() error {
 	m.mu.Lock()
 	snap := m.snapshotLocked()
 	dirty := false
+	// A clean shutdown has seen every request, so it writes exact marks, even
+	// when that lowers a mark a crash-protection write padded.
 	for k, v := range snap {
-		if v > m.durable[k] {
+		if v != m.durable[k] {
 			dirty = true
 			break
 		}
@@ -319,19 +328,18 @@ func (m *replayMarks) pruneSpan() int64 {
 	return max(replayMarksPruneSpan, 2*m.window)
 }
 
-// snapshotLocked copies cur, raised to any padded mark already durable so a
-// later write never moves a mark backwards, without entries more than pruneSpan
-// below the highest. The caller holds mu.
+// snapshotLocked copies cur without entries more than pruneSpan below the
+// highest. The caller holds mu.
 func (m *replayMarks) snapshotLocked() map[string]int64 {
-	merged := make(map[string]int64, len(m.cur))
 	var top int64
-	for k, v := range m.cur {
-		merged[k] = max(v, m.durable[k])
-		top = max(top, merged[k])
+	for _, v := range m.cur {
+		if v > top {
+			top = v
+		}
 	}
 	span := m.pruneSpan()
-	snap := make(map[string]int64, len(merged))
-	for k, v := range merged {
+	snap := make(map[string]int64, len(m.cur))
+	for k, v := range m.cur {
 		if v >= top-span {
 			snap[k] = v
 		}

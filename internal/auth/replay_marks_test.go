@@ -870,3 +870,33 @@ func TestReplayMarks_PaddedMarkCappedAtSkewWindow(t *testing.T) {
 		t.Fatalf("reloaded mark = %d, want %d", got, capped)
 	}
 }
+
+// A graceful shutdown has seen every request, so its flush writes the exact
+// mark, not the crash-protection padding, and the next process has no refusal
+// window.
+func TestReplayMarks_GracefulFlushWritesExactMarks(t *testing.T) {
+	reg, _, pub, priv := testSetup(t)
+	now := marksBase
+	pinVerifyClock(t, now)
+	dir := t.TempDir()
+	a := marksCache(t, dir, now.Add(-time.Minute))
+	mark := now.Unix() + 5
+	if err := verifyMarks(reg, a, signedFor(t, "v2", priv, pub, mark, randomNonce(t))); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMarksFile(t, dir).Marks[keyIDOf(pub)]; got != mark+replayMarksSyncLead {
+		t.Fatalf("sync write = %d, want the padded %d", got, mark+replayMarksSyncLead)
+	}
+	if err := a.FlushReplayMarks(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMarksFile(t, dir).Marks[keyIDOf(pub)]; got != mark {
+		t.Fatalf("flushed mark = %d, want the exact %d", got, mark)
+	}
+
+	b := marksCache(t, dir, now)
+	if err := verifyMarks(reg, b, signedFor(t, "v2", priv, pub, mark+1, randomNonce(t))); err != nil {
+		t.Fatalf("mark+1 after a graceful restart: %v", err)
+	}
+	wantSkew(t, verifyMarks(reg, b, signedFor(t, "v2", priv, pub, mark, randomNonce(t))))
+}
