@@ -12,7 +12,7 @@
     "lint": "biome check .",
     "lint:fix": "biome check --fix .",
     "format": "biome format --write .",
-    "test:web": "node --test analytics/src/contract.test.ts scripts/*.test.mjs && npm --workspace website run test:headers",
+    "test:web": "node --test analytics/src/contract.test.ts scripts/*.test.mjs scripts/ci/renovate-age-check.test.mjs && npm --workspace website run test:headers",
     "knip": "knip",
     "test:browser": "playwright test",
     "docs:archive": "node scripts/docs-archive-cut.mjs",
