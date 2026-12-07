@@ -119,7 +119,19 @@ jobs:
       - name: Run compose parse-only tier
         # Real `docker compose config` against stacks Portwing writes; needs
         # the compose plugin but not the daemon.
-        run: go test -tags=integration -count=1 -timeout=5m -race -run '^(TestComposeConfig(StackEnvQuoting|PerFileModes|ProjectNaming)|TestEnvFileRoundTripsThroughDockerComposeConfig)$' ./internal/docker/
+        # Fails if the tier skips or the real-CLI name check never passes, which
+        # is what happens when the compose plugin is missing.
+        run: |
+          set -euo pipefail
+          go test -tags=integration -count=1 -v -timeout=5m -race -run '^(TestComposeConfig(StackEnvQuoting|PerFileModes|ProjectNaming)|TestEnvFileRoundTripsThroughDockerComposeConfig|TestComposeNameDetection_MatchesRealCLI)$' ./internal/docker/ | tee "${RUNNER_TEMP}/compose-tier.log"
+          if grep -q -- '--- SKIP' "${RUNNER_TEMP}/compose-tier.log"; then
+            echo "Compose parse-only tier skipped; the compose plugin is not available" >&2
+            exit 1
+          fi
+          if ! grep -q -- '--- PASS: TestComposeNameDetection_MatchesRealCLI' "${RUNNER_TEMP}/compose-tier.log"; then
+            echo "TestComposeNameDetection_MatchesRealCLI did not pass" >&2
+            exit 1
+          fi
 
       - name: Run Sockguard preset tests
         # Fails if the evaluator tests skip, which is what happens when the

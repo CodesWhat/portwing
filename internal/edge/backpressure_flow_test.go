@@ -641,6 +641,62 @@ func TestBackoffNotResetByConnectionDroppingRightAfterWelcome(t *testing.T) {
 	}
 }
 
+// Reconnect delays double from ReconnectDelay and stop at MaxReconnectDelay.
+func TestRunBackoffClampsToMax(t *testing.T) {
+	// Deliberately NOT t.Parallel(): overrides the package-level reconnectWait var.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const n = 4
+	var mu sync.Mutex
+	var delays []time.Duration
+	oldWait := reconnectWait
+	reconnectWait = func(d time.Duration) <-chan time.Time {
+		mu.Lock()
+		delays = append(delays, d)
+		if len(delays) >= n {
+			cancel()
+		}
+		mu.Unlock()
+		ch := make(chan time.Time, 1)
+		ch <- time.Now()
+		return ch
+	}
+	t.Cleanup(func() { reconnectWait = oldWait })
+
+	addr := freeAddr(t)
+	c := newWireClient(t, &config.Config{
+		DrydockURL:        srv.URL,
+		HeartbeatInterval: 30,
+		WelcomeTimeout:    5,
+		ReconnectDelay:    1,
+		MaxReconnectDelay: 2,
+		DDPollInterval:    300,
+		BindAddress:       "127.0.0.1",
+		Port:              portFrom(addr),
+		SkipDFCollection:  true,
+	})
+	_ = c.Run(ctx)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(delays) < n {
+		t.Fatalf("recorded %d reconnect delays, want %d", len(delays), n)
+	}
+	nominal := time.Second
+	for i, d := range delays[:n] {
+		if d < time.Duration(float64(nominal)*0.75) || d > time.Duration(float64(nominal)*1.25) {
+			t.Fatalf("delay[%d] = %v, want about %v (doubling must clamp at MaxReconnectDelay)", i, d, nominal)
+		}
+		nominal = min(nominal*2, 2*time.Second)
+	}
+}
+
 // The stability window starts at the welcome, not at connect: a connection
 // whose handshake took longer than minStableConnection but that drops 2s after
 // the welcome is not stable and must not reset the backoff.
