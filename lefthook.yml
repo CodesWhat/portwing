@@ -23,7 +23,7 @@
 # CI; the required check contexts are unchanged.
 #
 # Tools that may not be installed locally (govulncheck, actionlint, zizmor) are
-# skipped when absent — CI still enforces them.
+# non-fatal when absent (they print an install hint) — CI still enforces them.
 
 commit-msg:
   commands:
@@ -153,9 +153,10 @@ pre-push:
     # reachable-CVE answer on its own. CI's "Go CI / Govulncheck" job runs
     # scripts/ci/go-govulncheck.sh on every PR and covers the rest.
     govulncheck:
-      run: govulncheck ./...
+      run: |
+        command -v govulncheck >/dev/null 2>&1 || { echo 'govulncheck not installed: go install golang.org/x/vuln/cmd/govulncheck@latest (CI still enforces it)'; exit 0; }
+        govulncheck ./...
       skip:
-        - run: '! command -v govulncheck >/dev/null 2>&1'
         - run: 'grep -qx delete "$(git rev-parse --git-dir)/portwing-prepush-scope" 2>/dev/null'
         - run: '! bash scripts/ci/changed-go-packages.sh --files {1} | grep -Eq "^(go\.mod|go\.sum)$"'
       priority: 6
@@ -171,17 +172,17 @@ pre-push:
 
     actionlint:
       glob: '.github/workflows/*.yml'
-      run: actionlint
-      skip:
-        - run: '! command -v actionlint >/dev/null 2>&1'
+      run: |
+        command -v actionlint >/dev/null 2>&1 || { echo 'actionlint not installed: brew install actionlint (CI still enforces it)'; exit 0; }
+        actionlint
       priority: 8
       timeout: 30s
 
     zizmor:
       glob: '.github/workflows/*.yml'
-      run: zizmor .github/workflows/
-      skip:
-        - run: '! command -v zizmor >/dev/null 2>&1'
+      run: |
+        command -v zizmor >/dev/null 2>&1 || { echo 'zizmor not installed: brew install zizmor (CI still enforces it)'; exit 0; }
+        zizmor .github/workflows/
       priority: 9
       timeout: 30s
 
