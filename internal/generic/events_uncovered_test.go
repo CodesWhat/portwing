@@ -5,6 +5,7 @@ package generic
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http/httptest"
@@ -148,6 +149,47 @@ func TestPumpUpstreamMarshalError(t *testing.T) {
 	case data := <-client.events:
 		t.Fatalf("client.events unexpectedly received data: %s", data)
 	default:
+	}
+}
+
+// TestPumpUpstreamMarshalErrorKeepsPumping: one event that fails to marshal is
+// skipped, and the events behind it are still delivered.
+func TestPumpUpstreamMarshalErrorKeepsPumping(t *testing.T) {
+	t.Parallel()
+
+	b := NewEventBroadcaster(nil)
+	calls := 0
+	b.marshalEvent = func(v any) ([]byte, error) {
+		calls++
+		if calls == 1 {
+			return nil, errors.New("stub marshal failure")
+		}
+		return json.Marshal(v)
+	}
+	client := &sseClient{id: "c1", events: make(chan []byte, 2)}
+	b.mu.Lock()
+	b.clients[client.id] = client
+	b.mu.Unlock()
+
+	eventCh := make(chan docker.DockerEvent, 2)
+	for _, id := range []string{"first", "second"} {
+		eventCh <- docker.DockerEvent{
+			Type:   "container",
+			Action: "start",
+			Actor:  docker.Actor{ID: id, Attributes: map[string]string{"name": id}},
+		}
+	}
+	close(eventCh)
+
+	b.pumpUpstream(eventCh)
+
+	select {
+	case data := <-client.events:
+		if !strings.Contains(string(data), `"second"`) {
+			t.Fatalf("delivered %s, want the second event", data)
+		}
+	default:
+		t.Fatal("the event after a marshal failure was never delivered")
 	}
 }
 

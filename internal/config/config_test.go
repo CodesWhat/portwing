@@ -454,6 +454,9 @@ func TestListenAddressBracketsIPv6(t *testing.T) {
 		{name: "ipv4 loopback", bind: "127.0.0.1", port: "3000", want: "127.0.0.1:3000"},
 		{name: "hostname", bind: "localhost", port: "3000", want: "localhost:3000"},
 		{name: "empty bind is wildcard", bind: "", port: "3000", want: ":3000"},
+		{name: "closing bracket only is not stripped", bind: "host]", port: "3000", want: "host]:3000"},
+		{name: "lone closing bracket", bind: "]", port: "3000", want: "]:3000"},
+		{name: "opening bracket only is not stripped", bind: "[host", port: "3000", want: "[host:3000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

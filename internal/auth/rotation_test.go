@@ -622,3 +622,58 @@ func TestUnreadableManagedStateNeverBootstrapsEitherMode(t *testing.T) {
 		t.Fatal("ignored unreadable private state")
 	}
 }
+
+func overlayTestKey(t *testing.T) ed25519.PublicKey {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pub
+}
+
+// A persisted rotation whose root is not a valid 8-byte hex ID is rejected,
+// whether the decoding failed (and still returned 8 bytes) or the length is
+// simply wrong.
+func TestOverlayRotationKeys_RejectsInvalidRootID(t *testing.T) {
+	t.Parallel()
+	for _, root := range []string{"0102", "0102030405060708zz", "zz"} {
+		rotations := map[string]rotationKeys{root: {Current: overlayTestKey(t)}}
+		if _, err := overlayRotationKeys(map[string]*AuthorizedKey{}, rotations); err == nil {
+			t.Errorf("root %q accepted", root)
+		}
+	}
+}
+
+// A rotation for a root that is not registered is skipped without ending the
+// pass, so a registered root's rotation still applies.
+func TestOverlayRotationKeys_OrphanRotationDoesNotStopTheRest(t *testing.T) {
+	t.Parallel()
+	const realRoot = "ffffffffffffffff"
+	current := overlayTestKey(t)
+	roots := map[string]*AuthorizedKey{realRoot: {KeyID: realRoot}}
+	rotations := map[string]rotationKeys{realRoot: {Current: current}}
+	for i := 1; i <= 200; i++ {
+		rotations[fmt.Sprintf("%016x", i)] = rotationKeys{Current: current}
+	}
+	merged, err := overlayRotationKeys(roots, rotations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if merged[KeyIDForPublicKey(current)] == nil {
+		t.Fatal("the registered root's rotated key was dropped")
+	}
+}
+
+// Two roots whose rotations name the same key conflict, even though neither
+// key ID belongs to a root.
+func TestOverlayRotationKeys_RejectsSharedRotationKey(t *testing.T) {
+	t.Parallel()
+	const rootA, rootB = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+	shared := overlayTestKey(t)
+	roots := map[string]*AuthorizedKey{rootA: {KeyID: rootA}, rootB: {KeyID: rootB}}
+	rotations := map[string]rotationKeys{rootA: {Current: shared}, rootB: {Current: shared}}
+	if _, err := overlayRotationKeys(roots, rotations); err == nil {
+		t.Fatal("two roots rotating to the same key were accepted")
+	}
+}

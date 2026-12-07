@@ -393,6 +393,37 @@ func TestToolContainerStats_EmptyID(t *testing.T) {
 	}
 }
 
+// A tool whose arguments do not decode cleanly, or carry no id, is refused
+// with the id message, not handed to Docker. The duplicate "id" key leaves a
+// usable ID behind while still failing the decode.
+func TestContainerTools_RefuseBadArgumentsWithIDMessage(t *testing.T) {
+	for _, tool := range []string{"container_logs", "container_stats"} {
+		for name, args := range map[string]string{
+			"missing id":        `{}`,
+			"empty id":          `{"id":""}`,
+			"decode error":      `{"id":"abc123","id":5}`,
+			"wrong tail type":   `{"id":"abc123","tail":"many"}`,
+			"unrelated payload": `{"name":"abc123"}`,
+		} {
+			if tool == "container_stats" && name == "wrong tail type" {
+				continue // stats takes no tail
+			}
+			t.Run(tool+"/"+name, func(t *testing.T) {
+				h, shutdown := newTestHandler(t)
+				defer shutdown()
+				rr := postMCPRaw(h, `{"jsonrpc":"2.0","id":60,"method":"tools/call","params":{"name":"`+tool+`","arguments":`+args+`}}`)
+				result := extractToolResult(t, decodeResponse(t, rr))
+				if isErr, _ := result["isError"].(bool); !isErr {
+					t.Fatal("expected isError=true")
+				}
+				if text := extractTextContent(t, result); !strings.Contains(text, "id is required") {
+					t.Fatalf("text = %q, want the id message", text)
+				}
+			})
+		}
+	}
+}
+
 // ---- container_logs tail clamping ---------------------------------------
 
 // tailCapture records the "tail" query-string value the stub logs endpoint

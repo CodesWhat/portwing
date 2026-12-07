@@ -3,6 +3,7 @@
 package auth
 
 import (
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -127,5 +128,62 @@ func TestAppendLockedLine_WriteFailureKeepsItsCause(t *testing.T) {
 	err := appendLockedLine("/dev/full", "ed25519 AAAA", nil)
 	if !errors.Is(err, syscall.ENOSPC) {
 		t.Fatalf("err = %v, want it to wrap ENOSPC", err)
+	}
+}
+
+// scanAuthorizedKeysForBurn must classify every line on its own terms: a plain
+// comment is not a burn, a key line is not a comment, and a burn line is read
+// whether or not its neighbours are malformed.
+func TestScanAuthorizedKeysForBurn_LineClassification(t *testing.T) {
+	t.Parallel()
+	digest := sha256.Sum256([]byte("expected"))
+	burn := enrollmentBurnLine(digest)
+	badDigest := "# " + enrollmentBurnMarker + " " + enrollmentBurnPrefix + "zz"
+	noValue := "# " + enrollmentBurnMarker
+	for _, tc := range []struct {
+		name string
+		data string
+		want burnScan
+	}{
+		{"plain comment", "# just a note about keys", burnScan{}},
+		{"lone hash", "#", burnScan{}},
+		{"marker without leading hash", "x " + enrollmentBurnMarker + " " + enrollmentBurnPrefix + "00", burnScan{}},
+		{"matching burn", burn, burnScan{matched: true, anyBurn: true}},
+		{"enrolled key", "ed25519 AAAA enrolled:abc", burnScan{enrolledKey: true}},
+		{"two field key line", "ed25519 AAAA", burnScan{}},
+		{"key line with another comment", "ed25519 AAAA comment", burnScan{}},
+		{"comment line mentioning enrolled", "# a enrolled:abc", burnScan{}},
+		{"malformed burn then matching burn", noValue + "\n" + burn, burnScan{matched: true, malformed: true, anyBurn: true}},
+		{"invalid digest then matching burn", badDigest + "\n" + burn, burnScan{matched: true, malformed: true, anyBurn: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := scanAuthorizedKeysForBurn(tc.data, digest); got != tc.want {
+				t.Fatalf("scan = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A file the creator made but that already holds bytes by the time the append
+// runs (the check callback writes some) is still the creator's first line, so
+// the directory entry is persisted. Moving the directory away makes that sync
+// fail where it can be seen.
+func TestAppendLockedLine_CreatorSyncsDirectoryEvenWhenFileHoldsBytes(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	dir := filepath.Join(root, "keys")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "authorized_keys")
+	err := appendLockedLine(path, "ed25519 AAAA", func(f *os.File) error {
+		if _, werr := f.WriteString("# earlier\n"); werr != nil {
+			return werr
+		}
+		return os.Rename(dir, filepath.Join(root, "moved"))
+	})
+	if err == nil || !strings.Contains(err.Error(), "persisting authorized_keys directory entry") {
+		t.Fatalf("err = %v, want the directory sync failure", err)
 	}
 }

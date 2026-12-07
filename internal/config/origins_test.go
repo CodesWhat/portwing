@@ -214,3 +214,13 @@ func TestIPv4MappedOriginUsesTheBrowserForm(t *testing.T) {
 		t.Error("the dotted form, which a browser never sends, matched")
 	}
 }
+
+// An opaque URL such as "http:example.com" is refused for its shape, not for
+// the missing host it happens to produce.
+func TestCanonicalRejectsOpaqueURLByShape(t *testing.T) {
+	t.Parallel()
+	_, err := canonical("http:example.com")
+	if err == nil || !strings.Contains(err.Error(), "no userinfo, path, query or fragment") {
+		t.Fatalf("canonical(opaque) error = %v, want the shape error", err)
+	}
+}
