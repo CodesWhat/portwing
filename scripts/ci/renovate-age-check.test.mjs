@@ -136,7 +136,7 @@ test("evaluate classifies each ecosystem and exits 1 when anything is young", as
   assert.equal(formatRow(rows[0]), "posthog-js 1.457.6 2026-12-04T00:00:00Z 3.0d YOUNG");
 });
 
-test("evaluate exits 2 for unknown only and 0 when everything is old or unchecked", async () => {
+test("evaluate exits 2 for unknown only and 0 when everything is old", async () => {
   const deps = parseDiff(DIFF).filter((d) => d.ecosystem !== "npm");
   const old = {
     "repos/actions/checkout/releases/tags/v6.0.1": { published_at: "2026-10-01T00:00:00Z" },
@@ -153,10 +153,81 @@ test("evaluate exits 2 for unknown only and 0 when everything is old or unchecke
   const all = {
     ...old,
     "https://proxy.golang.org/golang.org/x/net/@v/v0.63.0.info": { Time: "2026-10-04T00:00:00Z" },
+    "https://hub.docker.com/v2/repositories/library/golang/tags/1.27.4-alpine": {
+      digest: "sha256:abc",
+      last_updated: "2026-10-05T00:00:00Z",
+    },
   };
   const clean = await evaluate(deps, { ...opts, ...fakes(all) });
-  assert.equal(clean.rows.find((r) => r.ecosystem === "image").status, "UNCHECKED");
+  assert.equal(clean.rows.find((r) => r.ecosystem === "image").status, "OK");
   assert.equal(clean.exitCode, 0);
+});
+
+const HUB_URL = "https://hub.docker.com/v2/repositories/library/golang/tags/1.27.4-alpine";
+const NEW_DIGEST = `sha256:${"7".repeat(64)}`;
+const imageDep = (ref) => ({ ecosystem: "image", name: ref, version: "", file: "Dockerfile" });
+const imageOpts = { now: new Date("2026-12-07T00:00:00Z"), minDays: 14 };
+
+test("evaluate dates a Docker Hub image by the tag digest and last_updated", async () => {
+  const table = { [HUB_URL]: { digest: NEW_DIGEST, last_updated: "2026-11-16T00:00:00Z" } };
+  const { rows, exitCode } = await evaluate([imageDep(`golang:1.27.4-alpine@${NEW_DIGEST}`)], {
+    ...imageOpts,
+    ...fakes(table),
+  });
+  assert.equal(rows[0].status, "OK");
+  assert.equal(rows[0].published, "2026-11-16T00:00:00Z");
+  assert.equal(Math.round(rows[0].ageDays), 21);
+  assert.equal(exitCode, 0);
+});
+
+test("evaluate dates a Docker Hub image by a matching images[] entry", async () => {
+  const table = {
+    "https://hub.docker.com/v2/repositories/acme/tool/tags/2.0": {
+      digest: "sha256:other",
+      last_updated: "2026-12-06T00:00:00Z",
+      images: [
+        { digest: "sha256:arm", last_pushed: "2026-12-06T00:00:00Z" },
+        { digest: NEW_DIGEST, last_pushed: "2026-11-01T00:00:00Z" },
+      ],
+    },
+  };
+  const { rows } = await evaluate([imageDep(`acme/tool:2.0@${NEW_DIGEST}`)], {
+    ...imageOpts,
+    ...fakes(table),
+  });
+  assert.equal(rows[0].published, "2026-11-01T00:00:00Z");
+  assert.equal(rows[0].status, "OK");
+});
+
+test("evaluate reports UNKNOWN when no Docker Hub digest matches", async () => {
+  const table = {
+    [HUB_URL]: {
+      digest: "sha256:other",
+      last_updated: "2026-11-16T00:00:00Z",
+      images: [{ digest: "sha256:arm", last_pushed: "2026-11-16T00:00:00Z" }],
+    },
+  };
+  const { rows, exitCode } = await evaluate([imageDep(`golang:1.27.4-alpine@${NEW_DIGEST}`)], {
+    ...imageOpts,
+    ...fakes(table),
+  });
+  assert.equal(rows[0].status, "UNKNOWN");
+  assert.equal(exitCode, 2);
+});
+
+test("evaluate leaves non-Docker Hub images UNCHECKED without fetching", async () => {
+  const { rows, exitCode } = await evaluate(
+    [
+      imageDep(`ghcr.io/acme/tool:1.0@${NEW_DIGEST}`),
+      imageDep(`quay.io/acme/tool:1.0@${NEW_DIGEST}`),
+    ],
+    { ...imageOpts, fetchJson: () => assert.fail("fetched"), ghApi: () => assert.fail("fetched") },
+  );
+  assert.deepEqual(
+    rows.map((r) => r.status),
+    ["UNCHECKED", "UNCHECKED"],
+  );
+  assert.equal(exitCode, 0);
 });
 
 test("parseArgs defaults to 14 days and validates input", () => {
