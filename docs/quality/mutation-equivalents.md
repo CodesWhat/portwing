@@ -155,3 +155,16 @@ Source: run 47454012585 (7 lived). Two are killed in `mutation_survivors_test.go
 | http_export.go:124 | CONDITIONALS_BOUNDARY | `i >= 0` against `> 0` in `parseCursor`. A dot at index 0 either fails the empty-epoch check or, with the mutant, fails `ParseUint` on the whole string, so both return an error |
 | ring.go:424 | CONDITIONALS_BOUNDARY | `limit < n` against `<=` in `records`. At equality `n = limit` assigns the same value |
 | ring.go:368 | CONDITIONALS_BOUNDARY | `out[n-1].Cursor > rb.exported` against `>=` in `exportAfterChecked`. At equality the watermark is assigned the value it already holds |
+
+## Advisory mutators: edge, adapter, docker
+
+Source: advisory (non-gating) mutators from run 47854383780. 35 lived in these three packages: 17 are killed by new tests (`advisory_survivors_test.go` in edge, docker and adapter/drydock, `containers_advisory_test.go` in adapter), 18 are recorded here.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| edge/client.go:1220, 1228, 1256, 1268, 1276, 1284, 1292, 1299, 1309, 1322, 1335, 1344 | INVERT_LOOPCTRL | Every one is a `continue` inside a `case` of the `switch env.Type` in `readPump`. As a `break` it leaves the switch instead of the loop, and nothing follows the switch in the loop body, so the next iteration starts the same way |
+| edge/client.go:2161, 2169 | INVERT_LOOPCTRL | A `continue` inside `case <-pollTicker.C` of the `select` in the `writePump` poll goroutine. As a `break` it leaves the select, and nothing follows the select in the loop body, so the loop goes round again either way |
+| edge/tunnel.go:628 | INVERT_LOOPCTRL | `break` against `continue` in `execDemuxer.decode` when the header is still incomplete. The header copy takes `min(room, len(chunk)-r)` bytes, so an incomplete header means `r == len(chunk)` and the loop condition ends it anyway |
+| edge/client.go:748 | INVERT_LOGICAL | `errors.Is(err, websocket.ErrBadHandshake) && resp != nil` as `\|\|`. gorilla's `DialContext` only returns a non-nil response alongside `ErrBadHandshake`, so no dial produces a 404 response with any other error |
+| docker/compose_procgroup_linux.go:167 | INVERT_LOOPCTRL | `continue` against `break` on a non-numeric `/proc` entry in `liveGroupMembers`. `ReadDir` sorts by name and every PID name sorts before any letter-led entry such as `cpuinfo`, so no PID follows the first non-numeric one |
+| docker/compose_registry_config.go:507 | INVERT_LOOPCTRL | `break` against `continue` when scanning `op.auths` for a key that normalizes to the supplied server. With one matching key both pick it. With several, the original takes the first in map order and the mutant the last, and Go randomizes that order, so a test sees one random match either way |
