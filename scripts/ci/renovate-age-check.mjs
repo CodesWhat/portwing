@@ -125,7 +125,7 @@ async function actionPublished(dep, ghApi) {
  * Looks up the publish time. `fetchJson(url)` and `ghApi(path)` are injected so
  * tests never touch the network. Returns an ISO string or null.
  */
-export async function publishedAt(dep, { fetchJson, ghApi }) {
+async function publishedAt(dep, { fetchJson, ghApi }) {
   try {
     if (dep.ecosystem === "npm") {
       const doc = await fetchJson(`https://registry.npmjs.org/${dep.name.replace("/", "%2F")}`);
