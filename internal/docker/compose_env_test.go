@@ -43,6 +43,28 @@ func TestBuildEnvStripsAgentCredentials(t *testing.T) {
 	}
 }
 
+// buildEnv sizes its slice from the process environment, and a slice capacity
+// below zero panics, so an empty or near-empty environment has to still work.
+// Not parallel: it clears the process environment and restores it on cleanup.
+func TestBuildEnvWithEmptyProcessEnvironment(t *testing.T) {
+	saved := os.Environ()
+	t.Cleanup(func() {
+		os.Clearenv()
+		for _, entry := range saved {
+			if key, val, ok := strings.Cut(entry, "="); ok {
+				_ = os.Setenv(key, val)
+			}
+		}
+	})
+	os.Clearenv()
+
+	env := (&ComposeManager{dockerSocket: "/x.sock", apiVersion: "v1.45"}).buildEnv()
+	want := []string{"DOCKER_API_VERSION=1.45", "DOCKER_HOST=unix:///x.sock"}
+	if len(env) != len(want) || env[0] != want[0] || env[1] != want[1] {
+		t.Fatalf("env = %q, want %q", env, want)
+	}
+}
+
 // Not parallel: t.Setenv.
 func TestBuildEnvStripsMetricsCredentialFile(t *testing.T) {
 	t.Setenv("PORTWING_METRICS_AUTH_FILE", "/run/secrets/portwing_metrics_auth")

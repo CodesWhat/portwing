@@ -745,3 +745,23 @@ func TestPreAuthBodyReaderZeroByteReadSkipsTheCharge(t *testing.T) {
 		t.Fatalf("Read = (%d, %v), want (0, EOF)", n, err)
 	}
 }
+
+// TestOverflowWindowOpenKeepsWindowAtExactBoundary pins the overflow window
+// check in overflowWindowOpen. A window exactly rl.window old is still in
+// force, so the shared allowance keeps its start and its spent comparisons.
+// Only a strictly older window restarts.
+func TestOverflowWindowOpenKeepsWindowAtExactBoundary(t *testing.T) {
+	rl := NewRateLimiter()
+	start := time.Unix(1_700_000_000, 0)
+	rl.overflowStart = start
+	rl.overflowCompares = 3
+
+	if got := rl.overflowWindowOpen(start.Add(rl.window)); !got.Equal(start) || rl.overflowCompares != 3 {
+		t.Fatalf("window at exactly rl.window old restarted: start=%v compares=%d", got, rl.overflowCompares)
+	}
+
+	next := start.Add(rl.window + time.Nanosecond)
+	if got := rl.overflowWindowOpen(next); !got.Equal(next) || rl.overflowCompares != 0 {
+		t.Fatalf("window past rl.window did not restart: start=%v compares=%d", got, rl.overflowCompares)
+	}
+}
