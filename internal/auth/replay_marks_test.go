@@ -195,16 +195,19 @@ func TestReplayMarks_NoRefusalWindowAfterRestart(t *testing.T) {
 
 	// B is created at the same instant A accepted.
 	b := marksCache(t, dir, now)
-	if got := b.marks.prior[keyIDOf(pub1)]; got != mark {
-		t.Fatalf("loaded mark = %d, want %d", got, mark)
+	// The synchronous write persisted the mark padded by replayMarksSyncLead.
+	padded := mark + replayMarksSyncLead
+	if got := b.marks.prior[keyIDOf(pub1)]; got != padded {
+		t.Fatalf("loaded mark = %d, want %d", got, padded)
 	}
-	if err := verifyMarks(reg1, b, signedFor(t, "v2", priv1, pub1, mark+1, randomNonce(t))); err != nil {
-		t.Fatalf("same key, mark+1: %v", err)
+	if err := verifyMarks(reg1, b, signedFor(t, "v2", priv1, pub1, padded+1, randomNonce(t))); err != nil {
+		t.Fatalf("same key, padded+1: %v", err)
 	}
 	if err := verifyMarks(reg2, b, signedFor(t, "v2", priv2, pub2, now.Unix(), randomNonce(t))); err != nil {
 		t.Fatalf("different key, now: %v", err)
 	}
 	// The boundary: a timestamp equal to the mark is refused.
+	wantSkew(t, verifyMarks(reg1, b, signedFor(t, "v2", priv1, pub1, padded, randomNonce(t))))
 	wantSkew(t, verifyMarks(reg1, b, signedFor(t, "v2", priv1, pub1, mark, randomNonce(t))))
 	wantSkew(t, verifyMarks(reg1, b, signedFor(t, "v2", priv1, pub1, mark-1, randomNonce(t))))
 
@@ -355,8 +358,8 @@ func TestReplayMarks_BadFileIgnored(t *testing.T) {
 			if err != nil || !info.Mode().IsRegular() {
 				t.Fatalf("the file should have been replaced by a regular file, got %v, %v", info, err)
 			}
-			if got := readMarksFile(t, dir).Marks[keyIDOf(pub)]; got != ts {
-				t.Fatalf("written mark = %d, want %d", got, ts)
+			if got := readMarksFile(t, dir).Marks[keyIDOf(pub)]; got != ts+replayMarksSyncLead {
+				t.Fatalf("written mark = %d, want %d", got, ts+replayMarksSyncLead)
 			}
 		})
 	}
@@ -412,7 +415,7 @@ func TestReplayMarks_DurableBeforeAccept(t *testing.T) {
 		t.Fatalf("verify: %v", err)
 	}
 	f := readMarksFile(t, dir)
-	if f.Marks[keyIDOf(pub)] != ts || f.Version != 1 || f.Window != marksWindow {
+	if f.Marks[keyIDOf(pub)] != ts+replayMarksSyncLead || f.Version != 1 || f.Window != marksWindow {
 		t.Fatalf("file = %+v", f)
 	}
 	info, err := os.Stat(filepath.Join(dir, ReplayMarksFileName))
@@ -460,8 +463,8 @@ func TestReplayMarks_ConcurrentForwardDatedRequestsCoalesce(t *testing.T) {
 	if got := writes.Load(); got < 1 || got > 3 {
 		t.Fatalf("%d writes for %d requests, want them coalesced", got, n)
 	}
-	if got := readMarksFile(t, dir).Marks[keyIDOf(pub)]; got != ts {
-		t.Fatalf("file mark = %d, want %d", got, ts)
+	if got := readMarksFile(t, dir).Marks[keyIDOf(pub)]; got != ts+replayMarksSyncLead {
+		t.Fatalf("file mark = %d, want %d", got, ts+replayMarksSyncLead)
 	}
 }
 
@@ -554,8 +557,8 @@ func TestReplayMarks_WriteFailureAcceptsAndRecovers(t *testing.T) {
 	if err := verifyMarks(reg, c, signedFor(t, "v2", priv, pub, ts, randomNonce(t))); err != nil {
 		t.Fatalf("recovery request: %v", err)
 	}
-	if got := readMarksFile(t, dir).Marks[keyIDOf(pub)]; got != ts {
-		t.Fatalf("file mark = %d, want %d", got, ts)
+	if got := readMarksFile(t, dir).Marks[keyIDOf(pub)]; got != ts+replayMarksSyncLead {
+		t.Fatalf("file mark = %d, want %d", got, ts+replayMarksSyncLead)
 	}
 }
 
@@ -651,7 +654,7 @@ func TestReplayMarks_CarryForwardAndPrune(t *testing.T) {
 	}
 	got := readMarksFile(t, dir).Marks
 	want := map[string]int64{
-		keyIDOf(pub):       top,
+		keyIDOf(pub):       top + replayMarksSyncLead,
 		"1111111111111111": other,
 		"2222222222222222": top - replayMarksPruneSpan,
 	}
@@ -714,7 +717,7 @@ func TestReplayMarks_WideWindowKeepsMarksPastADay(t *testing.T) {
 				t.Fatal(err)
 			}
 			marks := readMarksFile(t, dir).Marks
-			if marks[keyIDOf(pubA)] != tsA || marks[keyIDOf(pubB)] != tsB {
+			if marks[keyIDOf(pubA)] != tsA+replayMarksSyncLead || marks[keyIDOf(pubB)] != tsB+replayMarksSyncLead {
 				t.Fatalf("marks = %v, want both kept (A=%d B=%d)", marks, tsA, tsB)
 			}
 
@@ -784,4 +787,116 @@ func TestReplayMarks_NilReceiverIsSafe(t *testing.T) {
 	if err := m.flush(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A controller whose clock runs ahead sends a new future timestamp every second.
+// The padded mark covers the next replayMarksSyncLead of them, so they cost one
+// write, not one each.
+func TestReplayMarks_SkewedControllerBatchesWrites(t *testing.T) {
+	reg, _, pub, priv := testSetup(t)
+	now := marksBase
+	pinVerifyClock(t, now)
+	dir := t.TempDir()
+	c := marksCache(t, dir, now.Add(-time.Minute))
+
+	var writes atomic.Int32
+	blockingCreate(t, func() error {
+		writes.Add(1)
+		return nil
+	})
+
+	for i := int64(1); i <= 5; i++ {
+		if err := verifyMarks(reg, c, signedFor(t, "v2", priv, pub, now.Unix()+i, randomNonce(t))); err != nil {
+			t.Fatalf("ts now+%d: %v", i, err)
+		}
+	}
+	if got := writes.Load(); got != 1 {
+		t.Fatalf("%d writes for 5 forward-dated requests, want 1", got)
+	}
+	want := now.Unix() + 1 + replayMarksSyncLead
+	if got := readMarksFile(t, dir).Marks[keyIDOf(pub)]; got != want {
+		t.Fatalf("file mark = %d, want %d", got, want)
+	}
+
+	// Past the padded mark the next timestamp writes again.
+	if err := verifyMarks(reg, c, signedFor(t, "v2", priv, pub, want+1, randomNonce(t))); err != nil {
+		t.Fatal(err)
+	}
+	if got := writes.Load(); got != 2 {
+		t.Fatalf("%d writes after leaving the padded range, want 2", got)
+	}
+}
+
+// After a crash the padded mark refuses what it covers and nothing above it.
+func TestReplayMarks_PaddedMarkEnforcedAfterCrash(t *testing.T) {
+	reg, _, pub, priv := testSetup(t)
+	now := marksBase
+	pinVerifyClock(t, now)
+	dir := t.TempDir()
+	a := marksCache(t, dir, now.Add(-time.Minute))
+	ts := now.Unix() + 5
+	if err := verifyMarks(reg, a, signedFor(t, "v2", priv, pub, ts, randomNonce(t))); err != nil {
+		t.Fatal(err)
+	}
+	// A is never flushed: a crash.
+	padded := ts + replayMarksSyncLead
+	b := marksCache(t, dir, now)
+	wantSkew(t, verifyMarks(reg, b, signedFor(t, "v2", priv, pub, ts+1, randomNonce(t))))
+	wantSkew(t, verifyMarks(reg, b, signedFor(t, "v2", priv, pub, padded, randomNonce(t))))
+	if err := verifyMarks(reg, b, signedFor(t, "v2", priv, pub, padded+1, randomNonce(t))); err != nil {
+		t.Fatalf("a timestamp above the padded mark: %v", err)
+	}
+}
+
+// The padded mark never exceeds the agent clock plus the skew window, so the
+// startup check keeps it. A timestamp at the edge of the window is not padded.
+func TestReplayMarks_PaddedMarkCappedAtSkewWindow(t *testing.T) {
+	reg, _, pub, priv := testSetup(t)
+	now := marksBase
+	pinVerifyClock(t, now)
+	dir := t.TempDir()
+	a := marksCache(t, dir, now.Add(-time.Minute))
+	ts := now.Unix() + marksWindow - 3
+	if err := verifyMarks(reg, a, signedFor(t, "v2", priv, pub, ts, randomNonce(t))); err != nil {
+		t.Fatal(err)
+	}
+	capped := now.Unix() + marksWindow
+	if got := readMarksFile(t, dir).Marks[keyIDOf(pub)]; got != capped {
+		t.Fatalf("file mark = %d, want the cap %d", got, capped)
+	}
+	// Restarted at the same instant, the mark is within the ceiling and kept.
+	b := marksCache(t, dir, now)
+	if got := b.marks.prior[keyIDOf(pub)]; got != capped {
+		t.Fatalf("reloaded mark = %d, want %d", got, capped)
+	}
+}
+
+// A graceful shutdown has seen every request, so its flush writes the exact
+// mark, not the crash-protection padding, and the next process has no refusal
+// window.
+func TestReplayMarks_GracefulFlushWritesExactMarks(t *testing.T) {
+	reg, _, pub, priv := testSetup(t)
+	now := marksBase
+	pinVerifyClock(t, now)
+	dir := t.TempDir()
+	a := marksCache(t, dir, now.Add(-time.Minute))
+	mark := now.Unix() + 5
+	if err := verifyMarks(reg, a, signedFor(t, "v2", priv, pub, mark, randomNonce(t))); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMarksFile(t, dir).Marks[keyIDOf(pub)]; got != mark+replayMarksSyncLead {
+		t.Fatalf("sync write = %d, want the padded %d", got, mark+replayMarksSyncLead)
+	}
+	if err := a.FlushReplayMarks(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMarksFile(t, dir).Marks[keyIDOf(pub)]; got != mark {
+		t.Fatalf("flushed mark = %d, want the exact %d", got, mark)
+	}
+
+	b := marksCache(t, dir, now)
+	if err := verifyMarks(reg, b, signedFor(t, "v2", priv, pub, mark+1, randomNonce(t))); err != nil {
+		t.Fatalf("mark+1 after a graceful restart: %v", err)
+	}
+	wantSkew(t, verifyMarks(reg, b, signedFor(t, "v2", priv, pub, mark, randomNonce(t))))
 }
