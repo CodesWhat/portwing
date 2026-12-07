@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -259,5 +260,87 @@ func TestExecuteSignedRequiresKey(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "-signing-key") {
 		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+func TestWriteKeypair(t *testing.T) {
+	dir := t.TempDir()
+	id, err := writeKeypair(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertKeypairDir(t, dir, id)
+}
+
+func TestExecuteGenKeypair(t *testing.T) {
+	dir := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	if code := execute([]string{"-gen-keypair", dir}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.HasSuffix(out, "\n") || strings.Count(out, "\n") != 1 {
+		t.Fatalf("stdout %q is not a single line", out)
+	}
+	assertKeypairDir(t, dir, strings.TrimSuffix(out, "\n"))
+}
+
+func TestExecuteGenKeypairMissingDir(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	var stdout, stderr bytes.Buffer
+	if code := execute([]string{"-gen-keypair", missing}, &stdout, &stderr); code == 0 {
+		t.Fatal("expected non-zero exit for a nonexistent directory")
+	}
+	if stderr.Len() == 0 {
+		t.Fatal("expected an error on stderr")
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout should be empty, got %q", stdout.String())
+	}
+}
+
+// assertKeypairDir checks that dir holds a loadable signing.pem and an
+// authorized_keys file the agent's loader accepts with exactly the key id.
+func assertKeypairDir(t *testing.T, dir, id string) {
+	t.Helper()
+	pemPath := filepath.Join(dir, "signing.pem")
+	keysPath := filepath.Join(dir, "authorized_keys")
+	priv, err := auth.LoadPrivateKey(pemPath)
+	if err != nil {
+		t.Fatalf("LoadPrivateKey: %v", err)
+	}
+	pub, ok := priv.Public().(ed25519.PublicKey)
+	if !ok {
+		t.Fatalf("unexpected public key type %T", priv.Public())
+	}
+	want := auth.KeyIDForPublicKey(pub)
+	if id != want {
+		t.Fatalf("returned id %q, want %q", id, want)
+	}
+	reg := auth.NewKeyRegistry(keysPath)
+	if err := reg.Load(); err != nil {
+		t.Fatalf("load authorized_keys: %v", err)
+	}
+	if reg.Len() != 1 {
+		t.Fatalf("authorized_keys holds %d keys, want 1", reg.Len())
+	}
+	key, ok := reg.LookupByID(id)
+	if !ok {
+		t.Fatalf("authorized_keys has no key with id %q", id)
+	}
+	if key.KeyID != id {
+		t.Fatalf("key id %q, want %q", key.KeyID, id)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	for _, p := range []string{pemPath, keysPath} {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Errorf("%s mode %o, want 600", filepath.Base(p), got)
+		}
 	}
 }
