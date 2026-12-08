@@ -11,6 +11,8 @@ import (
 	"mime"
 	"strconv"
 	"strings"
+
+	"github.com/codeswhat/portwing/internal/pool"
 )
 
 // maxLogFrameSize bounds the allocation used to decode one multiplexed frame.
@@ -104,7 +106,9 @@ func DecodeContainerLogStream(r io.Reader, emit func(ContainerLogStream, []byte)
 		}
 	}
 
-	buffer := make([]byte, 32<<10)
+	// emit's payload is only valid during the call, so the buffer can be pooled.
+	buffer := pool.GetStreamBuffer()
+	defer pool.PutStreamBuffer(buffer)
 	for {
 		n, err := br.Read(buffer)
 		if n > 0 {

@@ -31,6 +31,7 @@ import (
 	"github.com/codeswhat/portwing/internal/docker"
 	"github.com/codeswhat/portwing/internal/mcp"
 	"github.com/codeswhat/portwing/internal/metrics"
+	"github.com/codeswhat/portwing/internal/pool"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
 
@@ -805,8 +806,10 @@ func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
 	// a daemon that sends headers and then stalls past the deadline can still be
 	// answered with the coded 504 instead of a committed 200.
 	var first []byte
+	buf := pool.GetStreamBuffer()
+	defer pool.PutStreamBuffer(buf)
 	if !isStream {
-		first, err = readFirstChunk(resp.Body)
+		first, err = readFirstChunk(resp.Body, buf)
 		if err != nil {
 			writeProxyError(w, err, deadlineExplicit)
 			return
@@ -821,11 +824,11 @@ func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
 
 	// Stream or copy body.
 	if isStream {
-		if err := s.streamResponse(w, resp.Body); err != nil {
+		if err := s.streamResponse(w, resp.Body, buf); err != nil {
 			panic(http.ErrAbortHandler)
 		}
 	} else {
-		if !copyProxyBody(w, resp.Body, first) {
+		if !copyProxyBody(w, resp.Body, first, buf) {
 			// The status is already committed, so a failed or timed-out daemon
 			// read can't become a coded error. Abort the connection so the caller
 			// sees a failure rather than a truncated success.
@@ -853,10 +856,10 @@ func writeProxyError(w http.ResponseWriter, err error, deadlineExplicit bool) {
 	http.Error(w, err.Error(), http.StatusBadGateway)
 }
 
-// readFirstChunk reads up to 32 KiB so the caller can fail cleanly before any
-// header is written. A clean EOF with no bytes is an empty body, not an error.
-func readFirstChunk(body io.Reader) ([]byte, error) {
-	buf := make([]byte, 32*1024)
+// readFirstChunk reads up to len(buf) bytes so the caller can fail cleanly
+// before any header is written. A clean EOF with no bytes is an empty body, not
+// an error. The returned slice aliases buf.
+func readFirstChunk(body io.Reader, buf []byte) ([]byte, error) {
 	for {
 		n, err := body.Read(buf)
 		if n > 0 {
@@ -873,14 +876,14 @@ func readFirstChunk(body io.Reader) ([]byte, error) {
 
 // copyProxyBody writes first and then the rest of body to w. It reports false
 // when the daemon side failed mid-body; a failed client write is a dropped
-// connection and is not reported.
-func copyProxyBody(w io.Writer, body io.Reader, first []byte) bool {
+// connection and is not reported. buf is scratch space for the copy loop; first
+// may alias it, which is safe because first is written before the first reuse.
+func copyProxyBody(w io.Writer, body io.Reader, first, buf []byte) bool {
 	if len(first) > 0 {
 		if _, err := w.Write(first); err != nil {
 			return true
 		}
 	}
-	buf := make([]byte, 32*1024)
 	for {
 		n, err := body.Read(buf)
 		if n > 0 {
@@ -1214,9 +1217,8 @@ func copyHeaders(dst, src http.Header) {
 
 // streamResponse copies from body to the ResponseWriter, flushing after each
 // read for streaming endpoints.
-func (s *Server) streamResponse(w http.ResponseWriter, body io.Reader) error {
+func (s *Server) streamResponse(w http.ResponseWriter, body io.Reader, buf []byte) error {
 	flusher, canFlush := w.(http.Flusher)
-	buf := make([]byte, 32*1024)
 
 	for {
 		n, err := body.Read(buf)
