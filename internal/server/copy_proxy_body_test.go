@@ -93,3 +93,24 @@ func TestReadFirstChunkUsesSuppliedBuffer(t *testing.T) {
 		}
 	}
 }
+
+// first aliases buf on purpose, as in handleDockerProxy: the copy loop must
+// write first before it reads into buf again.
+func TestCopyProxyBodyAliasedFirstChunk(t *testing.T) {
+	t.Parallel()
+
+	data := []byte("ABCDEFGHIJKLMN")
+	r := &lenRecordingReader{data: append([]byte(nil), data...)}
+	buf := make([]byte, 4)
+	first, err := readFirstChunk(r, buf)
+	if err != nil {
+		t.Fatalf("readFirstChunk: %v", err)
+	}
+	var out bytes.Buffer
+	if !copyProxyBody(&out, r, first, buf) {
+		t.Fatal("copyProxyBody = false, want true")
+	}
+	if !bytes.Equal(out.Bytes(), data) {
+		t.Fatalf("output = %q, want %q", out.Bytes(), data)
+	}
+}
