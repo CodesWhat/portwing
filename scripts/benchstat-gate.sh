@@ -263,8 +263,10 @@ summary() {
 	*)
 		if [ "${memory_only}" = "true" ]; then
 			echo "**Mode: memory-only, cross-CPU.** No baseline ran on this run's CPU,"
-			echo "so the \`cpu:\` line was ignored and only memory metrics were compared."
-			echo "Timing (\`sec/op\`) was not compared or gated."
+			# shellcheck disable=SC2016 # Literal markdown, not a variable expansion.
+			echo 'so the `cpu:` line was ignored and only memory metrics were compared.'
+			# shellcheck disable=SC2016 # Literal markdown, not a variable expansion.
+			echo 'Timing (`sec/op`) was not compared or gated.'
 		else
 			echo "**Mode: full (same CPU).** Timing and memory metrics were compared."
 		fi
