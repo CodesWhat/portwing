@@ -333,6 +333,7 @@ Source: `app/agent/components/Agent.ts:4–11`, `AgentClient.ts:247–258`
 | `dd:update-applied` / `dd:update-failed` SSE | N-A | Drydock owns these operation events; its Docker update calls still traverse Portwing and Portwing emits the resulting lifecycle events |
 | `dd:update-operation-changed` SSE | N-A | Controller-owned update state; Portwing remains the Docker transport and lifecycle-event source |
 | `dd:batch-update-completed` SSE | N-A | Controller-owned batch state; update calls still traverse Portwing |
+| `dd:update-digest` capability (digest-bound approvals, Drydock 1.9) | N-A | Not advertised. It only applies to agents that run updates through `/api/triggers`, which answers 501 here. With controller Docker transport, Drydock's own trigger pulls `repo@digest` and checks it over the Docker proxy |
 | `dd:security-alert` / `dd:security-scan-cycle-complete` SSE | N-A | Portwing does not perform security scanning |
 | Edge Mode WebSocket (`/api/portwing/ws`) | STABLE (`portwing/1.0`) | Ed25519-only; correlated `request`/`response` messages carry controller-owned watcher/update Docker API calls. Portwing 0.8 adds continuous log streaming; Drydock owns the cross-repo `quality-portwing-fleet-soak.yml` gate. |
 
