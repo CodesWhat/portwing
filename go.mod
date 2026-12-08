@@ -1,8 +1,8 @@
 module github.com/codeswhat/portwing
 
-go 1.26.11
+go 1.26.12
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/compose-spec/compose-go/v2 v2.17.0
