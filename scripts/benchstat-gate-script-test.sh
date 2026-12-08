@@ -26,10 +26,12 @@ mkdir -p "${fixture}/bin" \
 	"${fixture}/fixtures/clean" \
 	"${fixture}/fixtures/regressed" \
 	"${fixture}/fixtures/mismatch" \
-	"${fixture}/fixtures/zeroalloc"
+	"${fixture}/fixtures/zeroalloc" \
+	"${fixture}/fixtures/xcpu" \
+	"${fixture}/fixtures/xcpuregressed"
 
-echo "recorded benchmark output" >"${fixture}/baseline.txt"
-echo "recorded benchmark output" >"${fixture}/current.txt"
+printf 'recorded benchmark output\ncpu: AMD EPYC 7763 64-Core Processor\n' >"${fixture}/baseline.txt"
+printf 'recorded benchmark output\ncpu: AMD EPYC 9V74 80-Core Processor\n' >"${fixture}/current.txt"
 
 cat >"${fixture}/bin/benchstat" <<'STUB'
 #!/usr/bin/env bash
@@ -42,6 +44,16 @@ case "${arguments}" in
 	exit 9
 	;;
 esac
+# Memory-only runs must hand benchstat copies whose `cpu:` lines are identical,
+# or the real benchstat would split them into separate tables.
+if [ "${BENCHSTAT_EXPECT_NORMALIZED:-}" = "1" ]; then
+	for file in "${@: -2}"; do
+		grep -Fxq "cpu: normalized" "${file}" || {
+			echo "stub benchstat: cpu line not normalized in ${file}" >&2
+			exit 9
+		}
+	done
+fi
 case "${arguments}" in
 *"-format csv"*) cat "${BENCHSTAT_FIXTURE_DIR}/comparison.csv" ;;
 *) echo "BENCHSTAT-TEXT-TABLE ${BENCHSTAT_FIXTURE_NAME}" ;;
@@ -176,6 +188,51 @@ ZeroAlloc-4,0,∞,1,∞,?,p=0.008 n=5
 geomean,,,1,,?,
 CSV
 
+# Cross-CPU, memory-only mode. Only sec/op moved (+50.00%), which must not
+# fail the gate or show up in the findings: timing is CPU-bound.
+cat >"${fixture}/fixtures/xcpu/comparison.csv" <<'CSV'
+goos: linux
+goarch: amd64
+pkg: github.com/codeswhat/portwing/internal/server
+cpu: normalized
+,baseline.txt,,current.txt,,,
+,sec/op,CI,sec/op,CI,vs base,P
+ClientIP-4,2.0000000000000002e-07,∞,3.0000000000000004e-07,∞,+50.00%,p=0.008 n=5
+geomean,2e-07,,3e-07,,+50.00%,
+
+,baseline.txt,,current.txt,,,
+,B/op,CI,B/op,CI,vs base,P
+ClientIP-4,64,∞,64,∞,~,p=1.000 n=5
+geomean,64,,64,,+0.00%,
+
+,baseline.txt,,current.txt,,,
+,allocs/op,CI,allocs/op,CI,vs base,P
+ClientIP-4,2,∞,2,∞,~,p=1.000 n=5
+geomean,2,,2,,+0.00%,
+CSV
+
+# Cross-CPU, memory-only mode with a significant +50.00% B/op regression.
+cat >"${fixture}/fixtures/xcpuregressed/comparison.csv" <<'CSV'
+goos: linux
+goarch: amd64
+pkg: github.com/codeswhat/portwing/internal/server
+cpu: normalized
+,baseline.txt,,current.txt,,,
+,sec/op,CI,sec/op,CI,vs base,P
+ClientIP-4,2.0000000000000002e-07,∞,3.0000000000000004e-07,∞,+50.00%,p=0.008 n=5
+geomean,2e-07,,3e-07,,+50.00%,
+
+,baseline.txt,,current.txt,,,
+,B/op,CI,B/op,CI,vs base,P
+ClientIP-4,64,∞,96,∞,+50.00%,p=0.008 n=5
+geomean,64,,96,,+50.00%,
+
+,baseline.txt,,current.txt,,,
+,allocs/op,CI,allocs/op,CI,vs base,P
+ClientIP-4,2,∞,2,∞,~,p=1.000 n=5
+geomean,2,,2,,+0.00%,
+CSV
+
 status=0
 summary=""
 
@@ -239,6 +296,21 @@ run_gate mismatch
 expect_status 3 "${status}" "incomparable configurations"
 expect_contains "${summary}" "**No comparison.**" "incomparable configurations"
 expect_absent "${summary}" "#### Regressions" "incomparable configurations"
+
+run_gate clean
+expect_contains "${summary}" "**Mode: full (same CPU).**" "full mode note"
+
+BENCHSTAT_EXPECT_NORMALIZED=1 run_gate xcpu --memory-only-cross-cpu
+expect_status 0 "${status}" "cross-CPU, only sec/op moved"
+expect_contains "${summary}" "memory-only, cross-CPU" "cross-CPU, only sec/op moved"
+expect_contains "${summary}" '`B/op`' "cross-CPU, only sec/op moved"
+expect_absent "${summary}" "#### Regressions" "cross-CPU, only sec/op moved"
+expect_absent "${summary}" "| sec/op |" "cross-CPU, only sec/op moved"
+
+BENCHSTAT_EXPECT_NORMALIZED=1 run_gate xcpuregressed --memory-only-cross-cpu
+expect_status 1 "${status}" "cross-CPU B/op regression"
+expect_contains "${summary}" "memory-only, cross-CPU" "cross-CPU B/op regression"
+expect_contains "${summary}" '| `ClientIP-4` | B/op | +50.00% |' "cross-CPU B/op regression"
 
 run_gate zeroalloc
 expect_status 1 "${status}" "zero baseline"
