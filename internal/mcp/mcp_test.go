@@ -462,6 +462,41 @@ func TestGetMethodNotAllowed(t *testing.T) {
 	}
 }
 
+// TestServeHTTPOversizeBodyRejected verifies the 1 MiB request body bound. An
+// oversize body is truncated by the limit reader, so it no longer parses and
+// is rejected with a parse error; a body just under the limit still works.
+func TestServeHTTPOversizeBodyRejected(t *testing.T) {
+	h, shutdown := newTestHandler(t)
+	defer shutdown()
+
+	const prefix = `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"`
+	const suffix = `"}}`
+
+	t.Run("oversize", func(t *testing.T) {
+		rr := postMCPRaw(h, prefix+strings.Repeat("a", 2<<20)+suffix)
+		resp := decodeResponse(t, rr)
+		if resp.Error == nil || resp.Error.Code != errParseError {
+			t.Fatalf("want parse error %d, got %+v", errParseError, resp.Error)
+		}
+		if resp.Result != nil {
+			t.Errorf("unexpected result for oversize body: %s", resp.Result)
+		}
+	})
+
+	t.Run("just under limit", func(t *testing.T) {
+		pad := (1 << 20) - len(prefix) - len(suffix) - 16
+		body := prefix + strings.Repeat("a", pad) + suffix
+		if len(body) >= 1<<20 {
+			t.Fatalf("control body is %d bytes, want < %d", len(body), 1<<20)
+		}
+		rr := postMCPRaw(h, body)
+		resp := decodeResponse(t, rr)
+		if resp.Error != nil {
+			t.Fatalf("unexpected error: %+v", resp.Error)
+		}
+	})
+}
+
 // TestNotificationsInitialized verifies that notifications/initialized returns
 // 202 with no response body.
 func TestNotificationsInitialized(t *testing.T) {
