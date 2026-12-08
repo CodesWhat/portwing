@@ -71,6 +71,12 @@ jobs:
             # Run43346075905: seven qualified samples, min91.53 minus1pp.
             # Raised in the 2026-12-06 ratchet from run 47698979387: basis 95.45
             # with a 1.78pp buffer.
+            # Coverage takes ~2.0 s, so the default coefficient of 3 cancels a
+            # mutant at ~6.0 s, the same moment the TestMain watchdog fires
+            # (0.75 x (6 + 2) s). The watchdog only wins when coverage takes
+            # over 2 s. Run 48055179840 timed out ring.go:232 on that tie. 10
+            # gives a ~20 s budget, and the watchdog (~16.5 s) fires first.
+            timeout_coefficient: 10
             efficacy: 93.67
             mcover: 100
           - name: auth
