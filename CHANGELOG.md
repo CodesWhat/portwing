@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Standard mode's Docker proxy reuses pooled 32 KiB copy buffers instead of allocating new ones on every request. A non-streaming proxied request now allocates about 20 KB instead of 88 KB, and container log streams reuse their read buffer the same way. Responses are unchanged.
 - `AUDIT_BUFFER_SIZE` now has a maximum of 65536 records, and a larger value is refused at startup. The audit ring is allocated up front, so an unbounded size was an unbounded allocation.
 
 ### Fixed
