@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Builds use Go 1.27.5, which carries upstream security fixes to `net/http` (including the HTTP/2 server), `encoding/json` and `mime/multipart`. The agent's request path uses all three before authentication.
 - A signed request is no longer charged its whole declared body against the pre-auth body pool before a byte is read. It takes a 64 KiB grant up front, after it has won one of its source's pre-auth slots, and the charge grows as bytes arrive, never past its declared length. Connections that are still waiting for a slot hold none of the pool, so one source holds grants for at most as many requests as it has pre-auth slots (16 by default) however many connections it opens. Before, a caller with a known key ID could declare a large body, send almost nothing, and hold up to a quarter of the 128 MiB pool per source, so a few dozen rotating sources could get every signed request with a body refused with 429. A request declaring more than its source's share is still refused before the read, and a charge that can't grow mid-read is refused with the same 429, audit record and metric, so a large upload can be refused partway through when its source's share or the pool fills. The controller should retry. The counting reader also no longer takes the pool lock on reads that stay within what the request already holds.
 
 ## [v1.8.0] - 2026-12-05
