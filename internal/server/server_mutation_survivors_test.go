@@ -184,7 +184,7 @@ func TestCopyProxyBodyWritesOnlyRealBytes(t *testing.T) {
 
 	w := &recordingWriter{}
 	body := &scriptedReader{steps: []chunkStep{{"", nil}, {"abc", nil}, {"def", io.EOF}}}
-	if !copyProxyBody(w, body, nil) {
+	if !copyProxyBody(w, body, nil, make([]byte, 32)) {
 		t.Fatal("copyProxyBody = false, want true")
 	}
 	if got := strings.Join(w.writes, "|"); got != "abc|def" {
@@ -192,7 +192,7 @@ func TestCopyProxyBodyWritesOnlyRealBytes(t *testing.T) {
 	}
 
 	w = &recordingWriter{}
-	if !copyProxyBody(w, &scriptedReader{steps: []chunkStep{{"rest", io.EOF}}}, []byte("first")) {
+	if !copyProxyBody(w, &scriptedReader{steps: []chunkStep{{"rest", io.EOF}}}, []byte("first"), make([]byte, 32)) {
 		t.Fatal("copyProxyBody = false, want true")
 	}
 	if got := strings.Join(w.writes, "|"); got != "first|rest" {
@@ -204,7 +204,7 @@ func TestCopyProxyBodyStopsAtFirstFailedWrite(t *testing.T) {
 	t.Parallel()
 	w := &recordingWriter{failAt: 1}
 	body := &scriptedReader{steps: []chunkStep{{"abc", nil}, {"def", nil}, {"ghi", io.EOF}}}
-	if !copyProxyBody(w, body, nil) {
+	if !copyProxyBody(w, body, nil, make([]byte, 32)) {
 		t.Fatal("a failed client write is a dropped connection, not a daemon failure")
 	}
 	if len(w.writes) != 1 || body.reads != 1 {
@@ -216,7 +216,7 @@ func TestCopyProxyBodyReportsDaemonReadFailure(t *testing.T) {
 	t.Parallel()
 	w := &recordingWriter{}
 	body := &scriptedReader{steps: []chunkStep{{"abc", io.ErrUnexpectedEOF}}}
-	if copyProxyBody(w, body, nil) {
+	if copyProxyBody(w, body, nil, make([]byte, 32)) {
 		t.Fatal("copyProxyBody = true, want false for a daemon-side failure")
 	}
 	if got := strings.Join(w.writes, "|"); got != "abc" {

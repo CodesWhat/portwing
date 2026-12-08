@@ -168,7 +168,7 @@ func TestStreamResponseSkipsWriteAndFlushOnZeroRead(t *testing.T) {
 
 	w := &flushTrackingResponseWriter{hdr: make(http.Header)}
 	s := &Server{}
-	if err := s.streamResponse(w, zeroByteThenEOFReader{}); err != nil {
+	if err := s.streamResponse(w, zeroByteThenEOFReader{}, make([]byte, 32*1024)); err != nil {
 		t.Fatal(err)
 	}
 

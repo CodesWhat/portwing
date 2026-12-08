@@ -71,7 +71,7 @@ func newStubDockerClient(t *testing.T) (*docker.Client, func()) {
 }
 
 // newUnixListener opens a unix socket at sockPath.
-func newUnixListener(t *testing.T, sockPath string) net.Listener {
+func newUnixListener(t testing.TB, sockPath string) net.Listener {
 	t.Helper()
 	l, err := net.Listen("unix", sockPath)
 	if err != nil {
@@ -285,7 +285,7 @@ func TestStreamResponseCopiesBody(t *testing.T) {
 	payload := "hello streaming world\n"
 	rec := httptest.NewRecorder()
 	s := &Server{}
-	if err := s.streamResponse(rec, strings.NewReader(payload)); err != nil {
+	if err := s.streamResponse(rec, strings.NewReader(payload), make([]byte, 32*1024)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -305,7 +305,7 @@ func TestStreamResponseMultipleChunks(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	s := &Server{}
-	if err := s.streamResponse(rec, &buf); err != nil {
+	if err := s.streamResponse(rec, &buf, make([]byte, 32*1024)); err != nil {
 		t.Fatal(err)
 	}
 

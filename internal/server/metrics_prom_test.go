@@ -22,7 +22,7 @@ import (
 // shortSocketPath returns a socket path short enough for darwin's 104-byte
 // sun_path limit. os.MkdirTemp("", "lk") produces a much shorter path than
 // t.TempDir(), which embeds the full test name.
-func shortSocketPath(t *testing.T) (string, func()) {
+func shortSocketPath(t testing.TB) (string, func()) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "lk")
 	if err != nil {
