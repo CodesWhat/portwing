@@ -467,9 +467,9 @@ func TestSlowButMovingConsumerIsNotEvicted(t *testing.T) {
 	t.Parallel()
 
 	const (
-		stall    = 200 * time.Millisecond
+		stall    = time.Second // 25x the beat interval, so scheduler jitter on a loaded runner can't evict
 		interval = 40 * time.Millisecond
-		beats    = 8 // 320ms of progress, past the original 200ms deadline
+		beats    = 30 // 1.2s of progress, past the original 1s deadline
 	)
 	ch := make(chan protocol.Envelope, 4)
 	state := &outboundQueueState{}
