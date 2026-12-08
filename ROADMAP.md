@@ -74,7 +74,7 @@ a calendar date:
   per-platform Grype scans and the native package checks. The
   [sockguard tri-tool conformance run](https://github.com/CodesWhat/sockguard/actions/runs/40266007939)
   passed with Drydock v1.7.0 and Sockguard 2.2.11. Managed rotation was run on
-  the NAS with Drydock 1.8.0-rc.1 against image digest
+  the NAS with Drydock v1.8.0-rc.1 against image digest
   `sha256:4ef115970be2ceacfb58cdc603745da509b7637a62501507a40f300633048c3e`,
   and the published image passed a smoke run on the mainframe. Each later release needs its own published-artifact verification;
   see [COMPATIBILITY.md](COMPATIBILITY.md) for the exact runs.
@@ -124,7 +124,7 @@ a calendar date:
 
 **Shipped in v1.0, first available in rc.2: controller-assisted
 two-key rotation.** Opt-in durable managed credentials, Standard replacement
-proof and Edge signed-hello handoff require Drydock `v1.8.0-rc.1+` on the v1.8
+proof and Edge signed-hello handoff require Drydock v1.8.0-rc.1+ on the v1.8
 line. Operator docs, API and release metadata record the supporting tags together
 in [COMPATIBILITY.md](COMPATIBILITY.md#controller-assisted-rotation).
 

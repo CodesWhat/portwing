@@ -17,7 +17,7 @@ DrydockCompat bumps.
 
 Since v1.3, Standard info and Edge hello lists emit each case-sensitive
 capability once in first-seen order. No distinct capability is added or removed,
-and the wire compatibility level is unchanged. Drydock's published v1.8.0-rc.1
+and the wire compatibility level is unchanged. the published Drydock v1.8.0-rc.1
 consumer uses membership checks for request streaming and key rotation; it does
 not require repeated entries. Controllers must check capability membership rather than duplicate counts.
 
@@ -104,8 +104,7 @@ exact next release; these results do not verify newer code.
 ### Controller-assisted rotation
 
 Support first shipped in the Portwing v1.0 line (its rc.2 candidate) and in
-Drydock
-[`v1.8.0-rc.1`](https://github.com/CodesWhat/drydock/releases/tag/v1.8.0-rc.1).
+Drydock v1.8.0-rc.1 (see [Drydock releases](https://github.com/CodesWhat/drydock/releases)).
 Use Portwing v1.0 or later with Drydock v1.8.0-rc.1 or later on the
 v1.8 line for opt-in managed rotation. The first v1.0 release candidate and Drydock's
 v1.6/v1.7 lines do not include this pairing.
