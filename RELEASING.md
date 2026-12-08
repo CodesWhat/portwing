@@ -397,7 +397,7 @@ the Git-backed deployment or update its GitHub status.
    is an official per-architecture download pinned by SHA256 and built with Go
    1.27.4. Compose is built from checksum-pinned upstream 5.8.1 source with
    containerd 2.4.2, x/net 0.63.0, compression 1.20.5, OpenTelemetry 1.47.0
-   and Go 1.27.4. It identifies itself as `v5.8.1-portwing.1` and runs
+   and Go 1.27.5. It identifies itself as `v5.8.1-portwing.1` and runs
    directly or as a CLI plugin.
    The recipes omit glibc packages and BusyBox. Image health checks use
    `portwing healthcheck` for HTTP/TLS probes, with HTTPS pinned to the
