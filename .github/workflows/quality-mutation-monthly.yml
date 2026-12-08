@@ -112,6 +112,14 @@ jobs:
             mcover: 100
           - name: mcp
             package: ./internal/mcp
+            # Coverage-gathering takes ~1.2 s, so the default coefficient of 3
+            # cancels a mutant at ~3.7 s. The TestMain watchdog fires at 75% of
+            # go test's -timeout (budget + 2 s), ~4.3 s, which is after
+            # Gremlins has already given up. Run 48043560316 scored two hang
+            # mutants (mcp.go:964, :999) TIMED OUT that 47854383780 killed.
+            # 10 buys ~12 s, so the watchdog (~10.5 s) fails the run first and
+            # a hang counts as killed.
+            timeout_coefficient: 10
             efficacy: 93.78
             mcover: 87.97
           - name: metrics
@@ -123,6 +131,11 @@ jobs:
             # metrics:mutator_coverage seed) rather than the observed pool,
             # since mcover swings run to run and recording is still young.
             # efficacy is untouched.
+            # Same short-budget cliff as mcp (coverage ~1.1 s): run
+            # 48043560316 timed out four hang mutants in runtime_prom.go
+            # (:145, :179, :180, :215) that 47854383780 killed. 10 plus the
+            # package's TestMain watchdog turns a hang into a kill.
+            timeout_coefficient: 10
             efficacy: 90.00
             mcover: 83.04
             workers: 1
