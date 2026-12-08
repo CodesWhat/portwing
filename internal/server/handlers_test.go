@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codeswhat/portwing/internal/adapter"
 	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/docker"
 )
@@ -31,6 +32,8 @@ type routeTestServerOpts struct {
 	insecureEnrollment bool
 	// dockerClient, if set, replaces the default stub daemon client.
 	dockerClient *docker.Client
+	// adapter, if set, replaces the default stub adapter.
+	adapter adapter.ServerAdapter
 }
 
 // newRouteTestServer builds a real *Server via NewServer — the same
@@ -76,7 +79,11 @@ func newRouteTestServer(t *testing.T, opts routeTestServerOpts) (*Server, http.H
 		cfg.AllowInsecureEnrollment = opts.insecureEnrollment
 	}
 
-	s, err := NewServer(cfg, client, &stubServerAdapter{})
+	var ad adapter.ServerAdapter = &stubServerAdapter{}
+	if opts.adapter != nil {
+		ad = opts.adapter
+	}
+	s, err := NewServer(cfg, client, ad)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

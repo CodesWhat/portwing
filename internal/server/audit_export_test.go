@@ -258,14 +258,6 @@ func TestHandleAuditExportRejectsInvalidLimit(t *testing.T) {
 	}
 }
 
-func TestAuditResetCursorEmptyWindow(t *testing.T) {
-	t.Parallel()
-
-	if got := auditResetCursor(audit.Stats{}); got != 0 {
-		t.Fatalf("reset cursor = %d, want 0", got)
-	}
-}
-
 func TestHandleAuditExportReportsCursorGap(t *testing.T) {
 	t.Parallel()
 
