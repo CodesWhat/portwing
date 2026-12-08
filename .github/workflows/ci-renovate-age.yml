@@ -1,5 +1,5 @@
 name: "Renovate Age Check"
-run-name: "Renovate Age Check — PR #${{ github.event.pull_request.number }}"
+run-name: "Renovate Age Check — PR #${{ github.event.pull_request.number || inputs.pr }}"
 
 # Runs scripts/ci/renovate-age-check.mjs on Renovate PRs. Renovate's
 # renovate/stability-days status can report success for a release younger than
@@ -11,9 +11,16 @@ run-name: "Renovate Age Check — PR #${{ github.event.pull_request.number }}"
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # Re-check an open PR by hand (for example after Renovate's age window passes).
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to check
+        required: true
+        type: number
 
 concurrency:
-  group: renovate-age-${{ github.event.pull_request.number }}
+  group: renovate-age-${{ github.event.pull_request.number || inputs.pr }}
   cancel-in-progress: true
 
 permissions:
@@ -23,7 +30,9 @@ permissions:
 jobs:
   age-check:
     name: Renovate release age
-    if: startsWith(github.head_ref, 'renovate/') && github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (startsWith(github.head_ref, 'renovate/') && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
@@ -55,7 +64,7 @@ jobs:
 
       - name: Check dependency release age
         env:
-          PR: ${{ github.event.pull_request.number }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
           GH_TOKEN: ${{ github.token }}
         run: |
           # Exit 1 (YOUNG) fails the job. Exit 2 (UNKNOWN only) warns and passes.
