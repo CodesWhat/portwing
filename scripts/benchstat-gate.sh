@@ -26,6 +26,12 @@ set -euo pipefail
 #      lines Go emits (goos/goarch/pkg/cpu), so two runs on different runner
 #      hardware land in separate single-column tables with no "vs base" column
 #      at all. That is not a regression; the caller decides what to do with it.
+#
+# --memory-only-cross-cpu is the caller's fallback for that exit 3. It rewrites
+# the `cpu:` line to a fixed value in temporary copies of both files so benchstat
+# lines them up, then gates only the memory units. B/op and allocs/op do not
+# depend on the CPU; sec/op does, so timing rows are dropped from the findings
+# and from the gated list rather than compared across different hardware.
 
 # Significance level. Shared by the benchstat invocation and the re-check below
 # so the two can't drift. Note this cannot usefully be tightened much: with
@@ -44,6 +50,9 @@ Usage: benchstat-gate.sh --baseline FILE --current FILE [options]
                          (default "sec/op,B/op"; others are reported only)
   --baseline-label TEXT  provenance for the baseline, shown in the summary
   --summary-file FILE    write the Markdown summary here (default: stdout)
+  --memory-only-cross-cpu
+                         ignore `cpu:` differences and gate memory units only
+                         (sec/op is dropped); for baselines from other CPUs
 EOF
 }
 
@@ -58,6 +67,9 @@ threshold_percent="10"
 gated_units="sec/op,B/op"
 baseline_label="the previous run"
 summary_file=""
+memory_only="false"
+# Timing depends on the CPU, so it is never compared across different ones.
+readonly CPU_BOUND_UNITS="sec/op"
 
 require_value() {
 	[ "$1" -ge 2 ] || die "$2 needs a value"
@@ -95,6 +107,10 @@ while [ "$#" -gt 0 ]; do
 		summary_file="$2"
 		shift 2
 		;;
+	--memory-only-cross-cpu)
+		memory_only="true"
+		shift
+		;;
 	-h | --help)
 		usage
 		exit 0
@@ -116,6 +132,28 @@ done
 command -v benchstat >/dev/null 2>&1 ||
 	die "benchstat is not on PATH; install golang.org/x/perf/cmd/benchstat"
 
+if [ "${memory_only}" = "true" ]; then
+	scratch="$(mktemp -d)"
+	trap 'rm -rf "${scratch}"' EXIT
+	sed 's/^cpu: .*/cpu: normalized/' "${baseline}" >"${scratch}/baseline.txt"
+	sed 's/^cpu: .*/cpu: normalized/' "${current}" >"${scratch}/current.txt"
+	baseline="${scratch}/baseline.txt"
+	current="${scratch}/current.txt"
+	kept_units=""
+	IFS=',' read -r -a requested_units <<<"${gated_units}"
+	for unit_name in "${requested_units[@]}"; do
+		unit_name="${unit_name#"${unit_name%%[![:space:]]*}"}"
+		unit_name="${unit_name%"${unit_name##*[![:space:]]}"}"
+		[ -n "${unit_name}" ] && [ "${unit_name}" != "${CPU_BOUND_UNITS}" ] || continue
+		kept_units="${kept_units:+${kept_units},}${unit_name}"
+	done
+	gated_units="${kept_units}"
+	ignored_units="${CPU_BOUND_UNITS}"
+	[ -n "${gated_units}" ] || die "--gated-units has no memory unit to gate in memory-only mode"
+else
+	ignored_units=""
+fi
+
 comparison_text="$(benchstat -alpha "${ALPHA}" "${baseline}" "${current}")"
 comparison_csv="$(benchstat -alpha "${ALPHA}" -format csv "${baseline}" "${current}" 2>/dev/null)"
 
@@ -131,6 +169,7 @@ findings="$(
 	printf '%s\n' "${comparison_csv}" | awk \
 		-v threshold="${threshold_percent}" \
 		-v units="${gated_units}" \
+		-v ignored="${ignored_units}" \
 		-v alpha="${ALPHA}" '
 		BEGIN {
 			FS = ","
@@ -138,6 +177,8 @@ findings="$(
 			pkg = ""
 			comparable = 0
 			regressions = 0
+			split(ignored, skipped, ",")
+			for (i in skipped) if (skipped[i] != "") ignore[skipped[i]] = 1
 			split(units, requested, ",")
 			for (i in requested) {
 				gsub(/^[[:space:]]+|[[:space:]]+$/, "", requested[i])
@@ -151,7 +192,7 @@ findings="$(
 			unit = (NF >= 7 && $(NF - 1) == "vs base" && $NF == "P") ? $2 : ""
 			next
 		}
-		unit == "" { next }
+		unit == "" || unit in ignore { next }
 		$1 == "geomean" { next }
 		NF < 7 { next }
 		{
@@ -220,6 +261,14 @@ summary() {
 		echo "across hardware measures the runner, not the code. No gate was applied."
 		;;
 	*)
+		if [ "${memory_only}" = "true" ]; then
+			echo "**Mode: memory-only, cross-CPU.** No baseline ran on this run's CPU,"
+			echo "so the \`cpu:\` line was ignored and only memory metrics were compared."
+			echo "Timing (\`sec/op\`) was not compared or gated."
+		else
+			echo "**Mode: full (same CPU).** Timing and memory metrics were compared."
+		fi
+		echo ""
 		if [ "${gate_status}" -eq 1 ]; then
 			echo "**Regression.** Compared against ${baseline_label}."
 		else
