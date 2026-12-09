@@ -32,6 +32,10 @@ type Config struct {
 	TLSClientCA            string
 	TLSKey                 string
 	TrustedProxies         []string
+	// AllowedCIDRs lists the client networks Standard mode accepts
+	// (ALLOWED_CIDRS), as CIDRs or bare IPs. Empty means no restriction.
+	// Loopback is always accepted.
+	AllowedCIDRs []string
 	// AllowedOrigins lists the browser Origin values the HTTP listeners accept
 	// (ALLOWED_ORIGINS). Empty by default: any request carrying an Origin
 	// header is rejected with 403, and requests without one are unaffected.
@@ -329,6 +333,7 @@ func Load() (*Config, error) {
 		TLSKey:                     tlsKey,
 		TLSClientCA:                tlsClientCA,
 		TrustedProxies:             splitCSV(getEnv("TRUSTED_PROXIES", "")),
+		AllowedCIDRs:               splitCSV(getEnv("ALLOWED_CIDRS", "")),
 		AllowedOrigins:             splitCSV(getEnv("ALLOWED_ORIGINS", "")),
 		AllowedHosts:               splitCSV(getEnv("ALLOWED_HOSTS", "")),
 		AllowUnauthenticated:       getEnvBool("ALLOW_UNAUTHENTICATED", false),
@@ -374,6 +379,25 @@ func Load() (*Config, error) {
 		cfg.PreAuthBodyBudget = -1
 	}
 
+	// A value of only delimiters ("," or ", ,") splits to no entries and would
+	// silently mean no restriction, so it fails closed like any bad entry.
+	if raw := getEnv("ALLOWED_CIDRS", ""); strings.TrimSpace(raw) != "" && len(cfg.AllowedCIDRs) == 0 {
+		return nil, fmt.Errorf("ALLOWED_CIDRS: no valid entries in %q", raw)
+	}
+	sources, err := ParseSourceAllowlist(cfg.AllowedCIDRs)
+	if err != nil {
+		return nil, fmt.Errorf("ALLOWED_CIDRS: %w", err)
+	}
+	for _, p := range sources.zeroLengthPrefixes() {
+		family := "IPv6"
+		if p.Addr().Is4() {
+			family = "IPv4"
+		}
+		slog.Warn("ALLOWED_CIDRS entry allows every "+family+" address", "entry", p.String())
+	}
+	if drydockURL != "" && len(cfg.AllowedCIDRs) > 0 {
+		slog.Warn("ALLOWED_CIDRS is set but DRYDOCK_URL is also set (edge mode): edge mode has no inbound API listener to restrict, and its operations listener is not covered")
+	}
 	if _, err := ParseOriginAllowlist(cfg.AllowedOrigins); err != nil {
 		return nil, fmt.Errorf("ALLOWED_ORIGINS: %w", err)
 	}
