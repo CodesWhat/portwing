@@ -468,6 +468,9 @@ func (c *Client) applyControllerProxy(dialer *websocket.Dialer, proxyURL *url.UR
 	dialer.Proxy = func(*http.Request) (*url.URL, error) { return proxyURL, nil }
 }
 
+// shutdownCloseWriteTimeout bounds the close frame written on context cancel.
+const shutdownCloseWriteTimeout = time.Second
+
 // Run is the main loop. It starts a minimal health server and then enters a
 // connect-retry loop with exponential backoff and jitter.
 func (c *Client) Run(ctx context.Context) error {
@@ -778,7 +781,20 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	// would add one per attempt. Nothing is logged here: the close is expected
 	// and gorilla's Close only forwards the net.Conn's error, which the
 	// teardown path below reports already.
-	stopOnCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	//
+	// The close frame goes out first. Closing the socket alone is a bare TCP
+	// drop, which the controller reads as 1006; SPEC and the docs promise
+	// close 1000 "shutdown". WriteControl is the one gorilla write that is
+	// safe alongside the sendPump writer, and the short deadline keeps a stuck
+	// peer from delaying the close that unblocks the read.
+	stopOnCancel := context.AfterFunc(ctx, func() {
+		_ = conn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseNormalClosure, "shutdown"),
+			time.Now().Add(shutdownCloseWriteTimeout),
+		)
+		_ = conn.Close()
+	})
 	defer stopOnCancel()
 
 	// Send hello.
