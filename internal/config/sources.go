@@ -10,8 +10,9 @@ import (
 )
 
 // SourceAllowlist is the set of client networks ALLOWED_CIDRS admits. A nil
-// list, and one parsed from no entries, restricts nothing. Loopback is always
-// admitted so the image health check and local probes keep working.
+// list, and one parsed from no entries, restricts nothing. A direct loopback
+// connection is always admitted so the image health check and local probes
+// keep working.
 type SourceAllowlist struct {
 	prefixes []netip.Prefix
 }
@@ -67,25 +68,47 @@ func parseSourcePrefix(entry string) (netip.Prefix, error) {
 	return p.Masked(), nil
 }
 
-// Admits reports whether addr may reach the listener. A nil list admits every
-// address; otherwise loopback and the listed networks are admitted and
-// everything else, including an invalid address, is refused. An IPv4-mapped
-// IPv6 address is matched as IPv4.
-func (a *SourceAllowlist) Admits(addr netip.Addr) bool {
+// Admits reports whether client may reach the listener. peer is the TCP peer
+// of the connection and client the address resolved for the request, which
+// differs from peer only when a trusted proxy forwarded one. A nil list admits
+// everyone; otherwise client must be in a listed network, with one exception:
+// a direct loopback connection (peer is loopback and client is that same
+// address, so nothing was forwarded) is always admitted. A forwarded client
+// is never exempt, so a proxy relaying a client-supplied 127.0.0.1 gains
+// nothing. An invalid address is refused. IPv4-mapped IPv6 matches as IPv4.
+func (a *SourceAllowlist) Admits(peer, client netip.Addr) bool {
 	if a == nil {
 		return true
 	}
-	if !addr.IsValid() {
+	if !client.IsValid() {
 		return false
 	}
-	addr = addr.WithZone("").Unmap()
-	if addr.IsLoopback() {
-		return true
+	client = client.WithZone("").Unmap()
+	if peer.IsValid() {
+		peer = peer.WithZone("").Unmap()
+		if peer.IsLoopback() && peer == client {
+			return true
+		}
 	}
 	for _, p := range a.prefixes {
-		if p.Contains(addr) {
+		if p.Contains(client) {
 			return true
 		}
 	}
 	return false
+}
+
+// zeroLengthPrefixes returns the entries with no prefix bits (0.0.0.0/0 and
+// ::/0), each of which admits a whole address family.
+func (a *SourceAllowlist) zeroLengthPrefixes() []netip.Prefix {
+	if a == nil {
+		return nil
+	}
+	var out []netip.Prefix
+	for _, p := range a.prefixes {
+		if p.Bits() == 0 {
+			out = append(out, p)
+		}
+	}
+	return out
 }

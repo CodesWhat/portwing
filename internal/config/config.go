@@ -384,8 +384,16 @@ func Load() (*Config, error) {
 	if raw := getEnv("ALLOWED_CIDRS", ""); strings.TrimSpace(raw) != "" && len(cfg.AllowedCIDRs) == 0 {
 		return nil, fmt.Errorf("ALLOWED_CIDRS: no valid entries in %q", raw)
 	}
-	if _, err := ParseSourceAllowlist(cfg.AllowedCIDRs); err != nil {
+	sources, err := ParseSourceAllowlist(cfg.AllowedCIDRs)
+	if err != nil {
 		return nil, fmt.Errorf("ALLOWED_CIDRS: %w", err)
+	}
+	for _, p := range sources.zeroLengthPrefixes() {
+		family := "IPv6"
+		if p.Addr().Is4() {
+			family = "IPv4"
+		}
+		slog.Warn("ALLOWED_CIDRS entry allows every "+family+" address", "entry", p.String())
 	}
 	if drydockURL != "" && len(cfg.AllowedCIDRs) > 0 {
 		slog.Warn("ALLOWED_CIDRS is set but DRYDOCK_URL is also set (edge mode): edge mode has no inbound API listener to restrict, and its operations listener is not covered")
