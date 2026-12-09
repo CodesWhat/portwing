@@ -104,6 +104,13 @@ func TestLoadAllowedCIDRs(t *testing.T) {
 			t.Fatalf("Load error = %v, want ALLOWED_CIDRS naming bogus", err)
 		}
 	})
+	t.Run("delimiters only fails closed", func(t *testing.T) {
+		t.Setenv("ALLOWED_CIDRS", ", ,")
+		_, err := Load()
+		if err == nil || !strings.Contains(err.Error(), "ALLOWED_CIDRS") {
+			t.Fatalf("Load error = %v, want ALLOWED_CIDRS error", err)
+		}
+	})
 	t.Run("empty means no restriction", func(t *testing.T) {
 		t.Setenv("ALLOWED_CIDRS", "")
 		cfg, err := Load()

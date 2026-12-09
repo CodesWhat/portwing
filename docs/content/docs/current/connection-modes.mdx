@@ -63,7 +63,7 @@ Keep the CIDR to your actual proxy. A broad range such as `0.0.0.0/0` lets any c
 | `TOKEN_HASH` | — | Argon2id hash of the token (preferred over `TOKEN`) |
 | `TLS_CERT` / `TLS_KEY` | — | PEM files to enable built-in TLS; both must be set together or startup fails |
 | `TRUSTED_PROXIES` | — | Comma-separated CIDRs for real-IP extraction |
-| `ALLOWED_CIDRS` | — | Comma-separated CIDRs or bare IPs allowed to connect (empty: no restriction; loopback always passes) |
+| `ALLOWED_CIDRS` | — | Comma-separated CIDRs or bare IPs allowed to connect (empty: no restriction; loopback always passes, so a same-host proxy must be in `TRUSTED_PROXIES` for its clients to be checked) |
 | `ALLOWED_ORIGINS` | — | Comma-separated browser origins Portwing accepts (empty: any request with an `Origin` header gets 403) |
 | `ALLOWED_HOSTS` | — | Comma-separated hostnames accepted in `Host` while auth is off and on the edge operations listener (IPs, `localhost` and single-label names always pass) |
 

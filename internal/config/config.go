@@ -379,6 +379,11 @@ func Load() (*Config, error) {
 		cfg.PreAuthBodyBudget = -1
 	}
 
+	// A value of only delimiters ("," or ", ,") splits to no entries and would
+	// silently mean no restriction, so it fails closed like any bad entry.
+	if raw := getEnv("ALLOWED_CIDRS", ""); strings.TrimSpace(raw) != "" && len(cfg.AllowedCIDRs) == 0 {
+		return nil, fmt.Errorf("ALLOWED_CIDRS: no valid entries in %q", raw)
+	}
 	if _, err := ParseSourceAllowlist(cfg.AllowedCIDRs); err != nil {
 		return nil, fmt.Errorf("ALLOWED_CIDRS: %w", err)
 	}
