@@ -1,0 +1,5 @@
+go test fuzz v1
+[]byte("{\"ENROLLMENT_TOKEN\":\"fuzz-enrollment-secret\",\"Public_Key\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\"}")
+string("POST")
+string("application/json")
+int64(-1)

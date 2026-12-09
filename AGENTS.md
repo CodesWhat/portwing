@@ -29,7 +29,7 @@ go test -race ./...                 # all tests (race detector is mandatory)
 golangci-lint run                   # lint (config: .golangci.yml, v2 schema)
 go test -tags integration ./internal/integration/   # needs a real dockerd
 
-# Fuzzers: local 5s and CI 60s smoke run all 20. Nightly 5m and monthly
+# Fuzzers: local 5s and CI 60s smoke run all 21. Nightly 5m and monthly
 # 6x10m exploration exclude ParseImageRef/ParseLabels; those replay nightly.
 go test -run='^$' -fuzz='^FuzzParsePHC$' -fuzztime=5s ./internal/server/
 go test -run='^$' -fuzz='^FuzzParseTrustedProxies$' -fuzztime=5s ./internal/server/
@@ -51,6 +51,7 @@ go test -run='^$' -fuzz='^FuzzParseForwardedHop$' -fuzztime=5s ./internal/server
 go test -run='^$' -fuzz='^FuzzParseCursor$' -fuzztime=5s ./internal/audit/
 go test -run='^$' -fuzz='^FuzzParseAllowlists$' -fuzztime=5s ./internal/config/
 go test -run='^$' -fuzz='^FuzzParseOperatorConfig$' -fuzztime=5s ./internal/docker/
+go test -run='^$' -fuzz='^FuzzEnrollerServeHTTP$' -fuzztime=5s ./internal/auth/
 
 # Live drydock-compat smoke (agent must be running):
 PORTWING_TOKEN=<token> ./scripts/drydock-compat-check.sh http://localhost:3000
