@@ -202,3 +202,21 @@ func TestDisableComposeRefusesStreamedUploadBeforeRegistering(t *testing.T) {
 		t.Fatalf("%d pending bodies registered for the refused upload", n)
 	}
 }
+
+// The read pump refuses an exec request before it takes a handler slot, so a
+// full slot table can't turn it into "agent busy".
+func TestDisableExecRefusesRequestInReadPump(t *testing.T) {
+	t.Parallel()
+	c, _, w := newCancelClient(t)
+	c.cfg.DisableExec = true
+
+	for _, path := range []string{"/v1.47/containers/abc/exec", "/exec/e1/start", "/containers/abc/attach"} {
+		sendEnvelope(t, w.c, protocol.TypeRequest, protocol.RequestMessage{RequestID: "x1", Method: http.MethodPost, Path: path})
+		var em protocol.ErrorMessage
+		decodeData(t, expectType(t, w.c, protocol.TypeError), &em)
+		if em.Code != protocol.ErrorCodeCapabilityDisabled || em.RequestID != "x1" {
+			t.Fatalf("%s: error = %+v, want capability_disabled", path, em)
+		}
+	}
+	pingBarrier(t, w)
+}

@@ -105,9 +105,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// Select adapter.
 	a := selectAdapter(cfg, dockerClient)
 	slog.Info("adapter selected", "adapter", a.Name())
-	if disabled := cfg.DisabledCapabilities(); len(disabled) > 0 {
-		slog.Info("capabilities disabled by configuration", "disabled", strings.Join(disabled, ","))
-	}
+	logDisabledCapabilities(cfg)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -193,6 +191,14 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Flags:")
 	fmt.Fprintln(w, "  -h, --help      show this help message")
 	fmt.Fprintln(w, "  -V, --version   print the agent version")
+}
+
+// logDisabledCapabilities logs one INFO line naming the capabilities
+// DISABLE_EXEC and DISABLE_COMPOSE switched off, and nothing when none are.
+func logDisabledCapabilities(cfg *config.Config) {
+	if disabled := cfg.DisabledCapabilities(); len(disabled) > 0 {
+		slog.Info("capabilities disabled by configuration", "disabled", strings.Join(disabled, ","))
+	}
 }
 
 func selectAdapter(cfg *config.Config, dockerClient *docker.Client) adapter.Adapter {
