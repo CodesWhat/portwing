@@ -34,7 +34,7 @@ require_text() {
 	fi
 }
 
-go_min="$(sed -n 's/^go \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)[[:space:]]*$/\1/p' "${root}/go.mod" | head -n 1)"
+go_min="$(sed -nE 's/^go ([0-9]+\.[0-9]+(\.[0-9]+)?)[[:space:]]*$/\1/p' "${root}/go.mod" | head -n 1)"
 go_build="$(grep -E 'AS compose-builder' "${root}/Dockerfile.release" |
 	sed -n 's/.*golang:\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)-alpine.*/\1/p' | head -n 1)"
 
@@ -53,7 +53,7 @@ require_text SPEC.md "Go ${go_min}+ (module)" "SPEC must name the go.mod minimum
 
 # A partial bump leaves an older minimum behind next to the new one.
 for file in CONTRIBUTING.md SPEC.md; do
-	stale="$(grep -oE '(Go|should be) 1\.[0-9]+\.[0-9]+\+' "${root}/${file}" |
+	stale="$(grep -oE '(Go|should be) 1\.[0-9]+(\.[0-9]+)?\+' "${root}/${file}" |
 		sed -E 's/^(Go|should be) //; s/\+$//' | sort -u | grep -vxF "${go_min}" || true)"
 	if [ -n "${stale}" ]; then
 		fail "${file} names a Go minimum other than ${go_min}: $(echo "${stale}" | tr '\n' ' ')"

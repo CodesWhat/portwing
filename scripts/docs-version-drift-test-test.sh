@@ -82,7 +82,13 @@ edit Dockerfile.release '/AS compose-builder/s/golang:[0-9.]*-alpine/golang:1.27
 assert_rejected "bumping the Dockerfile.release compose-builder Go without RELEASING and SPEC must fail"
 
 reset_fixtures
-edit RELEASING.md 's/^   1\.27\.4\. Compose/   1.27.9. Compose/'
+edit RELEASING.md 's/^   [0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\. Compose/   1.99.9. Compose/'
 assert_passes "the Docker CLI's upstream Go version must not be checked"
+
+reset_fixtures
+edit go.mod 's/^go [0-9.]*$/go 1.27/'
+edit CONTRIBUTING.md 's/Install Go [0-9.]*+/Install Go 1.27+/; s/should be [0-9.]*+/should be 1.27+/'
+edit SPEC.md 's/Go [0-9.]*+ (module)/Go 1.27+ (module)/'
+assert_passes "a two-component go directive with matching docs must pass"
 
 echo "Docs version drift contract self-tests passed."
