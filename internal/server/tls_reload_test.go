@@ -197,7 +197,7 @@ func TestTLSReloadKeepsExistingConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	certPEM, keyPEM := newServerPairPEM(t, "new")
 	replaceFile(t, f.certPath, certPEM)
