@@ -138,8 +138,10 @@ client profiles when access must be limited to particular workloads.
 
 Without Sockguard, `DISABLE_EXEC=true` and `DISABLE_COMPOSE=true` switch those
 two capabilities off in the agent itself, like Komodo's `disable_terminals` and
-Dozzle's `DOZZLE_ENABLE_SHELL`. Exec, attach and compose requests get `403`
-before anything reaches the Docker socket, each refusal is audited with reason
+Dozzle's `DOZZLE_ENABLE_SHELL`. In Standard mode, exec, attach and compose requests get `403`
+before anything reaches the Docker socket. In Edge mode the same requests get an
+`error` frame with code `capability_disabled`, since there is no HTTP status on
+the tunnel. Each refusal is audited with reason
 `capability_disabled`, and the capability is no longer advertised. They are
 all-or-nothing. Sockguard policy stays the finer-grained tool: per-container
 labels, client profiles and request-body inspection. Use the switches when you

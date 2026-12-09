@@ -177,3 +177,28 @@ func TestHelloOmitsDisabledCapabilities(t *testing.T) {
 		})
 	}
 }
+
+// A refused streamed upload is answered from the read pump, before any pending
+// body is registered, and its later frames reserve nothing.
+func TestDisableComposeRefusesStreamedUploadBeforeRegistering(t *testing.T) {
+	t.Parallel()
+	c, _, w := newCancelClient(t)
+	c.cfg.DisableCompose = true
+
+	sendEnvelope(t, w.c, protocol.TypeRequest, protocol.RequestMessage{RequestID: "up1", Method: http.MethodPost, Path: "/_portwing/compose", BodyStream: true})
+	var em protocol.ErrorMessage
+	decodeData(t, expectType(t, w.c, protocol.TypeError), &em)
+	if em.Code != protocol.ErrorCodeCapabilityDisabled || em.RequestID != "up1" {
+		t.Fatalf("error = %+v, want capability_disabled for up1", em)
+	}
+	sendEnvelope(t, w.c, protocol.TypeStream, protocol.StreamMessage{RequestID: "up1", Data: "e30="})
+	sendEnvelope(t, w.c, protocol.TypeStreamEnd, protocol.StreamEndMessage{RequestID: "up1"})
+	pingBarrier(t, w)
+
+	c.pendingBodiesMu.Lock()
+	n := len(c.pendingBodies)
+	c.pendingBodiesMu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d pending bodies registered for the refused upload", n)
+	}
+}

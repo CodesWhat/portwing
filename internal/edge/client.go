@@ -1247,6 +1247,14 @@ func (c *Client) readPump(ctx context.Context) error {
 				slog.Warn("invalid request message", "error", err)
 				continue
 			}
+			// A request for a switched-off capability is refused before it
+			// takes a handler slot or registers a streamed body, so a
+			// refused upload reserves nothing. Its later stream frames find
+			// no pending body and fall through as unhandled.
+			if capability := c.disabledCapabilityFor(req.Path); capability != "" {
+				c.refuseDisabledRequest(req, c.currentOutboundTarget(), capability)
+				continue
+			}
 			if req.BodyStream {
 				// The body isn't inline: it arrives as follow-up
 				// TypeStream/TypeStreamEnd frames below, keyed by

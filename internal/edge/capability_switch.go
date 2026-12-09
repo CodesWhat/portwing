@@ -29,6 +29,21 @@ func isExecRequestPath(path string) bool {
 	return docker.IsExecRoute(pathOnly)
 }
 
+// disabledCapabilityFor names the switched-off capability a request path
+// needs, or "" when the path is allowed. readPump runs it before a request
+// takes a handler slot or registers a streamed body, so a refused upload
+// reserves nothing; handleRequestTo repeats the same checks.
+func (c *Client) disabledCapabilityFor(path string) string {
+	composePath, _, _ := strings.Cut(path, "?")
+	switch {
+	case composePath == composeRequestPrefix && c.composeDisabled():
+		return protocol.CapCompose
+	case c.execDisabled() && isExecRequestPath(path):
+		return protocol.CapExec
+	}
+	return ""
+}
+
 func capabilityDisabledMessage(capability string) string {
 	return capability + " is disabled on this agent"
 }
@@ -38,7 +53,7 @@ func capabilityDisabledMessage(capability string) string {
 // reason: compose as a compose_op, an exec start as an exec_start, any other
 // exec or attach route as a denied api_request.
 func (c *Client) refuseDisabledRequest(req protocol.RequestMessage, target outboundTarget, capability string) {
-	slog.Warn("request refused: capability disabled", "capability", capability, "request_id", c.logControllerText(req.RequestID))
+	slog.Warn("request refused: capability disabled", "capability", capability)
 	actor := c.redactedControllerURL()
 	reason := audit.WithReason(audit.ReasonCapabilityDisabled)
 	switch capability {
