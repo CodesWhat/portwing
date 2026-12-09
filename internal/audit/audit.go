@@ -166,10 +166,6 @@ func budgetedOf(opts []Option) bool { return resolveOptions(opts).budgeted }
 // caller. An empty id leaves the record unattributed.
 func WithKeyID(id string) Option { return func(o *options) { o.keyID = id } }
 
-// WithRole records the role of the Ed25519 key that authenticated the caller.
-// An empty role leaves the field out.
-func WithRole(role string) Option { return func(o *options) { o.role = role } }
-
 // WithCaller attributes a record to the Ed25519 key that authenticated the
 // caller and that key's role. Empty values leave their fields out.
 func WithCaller(keyID, role string) Option {

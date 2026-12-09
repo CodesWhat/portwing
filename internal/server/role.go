@@ -147,9 +147,9 @@ func redactEnv(body io.Reader) ([]byte, error) {
 			continue
 		}
 		fields["Env"] = json.RawMessage("[]")
-		if doc[key], err = json.Marshal(fields); err != nil {
-			return nil, err
-		}
+		// fields holds only values json.Unmarshal just accepted plus "[]", so
+		// Marshal can't fail.
+		doc[key], _ = json.Marshal(fields)
 	}
 	return json.Marshal(doc)
 }
