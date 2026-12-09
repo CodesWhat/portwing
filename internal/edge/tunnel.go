@@ -116,6 +116,10 @@ type ExecSession struct {
 // queued, instead of racing the bring-up and being dropped.
 func (c *Client) StartExec(ctx context.Context, msg protocol.ExecStartMessage) {
 	target := c.currentOutboundTarget()
+	if c.execDisabled() {
+		c.refuseDisabledExecStart(target, msg)
+		return
+	}
 	if msg.ExecID == "" {
 		c.auditTypedExecStart(msg, false)
 		_ = c.sendTypedMessageTo(target, protocol.TypeExecEnd, protocol.ExecEndMessage{

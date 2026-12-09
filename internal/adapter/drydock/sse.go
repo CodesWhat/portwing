@@ -40,6 +40,9 @@ type ContainerProvider interface {
 type AgentInfo struct {
 	LogLevel     string
 	PollInterval string
+	// DisabledCapabilities names standard capabilities (exec, compose) the
+	// operator switched off, left out of the dd:ack capability list.
+	DisabledCapabilities []string
 }
 
 type SSEBroadcaster struct {
@@ -210,8 +213,10 @@ func (b *SSEBroadcaster) buildAckPayload() []byte {
 				Running: running,
 				Stopped: stopped,
 			},
-			Images:       len(imageSet),
-			Capabilities: protocol.MergeCapabilities(protocol.StandardCapabilities(), capabilities()),
+			Images: len(imageSet),
+			Capabilities: protocol.WithoutCapabilities(
+				protocol.MergeCapabilities(protocol.StandardCapabilities(), capabilities()),
+				b.agentInfo.DisabledCapabilities...),
 		},
 	}
 

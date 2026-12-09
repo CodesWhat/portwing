@@ -1103,6 +1103,9 @@ func (c *Client) sendHello(ctx context.Context) error {
 		capabilities = append(capabilities, protocol.CapKeyRotation)
 	}
 	capabilities = protocol.MergeCapabilities(capabilities)
+	if c.cfg != nil {
+		capabilities = protocol.WithoutCapabilities(capabilities, c.cfg.DisabledCapabilities()...)
+	}
 
 	hello := protocol.HelloMessage{
 		Version:       protocol.AgentVersion,
@@ -1242,6 +1245,14 @@ func (c *Client) readPump(ctx context.Context) error {
 			var req protocol.RequestMessage
 			if err := json.Unmarshal(env.Data, &req); err != nil {
 				slog.Warn("invalid request message", "error", err)
+				continue
+			}
+			// A request for a switched-off capability is refused before it
+			// takes a handler slot or registers a streamed body, so a
+			// refused upload reserves nothing. Its later stream frames find
+			// no pending body and fall through as unhandled.
+			if capability := c.disabledCapabilityFor(req.Path); capability != "" {
+				c.refuseDisabledRequest(req, c.currentOutboundTarget(), capability)
 				continue
 			}
 			if req.BodyStream {
@@ -1790,6 +1801,10 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 	}
 	composePath, _, _ := strings.Cut(req.Path, "?")
 	if composePath == composeRequestPrefix {
+		if c.composeDisabled() {
+			c.refuseDisabledRequest(req, target, protocol.CapCompose)
+			return
+		}
 		c.handleComposeRequestTo(ctx, req, target)
 		return
 	}
@@ -1802,6 +1817,11 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 			Message:   err.Error(),
 			RequestID: req.RequestID,
 		})
+		return
+	}
+
+	if c.execDisabled() && isExecRequestPath(req.Path) {
+		c.refuseDisabledRequest(req, target, protocol.CapExec)
 		return
 	}
 

@@ -339,6 +339,14 @@ With `ENROLL_CODE` set and no `PRIVATE_KEY_FILE`, the hello carries an extra `da
 
 ### Capability negotiation
 
+`DISABLE_EXEC` and `DISABLE_COMPOSE` remove `exec` and `compose` from every list
+the agent sends: `/_portwing/info`, the Edge `hello` and the Standard `dd:ack`.
+The intent is that a controller which feature-detects these names hides the exec
+and compose controls for that agent. Drydock's own documented behavior for an
+agent without them wasn't checked here, so that part is unverified. If a
+controller sends the request anyway, the agent answers `403` (Standard) or an
+`error` frame with `code: "capability_disabled"` (Edge).
+
 The `edge-response-body-b64` value in `hello.capabilities` is negotiated, not
 just advertised. A controller that supports it echoes the same value in
 `welcome.capabilities`; the agent then carries every non-streaming Docker API
