@@ -112,6 +112,11 @@ Source: run 47454012585 (Gremlins, default mutators, 37 LIVED and 6 NOT COVERED
 at 13469549). Line numbers are from that run; match by code. The rest of that
 run's survivors are killed by `internal/auth/*_mutation_survivors_test.go`.
 
+The 2026-12-09 run at e3688568 left 15 LIVED mutants here. Every row below was re-read
+against the current code and still holds; the other one, enroll.go:517 (`err == nil`
+against `!=` before the sync in `appendLockedLine`), is killed by
+`TestAppendLockedLine_WriteFailureSkipsSync`.
+
 | Location | Mutant | Why |
 | --- | --- | --- |
 | siglock.go:23; enroll.go:25, 30; replay_marks.go:26, 34; rotation.go:37 | ARITHMETIC_BASE | const/var initializers (`maxSignatureLocksBytes`, `maxEnrollmentBodyBytes`, `enrollmentBodyReadDeadline`, `maxReplayMarksBytes`, `replayMarksRetryAfter`, `maxRotationStateBytes`). Exact-size tests pin the caps for their own sake, but Gremlins reports the mutants not covered regardless |
