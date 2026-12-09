@@ -134,6 +134,18 @@ Exec still allows arbitrary commands inside unprotected workloads. Keep the
 filtered socket access-controlled, and use Sockguard ownership labels and
 client profiles when access must be limited to particular workloads.
 
+### Agent-level kill switches
+
+Without Sockguard, `DISABLE_EXEC=true` and `DISABLE_COMPOSE=true` switch those
+two capabilities off in the agent itself, like Komodo's `disable_terminals` and
+Dozzle's `DOZZLE_ENABLE_SHELL`. Exec, attach and compose requests get `403`
+before anything reaches the Docker socket, each refusal is audited with reason
+`capability_disabled`, and the capability is no longer advertised. They are
+all-or-nothing. Sockguard policy stays the finer-grained tool: per-container
+labels, client profiles and request-body inspection. Use the switches when you
+have no filter in front of the socket, and Sockguard when exec or compose must
+be allowed for some workloads and not others. Running both is fine.
+
 ---
 
 ## Control 3 — Hardened container runtime

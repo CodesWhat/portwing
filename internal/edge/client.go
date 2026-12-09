@@ -1103,6 +1103,9 @@ func (c *Client) sendHello(ctx context.Context) error {
 		capabilities = append(capabilities, protocol.CapKeyRotation)
 	}
 	capabilities = protocol.MergeCapabilities(capabilities)
+	if c.cfg != nil {
+		capabilities = protocol.WithoutCapabilities(capabilities, c.cfg.DisabledCapabilities()...)
+	}
 
 	hello := protocol.HelloMessage{
 		Version:       protocol.AgentVersion,
@@ -1790,6 +1793,10 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 	}
 	composePath, _, _ := strings.Cut(req.Path, "?")
 	if composePath == composeRequestPrefix {
+		if c.composeDisabled() {
+			c.refuseDisabledRequest(req, target, protocol.CapCompose)
+			return
+		}
 		c.handleComposeRequestTo(ctx, req, target)
 		return
 	}
@@ -1802,6 +1809,11 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 			Message:   err.Error(),
 			RequestID: req.RequestID,
 		})
+		return
+	}
+
+	if c.execDisabled() && isExecRequestPath(req.Path) {
+		c.refuseDisabledRequest(req, target, protocol.CapExec)
 		return
 	}
 

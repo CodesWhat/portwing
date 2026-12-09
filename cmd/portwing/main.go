@@ -105,6 +105,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// Select adapter.
 	a := selectAdapter(cfg, dockerClient)
 	slog.Info("adapter selected", "adapter", a.Name())
+	if disabled := cfg.DisabledCapabilities(); len(disabled) > 0 {
+		slog.Info("capabilities disabled by configuration", "disabled", strings.Join(disabled, ","))
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -196,6 +199,8 @@ func selectAdapter(cfg *config.Config, dockerClient *docker.Client) adapter.Adap
 	info := drydock.AgentInfo{
 		LogLevel:     cfg.LogLevel,
 		PollInterval: (time.Duration(cfg.DDPollInterval) * time.Second).String(),
+
+		DisabledCapabilities: cfg.DisabledCapabilities(),
 	}
 	switch cfg.Adapter {
 	case "generic":

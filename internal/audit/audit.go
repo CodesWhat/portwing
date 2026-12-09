@@ -107,6 +107,10 @@ const (
 	OutcomeCancelled = "cancelled"
 )
 
+// ReasonCapabilityDisabled is the reason on a record for a request refused
+// because DISABLE_EXEC or DISABLE_COMPOSE switched that capability off.
+const ReasonCapabilityDisabled = "capability_disabled"
+
 // Option adjusts an audit record before it is written.
 type Option func(*options)
 
@@ -502,18 +506,19 @@ func ExecOutcome(admitted bool) string {
 // was admitted and OutcomeDenied when a limit refused it.
 func (l *Logger) ExecStart(actor, container, execID, outcome string, opts ...Option) {
 	keyID := keyIDOf(opts)
+	reason := reasonOf(opts)
 	if l.log == nil && l.ring == nil {
 		return
 	}
 	if l.log != nil {
 		l.log.LogAttrs(context.Background(), slog.LevelInfo, "", keyAttr(
-			keyID, []slog.Attr{
+			keyID, reasonAttr(reason, []slog.Attr{
 				slog.String("event", EventExecStart),
 				slog.String("actor", applog.Sanitize(actor)),
 				slog.String("container", applog.Sanitize(container)),
 				slog.String("exec_id", applog.Sanitize(execID)),
 				slog.String("outcome", outcome),
-			})...)
+			}))...)
 	}
 	if l.ring != nil {
 		l.ring.push(Record{
@@ -524,6 +529,7 @@ func (l *Logger) ExecStart(actor, container, execID, outcome string, opts ...Opt
 			ExecID:    execID,
 			Outcome:   outcome,
 			KeyID:     keyID,
+			Reason:    reason,
 		})
 	}
 }

@@ -2,6 +2,35 @@
 
 package protocol
 
+import "slices"
+
+// Capability names the DISABLE_EXEC and DISABLE_COMPOSE switches remove from
+// every advertised list.
+const (
+	CapExec    = "exec"
+	CapCompose = "compose"
+)
+
+// ErrorCodeCapabilityDisabled is the code on an edge error frame, and the
+// "code" field of a Standard 403 body, for a request refused because the
+// operator disabled that capability.
+const ErrorCodeCapabilityDisabled = "capability_disabled"
+
+// WithoutCapabilities returns capabilities minus every name in drop, keeping
+// order and leaving the input slice unchanged.
+func WithoutCapabilities(capabilities []string, drop ...string) []string {
+	if len(drop) == 0 {
+		return capabilities
+	}
+	out := make([]string, 0, len(capabilities))
+	for _, c := range capabilities {
+		if !slices.Contains(drop, c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // MergeCapabilities preserves the first occurrence of each case-sensitive
 // capability across the supplied groups, without changing the input slices.
 func MergeCapabilities(groups ...[]string) []string {
@@ -24,5 +53,5 @@ func MergeCapabilities(groups ...[]string) []string {
 // event both build their list from it plus the adapter's own capabilities, so
 // the two never disagree.
 func StandardCapabilities() []string {
-	return []string{"compose", "exec", "metrics", "events", CapRequestTimeout}
+	return []string{CapCompose, CapExec, "metrics", "events", CapRequestTimeout}
 }
