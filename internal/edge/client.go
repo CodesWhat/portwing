@@ -787,7 +787,11 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	// close 1000 "shutdown". WriteControl is the one gorilla write that is
 	// safe alongside the sendPump writer, and the short deadline keeps a stuck
 	// peer from delaying the close that unblocks the read.
-	stopOnCancel := context.AfterFunc(ctx, func() {
+	//
+	// The pumps can also see the cancel first and return, so teardown below may
+	// reach the socket before this callback runs. Both paths share one
+	// OnceFunc, so whichever runs first sends the close frame before the drop.
+	closeForShutdown := sync.OnceFunc(func() {
 		_ = conn.WriteControl(
 			websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.CloseNormalClosure, "shutdown"),
@@ -795,6 +799,7 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 		)
 		_ = conn.Close()
 	})
+	stopOnCancel := context.AfterFunc(ctx, closeForShutdown)
 	defer stopOnCancel()
 
 	// Send hello.
@@ -1028,7 +1033,11 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	// Close connection.
 	c.connMu.Lock()
 	if c.conn != nil {
-		closeWebSocket(c.conn, "connection loop end")
+		if ctx.Err() != nil {
+			closeForShutdown()
+		} else {
+			closeWebSocket(c.conn, "connection loop end")
+		}
 		c.conn = nil
 	}
 	c.sendCh = nil
