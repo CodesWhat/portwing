@@ -718,3 +718,26 @@ func TestEnroller_SpentEndpointRefusesBeforeReadingBody(t *testing.T) {
 		})
 	}
 }
+
+// A request that passes the early Armed check can still lose a race with a
+// concurrent burn while it reads its body; the locked check must refuse it.
+func TestEnroller_RefusesWhenBurnedWhileReadingBody(t *testing.T) {
+	t.Parallel()
+	e, _, _ := setupEnroller(t, "secrettok")
+	e.ActorResolver = func(*http.Request) string {
+		e.mu.Lock()
+		e.burned = true
+		e.mu.Unlock()
+		return "racer"
+	}
+	_, b64 := genPubKeyB64(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/portwing/enroll", enrollBody(t, "secrettok", b64))
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after a concurrent burn, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "already used") {
+		t.Errorf("expected 'already used' in body, got: %s", rec.Body.String())
+	}
+}
