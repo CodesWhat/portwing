@@ -187,3 +187,22 @@ func TestAppendLockedLine_CreatorSyncsDirectoryEvenWhenFileHoldsBytes(t *testing
 		t.Fatalf("err = %v, want the directory sync failure", err)
 	}
 }
+
+// A failed write must not run the sync that follows, and the error it returns
+// is the write's. The check hook closes the descriptor, so both the write and
+// a mistaken sync would fail with the same cause; the operation in the path
+// error tells them apart. This runs everywhere, unlike the /dev/full test.
+func TestAppendLockedLine_WriteFailureSkipsSync(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "authorized_keys")
+	err := appendLockedLine(path, "ed25519 AAAA", func(f *os.File) error {
+		return f.Close()
+	})
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) {
+		t.Fatalf("err = %v, want a path error", err)
+	}
+	if pathErr.Op != "write" {
+		t.Fatalf("path error op = %q, want %q (a failed write must not be replaced by a sync result)", pathErr.Op, "write")
+	}
+}
