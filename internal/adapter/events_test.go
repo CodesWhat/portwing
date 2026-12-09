@@ -216,3 +216,26 @@ func TestRunContainerEventsCountsLifecycleEvents(t *testing.T) {
 		}
 	}
 }
+
+// A backfilled event (flagged replayed by the stream) is counted once, when it
+// is first delivered, and a live one counts as usual. The stream drops events
+// it already delivered before they reach this loop (see the docker package's
+// since-backfill test), so no event is counted twice. Not parallel: the
+// counters are process-wide.
+func TestRunContainerEventsCountsReplayedEventsOnce(t *testing.T) {
+	before := eventCount(t, "die")
+
+	ch := make(chan docker.DockerEvent, 4)
+	ch <- docker.DockerEvent{Action: "die", TimeNano: 1}
+	ch <- docker.DockerEvent{Action: "die", TimeNano: 2, Replayed: true}
+	ch <- docker.DockerEvent{Action: "die", TimeNano: 3, Replayed: true}
+	close(ch)
+	var handled int
+	RunContainerEvents(context.Background(), func(context.Context) (<-chan docker.DockerEvent, error) {
+		return ch, nil
+	}, func(docker.DockerEvent) { handled++ })
+
+	if got := eventCount(t, "die") - before; got != 3 || handled != 3 {
+		t.Fatalf("die counted %d times for %d delivered events, want 3 and 3", got, handled)
+	}
+}

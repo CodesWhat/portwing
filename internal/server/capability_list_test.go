@@ -97,6 +97,9 @@ func TestInfoCapabilitiesMatchDrydockAckComposition(t *testing.T) {
 	if !slices.Equal(body.Capabilities, want) {
 		t.Fatalf("info capabilities=%v, want %v", body.Capabilities, want)
 	}
+	if !slices.Contains(body.Capabilities, protocol.CapEventReplay) {
+		t.Fatalf("info capabilities=%v missing %q", body.Capabilities, protocol.CapEventReplay)
+	}
 }
 
 type eventForwardingAdapter struct {

@@ -11,6 +11,11 @@ const (
 	CapCompose = "compose"
 )
 
+// CapEventReplay is advertised by the Drydock adapter once container events
+// carry timeNano and dedupeKey and are replayed after a controller or Docker
+// socket gap. Drydock gates its replay consumer on it. It is not switchable.
+const CapEventReplay = "event-replay"
+
 // ErrorCodeCapabilityDisabled is the code on an edge error frame, and the
 // "code" field of a Standard 403 body, for a request refused because the
 // operator disabled that capability.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/codeswhat/portwing/internal/adapter"
 	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/auth"
 	"github.com/codeswhat/portwing/internal/config"
@@ -72,7 +73,7 @@ func TestSendLossyTypedMessageToDropsWhenEitherHalfIsMissing(t *testing.T) {
 		t.Parallel()
 
 		ch := make(chan protocol.Envelope, 4)
-		if err := c.sendLossyTypedMessageTo(outboundTarget{ch: ch}, protocol.TypeDDContainerEvent, data); err != nil {
+		if err := c.sendLossyTypedMessageTo(outboundTarget{ch: ch}, protocol.TypeDDContainerEvent, data); !errors.Is(err, adapter.ErrMessageDropped) {
 			t.Fatalf("send: %v", err)
 		}
 		if len(ch) != 0 {
@@ -83,7 +84,7 @@ func TestSendLossyTypedMessageToDropsWhenEitherHalfIsMissing(t *testing.T) {
 		t.Parallel()
 
 		state := &outboundQueueState{}
-		if err := c.sendLossyTypedMessageTo(outboundTarget{state: state}, protocol.TypeDDContainerEvent, data); err != nil {
+		if err := c.sendLossyTypedMessageTo(outboundTarget{state: state}, protocol.TypeDDContainerEvent, data); !errors.Is(err, adapter.ErrMessageDropped) {
 			t.Fatalf("send: %v", err)
 		}
 		if state.bytes != 0 {

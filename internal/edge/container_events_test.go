@@ -4,6 +4,7 @@ package edge
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -299,7 +300,7 @@ func TestContainerEventsDropOnFullQueueWithoutEviction(t *testing.T) {
 	}
 	// Queue is full: further events are dropped, not evicting the connection.
 	for i := 0; i < 3; i++ {
-		if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 99}); err != nil {
+		if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 99}); !errors.Is(err, adapter.ErrMessageDropped) {
 			t.Fatalf("overflow send: %v", err)
 		}
 	}
@@ -343,7 +344,7 @@ func TestContainerEventsDropOnClosedQueue(t *testing.T) {
 
 	sender := eventSender(t, c)
 	state.closeAndDiscard(sendCh)
-	if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 1}); err != nil {
+	if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 1}); !errors.Is(err, adapter.ErrMessageDropped) {
 		t.Fatalf("send on closed queue: %v", err)
 	}
 	if len(sendCh) != 0 {
@@ -363,7 +364,7 @@ func TestContainerEventSenderNeverWritesDirectlyDuringHandshake(t *testing.T) {
 	// must drop, not fall through to the direct handshake write.
 	target := c.currentOutboundTarget()
 	sender := &edgeMessageSender{client: c, target: &target, lossy: true}
-	if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 1}); err != nil {
+	if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 1}); !errors.Is(err, adapter.ErrMessageDropped) {
 		t.Fatalf("send: %v", err)
 	}
 	_ = ctrl.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
@@ -388,7 +389,7 @@ func TestLossyEventDropsAtFrameHighWaterMark(t *testing.T) {
 			t.Fatalf("seed bulk frame %d: %v", i, r)
 		}
 	}
-	if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 1}); err != nil {
+	if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 1}); !errors.Is(err, adapter.ErrMessageDropped) {
 		t.Fatalf("lossy send: %v", err)
 	}
 	if got := len(target.ch); got != 192 {
@@ -407,7 +408,7 @@ func TestLossyEventDropsAtByteHighWaterMark(t *testing.T) {
 
 	sender, target := lossyTestSender(t, 256)
 	target.state.bytes = bulkQueuedBytesLimit - 4
-	if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 1}); err != nil {
+	if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 1}); !errors.Is(err, adapter.ErrMessageDropped) {
 		t.Fatalf("lossy send: %v", err)
 	}
 	if len(target.ch) != 0 || target.state.bytes != bulkQueuedBytesLimit-4 {

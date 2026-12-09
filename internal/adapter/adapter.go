@@ -5,6 +5,7 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -17,6 +18,12 @@ import (
 type MessageSender interface {
 	SendTypedMessage(msgType string, data any) error
 }
+
+// ErrMessageDropped is returned by a best-effort sender when it discarded the
+// message (queue full or closed, or no live transport) instead of queueing it.
+// A caller that must know whether a message was handed to the transport checks
+// for it; one that doesn't care can ignore the error.
+var ErrMessageDropped = errors.New("message dropped")
 
 // BulkMessageSender is implemented by senders that can apply backpressure to
 // high-volume frames. SendBulkTypedMessage blocks until the transport has room
@@ -153,6 +160,24 @@ type ContainerEventAdapter interface {
 	// the live tunnel sender; in standard mode it is nil and the adapter uses
 	// its in-process transport. It must not block the caller.
 	OnDockerEvent(ctx context.Context, sender MessageSender, event docker.DockerEvent)
+}
+
+// ContainerEventRecorder is an optional capability for adapters that keep
+// forwarded container events for replay. The edge client calls it for an event
+// that fires while no controller is connected, so the event is held until the
+// next session instead of dropped.
+type ContainerEventRecorder interface {
+	// RecordDockerEvent records one Docker event without sending it anywhere.
+	RecordDockerEvent(event docker.DockerEvent)
+}
+
+// ContainerEventDeliveryObserver is an optional capability for adapters that
+// replay container events. The edge client calls it after the send pump has
+// written a dd:container_event frame to the controller socket, so the adapter
+// advances its replay watermark only for events that really left the agent.
+type ContainerEventDeliveryObserver interface {
+	// ContainerEventDelivered receives the written frame's data payload.
+	ContainerEventDelivered(data json.RawMessage)
 }
 
 // EventSubscribe opens a Docker event subscription that ends with ctx.
