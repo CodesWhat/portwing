@@ -56,9 +56,6 @@ func parseSourcePrefix(entry string) (netip.Prefix, error) {
 	if err != nil {
 		return netip.Prefix{}, err
 	}
-	if p.Addr().Zone() != "" {
-		return netip.Prefix{}, errors.New("zones are not allowed")
-	}
 	// An IPv4-mapped prefix shorter than the mapping itself (/0 to /95)
 	// can't be expressed as IPv4, so it is refused rather than guessed at.
 	if p.Addr().Is4In6() {
