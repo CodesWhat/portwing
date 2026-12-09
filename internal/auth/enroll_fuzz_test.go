@@ -196,7 +196,7 @@ func FuzzEnrollerServeHTTP(f *testing.F) {
 			if armedAfter != armedBefore+wantLines {
 				t.Fatalf("a 200 wrote unexpected lines:\nbefore %q\nafter  %q", armedBefore, armedAfter)
 			}
-			if again := serve(armed); again != http.StatusUnauthorized && again != http.StatusMethodNotAllowed {
+			if again := serve(armed); again != http.StatusUnauthorized {
 				t.Fatalf("replay after a 200 answered %d, want 401", again)
 			}
 			if readFile(armedPath) != armedAfter {
