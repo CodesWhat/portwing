@@ -705,7 +705,9 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 
 	hostname, _ := os.Hostname()
 
-	capabilities := protocol.MergeCapabilities(protocol.StandardCapabilities(), s.adapter.Capabilities())
+	capabilities := protocol.WithoutCapabilities(
+		protocol.MergeCapabilities(protocol.StandardCapabilities(), s.adapter.Capabilities()),
+		s.cfg.DisabledCapabilities()...)
 
 	info := map[string]any{
 		"version":       protocol.AgentVersion,
@@ -734,6 +736,12 @@ type composeExecutor interface {
 // handleCompose dispatches Docker Compose operations.
 func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request) {
 	actor := s.rateLimiter.clientIP(r)
+
+	if s.cfg != nil && s.cfg.DisableCompose {
+		s.auditor.ComposeOp(actor, "", "", audit.OutcomeDenied, auditKeyID(r), audit.WithReason(audit.ReasonCapabilityDisabled))
+		writeCapabilityDisabled(w, protocol.CapCompose)
+		return
+	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 	var req docker.ComposeRequest
@@ -764,6 +772,15 @@ func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request) {
 // handleDockerProxy is the transparent Docker API proxy. It forwards requests
 // to the local Docker daemon, handling both regular and streaming responses.
 func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
+	// DISABLE_EXEC refuses every exec and attach route before the hijack,
+	// slot and forwarding logic below sees it. The path is the decoded
+	// URL.Path with the daemon's optional version prefix handled, the same
+	// form the exec classifiers use.
+	if s.cfg != nil && s.cfg.DisableExec && docker.IsExecRoute(r.URL.Path) {
+		s.refuseExec(w, r)
+		return
+	}
+
 	// Determine if this is a streaming endpoint.
 	isStream := docker.IsStreamingRequest(r.Method, r.URL.RequestURI())
 
@@ -1161,6 +1178,31 @@ func noteHijackStatus(w http.ResponseWriter, code int) {
 	if rec, ok := w.(*statusRecorder); ok {
 		rec.code = code
 	}
+}
+
+// refuseExec answers 403 for a request DISABLE_EXEC turned away and audits it
+// with the capability_disabled reason: an exec start as an exec_start record,
+// any other exec or attach route as a denied api_request.
+func (s *Server) refuseExec(w http.ResponseWriter, r *http.Request) {
+	actor := s.rateLimiter.clientIP(r)
+	if isExecStartPath(r.URL.Path) {
+		execID := strings.TrimSuffix(strings.TrimPrefix(docker.StripAPIVersion(r.URL.Path), "/exec/"), "/start")
+		s.auditor.ExecStart(actor, r.URL.Path, execID, audit.OutcomeDenied, auditKeyID(r), audit.WithReason(audit.ReasonCapabilityDisabled))
+	} else {
+		s.auditor.APIRequest(actor, r.Method, r.URL.Path, audit.OutcomeDenied, http.StatusForbidden, 0, auditKeyID(r), audit.WithReason(audit.ReasonCapabilityDisabled))
+	}
+	writeCapabilityDisabled(w, protocol.CapExec)
+}
+
+// writeCapabilityDisabled writes the 403 JSON body for a switched-off capability.
+func writeCapabilityDisabled(w http.ResponseWriter, capability string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"message":    capability + " is disabled on this agent",
+		"code":       protocol.ErrorCodeCapabilityDisabled,
+		"capability": capability,
+	})
 }
 
 // auditExecStart records an exec start for r, whose path is an exec start route,

@@ -14,6 +14,7 @@ import (
 
 	"github.com/codeswhat/portwing/internal/auth"
 	applog "github.com/codeswhat/portwing/internal/log"
+	"github.com/codeswhat/portwing/internal/protocol"
 )
 
 type Config struct {
@@ -79,6 +80,12 @@ type Config struct {
 	// than the default 100 concurrent streams needs.
 	MaxStreamSessions int
 	MaxExecSessions   int
+	// DisableExec (DISABLE_EXEC) refuses every exec and container-attach path
+	// and stops advertising the exec capability. DisableCompose
+	// (DISABLE_COMPOSE) does the same for the compose route and capability.
+	// For installs without Sockguard; both default to false.
+	DisableExec    bool
+	DisableCompose bool
 	// PreAuthBodyBudget (PREAUTH_BODY_BUDGET_BYTES) is the agent-wide pool of
 	// bytes unauthenticated signed requests may reserve for buffering their
 	// bodies before verification; one source may hold at most 1/4 of it. Zero
@@ -320,6 +327,15 @@ func Load() (*Config, error) {
 		bindAddressDefault = "127.0.0.1"
 	}
 
+	disableExec, err := getEnvBoolStrict("DISABLE_EXEC", false)
+	if err != nil {
+		return nil, err
+	}
+	disableCompose, err := getEnvBoolStrict("DISABLE_COMPOSE", false)
+	if err != nil {
+		return nil, err
+	}
+
 	cfg := &Config{
 		DrydockURL:                 drydockURL,
 		Token:                      token,
@@ -352,6 +368,8 @@ func Load() (*Config, error) {
 		SkipDFCollection:  getEnvBool("SKIP_DF_COLLECTION", false),
 		MaxStreamSessions: getEnvInt("MAX_STREAM_SESSIONS", 100),
 		MaxExecSessions:   getEnvInt("MAX_EXEC_SESSIONS", 100),
+		DisableExec:       disableExec,
+		DisableCompose:    disableCompose,
 		PreAuthBodyBudget: getEnvInt64("PREAUTH_BODY_BUDGET_BYTES", 128<<20),
 
 		Adapter: getEnv("ADAPTER", "drydock"),
@@ -613,6 +631,37 @@ func getEnvBool(key string, fallback bool) bool {
 	default:
 		return fallback
 	}
+}
+
+// getEnvBoolStrict parses a boolean setting like getEnvBool, but a value that
+// is not one of 1/true/yes/0/false/no is an error instead of the fallback, so a
+// typo in a switch that removes a capability can't leave it silently enabled.
+func getEnvBoolStrict(key string, fallback bool) (bool, error) {
+	val := strings.TrimSpace(os.Getenv(key))
+	if val == "" {
+		return fallback, nil
+	}
+	switch strings.ToLower(val) {
+	case "1", "true", "yes":
+		return true, nil
+	case "0", "false", "no":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s: invalid boolean %q (use true or false)", key, val)
+	}
+}
+
+// DisabledCapabilities lists the capability names the operator switched off
+// (exec, compose), for the startup log and for trimming advertised lists.
+func (c *Config) DisabledCapabilities() []string {
+	var out []string
+	if c.DisableExec {
+		out = append(out, protocol.CapExec)
+	}
+	if c.DisableCompose {
+		out = append(out, protocol.CapCompose)
+	}
+	return out
 }
 
 func splitCSV(s string) []string {

@@ -202,7 +202,8 @@ func (c *ContainerCollector) leave(flight *containerFlight) {
 var containerStates = []string{"created", "running", "paused", "restarting", "removing", "exited", "dead"}
 
 // containerHealthStatuses are the values of the health gauge's status label.
-// "none" covers containers with no healthcheck.
+// "none" means the list reported no health status: no healthcheck, or a
+// stopped container, whose Status text drops the health suffix.
 var containerHealthStatuses = []string{"healthy", "unhealthy", "starting", "none"}
 
 // healthFromStatus reads the health suffix the list API appends to a running
@@ -361,7 +362,7 @@ func WriteContainerPrometheus(
 				escapeLabel(result.id), escapeLabel(result.name), escapeLabel(result.image), state, boolGauge(result.state == state))
 		}
 	}
-	fmt.Fprintf(b, "# HELP portwing_container_health_status Container healthcheck status: 1 for the container's current status, 0 for the others. none means no healthcheck.\n")
+	fmt.Fprintf(b, "# HELP portwing_container_health_status Container healthcheck status: 1 for the container's current status, 0 for the others. none means the container list reported no health status.\n")
 	fmt.Fprintf(b, "# TYPE portwing_container_health_status gauge\n")
 	for _, result := range valid {
 		for _, status := range containerHealthStatuses {
