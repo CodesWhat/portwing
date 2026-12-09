@@ -280,7 +280,7 @@ func overlayRotationKeys(roots map[string]*AuthorizedKey, rotations map[string]r
 			if (roots[id] != nil && id != root) || merged[id] != nil {
 				return nil, fmt.Errorf("rotation key %s conflicts with another authorized key", id)
 			}
-			merged[id] = &AuthorizedKey{KeyID: id, PubKey: pub, Comment: "managed:" + root}
+			merged[id] = &AuthorizedKey{KeyID: id, PubKey: pub, Comment: "managed:" + root, Role: roots[root].Role}
 		}
 	}
 	return merged, nil

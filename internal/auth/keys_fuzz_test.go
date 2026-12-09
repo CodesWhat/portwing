@@ -26,6 +26,17 @@ func FuzzParseKeyLine(f *testing.F) {
 	f.Add("ed25519 " + pubB64)
 	f.Add("ed25519 " + pubB64 + " platform:drydock:prod:2026-06-11")
 
+	// Seed: options prefix, valid and hostile.
+	f.Add("role=readonly ed25519 " + pubB64 + " monitor")
+	f.Add("role=full ed25519 " + pubB64)
+	f.Add("role=admin ed25519 " + pubB64)
+	f.Add("role= ed25519 " + pubB64)
+	f.Add("role=readonly,role=full ed25519 " + pubB64)
+	f.Add("role=readonly,, ed25519 " + pubB64)
+	f.Add("=readonly ed25519 " + pubB64)
+	f.Add("role=readonly")
+	f.Add("ed25519 role=readonly " + pubB64)
+
 	// Seed: blank lines and comments. parseAuthorizedKeys filters these out
 	// before calling parseKeyLine, but parseKeyLine itself must not panic
 	// if handed one directly.
@@ -60,6 +71,9 @@ func FuzzParseKeyLine(f *testing.F) {
 		}
 		if len(key.PubKey) != 32 {
 			t.Fatalf("parsed key has PubKey length %d, want 32", len(key.PubKey))
+		}
+		if key.Role != RoleFull && key.Role != RoleReadonly {
+			t.Fatalf("parsed key has role %q, want %q or %q", key.Role, RoleFull, RoleReadonly)
 		}
 	})
 }
