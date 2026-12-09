@@ -357,11 +357,17 @@ func TestDecodeContainerLogStreamRawPayloadIsReused(t *testing.T) {
 		format: logFormatRaw,
 	}
 	var first []byte
+	var retained string
 	calls := 0
 	err := DecodeContainerLogStream(r, func(_ ContainerLogStream, payload []byte) error {
 		calls++
-		if calls == 1 {
+		switch calls {
+		case 1:
 			first = payload
+		case 2:
+			// Read the kept slice while the buffer is still ours; once decode
+			// returns it goes back to the pool and another test may reuse it.
+			retained = string(first)
 		}
 		return nil
 	})
@@ -371,7 +377,7 @@ func TestDecodeContainerLogStreamRawPayloadIsReused(t *testing.T) {
 	if calls != 2 {
 		t.Fatalf("emit calls = %d, want 2", calls)
 	}
-	if got := string(first); got != "bbbb" {
+	if got := retained; got != "bbbb" {
 		t.Fatalf("retained first payload = %q, want %q (buffer reused)", got, "bbbb")
 	}
 }
