@@ -32,6 +32,10 @@ type Config struct {
 	TLSClientCA            string
 	TLSKey                 string
 	TrustedProxies         []string
+	// AllowedCIDRs lists the client networks Standard mode accepts
+	// (ALLOWED_CIDRS), as CIDRs or bare IPs. Empty means no restriction.
+	// Loopback is always accepted.
+	AllowedCIDRs []string
 	// AllowedOrigins lists the browser Origin values the HTTP listeners accept
 	// (ALLOWED_ORIGINS). Empty by default: any request carrying an Origin
 	// header is rejected with 403, and requests without one are unaffected.
@@ -329,6 +333,7 @@ func Load() (*Config, error) {
 		TLSKey:                     tlsKey,
 		TLSClientCA:                tlsClientCA,
 		TrustedProxies:             splitCSV(getEnv("TRUSTED_PROXIES", "")),
+		AllowedCIDRs:               splitCSV(getEnv("ALLOWED_CIDRS", "")),
 		AllowedOrigins:             splitCSV(getEnv("ALLOWED_ORIGINS", "")),
 		AllowedHosts:               splitCSV(getEnv("ALLOWED_HOSTS", "")),
 		AllowUnauthenticated:       getEnvBool("ALLOW_UNAUTHENTICATED", false),
@@ -374,6 +379,12 @@ func Load() (*Config, error) {
 		cfg.PreAuthBodyBudget = -1
 	}
 
+	if _, err := ParseSourceAllowlist(cfg.AllowedCIDRs); err != nil {
+		return nil, fmt.Errorf("ALLOWED_CIDRS: %w", err)
+	}
+	if drydockURL != "" && len(cfg.AllowedCIDRs) > 0 {
+		slog.Warn("ALLOWED_CIDRS is set but DRYDOCK_URL is also set (edge mode): edge mode has no inbound API listener to restrict, and its operations listener is not covered")
+	}
 	if _, err := ParseOriginAllowlist(cfg.AllowedOrigins); err != nil {
 		return nil, fmt.Errorf("ALLOWED_ORIGINS: %w", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -50,6 +51,7 @@ const (
 	// tell guard refusals from other 403s after the ring has dropped their
 	// records.
 	DenialReasonOrigin = "origin_not_allowed"
+	DenialReasonSource = "source_not_allowed"
 	DenialReasonHost   = "host_not_allowed"
 )
 
@@ -58,7 +60,12 @@ const (
 // CheckHost is set, one whose Host header is not an acceptable name (see
 // config.HostAllowlist). Every field except Allow is optional.
 type OriginGuard struct {
-	Allow *config.OriginAllowlist
+	// Sources restricts the client address (ALLOWED_CIDRS) and is checked
+	// before the Host and Origin checks. The address is the one Actor
+	// resolves, so forwarding headers count only from a trusted proxy. Nil
+	// restricts nothing.
+	Sources *config.SourceAllowlist
+	Allow   *config.OriginAllowlist
 	// CheckHost turns on the Host check. Set it only on a surface with no
 	// authentication of its own: with auth on, a rebinding page cannot present
 	// the credential, so auth is the control.
@@ -81,6 +88,12 @@ type OriginGuard struct {
 func (g OriginGuard) Wrap(next http.Handler) http.Handler {
 	warn := &warnLimiter{}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if g.Sources != nil {
+			if addr, err := netip.ParseAddr(g.actor(r)); err != nil || !g.Sources.Admits(addr) {
+				g.reject(w, r, "source", DenialReasonSource, "", warn)
+				return
+			}
+		}
 		if g.CheckHost && !g.Hosts.Admits(r.Host) {
 			g.reject(w, r, "host", DenialReasonHost, r.Host, warn)
 			return

@@ -477,6 +477,10 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		s.enroller.OnDenied = s.metrics.IncAuthFailure
 	}
 
+	sources, err := config.ParseSourceAllowlist(cfg.AllowedCIDRs)
+	if err != nil {
+		return nil, fmt.Errorf("parsing ALLOWED_CIDRS: %w", err)
+	}
 	allowedOrigins, err := config.ParseOriginAllowlist(cfg.AllowedOrigins)
 	if err != nil {
 		return nil, fmt.Errorf("parsing ALLOWED_ORIGINS: %w", err)
@@ -495,6 +499,7 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 	// applies only while authentication is off: with auth on, a rebinding page
 	// cannot present the credential, so auth is the control.
 	guard := audit.OriginGuard{
+		Sources:   sources,
 		Allow:     allowedOrigins,
 		CheckHost: authDisabled(s.verifier, s.ed25519),
 		Hosts:     allowedHosts,
