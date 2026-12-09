@@ -11,8 +11,8 @@ info:
     ## Release availability
 
     The version above identifies the current release. Managed rotation is
-    available from v1.0; controller assistance requires Drydock
-    v1.8.0-rc.1 or later on the v1.8 line. See COMPATIBILITY.md for peer minimums.
+    available from v1.0; controller assistance
+    requires Drydock v1.8.0-rc.1 or later on the v1.8 line. See COMPATIBILITY.md for peer minimums.
 
     ## Authentication
 
