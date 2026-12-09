@@ -78,6 +78,7 @@ function selfVerdict(row: ComparisonRow): Verdict {
 const QUICK_START = `docker run -d \\
   --name portwing \\
   --read-only --cap-drop=ALL \\
+  --tmpfs /tmp \\
   --security-opt no-new-privileges:true \\
   --group-add $(stat -c '%g' /var/run/docker.sock) \\
   -v /var/run/docker.sock:/var/run/docker.sock:ro \\
