@@ -1018,6 +1018,11 @@ jobs:
       - name: Verify the docs archive contract
         run: bash scripts/docs-archive-config-test.sh
 
+      # The docs must name the Go versions go.mod and Dockerfile.release
+      # actually use. Plain grep over files already in the checkout.
+      - name: Verify docs name the current Go versions
+        run: bash scripts/docs-version-drift-test.sh
+
       # Drives the Compose containerd check against a fake `go` on PATH and
       # canned build info, so it needs no toolchain and no network.
       - name: Verify the Compose containerd check
