@@ -89,6 +89,9 @@ const (
 	EventRateLimited = "rate_limited" // request blocked by rate limiter
 	EventEnrollment  = "enrollment"   // Ed25519 enrollment result via /api/portwing/enroll
 	EventKeyRotation = "key_rotation"
+	// EventTLSReload records a SIGHUP reload of the listener certificate and
+	// client CA bundle, successful or refused.
+	EventTLSReload = "tls_reload"
 	// EventSignatureLock records a key being locked to signature version 3
 	// ("lock") or an operator clearing that lock ("clear", "clear_all").
 	EventSignatureLock = "signature_lock"
@@ -445,6 +448,26 @@ func (l *Logger) KeyRotation(actor, operation, keyID, outcome string) {
 	if l.ring != nil {
 		l.ring.push(Record{Time: time.Now().UTC(), Event: EventKeyRotation,
 			Actor: actor, Operation: operation, KeyID: keyID, Outcome: outcome})
+	}
+}
+
+// TLSReload records a SIGHUP reload of the TLS certificate and client CA.
+// outcome is OutcomeAllowed when the new material went live and OutcomeError
+// when it was refused and the old material kept. reason is empty on success.
+func (l *Logger) TLSReload(outcome, reason string) {
+	if l.log != nil {
+		attrs := []any{slog.String("event", EventTLSReload),
+			slog.String("actor", "system"),
+			slog.String("operation", "sighup"),
+			slog.String("outcome", outcome)}
+		if reason != "" {
+			attrs = append(attrs, slog.String("reason", applog.Sanitize(reason)))
+		}
+		l.log.Info("", attrs...)
+	}
+	if l.ring != nil {
+		l.ring.push(Record{Time: time.Now().UTC(), Event: EventTLSReload,
+			Actor: "system", Operation: "sighup", Outcome: outcome, Reason: reason})
 	}
 }
 

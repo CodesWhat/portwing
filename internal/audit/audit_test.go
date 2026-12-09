@@ -293,3 +293,34 @@ func TestStderrSink(t *testing.T) {
 		t.Fatal("stderr sink should be enabled")
 	}
 }
+
+func TestTLSReloadEvent(t *testing.T) {
+	t.Parallel()
+	dest := filepath.Join(t.TempDir(), "audit.log")
+	l, closeLog, err := New(dest, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeLog()
+	l.TLSReload(OutcomeAllowed, "")
+	l.TLSReload(OutcomeError, "loading TLS_CERT and TLS_KEY: bad pair")
+
+	records := l.Records(0)
+	if len(records) != 2 {
+		t.Fatalf("records = %d, want 2", len(records))
+	}
+	bad, ok := records[0], records[1] // newest first
+	if ok.Event != EventTLSReload || ok.Actor != "system" || ok.Operation != "sighup" || ok.Outcome != OutcomeAllowed || ok.Reason != "" {
+		t.Errorf("unexpected success record: %+v", ok)
+	}
+	if bad.Outcome != OutcomeError || bad.Reason == "" {
+		t.Errorf("unexpected failure record: %+v", bad)
+	}
+	data, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"reason":"loading TLS_CERT and TLS_KEY: bad pair"`) {
+		t.Errorf("sink missing the failure reason: %s", data)
+	}
+}
