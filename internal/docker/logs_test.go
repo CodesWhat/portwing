@@ -345,3 +345,39 @@ func TestLooksMultiplexed(t *testing.T) {
 		})
 	}
 }
+
+// TestDecodeContainerLogStreamRawPayloadIsReused pins the emit contract: the
+// raw path hands out a reused buffer, so a payload kept without copying is
+// overwritten by the next read.
+func TestDecodeContainerLogStreamRawPayloadIsReused(t *testing.T) {
+	t.Parallel()
+
+	r := formattedLogReader{
+		Reader: io.MultiReader(strings.NewReader("aaaa"), strings.NewReader("bbbb")),
+		format: logFormatRaw,
+	}
+	var first []byte
+	var retained string
+	calls := 0
+	err := DecodeContainerLogStream(r, func(_ ContainerLogStream, payload []byte) error {
+		calls++
+		switch calls {
+		case 1:
+			first = payload
+		case 2:
+			// Read the kept slice while the buffer is still ours; once decode
+			// returns it goes back to the pool and another test may reuse it.
+			retained = string(first)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("DecodeContainerLogStream: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("emit calls = %d, want 2", calls)
+	}
+	if got := retained; got != "bbbb" {
+		t.Fatalf("retained first payload = %q, want %q (buffer reused)", got, "bbbb")
+	}
+}

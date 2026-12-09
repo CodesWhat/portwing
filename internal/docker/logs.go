@@ -86,6 +86,8 @@ const (
 
 // DecodeContainerLogStream decodes either raw TTY logs or Docker's
 // multiplexed log format and calls emit for each payload in stream order.
+// The payload passed to emit aliases a reused buffer (pooled for raw streams)
+// and is valid only until emit returns. Callers that keep it must copy it.
 func DecodeContainerLogStream(r io.Reader, emit func(ContainerLogStream, []byte) error) error {
 	format := logFormatAuto
 	if source, ok := r.(logFormatSource); ok {
