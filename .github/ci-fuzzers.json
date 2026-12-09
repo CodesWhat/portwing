@@ -18,5 +18,6 @@
   { "name": "FuzzParseForwardedHop", "pkg": "./internal/server/" },
   { "name": "FuzzParseCursor", "pkg": "./internal/audit/" },
   { "name": "FuzzParseAllowlists", "pkg": "./internal/config/" },
-  { "name": "FuzzParseOperatorConfig", "pkg": "./internal/docker/" }
+  { "name": "FuzzParseOperatorConfig", "pkg": "./internal/docker/" },
+  { "name": "FuzzEnrollerServeHTTP", "pkg": "./internal/auth/" }
 ]

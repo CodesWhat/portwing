@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A fuzz target now drives the enrollment handler with arbitrary bodies, methods and content headers against an armed and a spent enroller. It checks that a spent endpoint always answers 401, that only the configured secret with a valid public key gets a 200, and that authorized_keys never gains an invalid line. It runs in every fuzz tier and in ClusterFuzzLite, which brings the inventory to twenty-one.
 - `dd:container-event` messages for a `die` now carry `actorAttributes.restarting` when the Docker daemon reports it (Engine API 1.57 and later). The value is the daemon's own `"true"` or `"false"` string, so Drydock reads agent and local events the same way. It is left out when the daemon doesn't send it, and Portwing never adds it.
 
 ### Changed
