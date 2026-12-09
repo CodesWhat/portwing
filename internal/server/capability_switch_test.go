@@ -75,6 +75,9 @@ var execPaths = []struct {
 	{"attach websocket versioned", http.MethodGet, "/v1.47/containers/abc/attach/ws", map[string]string{"Upgrade": "websocket", "Connection": "Upgrade"}},
 	{"attach upgrade tcp", http.MethodPost, "/v1.47/containers/abc/attach", map[string]string{"Upgrade": "tcp", "Connection": "Upgrade"}},
 	{"odd version prefix", http.MethodPost, "/v01.47.0/exec/e1/start", nil},
+	{"encoded slash in name", http.MethodPost, "/containers/a%2Fexec", nil},
+	{"encoded action", http.MethodPost, "/v1.47/containers/abc/%65xec", nil},
+	{"start with query", http.MethodPost, "/exec/e1/start?x=1", nil},
 }
 
 func TestDisableExecRefusesEveryExecPath(t *testing.T) {
@@ -132,6 +135,16 @@ func TestExecPathsAllowedByDefault(t *testing.T) {
 				t.Fatalf("%s %s refused with the switch unset: %s", tc.method, tc.path, rec.Body)
 			}
 		})
+	}
+}
+
+func TestDisableExecIgnoresNonExecSpellings(t *testing.T) {
+	t.Parallel()
+	s := newCapabilityServer(t, func(c *config.Config) { c.DisableExec = true })
+	for _, path := range []string{"/containers/abc/exec/", "//containers/abc/exec", "/containers/abc/../abc/exec", "/containers/abc/%2565xec"} {
+		if rec := serve(s, http.MethodPost, path, `{}`, nil); isCapabilityRefusal(rec) {
+			t.Fatalf("POST %s refused as a capability: %s", path, rec.Body)
+		}
 	}
 }
 

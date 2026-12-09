@@ -38,6 +38,8 @@ func TestDisableExecRefusesExecRequests(t *testing.T) {
 		{"start", http.MethodPost, "/exec/e1/start"},
 		{"start versioned with query", http.MethodPost, "/v1.47/exec/e1/start?x=1"},
 		{"start encoded", http.MethodPost, "/v1.47/exec/e%31/start"},
+		{"encoded slash in name", http.MethodPost, "/containers/a%2Fexec"},
+		{"encoded action", http.MethodPost, "/v1.47/containers/abc/%65xec"},
 		{"resize", http.MethodPost, "/exec/e1/resize?h=1&w=2"},
 		{"inspect", http.MethodGet, "/v1.47/exec/e1/json"},
 		{"attach", http.MethodPost, "/containers/abc/attach"},

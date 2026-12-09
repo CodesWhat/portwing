@@ -134,19 +134,22 @@ Exec still allows arbitrary commands inside unprotected workloads. Keep the
 filtered socket access-controlled, and use Sockguard ownership labels and
 client profiles when access must be limited to particular workloads.
 
-### Agent-level kill switches
+### Disabling exec and compose
 
-Without Sockguard, `DISABLE_EXEC=true` and `DISABLE_COMPOSE=true` switch those
-two capabilities off in the agent itself, like Komodo's `disable_terminals` and
-Dozzle's `DOZZLE_ENABLE_SHELL`. In Standard mode, exec, attach and compose requests get `403`
-before anything reaches the Docker socket. In Edge mode the same requests get an
+Without Sockguard, `DISABLE_EXEC=true` and `DISABLE_COMPOSE=true` turn off the
+agent's exec, attach and compose routes. In Standard mode those requests get
+`403` before anything reaches the Docker socket. In Edge mode they get an
 `error` frame with code `capability_disabled`, since there is no HTTP status on
-the tunnel. Each refusal is audited with reason
-`capability_disabled`, and the capability is no longer advertised. They are
-all-or-nothing. Sockguard policy stays the finer-grained tool: per-container
-labels, client profiles and request-body inspection. Use the switches when you
-have no filter in front of the socket, and Sockguard when exec or compose must
-be allowed for some workloads and not others. Running both is fine.
+the tunnel. Each refusal is audited with reason `capability_disabled`, and the
+capability is no longer advertised. The two switches are all-or-nothing.
+
+These are not a sandbox. `DISABLE_EXEC` blocks only the interactive exec and
+attach routes, and `DISABLE_COMPOSE` blocks only compose. A credential holder
+can still run commands through container create plus start, `/build`,
+`/services/create`, `/plugins` and `/session`. To restrict those, put Sockguard
+or another socket policy that denies create and start in front of the socket.
+Sockguard is also the finer-grained tool: per-container labels, client profiles
+and request-body inspection. Running both is fine.
 
 ---
 
