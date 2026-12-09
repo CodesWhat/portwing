@@ -298,8 +298,15 @@ func TestCollectContainersSurvivesStatsFailures(t *testing.T) {
 	go func() { done <- collectContainers(context.Background(), client) }()
 	select {
 	case got := <-done:
-		if len(got) != 1 || got[0].id != client.okID {
-			t.Fatalf("collected %+v, want only %s", got, client.okID)
+		// Every listed container is kept for its state series; only the one
+		// whose stats call succeeded carries resource figures.
+		if len(got) != containers {
+			t.Fatalf("collected %d containers, want %d", len(got), containers)
+		}
+		for _, result := range got {
+			if result.hasStats != (result.id == client.okID) {
+				t.Fatalf("container %s hasStats = %v, want only %s", result.id, result.hasStats, client.okID)
+			}
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("collectContainers stalled after stats failures")

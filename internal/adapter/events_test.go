@@ -10,11 +10,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/codeswhat/portwing/internal/docker"
+	"github.com/codeswhat/portwing/internal/metrics"
 )
 
 func TestRunContainerEventsDeliversInOrderAndStopsOnCancel(t *testing.T) {
@@ -166,5 +169,50 @@ func TestDockerEventSubscriberStreamsDaemonEventsAndClosesOnCancel(t *testing.T)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("event channel did not close after cancel")
+	}
+}
+
+// eventCount reads portwing_container_events_total for one event label.
+func eventCount(t *testing.T, event string) uint64 {
+	t.Helper()
+	var b strings.Builder
+	metrics.NewRegistry().WritePrometheus(&b, metrics.EscapeLabelValue)
+	prefix := `portwing_container_events_total{event="` + event + `"} `
+	for _, line := range strings.Split(b.String(), "\n") {
+		if rest, ok := strings.CutPrefix(line, prefix); ok {
+			n, err := strconv.ParseUint(rest, 10, 64)
+			if err != nil {
+				t.Fatalf("parse %q: %v", line, err)
+			}
+			return n
+		}
+	}
+	t.Fatalf("no %s series in metrics output", event)
+	return 0
+}
+
+// Not parallel: the counters are process-wide, and a serial test runs while
+// the parallel ones are paused, so the before/after deltas are exact.
+func TestRunContainerEventsCountsLifecycleEvents(t *testing.T) {
+	names := []string{"die", "oom", "restart", "kill", "health_status"}
+	before := map[string]uint64{}
+	for _, name := range names {
+		before[name] = eventCount(t, name)
+	}
+
+	ch := make(chan docker.DockerEvent, 8)
+	for _, action := range []string{"die", "die", "oom", "health_status: unhealthy", "start", "exec_create: sh"} {
+		ch <- docker.DockerEvent{Action: action}
+	}
+	close(ch)
+	RunContainerEvents(context.Background(), func(context.Context) (<-chan docker.DockerEvent, error) {
+		return ch, nil
+	}, func(docker.DockerEvent) {})
+
+	want := map[string]uint64{"die": 2, "oom": 1, "restart": 0, "kill": 0, "health_status": 1}
+	for _, name := range names {
+		if got := eventCount(t, name) - before[name]; got != want[name] {
+			t.Errorf("%s moved by %d, want %d", name, got, want[name])
+		}
 	}
 }
