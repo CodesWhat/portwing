@@ -42,7 +42,8 @@ next CI Gremlins run.
 | tunnel.go:423, 470 | ARITHMETIC_BASE | `time.After(50 * time.Millisecond)` retry delay inside a select. A mutated delay only changes how long a failing write waits before the next of 10 attempts, and no test can observe that without a sleep over 100ms |
 | tunnel.go:681 | CONDITIONALS_BOUNDARY | `demux != nil && n > 0` against `n >= 0`. A zero-length read decodes to zero bytes and the output is identical |
 | tunnel.go:873 | CONDITIONALS_BOUNDARY | `count < maxExecSessions` inside a `sync.Map.Range`. The early stop only skips counting past the limit, and the function's boolean is `count >= maxExecSessions` either way |
-| client.go:615 | CONDITIONALS_BOUNDARY | `i < 0` against `<= 0` in `controllerWebSocketURL`. An index of 0 means the URL starts with `://`, so the scheme is empty, hits the default case and returns `wsURL` unchanged, the same as the early return |
+| client.go:618 | CONDITIONALS_BOUNDARY | `i < 0` against `<= 0` in `controllerWebSocketURL`. An index of 0 means the URL starts with `://`, so the scheme is empty, hits the default case and returns `wsURL` unchanged, the same as the early return |
+| client.go:1036 | CONDITIONALS_NEGATION | `ctx.Err() != nil` against `== nil` where `connect` picks `closeForShutdown` or `closeWebSocket` at teardown. On cancel the `context.AfterFunc` already runs the same `OnceFunc`, and `readPump` stays blocked in `ReadMessage` until that callback closes the socket, so the teardown call is never first. Off cancel, the loop only ends on a read error: the peer is gone, or gorilla has already written its own close frame (1002, 1009) or the peer's close was echoed, so a second `WriteControl` returns `ErrCloseSent`. The one exception is the read-deadline expiry, which has a 60 s floor (`readDeadline`) that no test can wait out |
 
 ## docker
 
