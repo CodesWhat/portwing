@@ -387,6 +387,9 @@ and container identifiers.
 - **Comparison:** `crypto/subtle.ConstantTimeCompare` (timing-safe)
 - **Rate limiting:** 10 failed attempts per IP per minute, 10K IP cap, background cleanup every 5min
 - Token is optional in Standard mode (if not configured, no auth required)
+- **Key roles:** an `authorized_keys` line may start with `role=readonly` (default `full`). A readonly key is default-deny: `GET` and `HEAD` on a short list of inspect, list, logs, stats, events and Portwing read routes, plus `POST /_portwing/mcp`; everything else is `403` with `code: "role_forbidden"`. Standard mode only. See the authentication docs.
+- **Source allowlist:** `ALLOWED_CIDRS` (Standard mode, empty means no restriction) refuses other sources with `403` before the body is read or any credential is checked. It doesn't cover the edge operations listener.
+- **Capability switches:** `DISABLE_EXEC` and `DISABLE_COMPOSE` refuse the exec/attach and compose routes with `403` (`code: "capability_disabled"`) and drop `exec` or `compose` from the advertised capabilities. Container create plus start still works.
 
 ## 5. Docker Client Architecture
 
@@ -479,7 +482,7 @@ The controller should send `exec_input` after `exec_ready`. The agent also accep
 
 **Interval:** 30 seconds
 
-In addition to host/container metrics, the Prometheus endpoints (`/_portwing/metrics`, `/metrics`) expose agent-level series: `portwing_http_requests_total{method,code}` (counter), `portwing_http_request_duration_seconds` (histogram), `portwing_http_requests_in_flight` (gauge), `portwing_auth_failures_total{reason}` (counter), `portwing_rate_limited_total` (counter).
+In addition to host/container metrics, the Prometheus endpoints (`/_portwing/metrics`, `/metrics`) expose agent-level series: `portwing_http_requests_total{method,code}` (counter), `portwing_http_request_duration_seconds` (histogram), `portwing_http_requests_in_flight` (gauge), `portwing_auth_failures_total{reason}` (counter), `portwing_rate_limited_total` (counter). It also exports container state and health and Docker event counts: `portwing_container_state{id,name,image,state}` and `portwing_container_health_status{id,name,image,status}` are one-hot gauges that cover stopped containers, and `portwing_container_events_total{event}` counts `die`, `oom`, `restart`, `kill` and `health_status` events seen since the agent started.
 
 ```json
 {
@@ -693,6 +696,7 @@ controllers ignore the unknown type.
 | Minimum version | TLS 1.2 |
 | Cipher suites (1.2) | ECDHE+AES-256-GCM, ECDHE+AES-128-GCM, ECDHE+ChaCha20-Poly1305 |
 | Curves | X25519, P-256 |
+| Reload | `SIGHUP` re-reads `TLS_CERT`, `TLS_KEY` and `TLS_CLIENT_CA` in Standard mode. Invalid material is refused and the old material keeps serving; open connections keep what they negotiated |
 
 ### 11.3 Resource Limits
 

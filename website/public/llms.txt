@@ -21,8 +21,9 @@ Portwing v1.8.0 is the current release line of the stable v1 series. GitHub Rele
 - DNS-rebinding Host check: when authentication is off (and always on the edge operations listener) a Host that is not an IP address, localhost, a single-label name or listed in ALLOWED_HOSTS is rejected with 403
 - Failed-authentication throttling: ten failures per tracked client IP within a one-minute window trigger HTTP 429 until that window expires. Enrollment also has separate abuse accounting and admission limits. Blocked requests produce rate_limited audit events.
 - Health endpoint: GET /_portwing/health (available even when WebSocket is down in edge mode)
-- MCP server: five read-only tools expose host and container state. The same credential also authorizes the mutating Docker proxy; Portwing has no native read-only credential scope. Restrict access through a separate enforced proxy or socket policy. See https://portwing.codeswhat.com/docs/mcp-server#read-only-tools-not-a-read-only-credential
-- Zero-dependency metrics: cAdvisor-compatible /metrics endpoint for existing Prometheus/Grafana dashboards
+- MCP server: five read-only tools expose host and container state. A shared token or full-role key that can call it also authorizes the mutating Docker proxy, so give MCP clients an Ed25519 key with role=readonly in authorized_keys (Standard mode), which is limited to read routes and the MCP endpoint. See https://portwing.codeswhat.com/docs/mcp-server#read-only-tools-not-a-read-only-credential
+- Zero-dependency metrics: cAdvisor-compatible /metrics endpoint for existing Prometheus/Grafana dashboards, plus container state and health gauges and Docker lifecycle event counters
+- Access controls (merged for v1.9, unreleased): ALLOWED_CIDRS source allowlist for the Standard-mode listener (not the edge operations listener); DISABLE_EXEC and DISABLE_COMPOSE turn off exec, attach and compose routes (container create plus start still works, so pair with Sockguard); SIGHUP reloads TLS_CERT, TLS_KEY and TLS_CLIENT_CA without a restart
 - Signed releases: every release ships cosign signatures, per-archive CycloneDX SBOMs, an image SBOM attestation, and SLSA provenance
 - Tiny and multi-arch: single static Go binary, ~10 MB, for linux/amd64 · linux/arm64 · linux/arm/v7
 

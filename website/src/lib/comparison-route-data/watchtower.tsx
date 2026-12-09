@@ -23,7 +23,7 @@ key|Remote Auth (Ed25519)|Watchtower can update a local or remote Docker daemon,
 shield|Default-Deny Socket Filter|Portwing pairs with sockguard to filter Docker API calls at the socket level. Even if Portwing is compromised, the sockguard allowlist constrains what can be called. Watchtower can use a socket or a remote Docker endpoint; access restrictions depend on that deployment.
 filetext|Structured Audit Log|Portwing emits structured request audit records with cursor-based NDJSON export. Watchtower logs its update activity; that is a different surface from a management-proxy audit API.
 packagecheck|Maintained Signed Releases|Watchtower's upstream repository is archived. Portwing remains actively maintained and every release ships per-archive CycloneDX SBOMs, an image SBOM attestation, cosign image signatures, and SLSA build provenance. This verifies Portwing itself; it is not workload image-signature enforcement.
-activity|Prometheus Metrics|Both expose Prometheus metrics. Watchtower's is an opt-in, experimental /v1/metrics endpoint behind its HTTP API token. Portwing's covers agent health, request counts, and latency histograms.
+activity|Prometheus Metrics|Both expose Prometheus metrics. Watchtower's is an opt-in, experimental /v1/metrics endpoint behind its HTTP API token. Portwing's covers agent health, request counts, latency histograms, container state and health, and Docker lifecycle event counts.
 bot|MCP Server (AI-Native)|Portwing ships five read-only MCP tools for container and host inspection. Watchtower has no documented MCP support.
 `,
   highlightIconMap: {
