@@ -80,6 +80,14 @@ pre-push:
       priority: 1
       timeout: 30s
 
+    # The docs must name the Go versions go.mod and Dockerfile.release use.
+    # Plain grep, no toolchain.
+    docs-version-drift:
+      run: bash scripts/docs-version-drift-test.sh
+      fail_text: "Docs name a stale Go version — see the FAIL lines above"
+      priority: 1
+      timeout: 30s
+
     # The docs archive contract: archives under docs/content/docs/vX.Y/ must be
     # byte copies of the docs at their recorded release tag. Git plumbing and
     # jq only, and a no-op check list while zero archives exist.
