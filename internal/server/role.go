@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/auth"
@@ -81,6 +82,20 @@ func readonlyAllowed(method, path string) bool {
 		}
 	}
 	return false
+}
+
+// readonlyRequestAllowed is readonlyAllowed plus the request's query. A /top
+// request that names ps_args is refused: the daemon hands it to ps, so
+// "eww" prints every process's environment and walks around the Config.Env
+// redaction. Any ps_args key counts, whatever its value or case of repetition.
+func readonlyRequestAllowed(r *http.Request) bool {
+	if !readonlyAllowed(r.Method, r.URL.Path) {
+		return false
+	}
+	if strings.Contains(strings.ToLower(r.URL.RawQuery), "ps_args") || r.URL.Query().Has("ps_args") {
+		return !docker.IsResourceRoute(docker.StripAPIVersion(r.URL.Path), "containers", "top")
+	}
+	return true
 }
 
 // writeRoleForbidden writes the 403 JSON body for a route the caller's role

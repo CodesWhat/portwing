@@ -233,6 +233,15 @@ func parseKeyLine(line string) (*AuthorizedKey, error) {
 		return nil, fmt.Errorf("invalid key length: got %d bytes, want 32", len(raw))
 	}
 
+	// Options go in front of the algorithm. A "role=" written after the key
+	// would otherwise be read as comment text and the key would load as full,
+	// so refuse the line.
+	for _, f := range parts[2:] {
+		if strings.HasPrefix(f, "role=") {
+			return nil, fmt.Errorf("option %q must come before the algorithm, not in the comment", f)
+		}
+	}
+
 	comment := ""
 	if len(parts) > 2 {
 		comment = strings.Join(parts[2:], " ")

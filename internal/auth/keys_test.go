@@ -356,16 +356,19 @@ func TestParseKeyLine_RoleOption(t *testing.T) {
 	}
 
 	bad := map[string]string{
-		"unknown role":      "role=admin ed25519 " + b64,
-		"empty role":        "role= ed25519 " + b64,
-		"unknown option":    "command=ls ed25519 " + b64,
-		"no value":          "role ed25519 " + b64 + " =x",
-		"duplicate":         "role=readonly,role=full ed25519 " + b64,
-		"empty element":     "role=readonly, ed25519 " + b64,
-		"option only":       "role=readonly",
-		"option, no key":    "role=readonly ed25519",
-		"case sensitive":    "role=Readonly ed25519 " + b64,
-		"option after algo": "ed25519 role=readonly " + b64,
+		"unknown role":                 "role=admin ed25519 " + b64,
+		"empty role":                   "role= ed25519 " + b64,
+		"unknown option":               "command=ls ed25519 " + b64,
+		"no value":                     "role ed25519 " + b64 + " =x",
+		"duplicate":                    "role=readonly,role=full ed25519 " + b64,
+		"empty element":                "role=readonly, ed25519 " + b64,
+		"option only":                  "role=readonly",
+		"option, no key":               "role=readonly ed25519",
+		"case sensitive":               "role=Readonly ed25519 " + b64,
+		"option after algo":            "ed25519 role=readonly " + b64,
+		"option in comment":            "ed25519 " + b64 + " role=readonly",
+		"option after text":            "ed25519 " + b64 + " monitor role=readonly",
+		"full prefix, role in comment": "role=full ed25519 " + b64 + " role=readonly",
 	}
 	for name, line := range bad {
 		if k, err := parseKeyLine(line); err == nil {

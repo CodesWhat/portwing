@@ -329,3 +329,38 @@ func TestWriteRedactedInspectFailsClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestReadonlyTopPsArgs(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	cases := []struct {
+		target  string
+		allowed bool
+	}{
+		{"/containers/abc/top", true},
+		{"/containers/abc/top?stream=false", true},
+		{"/v1.47/containers/abc/top", true},
+		{"/containers/abc/top?ps_args=eww", false},
+		{"/containers/abc/top?ps_args=aux%20eww", false},
+		{"/containers/abc/top?ps_args=", false},
+		{"/containers/abc/top?ps_args=-ef&ps_args=eww", false},
+		{"/containers/abc/top?ps_args", false},
+		{"/containers/abc/top?ps%5Fargs=eww", false},
+		{"/containers/abc/top?x=1;ps_args=eww", false},
+		{"/v1.47/containers/abc/top?ps_args=eww", false},
+		{"/v1.47.0/containers/web/db/top?ps_args=eww", false},
+		{"/containers/abc/logs?ps_args=eww", true},
+	}
+	for _, tc := range cases {
+		rec := rig.do(t, rig.readonly, http.MethodGet, tc.target, "")
+		if tc.allowed && (rec.Code != http.StatusOK || isRoleRefusal(rec)) {
+			t.Errorf("GET %s: %d %s, want 200", tc.target, rec.Code, rec.Body.String())
+		}
+		if !tc.allowed && !isRoleRefusal(rec) {
+			t.Errorf("GET %s: %d %s, want 403 role_forbidden", tc.target, rec.Code, rec.Body.String())
+		}
+		if full := rig.do(t, rig.full, http.MethodGet, tc.target, ""); isRoleRefusal(full) {
+			t.Errorf("full GET %s refused by role", tc.target)
+		}
+	}
+}

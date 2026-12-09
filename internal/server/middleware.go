@@ -1529,7 +1529,7 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			}
 			slog.Debug("ed25519 authentication succeeded", "key_id", applog.Sanitize(keyID), "ip", applog.Sanitize(clientIP))
 			role := verified.Role
-			if role == auth.RoleReadonly && !readonlyAllowed(r.Method, r.URL.Path) {
+			if role == auth.RoleReadonly && !readonlyRequestAllowed(r) {
 				auditRoleForbidden(auditor, clientIP, r, keyID, role)
 				if reg != nil {
 					reg.IncRequest(r.Method, http.StatusForbidden)

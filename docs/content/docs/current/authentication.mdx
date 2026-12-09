@@ -211,13 +211,22 @@ method, `/containers/{id}/archive`, `/export` and `/changes`, `/images/{name}/ge
 and `/history`, exec and attach, compose, key rotation, `/build`, `/session`, the
 Drydock and generic adapter routes, and any unknown path.
 
+A `/containers/{id}/top` request that carries a `ps_args` query parameter is
+refused too, because Docker passes it to `ps` and `eww` prints every process's
+environment.
+
 Container and image inspect responses are returned with `Config.Env` (and an
 image's `ContainerConfig.Env`) replaced by an empty array, since environment
 values often hold secrets. If a response can't be rewritten, the request fails
-with `502` rather than returning it unredacted. Container logs, `top` output and
-labels are not filtered.
+with `502` rather than returning it unredacted.
 
-An unknown role, a repeated or unknown option, or a malformed option makes that
+The role is not secret-proof. By design a readonly key can still read container
+logs, `/events`, `/info` and `/system/df`, and the `Cmd`, `Entrypoint`, labels
+and mounts in inspect and list responses, plus the default `top` process list.
+Anything a container prints or puts on its command line is visible to it.
+
+An unknown role, a repeated or unknown option, a malformed option, or a `role=`
+written after the key (where it would be read as a comment) makes that
 line malformed, and the agent skips it like any other malformed line, so the key
 doesn't authenticate. The role is read on each load: change it and send `SIGHUP`.
 A key created by rotation keeps its root key's role. Roles apply to Standard
