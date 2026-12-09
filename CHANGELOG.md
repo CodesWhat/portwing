@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SIGHUP` now reloads `TLS_CERT`, `TLS_KEY` and `TLS_CLIENT_CA` in Standard mode, so certificate renewals from certbot or cert-manager need no restart. New handshakes get the new certificate and CA bundle, and open connections keep theirs. Everything is validated first: a mismatched key pair or an empty or unparseable CA bundle is refused, the old material keeps serving, and client-certificate verification stays on. Each reload, good or refused, is logged and written to the audit log as a `tls_reload` event.
 - `dd:container-event` messages for a `die` now carry `actorAttributes.restarting` when the Docker daemon reports it (Engine API 1.57 and later). The value is the daemon's own `"true"` or `"false"` string, so Drydock reads agent and local events the same way. It is left out when the daemon doesn't send it, and Portwing never adds it.
 
 ### Changed

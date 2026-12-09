@@ -202,6 +202,9 @@ type Server struct {
 	// hupCh is the signal channel registered for SIGHUP; kept so Shutdown
 	// can call signal.Stop on it.
 	hupCh chan os.Signal
+	// tlsReload serves the listener certificate and client CA and reloads
+	// them on SIGHUP. Nil unless native TLS is configured.
+	tlsReload *tlsReloader
 
 	// containerMetricsOnce guards containerCollector, the one collector every
 	// scrape shares so overlapping scrapes cost Docker a single stats pool.
@@ -395,9 +398,41 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 	s.baseCtx, s.baseCancel = context.WithCancel(context.Background())
 	s.hijackIdle = hijackHalfCloseIdle
 
-	// Reload authorized_keys on SIGHUP so keys can be rotated or revoked
-	// without a restart. The nonce LRU is preserved across reloads.
-	if ed25519Cfg.Registry != nil {
+	// Configure TLS if certs provided. The certificate and client CA are
+	// served through per-handshake callbacks so SIGHUP can swap them.
+	var tlsConfig *tls.Config
+	if cfg.TLSCert != "" && cfg.TLSKey != "" {
+		tlsCfg := &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			CurvePreferences: []tls.CurveID{
+				tls.X25519,
+				tls.CurveP256,
+			},
+			CipherSuites: []uint16{
+				tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+				tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+				tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+				tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+				tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305,
+				tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305,
+			},
+			// Spelled out so per-handshake clones keep HTTP/2 negotiation.
+			NextProtos: []string{"h2", "http/1.1"},
+		}
+		s.tlsReload = newTLSReloader(cfg.TLSCert, cfg.TLSKey, cfg.TLSClientCA, tlsCfg, clientCAs)
+		tlsCfg.GetCertificate = s.tlsReload.getCertificate
+		if clientCAs != nil {
+			tlsCfg.ClientCAs = clientCAs
+			tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
+			tlsCfg.GetConfigForClient = s.tlsReload.getConfigForClient
+		}
+		tlsConfig = tlsCfg
+	}
+
+	// Reload authorized_keys and the TLS certificate and client CA on SIGHUP so
+	// they can be rotated without a restart. The nonce LRU is preserved across
+	// reloads.
+	if ed25519Cfg.Registry != nil || s.tlsReload != nil {
 		reg := ed25519Cfg.Registry
 		hup := make(chan os.Signal, 1)
 		signal.Notify(hup, syscall.SIGHUP)
@@ -411,11 +446,14 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 					if !ok {
 						return
 					}
-					if err := reg.Load(); err != nil {
-						slog.Error("SIGHUP: authorized_keys reload failed", "error", err)
-						continue
+					if reg != nil {
+						if err := reg.Load(); err != nil {
+							slog.Error("SIGHUP: authorized_keys reload failed", "error", err)
+						} else {
+							slog.Info("SIGHUP: authorized_keys reloaded", "keys", reg.Len())
+						}
 					}
-					slog.Info("SIGHUP: authorized_keys reloaded", "keys", reg.Len())
+					s.reloadTLS()
 				}
 			}
 		}()
@@ -501,28 +539,7 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		},
 	}
 
-	// Configure TLS if certs provided.
-	if cfg.TLSCert != "" && cfg.TLSKey != "" {
-		s.httpServer.TLSConfig = &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			CurvePreferences: []tls.CurveID{
-				tls.X25519,
-				tls.CurveP256,
-			},
-			CipherSuites: []uint16{
-				tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-				tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-				tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-				tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-				tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305,
-				tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305,
-			},
-		}
-		if clientCAs != nil {
-			s.httpServer.TLSConfig.ClientCAs = clientCAs
-			s.httpServer.TLSConfig.ClientAuth = tls.RequireAndVerifyClientCert
-		}
-	}
+	s.httpServer.TLSConfig = tlsConfig
 
 	return s, nil
 }
@@ -1303,6 +1320,21 @@ func (s *Server) waitForActiveHandlers(ctx context.Context) error {
 	}
 }
 
+// reloadTLS re-reads TLS_CERT, TLS_KEY and TLS_CLIENT_CA. Invalid material is
+// refused as a whole and the previous material keeps serving.
+func (s *Server) reloadTLS() {
+	if s.tlsReload == nil {
+		return
+	}
+	if err := s.tlsReload.reload(); err != nil {
+		slog.Error("SIGHUP: TLS reload failed, keeping the previous certificate and client CA", "error", err)
+		s.auditor.TLSReload(audit.OutcomeError, err.Error())
+		return
+	}
+	slog.Info("SIGHUP: TLS certificate and client CA reloaded")
+	s.auditor.TLSReload(audit.OutcomeAllowed, "")
+}
+
 // ListenAndServe starts the HTTP server. It launches background container
 // polling and uses TLS if certificates are configured.
 func (s *Server) ListenAndServe() error {
@@ -1310,7 +1342,12 @@ func (s *Server) ListenAndServe() error {
 	go s.forwardContainerEvents(s.pollCtx)
 
 	if s.cfg.TLSCert != "" && s.cfg.TLSKey != "" {
-		return s.httpServer.ListenAndServeTLS(s.cfg.TLSCert, s.cfg.TLSKey)
+		// Load the pair now so a bad one fails startup. Certificates come
+		// from the TLSConfig callbacks, hence the empty file arguments.
+		if err := s.tlsReload.reload(); err != nil {
+			return err
+		}
+		return s.httpServer.ListenAndServeTLS("", "")
 	}
 	return s.httpServer.ListenAndServe()
 }
