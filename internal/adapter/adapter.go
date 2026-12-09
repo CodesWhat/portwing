@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/codeswhat/portwing/internal/docker"
+	"github.com/codeswhat/portwing/internal/metrics"
 )
 
 // MessageSender allows adapters to send typed messages over the active
@@ -185,6 +186,7 @@ func RunContainerEvents(ctx context.Context, subscribe EventSubscribe, handle fu
 			if !ok {
 				return
 			}
+			metrics.RecordContainerEvent(ev.Action)
 			handle(ev)
 		}
 	}

@@ -123,7 +123,7 @@ The bundled compose examples keep the default bridge network and mount neither, 
 
 ### Per-container metrics
 
-These metrics are emitted once per running container and carry `id`, `name`, and `image` labels. They are absent from the output if no containers are running or if Docker is unreachable at scrape time.
+The resource metrics are emitted once per running container and carry `id`, `name`, and `image` labels. They are absent from the output if no containers are running or if Docker is unreachable at scrape time.
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
@@ -134,6 +134,28 @@ These metrics are emitted once per running container and carry `id`, `name`, and
 | `container_network_transmit_bytes_total` | counter | `id`, `name`, `image` | Cumulative bytes transmitted by the container across all its network interfaces. |
 
 The `container_` prefix is intentionally compatible with cAdvisor label conventions so the metrics slot into existing Grafana dashboards without relabelling.
+
+State and health metrics cover every container Docker lists, including stopped ones, so an exited container shows up as `state="exited"` instead of vanishing. Stopped containers have no resource series. A container that's removed drops out of the next scrape, so its series disappear with it.
+
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `portwing_container_state` | gauge | `id`, `name`, `image`, `state` | One series per state (`created`, `running`, `paused`, `restarting`, `removing`, `exited`, `dead`). The container's current state is `1` and the rest are `0`. |
+| `portwing_container_health_status` | gauge | `id`, `name`, `image`, `status` | One series per status (`healthy`, `unhealthy`, `starting`, `none`). The current status is `1` and the rest are `0`. `none` means the container list reported no health status, which covers containers without a healthcheck and stopped containers. |
+| `portwing_container_events_total` | counter | `event` | Docker events the agent has seen since it started, for `die`, `oom`, `restart`, `kill` and `health_status`. It has no per-container label, so container churn doesn't add series. |
+
+Health comes from the status text in Docker's container list, so it costs no extra call per container. The event counters come from the Docker event stream the agent already reads, and they count while that stream is connected.
+
+Alert on a container that has a healthcheck and is failing it:
+
+```text
+portwing_container_health_status{status="unhealthy"} == 1
+```
+
+Alert on a container that's stopped and isn't running anymore:
+
+```text
+portwing_container_state{state="exited"} == 1
+```
 
 ### Request metrics
 
