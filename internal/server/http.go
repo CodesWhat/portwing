@@ -850,7 +850,7 @@ func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
 	defer resp.Body.Close()
 
 	if redact && resp.StatusCode == http.StatusOK {
-		s.writeRedactedInspect(w, resp)
+		s.writeRedactedInspect(w, resp, deadlineExplicit)
 		return
 	}
 
@@ -892,7 +892,7 @@ func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
 // writeRedactedInspect forwards a 200 inspect response with its env stripped.
 // It fails closed with a 502 when the body can't be rewritten, never forwarding
 // the original.
-func (s *Server) writeRedactedInspect(w http.ResponseWriter, resp *http.Response) {
+func (s *Server) writeRedactedInspect(w http.ResponseWriter, resp *http.Response, deadlineExplicit bool) {
 	var body []byte
 	var err error
 	if resp.Header.Get("Content-Encoding") != "" {
@@ -902,6 +902,12 @@ func (s *Server) writeRedactedInspect(w http.ResponseWriter, resp *http.Response
 	}
 	if err != nil {
 		slog.Warn("readonly inspect response not forwarded", "error", err)
+		// A daemon that stalls after its headers is the same timeout a full
+		// key gets, with the same code. Anything else stays a plain 502.
+		if _, timedOut := docker.AsTimeout(err); timedOut {
+			writeProxyError(w, err, deadlineExplicit)
+			return
+		}
 		http.Error(w, "inspect response could not be redacted", http.StatusBadGateway)
 		return
 	}

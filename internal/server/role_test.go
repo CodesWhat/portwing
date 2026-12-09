@@ -22,6 +22,7 @@ import (
 	"github.com/codeswhat/portwing/internal/adapter/drydock"
 	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/auth"
+	"github.com/codeswhat/portwing/internal/docker"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
 
@@ -323,7 +324,7 @@ func TestWriteRedactedInspectFailsClosed(t *testing.T) {
 		"content-encoding": {StatusCode: 200, Header: http.Header{"Content-Encoding": {"gzip"}}, Body: io.NopCloser(strings.NewReader(roleInspectBody))},
 	} {
 		rec := httptest.NewRecorder()
-		s.writeRedactedInspect(rec, resp)
+		s.writeRedactedInspect(rec, resp, false)
 		if rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "hunter2") {
 			t.Errorf("%s: %d %s", name, rec.Code, rec.Body.String())
 		}
@@ -362,5 +363,26 @@ func TestReadonlyTopPsArgs(t *testing.T) {
 		if full := rig.do(t, rig.full, http.MethodGet, tc.target, ""); isRoleRefusal(full) {
 			t.Errorf("full GET %s refused by role", tc.target)
 		}
+	}
+}
+
+type roleTimeoutReader struct{}
+
+func (roleTimeoutReader) Read([]byte) (int, error) { return 0, &docker.TimeoutError{} }
+
+func TestWriteRedactedInspectKeepsCodedTimeout(t *testing.T) {
+	t.Parallel()
+	s := &Server{}
+	resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(roleTimeoutReader{})}
+	rec := httptest.NewRecorder()
+	s.writeRedactedInspect(rec, resp, true)
+	if rec.Code != http.StatusGatewayTimeout || rec.Header().Get(protocol.CodeHeader) != protocol.ErrorCodeRequestTimeout {
+		t.Errorf("explicit deadline: %d %v", rec.Code, rec.Header())
+	}
+	resp.Body = io.NopCloser(roleTimeoutReader{})
+	rec = httptest.NewRecorder()
+	s.writeRedactedInspect(rec, resp, false)
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("default deadline: %d", rec.Code)
 	}
 }

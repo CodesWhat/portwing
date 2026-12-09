@@ -64,8 +64,8 @@ The `msg` field is always an empty string; all semantic content lives in the nam
 | `outcome` | string | One of `allowed`, `denied`, `error`, or `cancelled` (a compose operation or Edge request that ended before it finished, including one the controller cancelled with `dd:cancel`) |
 | `status` | integer | HTTP status code; omitted when not applicable |
 | `duration_ms` | float | Request duration in milliseconds; omitted when not measured |
-| `key_id` | string | The Ed25519 key that signed an authenticated Standard-mode request; omitted for token authentication |
-| `role` | string | That key's role, `full` or `readonly`; omitted with `key_id`. A request a `readonly` key isn't allowed to make is a `denied` `api_request` with status 403 and reason `role_forbidden` |
+| `key_id` | string | The Ed25519 key that signed an authenticated Standard-mode request on `api_request`, `compose_op` and `exec_start` records; omitted for token authentication. Other events use it for the key they concern, as described for each |
+| `role` | string | That key's role, `full` or `readonly`, on `api_request`, `compose_op` and `exec_start` records from a signed request; omitted for token authentication, and not carried by `key_rotation`, `signature_lock` or `enrollment`. A request a `readonly` key isn't allowed to make is a `denied` `api_request` with status 403 and reason `role_forbidden` |
 | `reason` | string | Why an Edge request or compose operation was cancelled, as the controller gave it in `dd:cancel` (at most 32 bytes, for example `timeout`); present only on `cancelled` records that carry one |
 
 ### Event types

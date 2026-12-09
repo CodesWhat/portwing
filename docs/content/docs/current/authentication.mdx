@@ -196,7 +196,7 @@ role=readonly ed25519 AAAA... mcp-client
 ```
 
 A `readonly` key is default-deny. It can send `GET` and `HEAD` requests to these
-routes, with or without a `/v1.xx` version prefix, and nothing else:
+routes, and nothing else. The Docker routes also work with a `/v1.xx` version prefix; the `/_portwing/*` routes and `/metrics` need their exact paths:
 
 - `/_ping`, `/version`, `/info`
 - `/containers/json`, and `/containers/{id}/json`, `/logs`, `/stats` and `/top`

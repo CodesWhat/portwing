@@ -295,7 +295,7 @@ inspect, list, logs, stats, events and `/_portwing` read routes, plus
 export, exec, attach, compose, every write). `Config.Env` is stripped from
 container and image inspect responses. A line with no option is `full`, an
 unknown role or option skips the line, and `SIGHUP` reloads roles. Refusals are
-audited with reason `role_forbidden`, and audit records carry `key_id` and
+audited with reason `role_forbidden`, and `api_request`, `compose_op` and `exec_start` audit records carry `key_id` and
 `role`. Standard mode only. See the Authentication page.
 
 **Per-request signature:** Signature version 2 requests carry five
