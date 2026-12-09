@@ -41,8 +41,8 @@ func (c *Client) refuseDisabledRequest(req protocol.RequestMessage, target outbo
 	slog.Warn("request refused: capability disabled", "capability", capability, "request_id", c.logControllerText(req.RequestID))
 	actor := c.redactedControllerURL()
 	reason := audit.WithReason(audit.ReasonCapabilityDisabled)
-	switch {
-	case capability == protocol.CapCompose:
+	switch capability {
+	case protocol.CapCompose:
 		c.auditor.ComposeOp(actor, "", "", audit.OutcomeDenied, target.auditKeyID(), reason)
 	default:
 		if id, routePath, ok := rawExecStart(req.Method, req.Path); ok {
