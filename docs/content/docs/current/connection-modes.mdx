@@ -124,7 +124,7 @@ Edge mode is active when **both** of the following are true:
 1. `DRYDOCK_URL` is set.
 2. `PRIVATE_KEY_FILE` is set.
 
-Setting `DRYDOCK_URL` without `PRIVATE_KEY_FILE` is rejected at startup with a fatal error — the Drydock controller endpoint is Ed25519-only, so the agent enforces `PRIVATE_KEY_FILE` at startup rather than looping forever on a rejected hello. `TOKEN` and `AUTHORIZED_KEYS` are not accepted for edge mode.
+Setting `DRYDOCK_URL` without `PRIVATE_KEY_FILE` is rejected at startup with a fatal error — the Drydock controller endpoint is Ed25519-only, so the agent enforces `PRIVATE_KEY_FILE` at startup rather than looping forever on a rejected hello. In Edge mode `TOKEN`, `AUTHORIZED_KEYS`, `ENROLLMENT_TOKEN` and `ALLOW_UNAUTHENTICATED` are accepted but ignored: the agent never reads them, and the operations listener doesn't authenticate. A leftover `TOKEN_HASH` is different. With `DRYDOCK_URL` set and no `TOKEN` or `AUTHORIZED_KEYS`, `TOKEN_HASH` stops startup. Its error asks for `TOKEN` or `AUTHORIZED_KEYS`, but the fix is to remove `TOKEN_HASH`.
 
 Edge mode's trust in the controller is TLS-only and one-directional. The signed hello lets the controller verify Portwing, but nothing verifies the controller's identity in return, so a plaintext `http://` or `ws://` `DRYDOCK_URL` would let an on-path attacker complete the handshake and drive dockerd. Portwing fails closed on a plaintext `DRYDOCK_URL` unless `ALLOW_INSECURE_EDGE_URL=true` is set, which is for trusted local testing only. Always use `https://` or `wss://` against a real controller.
 
@@ -144,12 +144,14 @@ calls the disconnect path after removing the key.
 | `DRYDOCK_URL` | — | Controller base URL, e.g. `https://drydock.example.com`. Plaintext `http://`/`ws://` schemes are rejected at startup unless `ALLOW_INSECURE_EDGE_URL=true` |
 | `ALLOW_INSECURE_EDGE_URL` | `false` | Opt-in to a plaintext controller URL. Trusted local testing only — without TLS the controller's identity is unverified |
 | `PRIVATE_KEY_FILE` | — | **Required.** Ed25519 private key (PEM PKCS#8); the hello message is signed with this key |
-| `TOKEN` | — | Not accepted for edge mode — startup fails if set with `DRYDOCK_URL` and no `PRIVATE_KEY_FILE` |
-| `AUTHORIZED_KEYS` | — | Not accepted for edge mode |
+| `TOKEN` | — | Ignored in Edge mode. Startup still fails if `DRYDOCK_URL` is set without `PRIVATE_KEY_FILE`. A leftover `TOKEN_HASH` stops startup, so remove it |
+| `AUTHORIZED_KEYS` | — | Ignored in Edge mode |
+| `ENROLLMENT_TOKEN` | — | Ignored in Edge mode. Use `ENROLL_CODE` to enroll a key |
+| `ALLOW_UNAUTHENTICATED` | — | Ignored in Edge mode. The operations listener never authenticates, and `ALLOW_UNAUTHENTICATED_REMOTE` governs its bind |
 | `AGENT_NAME` | hostname | Human-readable label sent in the hello message |
 | `AGENT_ID` | generated once, kept in `STATE_DIR` | Stable identity across restarts. Standard mode signs v3 only for an ID matching `^[a-z0-9-]{1,64}$`. `hello.agentId` is the same value `/_portwing/info` reports |
 | `RECONNECT_DELAY` | `1` | Initial reconnect delay in seconds |
-| `MAX_RECONNECT_DELAY` | `60` | Maximum reconnect delay in seconds |
+| `MAX_RECONNECT_DELAY` | `60` | Maximum reconnect delay in seconds. `0` removes the backoff, so reconnects follow back to back |
 | `HEARTBEAT_INTERVAL` | `30` | Ping interval in seconds |
 | `WELCOME_TIMEOUT` | `30` | Seconds to wait for the controller welcome message |
 | `TLS_SKIP_VERIFY` | `false` | Skip controller TLS verification (testing only) |

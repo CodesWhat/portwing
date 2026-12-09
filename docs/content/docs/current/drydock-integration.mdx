@@ -463,6 +463,8 @@ no `reason`.
 | `exec_resize` | Controller → Agent | TTY resize (`cols`, `rows`) for a live session |
 | `exec_end` | Either | Session ended, with an optional `reason` |
 
+The controller should send `exec_input` after `exec_ready`. The agent also accepts and queues input from `exec_start` onward, so input that arrives early isn't lost.
+
 `exec_output` always carries plain command output, whatever `exec_start` asked
 for. `tty: true` (the default when the field is absent) attaches a PTY and
 Docker's stream is already raw. `tty: false` gets Docker's stream multiplexing
