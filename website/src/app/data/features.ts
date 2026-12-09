@@ -71,14 +71,14 @@ export const features: Feature[] = [
     icon: "cpu",
     title: "Read-Only MCP Server",
     description:
-      "Five MCP tools inspect host and container state without changing containers. Their credentials also authorize the mutating Docker proxy. Portwing has no native read-only credential scope; enforce narrower access with a separate proxy or socket policy.",
+      "Five MCP tools inspect host and container state without changing containers. A shared token or full-role key also authorizes the mutating Docker proxy, so give MCP clients an Ed25519 key with the `readonly` role (Standard mode), which is limited to read routes and the MCP endpoint.",
     category: "control",
   },
   {
     icon: "chart-bar",
     title: "Prometheus Metrics",
     description:
-      "Our zero-dependency `/metrics` endpoint exports host/container telemetry plus edge connection, reconnect, backpressure, and audit health. Explicit `/health` and `/ready` probes keep dependency outages from becoming restart loops.",
+      "Our zero-dependency `/metrics` endpoint exports host/container telemetry, container state and health, Docker lifecycle event counts, plus edge connection, reconnect, backpressure, and audit health. Explicit `/health` and `/ready` probes keep dependency outages from becoming restart loops.",
     category: "operations",
   },
   {

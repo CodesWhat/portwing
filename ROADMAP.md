@@ -149,8 +149,9 @@ listener must stay private. Version 1.1.x only warns at startup.
 **In v1.3: optional client certificates.** Native Standard HTTPS can require an
 operator-managed client certificate through `TLS_CLIENT_CA`, in addition to
 existing request authentication. The local healthcheck supports a dedicated
-client certificate and preserves server-leaf verification. Trust changes require
-a restart; Edge mode and reverse-proxy certificate headers are outside this option.
+client certificate and preserves server-leaf verification. Since v1.9 (merged,
+unreleased), `SIGHUP` reloads the certificate, key and client CA without a
+restart. Edge mode and reverse-proxy certificate headers are outside this option.
 
 **In v1.3: unique capability advertisements.** Standard info and Edge hello keep
 each case-sensitive capability once, in first-seen order. Wire compatibility is
@@ -201,6 +202,18 @@ can read them, so use mode `0600` or `0400`.
 files on Docker and Kubernetes secret mounts. Private keys and state files
 accept mode `0640` whether or not that setting is on. See
 [CHANGELOG.md](CHANGELOG.md).
+
+**Merged for v1.9 (unreleased): access control and observability.** `SIGHUP`
+reloads `TLS_CERT`, `TLS_KEY` and `TLS_CLIENT_CA` in Standard mode, so renewals
+need no restart; an invalid reload is refused and the old material keeps
+serving. `ALLOWED_CIDRS` restricts which source addresses can reach the
+Standard-mode listener (the edge operations listener isn't covered).
+`DISABLE_EXEC` and `DISABLE_COMPOSE` turn off the exec, attach and compose
+routes; container create plus start still works, so pair them with Sockguard or
+a socket policy. `/metrics` adds container state and health gauges, which
+include stopped containers, and Docker lifecycle event counters. A `readonly`
+key role for Standard mode gives MCP clients and monitors a key limited to read
+routes and the MCP endpoint. See [CHANGELOG.md](CHANGELOG.md).
 
 **Next.** Drydock v1.9.0-rc.3 (prerelease) and later send the request-timeout
 hint and cancel. Drydock [v1.9.0-rc.4](https://github.com/CodesWhat/drydock/releases/tag/v1.9.0-rc.4) (prerelease) and later support

@@ -15,7 +15,7 @@ Supply-chain evidence|2.45.3 controller archives have checksums; Agent images ha
 Fleet agent upgrades and policies|Business Edition beta update/rollback for Edge Agents on Docker Standalone environments|Not shipped; belongs in Drydock plus packaging|competitor
 Host file APIs and Swarm aggregation|Yes|Intentional non-goals|competitor
 Prometheus agent scrape endpoint|Local Kubernetes Edge metrics; equivalent Docker mediation scrape not documented|Yes|tie
-Documented read-only MCP endpoint|Not documented for the agent; separate unsupported controller MCP server|Five read-only tools; their credentials also authorize the mutating Docker proxy|self
+Documented read-only MCP endpoint|Not documented for the agent; separate unsupported controller MCP server|Five read-only tools; a shared token or full-role key also authorizes the mutating Docker proxy, while a readonly-role Ed25519 key (Standard mode) is limited to read routes|self
 License|Zlib agent; proprietary Business features|MIT|tie
 `,
   highlightsTable: `
@@ -24,7 +24,7 @@ keyround|Different Authentication Layers|Portainer's non-FIPS Agent verifies sig
 shieldcheck|Narrow Socket Boundary|Portainer's agent mounts the Docker socket, with optional host-root mounting for host management. Portwing's recommended hardened deployment adds Sockguard as a separate optional filter. Its configured policy restricts Docker API operations; Portwing authentication alone does not narrow a caller's Docker authority.
 activity|Audit at the Agent|Portainer's controller Activity log is a Business feature. Portwing emits structured authentication and Docker mediation records in every build; Drydock can add user-level context above them.
 filetext|Host Access Is a Tradeoff|Portainer exposes file-browse APIs and Swarm-wide resource aggregation. Portwing intentionally avoids arbitrary host files and controls one Docker host to keep the privileged surface smaller.
-bot|Prometheus and Read-Only MCP|Portwing exposes Docker mediation metrics and five read-only MCP inspection tools. MCP credentials also authorize its mutating Docker proxy; there is no native read-only credential scope. Portainer has a localhost-only Prometheus endpoint populated for Kubernetes Edge. Equivalent Docker mediation scraping and an MCP endpoint were not documented in the reviewed material. Portainer's separate portainer/portainer-mcp server targets the controller API and is marked unsupported for production.
+bot|Prometheus and Read-Only MCP|Portwing exposes Docker mediation metrics and five read-only MCP inspection tools. A shared token or full-role key used for MCP also authorizes its mutating Docker proxy, but Standard mode supports a readonly Ed25519 key role limited to read routes and the MCP endpoint. Portainer has a localhost-only Prometheus endpoint populated for Kubernetes Edge. Equivalent Docker mediation scraping and an MCP endpoint were not documented in the reviewed material. Portainer's separate portainer/portainer-mcp server targets the controller API and is marked unsupported for production.
 `,
   highlightIconMap: {
     network: "plugs-connected",

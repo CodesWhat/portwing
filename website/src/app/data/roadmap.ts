@@ -249,6 +249,19 @@ export const roadmap: Milestone[] = [
     ],
   },
   {
+    version: "v1.9",
+    title: "Access Control and Observability",
+    emoji: "🛂",
+    status: "next",
+    items: [
+      "SIGHUP reloads TLS_CERT, TLS_KEY and TLS_CLIENT_CA in Standard mode, so certificate renewals need no restart",
+      "ALLOWED_CIDRS restricts which source addresses can reach the Standard-mode listener; the edge operations listener is not covered",
+      "DISABLE_EXEC and DISABLE_COMPOSE turn off the exec, attach and compose routes; container create plus start still works, so pair them with Sockguard",
+      "Container state, health and Docker lifecycle event metrics on /metrics",
+      "A readonly key role for Standard mode, for MCP clients, scripts and monitors",
+    ],
+  },
+  {
     version: "Post-v1",
     title: "Demand-Driven",
     emoji: "🧭",
