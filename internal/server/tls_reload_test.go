@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -268,13 +269,18 @@ func TestTLSReloadRefusesBadClientCA(t *testing.T) {
 func TestTLSReloadMissingClientCAKeepsVerification(t *testing.T) {
 	authority := newClientTestAuthority(t)
 	f := startTLSReloadServer(t, authority.pem)
+	valid := authority.client(t, x509.ExtKeyUsageClientAuth, time.Now().Add(30*time.Minute))
 	if err := os.Remove(f.caPath); err != nil {
 		t.Fatal(err)
 	}
 	f.srv.reloadTLS()
+	if r := f.lastReload(t); r.Outcome != audit.OutcomeError {
+		t.Fatalf("audit record = %+v, want error", r)
+	}
 	if _, err := f.get(nil); err == nil {
 		t.Fatal("client without a certificate was admitted")
 	}
+	f.mustServe(t, &valid, "old")
 }
 
 func TestTLSReloadRotatedClientCA(t *testing.T) {
@@ -303,7 +309,9 @@ func TestTLSReloadRotatedClientCA(t *testing.T) {
 
 func TestTLSReloadKeepsClientAuthMode(t *testing.T) {
 	authority := newClientTestAuthority(t)
+	newCA := newClientTestAuthority(t)
 	f := startTLSReloadServer(t, authority.pem)
+	replaceFile(t, f.caPath, newCA.pem)
 	f.srv.reloadTLS()
 	if got := f.srv.httpServer.TLSConfig.ClientAuth; got != tls.RequireAndVerifyClientCert {
 		t.Fatalf("ClientAuth = %v after reload", got)
@@ -312,6 +320,49 @@ func TestTLSReloadKeepsClientAuthMode(t *testing.T) {
 	if err != nil || cfg == nil || cfg.ClientAuth != tls.RequireAndVerifyClientCert ||
 		cfg.MinVersion != tls.VersionTLS12 || len(cfg.CipherSuites) == 0 {
 		t.Fatalf("per-handshake config = %+v err=%v, lost a setting", cfg, err)
+	}
+	wantPool := x509.NewCertPool()
+	if !wantPool.AppendCertsFromPEM(newCA.pem) {
+		t.Fatal("could not build the expected client CA pool")
+	}
+	if cfg.ClientCAs == nil || !cfg.ClientCAs.Equal(wantPool) {
+		t.Fatal("per-handshake ClientCAs is not the reloaded pool")
+	}
+	if want := []string{"h2", "http/1.1"}; !slices.Equal(cfg.NextProtos, want) {
+		t.Fatalf("NextProtos = %v, want %v", cfg.NextProtos, want)
+	}
+	base := f.srv.httpServer.TLSConfig
+	if len(base.CurvePreferences) == 0 || !slices.Equal(cfg.CurvePreferences, base.CurvePreferences) {
+		t.Fatalf("CurvePreferences = %v, want %v", cfg.CurvePreferences, base.CurvePreferences)
+	}
+}
+
+func TestTLSReloadKeepsALPN(t *testing.T) {
+	authority := newClientTestAuthority(t)
+	f := startTLSReloadServer(t, authority.pem)
+	valid := authority.client(t, x509.ExtKeyUsageClientAuth, time.Now().Add(30*time.Minute))
+
+	negotiated := func() string {
+		t.Helper()
+		conn, err := tls.Dial("tcp", f.addr, &tls.Config{ // #nosec G402 -- test client
+			InsecureSkipVerify: true,
+			MinVersion:         tls.VersionTLS12,
+			NextProtos:         []string{"h2"},
+			Certificates:       []tls.Certificate{valid},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		return conn.ConnectionState().NegotiatedProtocol
+	}
+
+	if got := negotiated(); got != "h2" {
+		t.Fatalf("NegotiatedProtocol before reload = %q, want h2", got)
+	}
+	f.srv.reloadTLS()
+	if got := negotiated(); got != "h2" {
+		t.Fatalf("NegotiatedProtocol after reload = %q, want h2", got)
 	}
 }
 
