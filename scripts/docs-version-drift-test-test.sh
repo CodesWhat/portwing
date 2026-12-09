@@ -81,6 +81,28 @@ reset_fixtures
 edit Dockerfile.release '/AS compose-builder/s/golang:[0-9.]*-alpine/golang:1.27.99-alpine/'
 assert_rejected "bumping the Dockerfile.release compose-builder Go without RELEASING and SPEC must fail"
 
+# Each case below leaves every other check satisfied, so only one assertion in
+# the guard can catch it.
+reset_fixtures
+edit CONTRIBUTING.md 's/# should be \([0-9.]*\)+/&, or Go 1.20+/'
+assert_rejected "a leftover older Go minimum in CONTRIBUTING must fail"
+
+reset_fixtures
+edit SPEC.md 's/Go [0-9.]*+ (module)/&, Go 1.20+/'
+assert_rejected "a leftover older Go minimum in SPEC must fail"
+
+reset_fixtures
+edit SPEC.md 's/Go [0-9.]*+ (module)/Go 1.20 (module)/'
+assert_rejected "SPEC dropping the go.mod minimum must fail"
+
+reset_fixtures
+edit RELEASING.md 's/and Go [0-9.]*\. It identifies/and Go 1.99.9. It identifies/'
+assert_rejected "the RELEASING Compose Go version drifting on its own must fail"
+
+reset_fixtures
+edit SPEC.md 's/using Go [0-9.]*\. It identifies/using Go 1.99.9. It identifies/'
+assert_rejected "the SPEC Compose Go version drifting on its own must fail"
+
 reset_fixtures
 edit RELEASING.md 's/^   [0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\. Compose/   1.99.9. Compose/'
 assert_passes "the Docker CLI's upstream Go version must not be checked"
