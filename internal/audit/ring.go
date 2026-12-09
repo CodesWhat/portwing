@@ -26,6 +26,7 @@ type Record struct {
 	Container  string    `json:"container,omitempty"`
 	ExecID     string    `json:"exec_id,omitempty"`
 	KeyID      string    `json:"key_id,omitempty"`
+	Role       string    `json:"role,omitempty"`
 	Reason     string    `json:"reason,omitempty"`
 	// Count is how many identical pre-auth denials this record stands for,
 	// counting only denials not yet exported: once an export has returned the
@@ -167,6 +168,7 @@ func (rb *ring) push(r Record) {
 	r.Container = retainedDisplay(r.Container, 4096)
 	r.ExecID = retainedDisplay(r.ExecID, 256)
 	r.KeyID = retainedDisplay(r.KeyID, 256)
+	r.Role = retainedDisplay(r.Role, 32)
 	preAuth := isPreAuthDenial(r)
 	rb.mu.Lock()
 	defer rb.mu.Unlock()

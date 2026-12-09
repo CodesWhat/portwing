@@ -249,6 +249,9 @@ func BodyHashHex(b []byte) string {
 // VerifyResult describes a successfully verified request.
 type VerifyResult struct {
 	KeyID string
+	// Role is the key's role (RoleFull or RoleReadonly), as loaded at the time
+	// the request verified.
+	Role string
 	// Version is the signature version used: 1 (legacy), 2 or 3.
 	Version int
 	// NewlyLocked is true when this request locked the key to version 3.
@@ -520,7 +523,7 @@ func VerifyRequestDetailed(
 	// writes back off for replayMarksRetryAfter.
 	lru.marks.record(kidHeader, tsUnix, now.Unix())
 
-	res := VerifyResult{KeyID: kidHeader, Version: version}
+	res := VerifyResult{KeyID: kidHeader, Role: key.EffectiveRole(), Version: version}
 	if version == 3 && policy.Locks != nil {
 		res.NewlyLocked, res.LockErr = policy.Locks.Lock(kidHeader, timeNow())
 	}

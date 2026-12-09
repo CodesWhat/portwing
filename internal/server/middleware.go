@@ -1528,14 +1528,24 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 					"key_id", applog.Sanitize(keyID), "error", applog.Sanitize(verified.LockErr.Error()))
 			}
 			slog.Debug("ed25519 authentication succeeded", "key_id", applog.Sanitize(keyID), "ip", applog.Sanitize(clientIP))
+			role := verified.Role
+			if role == auth.RoleReadonly && !readonlyAllowed(r.Method, r.URL.Path) {
+				auditRoleForbidden(auditor, clientIP, r, keyID, role)
+				if reg != nil {
+					reg.IncRequest(r.Method, http.StatusForbidden)
+				}
+				writeRoleForbidden(w, role)
+				return
+			}
 			r = r.WithContext(context.WithValue(r.Context(), verifiedKeyIDContextKey{}, keyID))
+			r = r.WithContext(context.WithValue(r.Context(), verifiedRoleContextKey{}, role))
 			rw := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
 			if reg != nil {
 				reg.IncInFlight()
 				defer reg.DecInFlight()
 			}
 			serveRecorded(next, rw, r, func() {
-				auditor.APIRequest(clientIP, r.Method, r.URL.Path, audit.OutcomeAllowed, rw.code, ms(start), audit.WithKeyID(keyID))
+				auditor.APIRequest(clientIP, r.Method, r.URL.Path, audit.OutcomeAllowed, rw.code, ms(start), audit.WithCaller(keyID, role))
 				if reg != nil {
 					reg.IncRequest(r.Method, rw.code)
 					reg.ObserveRequestDuration(time.Since(start).Seconds())

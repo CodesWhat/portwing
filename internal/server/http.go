@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -826,6 +827,13 @@ func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
 	copyHeaders(proxyReq.Header, r.Header)
 	stripPortwingAuthHeaders(proxyReq.Header)
 
+	// A readonly key never sees Config.Env. The document is rewritten below, so
+	// the daemon is asked for an uncompressed body to rewrite.
+	redact := isReadonly(r) && bearsEnv(r.Method, docker.StripAPIVersion(r.URL.Path))
+	if redact {
+		proxyReq.Header.Del("Accept-Encoding")
+	}
+
 	var resp *http.Response
 	deadlineExplicit := false
 	if isStream {
@@ -840,6 +848,11 @@ func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
+
+	if redact && resp.StatusCode == http.StatusOK {
+		s.writeRedactedInspect(w, resp)
+		return
+	}
 
 	// A non-stream response is held back until its first body byte arrives, so
 	// a daemon that sends headers and then stalls past the deadline can still be
@@ -874,6 +887,29 @@ func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
 			panic(http.ErrAbortHandler)
 		}
 	}
+}
+
+// writeRedactedInspect forwards a 200 inspect response with its env stripped.
+// It fails closed with a 502 when the body can't be rewritten, never forwarding
+// the original.
+func (s *Server) writeRedactedInspect(w http.ResponseWriter, resp *http.Response) {
+	var body []byte
+	var err error
+	if resp.Header.Get("Content-Encoding") != "" {
+		err = fmt.Errorf("%w: unexpected Content-Encoding", errRedactBody)
+	} else {
+		body, err = redactEnv(resp.Body)
+	}
+	if err != nil {
+		slog.Warn("readonly inspect response not forwarded", "error", err)
+		http.Error(w, "inspect response could not be redacted", http.StatusBadGateway)
+		return
+	}
+	copyHeaders(w.Header(), resp.Header)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(body)
 }
 
 // dockerDeadline resolves the deadline for a non-stream proxied request from

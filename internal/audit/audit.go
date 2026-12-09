@@ -111,11 +111,16 @@ const (
 // because DISABLE_EXEC or DISABLE_COMPOSE switched that capability off.
 const ReasonCapabilityDisabled = "capability_disabled"
 
+// ReasonRoleForbidden is the reason on a record for a request refused because
+// the Ed25519 key that signed it has a role that doesn't allow the route.
+const ReasonRoleForbidden = "role_forbidden"
+
 // Option adjusts an audit record before it is written.
 type Option func(*options)
 
 type options struct {
 	keyID, reason string
+	role          string
 	budgeted      bool
 }
 
@@ -160,6 +165,27 @@ func budgetedOf(opts []Option) bool { return resolveOptions(opts).budgeted }
 // WithKeyID attributes a record to the Ed25519 key that authenticated the
 // caller. An empty id leaves the record unattributed.
 func WithKeyID(id string) Option { return func(o *options) { o.keyID = id } }
+
+// WithRole records the role of the Ed25519 key that authenticated the caller.
+// An empty role leaves the field out.
+func WithRole(role string) Option { return func(o *options) { o.role = role } }
+
+// WithCaller attributes a record to the Ed25519 key that authenticated the
+// caller and that key's role. Empty values leave their fields out.
+func WithCaller(keyID, role string) Option {
+	return func(o *options) { o.keyID, o.role = keyID, role }
+}
+
+// roleOf returns the role set by WithRole, or "".
+func roleOf(opts []Option) string { return resolveOptions(opts).role }
+
+// roleAttr appends the role attribute to attrs when role is set.
+func roleAttr(role string, attrs []slog.Attr) []slog.Attr {
+	if role != "" {
+		attrs = append(attrs, slog.String("role", applog.Sanitize(role)))
+	}
+	return attrs
+}
 
 // keyAttr appends the key_id attribute to attrs when keyID is set.
 func keyAttr(keyID string, attrs []slog.Attr) []slog.Attr {
@@ -300,6 +326,7 @@ func (l *Logger) Stats() Stats {
 // APIRequest records an authenticated (or rejected) HTTP API call.
 func (l *Logger) APIRequest(actor, method, path, outcome string, status int, durationMs float64, opts ...Option) {
 	keyID := keyIDOf(opts)
+	role := roleOf(opts)
 	reason := reasonOf(opts)
 	budgeted := budgetedOf(opts)
 	if l.log == nil && l.ring == nil {
@@ -307,7 +334,7 @@ func (l *Logger) APIRequest(actor, method, path, outcome string, status int, dur
 	}
 	if l.log != nil {
 		l.log.LogAttrs(context.Background(), slog.LevelInfo, "", keyAttr(
-			keyID, reasonAttr(reason, []slog.Attr{
+			keyID, roleAttr(role, reasonAttr(reason, []slog.Attr{
 				slog.String("event", EventAPIRequest),
 				slog.String("actor", applog.Sanitize(actor)),
 				slog.String("method", applog.Sanitize(method)),
@@ -315,7 +342,7 @@ func (l *Logger) APIRequest(actor, method, path, outcome string, status int, dur
 				slog.String("outcome", outcome),
 				slog.Int("status", status),
 				slog.Float64("duration_ms", durationMs),
-			}))...)
+			})))...)
 	}
 	if l.ring != nil {
 		l.ring.push(Record{
@@ -328,6 +355,7 @@ func (l *Logger) APIRequest(actor, method, path, outcome string, status int, dur
 			Status:     status,
 			DurationMs: durationMs,
 			KeyID:      keyID,
+			Role:       role,
 			Reason:     reason,
 			Budgeted:   budgeted,
 		})
@@ -389,19 +417,20 @@ func (l *Logger) RateLimited(actor, method, path string) {
 // ComposeOp records a Docker Compose lifecycle operation.
 func (l *Logger) ComposeOp(actor, operation, stack, outcome string, opts ...Option) {
 	keyID := keyIDOf(opts)
+	role := roleOf(opts)
 	reason := reasonOf(opts)
 	if l.log == nil && l.ring == nil {
 		return
 	}
 	if l.log != nil {
 		l.log.LogAttrs(context.Background(), slog.LevelInfo, "", keyAttr(
-			keyID, reasonAttr(reason, []slog.Attr{
+			keyID, roleAttr(role, reasonAttr(reason, []slog.Attr{
 				slog.String("event", EventComposeOp),
 				slog.String("actor", applog.Sanitize(actor)),
 				slog.String("operation", applog.Sanitize(operation)),
 				slog.String("stack", applog.Sanitize(stack)),
 				slog.String("outcome", outcome),
-			}))...)
+			})))...)
 	}
 	if l.ring != nil {
 		l.ring.push(Record{
@@ -412,6 +441,7 @@ func (l *Logger) ComposeOp(actor, operation, stack, outcome string, opts ...Opti
 			Stack:     stack,
 			Outcome:   outcome,
 			KeyID:     keyID,
+			Role:      role,
 			Reason:    reason,
 		})
 	}
@@ -506,19 +536,20 @@ func ExecOutcome(admitted bool) string {
 // was admitted and OutcomeDenied when a limit refused it.
 func (l *Logger) ExecStart(actor, container, execID, outcome string, opts ...Option) {
 	keyID := keyIDOf(opts)
+	role := roleOf(opts)
 	reason := reasonOf(opts)
 	if l.log == nil && l.ring == nil {
 		return
 	}
 	if l.log != nil {
 		l.log.LogAttrs(context.Background(), slog.LevelInfo, "", keyAttr(
-			keyID, reasonAttr(reason, []slog.Attr{
+			keyID, roleAttr(role, reasonAttr(reason, []slog.Attr{
 				slog.String("event", EventExecStart),
 				slog.String("actor", applog.Sanitize(actor)),
 				slog.String("container", applog.Sanitize(container)),
 				slog.String("exec_id", applog.Sanitize(execID)),
 				slog.String("outcome", outcome),
-			}))...)
+			})))...)
 	}
 	if l.ring != nil {
 		l.ring.push(Record{
@@ -529,6 +560,7 @@ func (l *Logger) ExecStart(actor, container, execID, outcome string, opts ...Opt
 			ExecID:    execID,
 			Outcome:   outcome,
 			KeyID:     keyID,
+			Role:      role,
 			Reason:    reason,
 		})
 	}

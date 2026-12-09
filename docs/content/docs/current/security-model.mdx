@@ -184,6 +184,8 @@ Replay protection uses three complementary mechanisms:
 
 Version 2 signatures don't name the agent they're for, and each agent keeps its own nonce cache, so a captured request can be replayed against a different agent that trusts the same key within the skew window. Version 3 signatures bind the agent ID into the signed bytes, and once a key signs version 3 the agent refuses that key's version 2 and legacy signatures (the downgrade lock; `SIGNATURE_MIN_VERSION=3` applies it to every key). See [Authentication](/authentication#signature-version-3-audience-bound). Use TLS for Standard-mode traffic and give each agent its own controller key where that matters.
 
+**Key roles.** A line in `authorized_keys` can carry `role=readonly` in front of the algorithm. A readonly key is default-deny: `GET` and `HEAD` on a short list of inspect, list, logs, stats, events and Portwing read routes (plus `POST /_portwing/mcp`), and `403` with `code: "role_forbidden"` for everything else, including archive, export, exec, attach, compose and every write. Container and image inspect responses have `Config.Env` stripped. This is the control Sockguard can't provide, because Sockguard sees one caller and can't tell the MCP client's key from the operator's. Each refusal is audited with reason `role_forbidden`, and every audit record from a key carries its `key_id` and `role`. Roles apply to Standard mode only. See [Authentication](/authentication#key-roles-standard-mode).
+
 Authorized-keys and private-key paths must resolve to regular files. On Unix,
 world-readable and group/world-writable credential files are refused; mode
 `0640` is supported for group-readable secret mounts. The permission check is

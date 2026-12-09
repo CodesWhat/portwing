@@ -25,6 +25,24 @@ type AuthorizedKey struct {
 	PubKey []byte
 	// Comment is the optional comment text from the authorized_keys line.
 	Comment string
+	// Role is RoleFull or RoleReadonly. A line with no role option is full.
+	Role string
+}
+
+// Key roles. RoleFull is the whole Standard-mode API and is what a line with
+// no role option gets. RoleReadonly is the default-deny read-only allowlist
+// the server enforces for MCP clients, scripts and monitors.
+const (
+	RoleFull     = "full"
+	RoleReadonly = "readonly"
+)
+
+// EffectiveRole returns the key's role, treating an unset one as RoleFull.
+func (k *AuthorizedKey) EffectiveRole() string {
+	if k == nil || k.Role == "" {
+		return RoleFull
+	}
+	return k.Role
 }
 
 // KeyRegistry holds the in-memory map of authorized Ed25519 public keys,
@@ -155,10 +173,48 @@ func parseAuthorizedKeys(path string) (map[string]*AuthorizedKey, error) {
 	return keys, nil
 }
 
+// parseKeyOptions parses the optional leading options field of an
+// authorized_keys line: comma-separated name=value pairs, like OpenSSH's
+// options prefix. The only option is role=full|readonly. An unknown option, an
+// unknown role, a repeated option or an empty element is an error.
+func parseKeyOptions(field string) (string, error) {
+	role := ""
+	for _, opt := range strings.Split(field, ",") {
+		name, value, ok := strings.Cut(opt, "=")
+		if !ok || name == "" {
+			return "", fmt.Errorf("malformed option %q (want name=value)", opt)
+		}
+		if name != "role" {
+			return "", fmt.Errorf("unknown option %q", name)
+		}
+		if role != "" {
+			return "", fmt.Errorf("duplicate option %q", name)
+		}
+		switch value {
+		case RoleFull, RoleReadonly:
+			role = value
+		default:
+			return "", fmt.Errorf("unknown role %q (want %q or %q)", value, RoleFull, RoleReadonly)
+		}
+	}
+	return role, nil
+}
+
 // parseKeyLine parses a single non-blank, non-comment line from an
-// authorized_keys file. Format: "ed25519 <base64-pubkey> [comment]"
+// authorized_keys file. Format:
+// "[role=full|readonly] ed25519 <base64-pubkey> [comment]"
 func parseKeyLine(line string) (*AuthorizedKey, error) {
 	parts := strings.Fields(line)
+	role := RoleFull
+	// The algorithm is never spelled with "=", so a first field that has one is
+	// the options prefix.
+	if len(parts) > 0 && strings.Contains(parts[0], "=") {
+		var err error
+		if role, err = parseKeyOptions(parts[0]); err != nil {
+			return nil, err
+		}
+		parts = parts[1:]
+	}
 	if len(parts) < 2 {
 		return nil, fmt.Errorf("too few fields")
 	}
@@ -188,6 +244,7 @@ func parseKeyLine(line string) (*AuthorizedKey, error) {
 		KeyID:   keyID,
 		PubKey:  raw,
 		Comment: comment,
+		Role:    role,
 	}, nil
 }
 

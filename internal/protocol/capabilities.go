@@ -16,6 +16,10 @@ const (
 // operator disabled that capability.
 const ErrorCodeCapabilityDisabled = "capability_disabled"
 
+// ErrorCodeRoleForbidden is the code on the 403 a Standard-mode request gets
+// when the Ed25519 key that signed it has a role that doesn't allow the route.
+const ErrorCodeRoleForbidden = "role_forbidden"
+
 // WithoutCapabilities returns capabilities minus every name in drop, keeping
 // order and leaving the input slice unchanged.
 func WithoutCapabilities(capabilities []string, drop ...string) []string {

@@ -182,8 +182,46 @@ ed25519 AAAA... my-platform:prod
 The file format mirrors OpenSSH `authorized_keys`. Each non-blank, non-comment line is:
 
 ```text
-ed25519 <base64-public-key> [comment]
+[role=full|readonly] ed25519 <base64-public-key> [comment]
 ```
+
+#### Key roles (Standard mode)
+
+An optional `role=` option in front of the algorithm limits what a key can do.
+With no option the key has the `full` role, which is today's behavior. A
+`readonly` key is for MCP clients, scripts and monitors:
+
+```text
+role=readonly ed25519 AAAA... mcp-client
+```
+
+A `readonly` key is default-deny. It can send `GET` and `HEAD` requests to these
+routes, with or without a `/v1.xx` version prefix, and nothing else:
+
+- `/_ping`, `/version`, `/info`
+- `/containers/json`, and `/containers/{id}/json`, `/logs`, `/stats` and `/top`
+- `/images/json` and `/images/{name}/json`
+- `/networks`, `/networks/{id}`, `/volumes` and `/volumes/{name}`
+- `/events` and `/system/df`
+- `/_portwing/info`, `/_portwing/metrics`, `/_portwing/audit`, `/_portwing/audit/export` and `/metrics`
+
+The one `POST` it can make is `/_portwing/mcp`, because the MCP tools are all
+reads. Everything else gets `403` with `code: "role_forbidden"`: every other
+method, `/containers/{id}/archive`, `/export` and `/changes`, `/images/{name}/get`
+and `/history`, exec and attach, compose, key rotation, `/build`, `/session`, the
+Drydock and generic adapter routes, and any unknown path.
+
+Container and image inspect responses are returned with `Config.Env` (and an
+image's `ContainerConfig.Env`) replaced by an empty array, since environment
+values often hold secrets. If a response can't be rewritten, the request fails
+with `502` rather than returning it unredacted. Container logs, `top` output and
+labels are not filtered.
+
+An unknown role, a repeated or unknown option, or a malformed option makes that
+line malformed, and the agent skips it like any other malformed line, so the key
+doesn't authenticate. The role is read on each load: change it and send `SIGHUP`.
+A key created by rotation keeps its root key's role. Roles apply to Standard
+mode's inbound keys only. Edge mode has no inbound keys, so it has no roles.
 
 Comment out or remove a line to revoke that key. Credential files must resolve
 to regular files. On Unix, the agent refuses files that are world-readable or

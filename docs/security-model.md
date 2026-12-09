@@ -288,6 +288,16 @@ trusted 32-byte Ed25519 public keys (one per line, `ed25519 <base64> [comment]`
 format). The agent loads this file at startup and on `SIGHUP`. Hot reload adds
 or removes keys from the in-memory map without restarting.
 
+**Key roles:** a line can start with `role=readonly` (`role=readonly ed25519
+<base64> [comment]`). A readonly key is default-deny: GET/HEAD on a short list of
+inspect, list, logs, stats, events and `/_portwing` read routes, plus
+`POST /_portwing/mcp`, and `403 role_forbidden` for everything else (archive,
+export, exec, attach, compose, every write). `Config.Env` is stripped from
+container and image inspect responses. A line with no option is `full`, an
+unknown role or option skips the line, and `SIGHUP` reloads roles. Refusals are
+audited with reason `role_forbidden`, and audit records carry `key_id` and
+`role`. Standard mode only. See the Authentication page.
+
 **Per-request signature:** Signature version 2 requests carry five
 headers (`X-Portwing-Key-ID`, `X-Portwing-Timestamp`, `X-Portwing-Nonce`,
 `X-Portwing-Signature`, and `X-Portwing-Signature-Version: 2`). The agent
