@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -293,5 +294,38 @@ func TestRedactEnvFailsClosed(t *testing.T) {
 	out, err := redactEnv(strings.NewReader(`{"Config":null,"ContainerConfig":{"Cmd":["x"]}}`))
 	if err != nil || !strings.Contains(string(out), `"Cmd"`) {
 		t.Errorf("redactEnv without env = %s, %v", out, err)
+	}
+}
+
+type roleFailingReader struct{}
+
+func (roleFailingReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+type roleZeroReader struct{}
+
+func (roleZeroReader) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+func TestRedactEnvReadAndSizeErrors(t *testing.T) {
+	t.Parallel()
+	if _, err := redactEnv(roleFailingReader{}); err == nil {
+		t.Error("a read error must fail the redaction")
+	}
+	if _, err := redactEnv(roleZeroReader{}); err == nil || !errors.Is(err, errRedactBody) {
+		t.Errorf("an oversized body must fail closed, got %v", err)
+	}
+}
+
+func TestWriteRedactedInspectFailsClosed(t *testing.T) {
+	t.Parallel()
+	s := &Server{}
+	for name, resp := range map[string]*http.Response{
+		"not json":         {StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("oops"))},
+		"content-encoding": {StatusCode: 200, Header: http.Header{"Content-Encoding": {"gzip"}}, Body: io.NopCloser(strings.NewReader(roleInspectBody))},
+	} {
+		rec := httptest.NewRecorder()
+		s.writeRedactedInspect(rec, resp)
+		if rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "hunter2") {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body.String())
+		}
 	}
 }
