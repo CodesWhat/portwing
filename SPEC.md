@@ -457,6 +457,8 @@ sequenceDiagram
     L-->>D: exec_end {execId, reason} (either side may send)
 ```
 
+The controller should send `exec_input` after `exec_ready`. The agent also accepts and queues input from `exec_start` onward (`internal/edge/tunnel.go`), so early input isn't lost.
+
 `tty` in `exec_start` is optional and defaults to `true`: omit it (or send `true`) to allocate a PTY, `false` to run the exec without one.
 
 ### 7.2 Standard Mode (HTTP Hijack)
