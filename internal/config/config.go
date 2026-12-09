@@ -298,6 +298,10 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("TLS_CERT and TLS_KEY must either both be set or both be empty")
 	}
 
+	if drydockURL != "" && (tlsCert != "" || tlsKey != "") {
+		slog.Warn("TLS_CERT and TLS_KEY are set but DRYDOCK_URL is also set (edge mode): edge mode's operations listener serves plain HTTP and ignores them")
+	}
+
 	tlsClientCA := getEnv("TLS_CLIENT_CA", "")
 	if tlsClientCA != "" && (drydockURL != "" || tlsCert == "" || tlsKey == "") {
 		return nil, fmt.Errorf("TLS_CLIENT_CA requires standard mode with native TLS_CERT and TLS_KEY")

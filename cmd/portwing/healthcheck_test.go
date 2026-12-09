@@ -149,6 +149,15 @@ func TestHealthcheckURL(t *testing.T) {
 			}
 		})
 	}
+	t.Run("edge mode ignores TLS_CERT", func(t *testing.T) {
+		t.Setenv("PORT", "4567")
+		t.Setenv("TLS_CERT", "cert.pem")
+		t.Setenv("DRYDOCK_URL", "https://drydock.example.com")
+		got, err := healthcheckURL()
+		if want := "http://localhost:4567/health"; err != nil || got != want {
+			t.Fatalf("URL = %q, %v; want %q", got, err, want)
+		}
+	})
 	for _, port := range []string{"0", "65536", "-1", "http://example.com", "3000@evil.example", "3000/path"} {
 		t.Run(port, func(t *testing.T) {
 			t.Setenv("PORT", port)
@@ -306,5 +315,23 @@ func TestHealthcheckClientCredentialsRequireNativeTLS(t *testing.T) {
 	t.Setenv("HEALTHCHECK_TLS_KEY", "client.key")
 	if err := runHealthcheck(); err == nil || !strings.Contains(err.Error(), "requires TLS_CERT") {
 		t.Fatalf("error=%v, want native TLS required", err)
+	}
+}
+
+func TestRunHealthcheckEdgeModeProbesPlainHTTP(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PORT", port)
+	t.Setenv("DRYDOCK_URL", "https://drydock.example.com")
+	// A configured but unreadable certificate must not matter in edge mode.
+	t.Setenv("TLS_CERT", filepath.Join(t.TempDir(), "missing.pem"))
+	if err := runHealthcheck(); err != nil {
+		t.Fatalf("edge-mode probe failed: %v", err)
 	}
 }
