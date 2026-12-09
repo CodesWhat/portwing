@@ -414,6 +414,49 @@ func TestLoadEdgeModePlaintextURLWithOptInStartsAndWarns(t *testing.T) {
 	}
 }
 
+// TestLoadEdgeModeWarnsWhenTLSCertSet verifies edge mode logs a warning, and
+// still starts, when TLS_CERT and TLS_KEY are set, because its operations
+// listener serves plain HTTP and ignores them.
+func TestLoadEdgeModeWarnsWhenTLSCertSet(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	setEnv(t,
+		"DRYDOCK_URL", "https://drydock.example.com",
+		"PRIVATE_KEY_FILE", "/etc/portwing/agent.key",
+		"TLS_CERT", "/etc/portwing/tls.crt",
+		"TLS_KEY", "/etc/portwing/tls.key",
+	)
+	if _, err := Load(); err != nil {
+		t.Fatalf("edge mode with TLS_CERT must still load: %v", err)
+	}
+	if !strings.Contains(buf.String(), "ignores them") {
+		t.Fatalf("expected the edge-mode TLS warning, got: %s", buf.String())
+	}
+}
+
+// TestLoadEdgeModeNoTLSWarningWithoutCert verifies the warning is quiet when
+// no certificate is configured.
+func TestLoadEdgeModeNoTLSWarningWithoutCert(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	setEnv(t,
+		"DRYDOCK_URL", "https://drydock.example.com",
+		"PRIVATE_KEY_FILE", "/etc/portwing/agent.key",
+	)
+	if _, err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "ignores them") {
+		t.Fatalf("unexpected TLS warning: %s", buf.String())
+	}
+}
+
 // TestLoadEdgeModeSecureURLsUnaffected verifies https:// and wss:// URLs load
 // without error or requiring the opt-in.
 func TestLoadEdgeModeSecureURLsUnaffected(t *testing.T) {

@@ -192,6 +192,29 @@ func TestEmptyOriginAllowlistRejectsAnyOrigin(t *testing.T) {
 	}
 }
 
+// An empty allowlist refuses every single Origin before parsing it, and reports
+// the raw value, well-formed or not, exactly as the parse path did.
+func TestEmptyOriginAllowlistRefusesBeforeParsing(t *testing.T) {
+	t.Parallel()
+
+	parsed, err := ParseOriginAllowlist(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, allow := range []*OriginAllowlist{nil, {}, parsed} {
+		for _, origin := range []string{"https://good.example", "%%%not an origin", "", "null", "http://[::ffff:127.0.0.1]:3000"} {
+			ok, offending := allow.Admits(newOriginReq(origin))
+			if ok || offending != origin {
+				t.Fatalf("Admits(%q) = %v, %q; want false, %q", origin, ok, offending, origin)
+			}
+		}
+		ok, offending := allow.Admits(newOriginReq("https://a.example", "https://b.example"))
+		if ok || offending != "https://a.example,https://b.example" {
+			t.Fatalf("Admits(two origins) = %v, %q; want false and both values", ok, offending)
+		}
+	}
+}
+
 func TestIPv4MappedOriginUsesTheBrowserForm(t *testing.T) {
 	t.Parallel()
 

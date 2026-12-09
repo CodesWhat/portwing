@@ -15,6 +15,16 @@ import (
 	"time"
 )
 
+// healthcheckTLSCert returns the certificate the probe should pin. Edge mode
+// (DRYDOCK_URL set) serves its operations listener over plain HTTP and ignores
+// TLS_CERT, so the probe must not switch to HTTPS there.
+func healthcheckTLSCert() string {
+	if os.Getenv("DRYDOCK_URL") != "" {
+		return ""
+	}
+	return os.Getenv("TLS_CERT")
+}
+
 func healthcheckURL() (string, error) {
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -25,7 +35,7 @@ func healthcheckURL() (string, error) {
 		return "", fmt.Errorf("invalid PORT %q", port)
 	}
 	scheme := "http"
-	if os.Getenv("TLS_CERT") != "" {
+	if healthcheckTLSCert() != "" {
 		scheme = "https"
 	}
 	return scheme + "://" + net.JoinHostPort("localhost", port) + "/health", nil
@@ -36,7 +46,7 @@ func runHealthcheck() error {
 	if err != nil {
 		return err
 	}
-	verification, err := healthcheckCertificateVerification(os.Getenv("TLS_CERT"))
+	verification, err := healthcheckCertificateVerification(healthcheckTLSCert())
 	if err != nil {
 		return err
 	}
