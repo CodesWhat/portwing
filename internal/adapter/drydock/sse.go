@@ -38,6 +38,13 @@ type SSEClient struct {
 	cursor    atomic.Uint64
 }
 
+// containerEventFrame is the SSE envelope of a dd:container-event. Fields are in
+// the alphabetical order json.Marshal gave the map it replaces.
+type containerEventFrame struct {
+	Data protocol.DDContainerEventMessage `json:"data"`
+	Type string                           `json:"type"`
+}
+
 // sseFrame is one queued SSE payload. seq is the replay seq of a container
 // event, or 0 for any other frame; it lets ServeHTTP advance the replay
 // watermark once the frame is actually written.
@@ -399,12 +406,10 @@ func (b *SSEBroadcaster) broadcastContainerEvent(seq uint64, msg protocol.DDCont
 		slog.Debug("no SSE client connected, dropping container event", "action", msg.Action, "containerId", msg.ContainerID)
 		return
 	}
-	event := map[string]any{
-		"type": "dd:container-event",
-		"data": msg,
-	}
-	// The payload holds only strings, ints and pointers, so Marshal can't fail.
-	data, _ := json.Marshal(event)
+	// A struct rather than a map: same bytes (data sorts before type), without
+	// the reflective key sort. The payload holds only strings, ints and
+	// pointers, so Marshal can't fail.
+	data, _ := json.Marshal(containerEventFrame{Data: msg, Type: "dd:container-event"})
 	b.broadcastFrame(data, seq)
 }
 
