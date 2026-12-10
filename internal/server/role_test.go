@@ -431,7 +431,8 @@ func TestRedactEnvScalarEnvAndEscapedKeys(t *testing.T) {
 		`{"Config":{"Env":null}}`,
 		`{"Config":{"Env":"S=1"}}`,
 		`{"Config":{"Env":["S=1"]}}`,
-		`{"Config":{"Env":["S=1"]}}`,
+		`{"Conf\u0069g":{"Env":["S=1"]}}`,
+		`{"ContainerConf\u0069g":{"E\u006ev":["S=1"],"a\nb":1}}`,
 	} {
 		out, err := redactEnv(strings.NewReader(in))
 		if err != nil || strings.Contains(string(out), "S=1") || bytes.Contains(out, []byte("7")) {

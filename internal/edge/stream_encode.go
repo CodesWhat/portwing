@@ -44,11 +44,7 @@ func appendJSONString(dst []byte, s string) []byte {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
-			b, err := json.Marshal(s)
-			if err != nil {
-				// Marshaling a string cannot fail; fall back to empty.
-				return append(dst, `""`...)
-			}
+			b, _ := json.Marshal(s) // marshaling a string cannot fail
 			return append(dst, b...)
 		}
 	}

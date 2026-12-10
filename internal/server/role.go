@@ -243,10 +243,7 @@ func rewriteEnvObject(out, b []byte, start, level int) ([]byte, int, error) {
 					return nil, 0, fmt.Errorf("%w: %s is not an object", errRedactBody, name)
 				}
 				out = append(out, b[last:valStart]...)
-				var err error
-				if out, _, err = rewriteEnvObject(out, b, valStart, 1); err != nil {
-					return nil, 0, err
-				}
+				out, _, _ = rewriteEnvObject(out, b, valStart, 1) // level 1 never fails
 				last = valEnd
 				break
 			}
