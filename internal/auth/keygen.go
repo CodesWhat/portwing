@@ -51,10 +51,11 @@ func ParsePrivateKeyPEM(pemData []byte) (ed25519.PrivateKey, error) {
 
 // MarshalPrivateKeyPEM encodes an Ed25519 private key as a PKCS#8 PEM block.
 func MarshalPrivateKeyPEM(priv ed25519.PrivateKey) ([]byte, error) {
-	der, err := x509.MarshalPKCS8PrivateKey(priv)
-	if err != nil {
-		return nil, fmt.Errorf("marshaling PKCS#8 key: %w", err)
+	// x509.MarshalPKCS8PrivateKey panics on a wrong-sized Ed25519 key.
+	if len(priv) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("marshaling PKCS#8 key: private key is %d bytes, want %d", len(priv), ed25519.PrivateKeySize)
 	}
+	der, _ := x509.MarshalPKCS8PrivateKey(priv) // cannot fail for a full-size Ed25519 key
 	return pem.EncodeToMemory(&pem.Block{
 		Type:  "PRIVATE KEY",
 		Bytes: der,
@@ -69,10 +70,8 @@ func GenerateKeyPair(comment string) (privPEM []byte, authKeyLine string, err er
 		return nil, "", fmt.Errorf("generating key: %w", err)
 	}
 
-	privPEM, err = MarshalPrivateKeyPEM(priv)
-	if err != nil {
-		return nil, "", err
-	}
+	// A key straight out of GenerateKey is always the right size to marshal.
+	privPEM, _ = MarshalPrivateKeyPEM(priv)
 
 	authKeyLine = AuthorizedKeyLine(pub, comment)
 	return privPEM, authKeyLine, nil
@@ -97,8 +96,8 @@ func KeyIDForPublicKey(pub ed25519.PublicKey) string {
 // NewNonce generates a fresh 128-bit random nonce as a 32-character hex string.
 func NewNonce() (string, error) {
 	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("generating nonce: %w", err)
-	}
+	// crypto/rand.Read never returns an error: a failing system source
+	// terminates the process instead.
+	_, _ = rand.Read(b)
 	return hex.EncodeToString(b), nil
 }

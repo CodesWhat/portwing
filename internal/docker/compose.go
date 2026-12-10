@@ -993,22 +993,29 @@ func writeAndClose(f *os.File, data []byte, mode os.FileMode) error {
 }
 
 func (cm *ComposeManager) rootedPath(stackDir, path string) (string, error) {
+	rel, _, err := cm.rootedPathAndRoot(stackDir, path)
+	return rel, err
+}
+
+// rootedPathAndRoot is rootedPath plus the absolute stacks directory it
+// resolved against, so a caller that needs both doesn't resolve it twice.
+func (cm *ComposeManager) rootedPathAndRoot(stackDir, path string) (rel, absRoot string, err error) {
+	absRoot, err = filepath.Abs(cm.stacksDir)
+	if err != nil {
+		return "", "", fmt.Errorf("resolving stacks directory: %w", err)
+	}
 	absPath, err := cm.resolvePath(stackDir, path)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	absRoot, err := filepath.Abs(cm.stacksDir)
+	rel, err = filepath.Rel(absRoot, absPath)
 	if err != nil {
-		return "", fmt.Errorf("resolving stacks directory: %w", err)
-	}
-	rel, err := filepath.Rel(absRoot, absPath)
-	if err != nil {
-		return "", fmt.Errorf("resolving rooted path: %w", err)
+		return "", "", fmt.Errorf("resolving rooted path: %w", err)
 	}
 	if rel == "." || !pathWithin(".", rel) {
-		return "", fmt.Errorf("path %q is not a file below stacks directory", path)
+		return "", "", fmt.Errorf("path %q is not a file below stacks directory", path)
 	}
-	return rel, nil
+	return rel, absRoot, nil
 }
 
 func mkdirRootedNoSymlinks(root *os.Root, dir string) error {
@@ -1072,7 +1079,7 @@ func (cm *ComposeManager) removeEnvFile(req ComposeRequest) error {
 // swapped for a symlink between resolution and use. An empty path and a nil
 // error mean the stack simply has no env file.
 func (cm *ComposeManager) statRootedEnvFile(stackDir string) (string, error) {
-	rootedEnv, err := cm.rootedPath(stackDir, ".env.drydock")
+	rootedEnv, absRoot, err := cm.rootedPathAndRoot(stackDir, ".env.drydock")
 	if err != nil {
 		return "", err
 	}
@@ -1094,10 +1101,6 @@ func (cm *ComposeManager) statRootedEnvFile(stackDir string) (string, error) {
 		return "", nil
 	}
 
-	absRoot, err := filepath.Abs(cm.stacksDir)
-	if err != nil {
-		return "", fmt.Errorf("resolving stacks directory: %w", err)
-	}
 	return filepath.Join(absRoot, rootedEnv), nil
 }
 
@@ -1232,10 +1235,8 @@ func (cm *ComposeManager) resolvePath(stackDir, path string) (string, error) {
 		return "", fmt.Errorf("path %q must be relative", path)
 	}
 	cleanPath := filepath.Clean(path)
-	full, err := filepath.Abs(filepath.Join(base, cleanPath))
-	if err != nil {
-		return "", fmt.Errorf("resolving absolute path: %w", err)
-	}
+	// base is already absolute and Join cleans, so this is absolute too.
+	full := filepath.Join(base, cleanPath)
 	if !pathWithin(base, full) {
 		return "", fmt.Errorf("path %q escapes stack directory", path)
 	}
@@ -1247,15 +1248,11 @@ func (cm *ComposeManager) resolveStackRoot(stackDir string) (string, error) {
 		return "", fmt.Errorf("stack path %q must be relative", stackDir)
 	}
 	cleanStackDir := filepath.Clean(stackDir)
-	base := filepath.Join(cm.stacksDir, cleanStackDir)
-	resolved, err := filepath.Abs(base)
-	if err != nil {
-		return "", fmt.Errorf("resolving stack path: %w", err)
-	}
 	absBase, err := filepath.Abs(cm.stacksDir)
 	if err != nil {
 		return "", fmt.Errorf("resolving stacks dir: %w", err)
 	}
+	resolved := filepath.Join(absBase, cleanStackDir)
 	if !pathWithin(absBase, resolved) {
 		return "", fmt.Errorf("stack path %q escapes stacks directory", stackDir)
 	}
