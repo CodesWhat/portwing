@@ -1008,11 +1008,10 @@ func (cm *ComposeManager) rootedPathAndRoot(stackDir, path string) (rel, absRoot
 	if err != nil {
 		return "", "", err
 	}
+	// Both paths are absolute, so Rel only fails across Windows volumes,
+	// which is also "not below the stacks directory".
 	rel, err = filepath.Rel(absRoot, absPath)
-	if err != nil {
-		return "", "", fmt.Errorf("resolving rooted path: %w", err)
-	}
-	if rel == "." || !pathWithin(".", rel) {
+	if err != nil || rel == "." || !pathWithin(".", rel) {
 		return "", "", fmt.Errorf("path %q is not a file below stacks directory", path)
 	}
 	return rel, absRoot, nil
