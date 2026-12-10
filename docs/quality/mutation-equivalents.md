@@ -67,12 +67,12 @@ The cap comparisons in `compose.go` (logs tail), `compose_project.go` (name pref
 | --- | --- | --- |
 | http.go:82, 1100; middleware.go:543, 544, 1120 | ARITHMETIC_BASE | const/var initializers (`maxHijackBodyBytes`, `defaultHijackHalfCloseIdle`, `overBudgetReadFloor`, `overBudgetReadCeil`, `authBodyReadDeadline`) |
 | argon2.go:253 | NEGATION | `ConstantTimeCompare(...) == 1` on the second cache check inside a slow slot. Reaching it needs another request to prime the verifier between the first check and the slot acquire, which no test can sequence without a seam in production code |
-| middleware.go:325, 351, 674, 698, 823 | CONDITIONALS_BOUNDARY | `now.Sub(firstFail) > window` and `time.Since(firstFail) <= window`, exact clock equality against the real clock. The overflow window check (753) takes `now` as a parameter, so `TestOverflowWindowOpenKeepsWindowAtExactBoundary` kills it |
+| middleware.go:325, 351, 674, 698, 823 | CONDITIONALS_BOUNDARY | `now.Sub(firstFail) > window` (325, 674), `time.Since(firstFail) > window` (698) and `time.Since(firstFail) <= window` (351, 823), exact clock equality against the real clock. The overflow window check (754, in `overflowWindowOpen` at 753) takes `now` as a parameter, so `TestOverflowWindowOpenKeepsWindowAtExactBoundary` kills it |
 | middleware.go:763, 768 | CONDITIONALS_BOUNDARY | `Equal(c.window) && compares > 0`. The count cannot be zero while the window still matches, so the boundary is unreachable |
 | middleware.go:995 | CONDITIONALS_BOUNDARY | `r.ContentLength < limit` against `<=` in `preAuthBodyWant`. At `ContentLength == limit` the function returns the declared length or the limit, which are the same number |
 | middleware.go:1032, 1047 | CONDITIONALS_BOUNDARY | `total < 0` against `<= 0` in `preAuthBodyFits` and `beginPreAuthBody`. `poolTotalLocked` swaps a zero budget for the default, so `total` is never 0 here |
 | middleware.go:1858 | CONDITIONALS_BOUNDARY | `len(auth) > 7` against `>= 7`. A header of exactly the word Bearer and one space trims to an empty token, which is what the non-matching path returns too |
-| middleware.go:1105 | CONDITIONALS_BOUNDARY | `read <= held` against `<` in `grow`, the re-check under the pool lock. It only differs when another goroutine raised `held` to exactly `read` between the lock-free check and the lock, and the fall-through then charges `target - held` and still returns true. No test can sequence that without a seam in production code |
+| middleware.go:1105 | CONDITIONALS_BOUNDARY | `read <= held` against `<` in `grow`, the re-check under the pool lock. It only differs if `held` rose to exactly `read` between the lock-free check and the lock. `grow` has one production caller, `preAuthBodyReader.Read`, which runs sequentially per body, and only `grow` raises `held` (`release` zeroes it, and a released charge returns false first), so `held` can't change in that gap and the mutant is unreachable |
 | middleware.go:1115 | CONDITIONALS_BOUNDARY | `target > read` against `>=` in `grow`. At equality the second `tryAddLocked(read-held)` repeats the call that just failed with the same amount under the same lock, so it fails again |
 | argon2.go:145 | CONDITIONALS_BOUNDARY | `len(p.Hash) > MaxUint32`, needs a 4 GiB input |
 
@@ -148,8 +148,7 @@ Source: advisory run 47854383780 (the six default-off mutators) at c2e345b7, for
 | mcp mcp.go:497 | INVERT_LOGICAL | `err != nil \|\| fields == nil` in `validRPCError` against `&&`. A decode into `map[string]json.RawMessage` that errors always leaves the map nil, so whenever the left side is true so is the right |
 | mcp mcp.go:526 | INVERT_LOOPCTRL | `continue` against `break` in `firstNonSpace`. `break` inside a `switch` leaves only the switch, so the loop carries on exactly as with `continue` |
 | portwing main.go:314 | INVERT_LOGICAL | `ok && isCharDevice(f)` against `\|\|` in `runHashToken`. A nil or non-character-device file takes `readSecretLine`, which sees `ENOTTY` from the termios call and falls back to the same prompt and plain read |
-| server http.go:415 | INVERT_LOOPCTRL | `continue` against `break` after a failed SIGHUP reload. `break` leaves the `select`, nothing follows it in the `for`, and both skip the success log |
-| server http.go:1582 | INVERT_LOOPCTRL | `continue` against `break` after a failed container refresh. Same shape as above: `break` leaves the `select` and the next tick starts the loop again |
+| server http.go:1582 | INVERT_LOOPCTRL | `continue` against `break` after a failed container refresh. `break` leaves the `select`, nothing follows it in the `for`, and the next tick starts the loop again |
 | audit ring.go:83 | INVERT_LOGICAL | `sameDenial` was replaced by the `denialKey` struct comparison (`keyOf`), so the `&&` chain no longer exists |
 
 ## audit
