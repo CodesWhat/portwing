@@ -317,6 +317,18 @@ func TestRedactEnvReadAndSizeErrors(t *testing.T) {
 	}
 }
 
+func TestRedactEnvHugeLengthHintDoesNotPanic(t *testing.T) {
+	t.Parallel()
+	body := `{"Config":{"Env":["SECRET=1"]}}`
+	out, err := redactEnvSized(strings.NewReader(body), int64(^uint64(0)>>1))
+	if err != nil {
+		t.Fatalf("redaction with a MaxInt64 hint failed: %v", err)
+	}
+	if strings.Contains(string(out), "SECRET") {
+		t.Errorf("env leaked: %s", out)
+	}
+}
+
 func TestWriteRedactedInspectFailsClosed(t *testing.T) {
 	t.Parallel()
 	s := &Server{}

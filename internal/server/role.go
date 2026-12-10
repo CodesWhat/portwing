@@ -189,7 +189,8 @@ func readRedactBody(body io.Reader, hint int64) ([]byte, error) {
 	size := int64(512)
 	if hint > 0 {
 		// One spare byte lets the read see EOF without a regrow.
-		size = min(hint+1, limit)
+		// Clamp before adding it so a MaxInt64 Content-Length can't wrap.
+		size = min(hint, limit-1) + 1
 	}
 	buf := make([]byte, 0, size)
 	lr := &io.LimitedReader{R: body, N: limit}
