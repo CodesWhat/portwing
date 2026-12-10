@@ -143,12 +143,14 @@ func (b *SSEBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 	}
 
-	if b.replay != nil && !b.replayMissedEvents(w, flusher, client) {
+	if b.replay != nil && !b.replayMissedEvents(w, client) {
 		b.removeClient(client.id)
 		return
 	}
 
-	// Stream events until client disconnects.
+	// Stream events until client disconnects. rc reports a flush that failed, so
+	// a frame is only counted as delivered once it has left the response buffer.
+	rc := http.NewResponseController(w)
 	ctx := r.Context()
 	heartbeat := time.NewTicker(b.heartbeatInterval)
 	defer heartbeat.Stop()
@@ -174,7 +176,10 @@ func (b *SSEBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				b.removeClient(client.id)
 				return
 			}
-			flusher.Flush()
+			if err := rc.Flush(); err != nil {
+				b.removeClient(client.id)
+				return
+			}
 			if frame.seq != 0 && b.replay != nil {
 				b.replay.markDelivered(frame.seq)
 			}
@@ -188,7 +193,8 @@ func (b *SSEBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // which broadcast also holds while it decides to skip a replaying client, so an
 // event recorded meanwhile is sent here or live, never both. It returns false
 // when a write fails.
-func (b *SSEBroadcaster) replayMissedEvents(w http.ResponseWriter, flusher http.Flusher, client *SSEClient) bool {
+func (b *SSEBroadcaster) replayMissedEvents(w http.ResponseWriter, client *SSEClient) bool {
+	rc := http.NewResponseController(w)
 	for {
 		entries := b.replay.after(client.cursor.Load())
 		if len(entries) == 0 {
@@ -209,7 +215,9 @@ func (b *SSEBroadcaster) replayMissedEvents(w http.ResponseWriter, flusher http.
 			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
 				return false
 			}
-			flusher.Flush()
+			if err := rc.Flush(); err != nil {
+				return false
+			}
 			client.cursor.Store(e.seq)
 			b.replay.markDelivered(e.seq)
 		}

@@ -217,9 +217,6 @@ func (es *EventStream) readEvents(ctx context.Context, ch chan<- DockerEvent) er
 		return err
 	}
 	defer body.Close()
-	if es.cursor < requestedAt && since == "" {
-		es.cursor = requestedAt
-	}
 
 	dec := json.NewDecoder(body)
 	for {

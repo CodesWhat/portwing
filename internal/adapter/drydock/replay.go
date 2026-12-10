@@ -76,27 +76,34 @@ func (r *eventRing) evictLocked() {
 	}
 }
 
-// add appends msg and returns its entry. It returns false, leaving the ring
-// untouched, when an entry with the same dedupeKey is already held.
-func (r *eventRing) add(msg protocol.DDContainerEventMessage) (replayEntry, bool) {
-	// The payload holds only strings, ints and pointers, so Marshal can't fail.
-	encoded, _ := json.Marshal(msg)
-
+// add appends msg and returns its entry. With dedupe set it returns false,
+// leaving the ring untouched, when an entry with the same dedupeKey is already
+// held. Callers pass dedupe=false for an event with only second resolution,
+// whose key doesn't identify one occurrence.
+func (r *eventRing) add(msg protocol.DDContainerEventMessage, dedupe bool) (replayEntry, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if msg.DedupeKey != "" {
+	if dedupe && msg.DedupeKey != "" {
 		for i := len(r.entries) - 1; i >= 0; i-- {
 			if r.entries[i].msg.DedupeKey == msg.DedupeKey {
 				return replayEntry{}, false
 			}
 		}
 	}
+	e := r.appendLocked(msg)
+	r.evictLocked()
+	return e, true
+}
+
+// appendLocked stores msg as the newest entry. The caller holds r.mu.
+func (r *eventRing) appendLocked(msg protocol.DDContainerEventMessage) replayEntry {
+	// The payload holds only strings, ints and pointers, so Marshal can't fail.
+	encoded, _ := json.Marshal(msg)
 	r.nextSeq++
 	e := replayEntry{seq: r.nextSeq, at: r.now(), size: len(encoded), msg: msg}
 	r.entries = append(r.entries, e)
 	r.bytes += e.size
-	r.evictLocked()
-	return e, true
+	return e
 }
 
 // after returns the held entries with seq greater than seq, oldest first, after
@@ -174,13 +181,24 @@ func (a *Adapter) recordEvent(event docker.DockerEvent) (replayEntry, bool) {
 	if !ok {
 		return replayEntry{}, false
 	}
-	return a.eventRing().add(msg)
+	return a.eventRing().add(msg, event.TimeNano != 0)
 }
 
-// RecordDockerEvent holds an event that fired while no controller is connected,
-// to be replayed on the next session (adapter.ContainerEventRecorder).
+// RecordDockerEvent holds an event that fired while no controller was connected,
+// to be replayed (adapter.ContainerEventRecorder). The edge client decides "not
+// connected" a moment before this runs, so a session may have gone live in
+// between. It is then put back into catch-up so the replay loop sends this event
+// before any newer live one, and the delivery watermark can't pass it.
 func (a *Adapter) RecordDockerEvent(event docker.DockerEvent) {
-	a.recordEvent(event)
+	if _, ok := a.recordEvent(event); !ok {
+		return
+	}
+	a.sessMu.Lock()
+	defer a.sessMu.Unlock()
+	if s := a.sess; s != nil && s.ctx.Err() == nil && s.live {
+		s.live = false
+		a.kickReplayLocked(s)
+	}
 }
 
 // ContainerEventDelivered advances the replay watermark once the edge send pump
@@ -220,20 +238,27 @@ func (a *Adapter) sendLiveEvent(sender adapter.MessageSender, entry replayEntry)
 	defer a.sessMu.Unlock()
 	s := a.sess
 	if s == nil {
-		// No OnConnect has run (a caller that never starts a session). Send
-		// straight away unless an older event is still waiting, which must go
-		// first.
-		if len(a.eventRing().after(a.eventRing().deliveredSeq())) > 1 {
+		// No OnConnect has run yet (the first connection's queue is published a
+		// moment before it, or a caller never starts a session). Send straight
+		// away unless an older event is still waiting, which must go first. This
+		// does not move the delivery watermark: only a confirmed write does, so
+		// an event lost with the socket is replayed by the session that follows.
+		pending := a.eventRing().after(max(a.eventRing().deliveredSeq(), a.directSeq))
+		if len(pending) > 1 {
 			return
 		}
 		if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, entry.msg); err != nil {
 			slog.Warn("failed to send typed message", "type", protocol.TypeDDContainerEvent, "error", err)
 			return
 		}
-		a.eventRing().markDelivered(entry.seq)
+		a.directSeq = entry.seq
 		return
 	}
 	if s.ctx.Err() != nil {
+		return
+	}
+	if entry.seq <= s.cursor {
+		// The replay loop already sent it, between its being recorded and now.
 		return
 	}
 	if !s.live {

@@ -84,6 +84,8 @@ type Adapter struct {
 	ringOnce sync.Once
 	sessMu   sync.Mutex
 	sess     *replaySession
+	// directSeq is the newest seq sent while no session existed; sessMu guards it.
+	directSeq uint64
 }
 
 type activeContainerLogStream struct {

@@ -164,7 +164,7 @@ func TestRingEvictsOldestByCount(t *testing.T) {
 	t.Parallel()
 	r, _ := fakeClockRing(3, 1<<20, time.Hour)
 	for i := 1; i <= 5; i++ {
-		r.add(ringMsg(i))
+		r.add(ringMsg(i), true)
 	}
 	got := r.after(0)
 	if len(got) != 3 || got[0].seq != 3 || got[2].seq != 5 {
@@ -178,7 +178,7 @@ func TestRingEvictsOldestByBytes(t *testing.T) {
 	// Room for two payloads and a half, so a third pushes the oldest out.
 	r, _ := fakeClockRing(100, len(one)*5/2, time.Hour)
 	for i := 1; i <= 4; i++ {
-		r.add(ringMsg(i))
+		r.add(ringMsg(i), true)
 	}
 	got := r.after(0)
 	if len(got) != 2 || got[0].seq != 3 || got[1].seq != 4 {
@@ -192,16 +192,16 @@ func TestRingEvictsOldestByBytes(t *testing.T) {
 func TestRingEvictsByAge(t *testing.T) {
 	t.Parallel()
 	r, now := fakeClockRing(100, 1<<20, 15*time.Minute)
-	r.add(ringMsg(1))
+	r.add(ringMsg(1), true)
 	*now = now.Add(10 * time.Minute)
-	r.add(ringMsg(2))
+	r.add(ringMsg(2), true)
 	*now = now.Add(6 * time.Minute) // first is 16 min old, second 6
 	got := r.after(0)
 	if len(got) != 1 || got[0].seq != 2 {
 		t.Fatalf("held seqs = %v, want only 2", seqsOf(got))
 	}
 	*now = now.Add(10 * time.Minute)
-	r.add(ringMsg(3)) // add evicts the aged-out one too
+	r.add(ringMsg(3), true) // add evicts the aged-out one too
 	if got := r.after(0); len(got) != 1 || got[0].seq != 3 {
 		t.Fatalf("held seqs = %v, want only 3", seqsOf(got))
 	}
@@ -210,10 +210,10 @@ func TestRingEvictsByAge(t *testing.T) {
 func TestRingRejectsDuplicateDedupeKey(t *testing.T) {
 	t.Parallel()
 	r, _ := fakeClockRing(10, 1<<20, time.Hour)
-	if _, ok := r.add(ringMsg(1)); !ok {
+	if _, ok := r.add(ringMsg(1), true); !ok {
 		t.Fatal("first add rejected")
 	}
-	if _, ok := r.add(ringMsg(1)); ok {
+	if _, ok := r.add(ringMsg(1), true); ok {
 		t.Fatal("duplicate dedupeKey accepted")
 	}
 	if got := r.after(0); len(got) != 1 {
@@ -587,5 +587,302 @@ func TestSSEBroadcastSkipsReplayingClientAndAlreadySentSeq(t *testing.T) {
 	}
 	if len(live.events) != 1 || live.cursor.Load() != 5 {
 		t.Fatalf("live queued %d cursor %d, want 1 and 5", len(live.events), live.cursor.Load())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Review follow-ups
+// ---------------------------------------------------------------------------
+
+// Two seconds-only events for one container in the same second have the same
+// key, so the ring can't treat the key as an identity and keeps both.
+func TestRecordKeepsDistinctSecondsOnlyEvents(t *testing.T) {
+	t.Parallel()
+	a := &Adapter{} // zero value: the ring is created on first use
+	ev := docker.DockerEvent{Type: "container", Action: "restart", Actor: docker.Actor{ID: "web"}, Time: 1_700_000_000}
+	a.RecordDockerEvent(ev)
+	a.RecordDockerEvent(ev)
+	if got := a.eventRing().after(0); len(got) != 2 {
+		t.Fatalf("ring holds %d events, want both seconds-only restarts", len(got))
+	}
+	// With real nanosecond time the same key is one event.
+	ev.TimeNano = 1_700_000_000_000_000_001
+	a.RecordDockerEvent(ev)
+	a.RecordDockerEvent(ev)
+	if got := a.eventRing().after(0); len(got) != 3 {
+		t.Fatalf("ring holds %d events, want 3 (nano-resolution duplicate dropped)", len(got))
+	}
+}
+
+// An event recorded as "no controller" just after a session went live is sent
+// ahead of newer live events, not skipped by the delivery watermark.
+func TestEventRecordedAfterSessionWentLiveIsReplayedFirst(t *testing.T) {
+	t.Parallel()
+	a := replayAdapter(t)
+	sink := &eventSink{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := a.OnConnect(ctx, sink); err != nil {
+		t.Fatal(err)
+	}
+	const t0 = 1_700_000_000_000_000_000
+
+	a.RecordDockerEvent(replayEvent("die", "late-record", t0+1))
+	a.OnDockerEvent(ctx, sink, replayEvent("die", "live", t0+2))
+
+	waitFor(t, "both events", func() bool { return len(sink.events()) == 2 })
+	got := keysOf(sink.events())
+	if !slices.Equal(got, []string{"late-record:1700000000000000001:die", "live:1700000000000000002:die"}) {
+		t.Fatalf("order = %v", got)
+	}
+	waitFor(t, "the session to go live again", func() bool {
+		a.sessMu.Lock()
+		defer a.sessMu.Unlock()
+		return a.sess.live
+	})
+	// With no live session a recorded event is only recorded.
+	idle := replayAdapter(t)
+	idle.RecordDockerEvent(replayEvent("die", "x", t0+3))
+	if idle.sess != nil {
+		t.Fatal("recording created a session")
+	}
+}
+
+func TestSendLiveEventSkipsEventTheReplayAlreadySent(t *testing.T) {
+	t.Parallel()
+	a := replayAdapter(t)
+	sink := &eventSink{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := a.OnConnect(ctx, sink); err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := a.recordEvent(replayEvent("die", "web", 1_700_000_000_000_000_001))
+	if !ok {
+		t.Fatal("event not recorded")
+	}
+	a.sessMu.Lock()
+	a.sess.cursor = entry.seq // the replay loop got to it first
+	a.sessMu.Unlock()
+	a.sendLiveEvent(sink, entry)
+	if got := sink.events(); len(got) != 0 {
+		t.Fatalf("sent %v again", keysOf(got))
+	}
+}
+
+// With no session yet (first connection, queue published before OnConnect) a
+// live event is sent but does not move the delivery watermark, so the session
+// that starts next replays it if the socket never wrote it.
+func TestDirectSendBeforeFirstSessionDoesNotAdvanceWatermark(t *testing.T) {
+	t.Parallel()
+	a := replayAdapter(t)
+	const t0 = 1_700_000_000_000_000_000
+
+	failing := &eventSink{err: errors.New("queue gone")}
+	a.OnDockerEvent(context.Background(), failing, replayEvent("die", "lost", t0+1))
+
+	sink := &eventSink{}
+	a.OnDockerEvent(context.Background(), sink, replayEvent("die", "first", t0+2))
+	a.OnDockerEvent(context.Background(), sink, replayEvent("die", "second", t0+3))
+	if got := keysOf(sink.events()); len(got) != 0 {
+		// "lost" is still pending ahead of them, so they wait for the session.
+		t.Fatalf("sent %v ahead of an unsent older event", got)
+	}
+	if got := a.eventRing().deliveredSeq(); got != 0 {
+		t.Fatalf("watermark = %d, want 0", got)
+	}
+
+	next := &eventSink{}
+	if err := a.OnConnect(context.Background(), next); err != nil {
+		t.Fatal(err)
+	}
+	if got := keysOf(next.events()); len(got) != 3 || got[0] != "lost:1700000000000000001:die" {
+		t.Fatalf("session replayed %v, want all three in order", got)
+	}
+}
+
+func TestReplayStopsWhenContextEndsMidReplay(t *testing.T) {
+	t.Parallel()
+	a := replayAdapter(t)
+	const t0 = 1_700_000_000_000_000_000
+	a.RecordDockerEvent(replayEvent("die", "a", t0+1))
+	a.RecordDockerEvent(replayEvent("die", "b", t0+2))
+
+	sender := &blockingBulkSender{entered: make(chan struct{}), release: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = a.OnConnect(ctx, sender)
+	}()
+	<-sender.entered
+	cancel()
+	close(sender.release)
+	<-done
+	if got := keysOf(sender.events()); len(got) != 1 {
+		t.Fatalf("sent %v, want only the first before the context ended", got)
+	}
+}
+
+// flakyWriter is a ResponseWriter whose flush starts failing after okFlushes
+// successful ones, as a dropped client does. Its Flush satisfies http.Flusher;
+// FlushError is what http.ResponseController reports.
+type flakyWriter struct {
+	mu        sync.Mutex
+	header    http.Header
+	body      strings.Builder
+	okFlushes int
+	flushes   int
+	writeErr  error
+}
+
+func (w *flakyWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = http.Header{}
+	}
+	return w.header
+}
+
+func (w *flakyWriter) WriteHeader(int) {}
+
+func (w *flakyWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.writeErr != nil {
+		return 0, w.writeErr
+	}
+	return w.body.Write(p)
+}
+
+func (w *flakyWriter) Flush() {}
+
+func (w *flakyWriter) FlushError() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.flushes++
+	if w.flushes > w.okFlushes {
+		return errors.New("client gone")
+	}
+	return nil
+}
+
+func serveFlaky(t *testing.T, a *Adapter, w *flakyWriter, ctx context.Context, done chan<- struct{}) {
+	t.Helper()
+	go func() {
+		defer close(done)
+		a.sse.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx))
+	}()
+}
+
+func clientCount(a *Adapter) int {
+	a.sse.mu.RLock()
+	defer a.sse.mu.RUnlock()
+	return len(a.sse.clients)
+}
+
+// A replayed frame whose flush fails is not counted as delivered, and the
+// client is dropped, so the next session still gets it.
+func TestSSEReplayFlushFailureLeavesEventUndelivered(t *testing.T) {
+	t.Parallel()
+	a := NewAdapter(nil, "agent", AgentInfo{})
+	a.OnDockerEvent(context.Background(), nil, replayEvent("die", "web", 1_700_000_000_000_000_001))
+
+	w := &flakyWriter{okFlushes: 0}
+	done := make(chan struct{})
+	serveFlaky(t, a, w, context.Background(), done)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("ServeHTTP did not return after the flush failed")
+	}
+	if got := a.eventRing().deliveredSeq(); got != 0 {
+		t.Fatalf("watermark = %d, want 0 after a failed flush", got)
+	}
+	if n := clientCount(a); n != 0 {
+		t.Fatalf("%d clients left registered", n)
+	}
+}
+
+func TestSSEReplayWriteFailureReturnsFalse(t *testing.T) {
+	t.Parallel()
+	a := NewAdapter(nil, "agent", AgentInfo{})
+	a.OnDockerEvent(context.Background(), nil, replayEvent("die", "web", 1_700_000_000_000_000_001))
+	client := &SSEClient{id: "c", events: make(chan sseFrame, 1)}
+	if a.sse.replayMissedEvents(&flakyWriter{writeErr: errors.New("closed")}, client) {
+		t.Fatal("replay reported success on a failed write")
+	}
+}
+
+// A live frame whose flush fails is not counted as delivered either.
+func TestSSELiveFlushFailureLeavesEventUndelivered(t *testing.T) {
+	t.Parallel()
+	a := NewAdapter(nil, "agent", AgentInfo{})
+	// Nothing to replay, so the first FlushError belongs to the live frame.
+	w := &flakyWriter{okFlushes: 0}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	serveFlaky(t, a, w, ctx, done)
+	waitSSELive(t, a, 1)
+
+	a.OnDockerEvent(context.Background(), nil, replayEvent("die", "web", 1_700_000_000_000_000_001))
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("ServeHTTP did not return after the flush failed")
+	}
+	if got := a.eventRing().deliveredSeq(); got != 0 {
+		t.Fatalf("watermark = %d, want 0 after a failed flush", got)
+	}
+}
+
+// injectOnSecondRead arms the ring so that its second eviction pass, which is
+// the second after() call, finds one more entry. It stands in for an event
+// recorded between a replay loop's empty read and its under-lock recheck.
+func injectOnSecondRead(r *eventRing, msg protocol.DDContainerEventMessage) {
+	reads := 0
+	r.now = func() time.Time {
+		reads++
+		if reads == 2 {
+			r.appendLocked(msg) // evictLocked holds r.mu here
+		}
+		return time.Now()
+	}
+}
+
+func TestReplayLoopSendsEventRecordedBeforeItFlipsLive(t *testing.T) {
+	t.Parallel()
+	a := replayAdapter(t)
+	late, _ := ContainerEventFromDocker(replayEvent("die", "late", 1_700_000_000_000_000_001))
+	injectOnSecondRead(a.eventRing(), late)
+
+	sink := &eventSink{}
+	if err := a.OnConnect(context.Background(), sink); err != nil {
+		t.Fatal(err)
+	}
+	if got := keysOf(sink.events()); !slices.Equal(got, []string{late.DedupeKey}) {
+		t.Fatalf("replayed %v, want the late event", got)
+	}
+	a.sessMu.Lock()
+	defer a.sessMu.Unlock()
+	if !a.sess.live {
+		t.Fatal("session did not go live after the late event")
+	}
+}
+
+func TestSSEReplaySendsEventRecordedBeforeItFlipsLive(t *testing.T) {
+	t.Parallel()
+	a := NewAdapter(nil, "agent", AgentInfo{})
+	late, _ := ContainerEventFromDocker(replayEvent("die", "late", 1_700_000_000_000_000_001))
+	injectOnSecondRead(a.eventRing(), late)
+
+	w := &flakyWriter{okFlushes: 100}
+	client := &SSEClient{id: "c", events: make(chan sseFrame, 1)}
+	client.replaying.Store(true)
+	if !a.sse.replayMissedEvents(w, client) {
+		t.Fatal("replay failed")
+	}
+	if !strings.Contains(w.body.String(), late.DedupeKey) || client.replaying.Load() {
+		t.Fatalf("body = %q replaying = %v", w.body.String(), client.replaying.Load())
 	}
 }
