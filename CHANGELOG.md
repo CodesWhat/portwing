@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Recording a container event no longer copies the whole 512-entry replay ring once the ring is full, which cost about 220 KB and 25 µs per event; it is now about 1 KB and under 2 µs. A `/metrics` scrape with 500 containers renders in about half the time and allocates a quarter of the memory it did, because each container's labels are escaped once instead of once per series. Building the signed message for an Ed25519 request, the audit write and the readonly role check also allocate less.
 - Standard mode's Docker proxy reuses pooled 32 KiB copy buffers instead of allocating new ones on every request. A non-streaming proxied request now allocates about 20 KB instead of 88 KB, and container log streams reuse their read buffer the same way. Responses are unchanged.
 - `AUDIT_BUFFER_SIZE` now has a maximum of 65536 records, and a larger value is refused at startup. The audit ring is allocated up front, so an unbounded size was an unbounded allocation.
 
