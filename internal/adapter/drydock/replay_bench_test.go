@@ -3,9 +3,11 @@
 package drydock
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/codeswhat/portwing/internal/docker"
 	"github.com/codeswhat/portwing/internal/protocol"
@@ -117,5 +119,42 @@ func BenchmarkSSEBroadcastContainerEvent(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		br.BroadcastContainerEvent(msg)
+	}
+}
+
+// discardBulkSender accepts every frame, so a replay benchmark measures the
+// drain loop and not a transport.
+type discardBulkSender struct{ n int }
+
+func (s *discardBulkSender) SendTypedMessage(string, any) error { s.n++; return nil }
+func (s *discardBulkSender) SendBulkTypedMessage(_ context.Context, _ string, _ any) error {
+	s.n++
+	return nil
+}
+
+// BenchmarkReplayReconnectDrain measures the catch-up after a reconnect: a full
+// ring of 512 events, none yet delivered, drained through the bulk send path
+// until the session flips live.
+func BenchmarkReplayReconnectDrain(b *testing.B) {
+	a := &Adapter{}
+	// A frozen clock keeps the ring full however long the run is, instead of
+	// the age bound evicting entries mid-benchmark.
+	frozen := time.Now()
+	a.eventRing().now = func() time.Time { return frozen }
+	for i := 0; i < defaultReplayMaxEvents; i++ {
+		a.eventRing().add(benchEventMsg(i), true)
+	}
+	if got := len(a.eventRing().after(0)); got != defaultReplayMaxEvents {
+		b.Fatalf("ring holds %d events, want %d", got, defaultReplayMaxEvents)
+	}
+	sender := &discardBulkSender{}
+	ctx := context.Background()
+	b.ReportAllocs()
+	for b.Loop() {
+		s := a.beginReplaySession(ctx, sender)
+		a.runReplay(s)
+	}
+	if sender.n != defaultReplayMaxEvents*b.N {
+		b.Fatalf("sent %d frames, want %d", sender.n, defaultReplayMaxEvents*b.N)
 	}
 }

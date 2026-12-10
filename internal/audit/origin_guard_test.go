@@ -199,3 +199,31 @@ type discardWriter struct{}
 func (discardWriter) Header() http.Header         { return http.Header{} }
 func (discardWriter) Write(p []byte) (int, error) { return io.Discard.Write(p) }
 func (discardWriter) WriteHeader(int)             {}
+
+// BenchmarkOriginGuardAllowedCIDRs measures the full guard with ALLOWED_CIDRS
+// set, for a v4 and a v6 client that the list admits and one it refuses. The
+// refused case pays the denial path, with no auditor or counters attached.
+func BenchmarkOriginGuardAllowedCIDRs(b *testing.B) {
+	sources, err := config.ParseSourceAllowlist([]string{"192.0.2.0/24", "10.0.0.0/8", "2001:db8::/32"})
+	if err != nil {
+		b.Fatal(err)
+	}
+	allow, _ := config.ParseOriginAllowlist([]string{"https://good.example"})
+	h := OriginGuard{Sources: sources, Allow: allow}.Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	for _, tc := range []struct{ name, remote string }{
+		{"v4_hit", "192.0.2.10:40000"},
+		{"v6_hit", "[2001:db8::7]:40000"},
+		{"v4_miss", "203.0.113.9:40000"},
+		{"v6_miss", "[2001:4860::1]:40000"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			req := newOriginReq()
+			req.RemoteAddr = tc.remote
+			w := discardWriter{}
+			b.ReportAllocs()
+			for b.Loop() {
+				h.ServeHTTP(w, req)
+			}
+		})
+	}
+}
