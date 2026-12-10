@@ -414,6 +414,18 @@ if [ "${archive_mtime_overrides}" -ne 3 ]; then
 fi
 # shellcheck disable=SC2016 # literal GoReleaser template, not a shell expansion
 require_text ".goreleaser.yml" 'signature: "${artifact}.bundle"' "checksums and packages must keep their .bundle cosign signatures"
+for install_block in checksum release; do
+	if ! awk -v block="${install_block}" '
+		/^[a-z_]+:/ { in_block = ($1 == block ":") }
+		in_block && /glob: scripts\/install-package\.sh$/ { found = 1 }
+		END { exit !found }
+	' .goreleaser.yml; then
+		echo "FAIL: the install script must be listed in ${install_block}.extra_files (.goreleaser.yml)" >&2
+		failures=$((failures + 1))
+	fi
+done
+require_text ".goreleaser.yml" 'signature: "install-package.sh.bundle"' "the install script must get a detached keyless signature"
+require_text ".goreleaser.yml" "id: install-script" "the install script signature must have its own signs entry"
 # shellcheck disable=SC2016 # literal GoReleaser template, not a shell expansion
 require_text ".goreleaser.yml" 'signature: "${artifact}.sigstore.json"' "checksums.txt must also carry a Scorecard-recognised .sigstore.json signature"
 require_text ".goreleaser.yml" "nfpms:" "GoReleaser must define native Linux packages"
@@ -1623,6 +1635,7 @@ STUB
 		done
 		echo "checksums.txt" >>"${native_fixture}/assets"
 		echo "checksums.txt.bundle" >>"${native_fixture}/assets"
+		case "${omit}" in *" install-package.sh.bundle "*) ;; *) echo "install-package.sh.bundle" >>"${native_fixture}/assets" ;; esac
 		for extra in ${2:-}; do echo "${extra}" >>"${native_fixture}/assets"; done
 		rm -rf "${native_fixture}/packages"
 		: >"${native_fixture}/out"
@@ -1631,9 +1644,9 @@ STUB
 			bash step.sh >/dev/null 2>&1)
 	}
 	if ! run_native_step "" ||
-		[ "$(find "${native_fixture}/packages" -type f | wc -l | tr -d ' ')" -ne 12 ] ||
+		[ "$(find "${native_fixture}/packages" -type f | wc -l | tr -d ' ')" -ne 13 ] ||
 		[ "$(cat "${native_fixture}/out")" != "release-id=42" ]; then
-		echo "FAIL: the native-package download must fetch all twelve packages and bundles and export the release id" >&2
+		echo "FAIL: the native-package download must fetch all twelve packages and bundles plus the install script bundle and export the release id" >&2
 		failures=$((failures + 1))
 	fi
 	if run_native_step "portwing_9.9.9_linux_arm64.deb"; then
@@ -1642,6 +1655,10 @@ STUB
 	fi
 	if run_native_step "portwing_9.9.9_linux_armv7.rpm.bundle"; then
 		echo "FAIL: the native-package download must fail when a package's .bundle is missing" >&2
+		failures=$((failures + 1))
+	fi
+	if run_native_step "install-package.sh.bundle"; then
+		echo "FAIL: the native-package download must fail when the install script's .bundle is missing" >&2
 		failures=$((failures + 1))
 	fi
 	for extra_asset in portwing_9.9.9_linux_riscv64.deb extra.rpm portwing_9.9.9_linux_ppc64le.rpm.bundle portwing_9.9.9_linux_amd64.apk unrelated.bundle; do

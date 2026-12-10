@@ -679,6 +679,90 @@ jobs:
           version: "v2.20.3"
           args: release --snapshot --clean --skip=docker,sbom,sign,publish
 
+  # Runs scripts/install-package.sh on clean Ubuntu and Fedora containers
+  # against the packages GoReleaser builds in this run. The snapshot is
+  # unsigned, so the installer runs with --skip-signature for the happy path
+  # (the checksum is still enforced) and a real cosign proves the installer
+  # refuses a bad signature and a missing cosign. The containers have no
+  # network and no systemd, so this covers verification, install and config,
+  # not service start. scripts/install-package-test.sh covers the signature
+  # success path with a stub cosign.
+  #
+  # Advisory: not a required context, and a PR-only job, like the snapshot job
+  # above.
+  install-script:
+    name: "Install Script: Clean Distros"
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            auth.docker.io:443
+            codeload.github.com:443
+            dl.google.com:443
+            docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
+            docker-images-prod.s3.dualstack.us-west-2.amazonaws.com:443
+            github.com:443
+            go.dev:443
+            goreleaser.com:443
+            production.cloudfront.docker.com:443
+            proxy.golang.org:443
+            raw.githubusercontent.com:443
+            registry-1.docker.io:443
+            release-assets.githubusercontent.com:443
+            storage.googleapis.com:443
+            sum.golang.org:443
+            tuf-repo-cdn.sigstore.dev:443
+            tuf-repo.github.com:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
+
+      - name: Build snapshot packages
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de  # v7.3.0
+        with:
+          # Kept equal to the version release.yml runs.
+          version: "v2.20.3"
+          args: release --snapshot --clean --skip=docker,sbom,sign,publish
+
+      - name: Install on Ubuntu
+        run: |
+          docker run --rm --network none \
+            --volume "${PWD}/dist:/dist:ro" \
+            --volume "${PWD}/scripts:/scripts:ro" \
+            --volume "$(command -v cosign):/usr/local/bin/cosign:ro" \
+            ubuntu:24.04@sha256:4fbb8e6a8395de5a7550b33509421a2bafbc0aab6c06ba2cef9ebffbc7092d90 \
+            bash /scripts/ci/install-package-smoke.sh deb
+
+      - name: Install on Fedora
+        run: |
+          docker run --rm --network none \
+            --volume "${PWD}/dist:/dist:ro" \
+            --volume "${PWD}/scripts:/scripts:ro" \
+            --volume "$(command -v cosign):/usr/local/bin/cosign:ro" \
+            fedora:42@sha256:99e203b80b1c3d8f7e161ec10a68fd02b081ef83a3963553e513c82846b97814 \
+            bash /scripts/ci/install-package-smoke.sh rpm
+
   codecov:
     name: "Coverage: Codecov Upload"
     needs: [changes, go-ci, go-ci-receipt]
