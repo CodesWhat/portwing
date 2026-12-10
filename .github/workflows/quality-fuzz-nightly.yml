@@ -10,7 +10,7 @@ run-name: >-
 # 5 minutes (lighter than sockguard's 15m — Portwing's corpus is young).
 # Matrix-parallelized so wall time stays near 5 minutes regardless of count.
 #
-# Two of the twenty-three targets — FuzzParseImageRef and FuzzParseLabels — are a
+# Two of the twenty-five targets — FuzzParseImageRef and FuzzParseLabels — are a
 # third, seed-replay-only tier (PW-7.37): both logged 5.5M/6.8M executions
 # with zero new interesting inputs, and their path derivation was verified
 # correct, so this is real saturation rather than a bug. Fuzzing them further
@@ -25,8 +25,8 @@ run-name: >-
 # membership list is scripts/fuzz-tier-config-test.sh's `replay_tier_fuzzers`;
 # they also get no leg in quality-fuzz-monthly.yml's matrix, for the same
 # reason. `targets_expected`/`strategy.job-total` below is unaffected — the
-# matrix itself still carries all twenty-three, so the quality-history union's
-# targets_total is 23, the size of the matrix.
+# matrix itself still carries all twenty-five, so the quality-history union's
+# targets_total is 25, the size of the matrix.
 
 on:
   workflow_dispatch:
@@ -95,6 +95,8 @@ jobs:
           - { name: FuzzEnrollerServeHTTP, pkg: ./internal/auth/ }
           - { name: FuzzParseSourceAllowlist, pkg: ./internal/config/ }
           - { name: FuzzSourceAllowlistAdmits, pkg: ./internal/config/ }
+          - { name: FuzzGenericFilterLabels, pkg: ./internal/generic/ }
+          - { name: FuzzGenericContainerLogsQuery, pkg: ./internal/generic/ }
 
     steps:
       - name: Harden Runner

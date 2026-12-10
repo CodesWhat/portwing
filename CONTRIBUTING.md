@@ -80,6 +80,8 @@ go test -run=^$ -fuzz=^FuzzParseOperatorConfig$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzEnrollerServeHTTP$ -fuzztime=5s ./internal/auth/
 go test -run=^$ -fuzz=^FuzzParseSourceAllowlist$ -fuzztime=5s ./internal/config/
 go test -run=^$ -fuzz=^FuzzSourceAllowlistAdmits$ -fuzztime=5s ./internal/config/
+go test -run=^$ -fuzz=^FuzzGenericFilterLabels$ -fuzztime=5s ./internal/generic/
+go test -run=^$ -fuzz=^FuzzGenericContainerLogsQuery$ -fuzztime=5s ./internal/generic/
 ```
 
 Every target ships a committed seed corpus under

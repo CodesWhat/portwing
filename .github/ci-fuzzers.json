@@ -21,5 +21,7 @@
   { "name": "FuzzParseOperatorConfig", "pkg": "./internal/docker/" },
   { "name": "FuzzEnrollerServeHTTP", "pkg": "./internal/auth/" },
   { "name": "FuzzParseSourceAllowlist", "pkg": "./internal/config/" },
-  { "name": "FuzzSourceAllowlistAdmits", "pkg": "./internal/config/" }
+  { "name": "FuzzSourceAllowlistAdmits", "pkg": "./internal/config/" },
+  { "name": "FuzzGenericFilterLabels", "pkg": "./internal/generic/" },
+  { "name": "FuzzGenericContainerLogsQuery", "pkg": "./internal/generic/" }
 ]
