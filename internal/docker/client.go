@@ -618,10 +618,9 @@ func (c *Client) CreateExec(ctx context.Context, containerID string, cmd []strin
 		User:         user,
 	}
 
-	payload, err := json.Marshal(cfg)
-	if err != nil {
-		return "", fmt.Errorf("marshaling exec config: %w", err)
-	}
+	// execConfig holds only bools, strings and a string slice, which Marshal
+	// cannot fail on.
+	payload, _ := json.Marshal(cfg)
 
 	resp, err := c.Do(ctx, http.MethodPost, "/containers/"+containerID+"/exec", bytes.NewReader(payload))
 	if err != nil {

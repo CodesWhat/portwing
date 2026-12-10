@@ -2108,18 +2108,9 @@ func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.Reques
 	}
 	c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, outcome, target.auditKeyID())
 
-	body, err := json.Marshal(resp)
-	if err != nil {
-		// ComposeResponse is a plain struct of strings/bools and always
-		// marshals cleanly; this guards against a future field change
-		// introducing something that doesn't, surfacing it as an error
-		// envelope instead of silently dropping the response.
-		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
-			Message:   fmt.Sprintf("encoding compose response: %v", err),
-			RequestID: req.RequestID,
-		})
-		return
-	}
+	// ComposeResponse is a plain struct of strings and bools, so Marshal
+	// cannot fail.
+	body, _ := json.Marshal(resp)
 
 	_ = c.sendTypedMessageTo(target, protocol.TypeResponse, protocol.ResponseMessage{
 		RequestID:   req.RequestID,
@@ -2576,12 +2567,8 @@ func (s *outboundQueueState) enqueueWait(ctx context.Context, ch chan protocol.E
 		select {
 		case <-wake:
 			// The pump made progress; restart the stall window.
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
+			// Reset discards a fire nobody received (timer channels are
+			// synchronous since Go 1.23), so no drain is needed first.
 			timer.Reset(stall)
 			s.mu.Lock()
 			seen = s.progress
@@ -2677,11 +2664,9 @@ func (c *Client) sendPump(ctx, shutdownCtx context.Context, conn *websocket.Conn
 		case <-ctx.Done():
 			return
 		case env := <-sendCh:
-			if err := conn.SetWriteDeadline(time.Now().Add(writeWait)); err != nil {
-				state.release(env)
-				c.failConn(conn, "set write deadline failed")
-				return
-			}
+			// gorilla's SetWriteDeadline only stores the time and always
+			// returns nil.
+			_ = conn.SetWriteDeadline(time.Now().Add(writeWait))
 			if err := conn.WriteJSON(env); err != nil {
 				state.release(env)
 				if shutdownCtx.Err() != nil {
