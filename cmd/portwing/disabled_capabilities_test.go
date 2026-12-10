@@ -6,10 +6,30 @@ import (
 	"bytes"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/codeswhat/portwing/internal/config"
 )
+
+// syncBuffer is a bytes.Buffer safe to write from the slog handler while the
+// test reads it, so a stray logger elsewhere in the process can't race it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 func TestLogDisabledCapabilities(t *testing.T) {
 	for _, tc := range []struct {
@@ -22,7 +42,7 @@ func TestLogDisabledCapabilities(t *testing.T) {
 		{"both", config.Config{DisableExec: true, DisableCompose: true}, "disabled=exec,compose"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var buf bytes.Buffer
+			var buf syncBuffer
 			prev := slog.Default()
 			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 			t.Cleanup(func() { slog.SetDefault(prev) })

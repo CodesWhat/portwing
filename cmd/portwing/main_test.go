@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -603,6 +604,22 @@ func TestRun_ListenAndServeFailure(t *testing.T) {
 	code := run([]string{"portwing"}, strings.NewReader(""), &stdout, &stderr)
 	if code != 1 {
 		t.Fatalf("want exit 1 for invalid bind, got %d", code)
+	}
+
+	// ListenAndServe starts the event stream before it binds. A failed bind
+	// must not leave it running: it would keep logging through slog.Default
+	// into whichever test runs next.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		buf := make([]byte, 1<<20)
+		stacks := string(buf[:runtime.Stack(buf, true)])
+		if !strings.Contains(stacks, "docker.(*EventStream).run") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("docker event stream still running after run() returned:\n%s", stacks)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
