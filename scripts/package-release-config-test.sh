@@ -1633,8 +1633,10 @@ STUB
 				done
 			done
 		done
-		echo "checksums.txt" >>"${native_fixture}/assets"
-		echo "checksums.txt.bundle" >>"${native_fixture}/assets"
+		for name in checksums.txt checksums.txt.bundle install-package.sh; do
+			case "${omit}" in *" ${name} "*) continue ;; esac
+			echo "${name}" >>"${native_fixture}/assets"
+		done
 		case "${omit}" in *" install-package.sh.bundle "*) ;; *) echo "install-package.sh.bundle" >>"${native_fixture}/assets" ;; esac
 		for extra in ${2:-}; do echo "${extra}" >>"${native_fixture}/assets"; done
 		rm -rf "${native_fixture}/packages"
@@ -1644,9 +1646,12 @@ STUB
 			bash step.sh >/dev/null 2>&1)
 	}
 	if ! run_native_step "" ||
-		[ "$(find "${native_fixture}/packages" -type f | wc -l | tr -d ' ')" -ne 13 ] ||
+		[ "$(find "${native_fixture}/packages" -type f | wc -l | tr -d ' ')" -ne 16 ] ||
+		[ ! -s "${native_fixture}/packages/install-package.sh" ] ||
+		[ ! -s "${native_fixture}/packages/checksums.txt" ] ||
+		[ ! -s "${native_fixture}/packages/checksums.txt.bundle" ] ||
 		[ "$(cat "${native_fixture}/out")" != "release-id=42" ]; then
-		echo "FAIL: the native-package download must fetch all twelve packages and bundles plus the install script bundle and export the release id" >&2
+		echo "FAIL: the native-package download must fetch all twelve packages and bundles, the install script and its bundle, and checksums.txt and its bundle, and export the release id" >&2
 		failures=$((failures + 1))
 	fi
 	if run_native_step "portwing_9.9.9_linux_arm64.deb"; then
@@ -1661,6 +1666,12 @@ STUB
 		echo "FAIL: the native-package download must fail when the install script's .bundle is missing" >&2
 		failures=$((failures + 1))
 	fi
+	for required_asset in install-package.sh checksums.txt checksums.txt.bundle; do
+		if run_native_step "${required_asset}"; then
+			echo "FAIL: the native-package download must fail when ${required_asset} is missing from the draft" >&2
+			failures=$((failures + 1))
+		fi
+	done
 	for extra_asset in portwing_9.9.9_linux_riscv64.deb extra.rpm portwing_9.9.9_linux_ppc64le.rpm.bundle portwing_9.9.9_linux_amd64.apk unrelated.bundle; do
 		if run_native_step "" "${extra_asset}"; then
 			echo "FAIL: the native-package download must fail when the draft carries an extra package or bundle asset (${extra_asset})" >&2
@@ -1673,6 +1684,81 @@ STUB
 	fi
 	rm -rf "${native_fixture}"
 fi
+
+# The installer is what users run, so the gate must verify it and run it. The
+# verify step runs against a cosign stub that records its calls: the script and
+# checksums.txt must each be checked against their own bundle with the exact
+# tag-pinned signer, and a cosign failure must fail the step.
+installer_verify_run="$(workflow_step_run "${native_job}" "Verify install script and checksums signatures")"
+if [ -z "${installer_verify_run}" ]; then
+	echo 'FAIL: verify-native-packages must have a "Verify install script and checksums signatures" step with a run script' >&2
+	failures=$((failures + 1))
+else
+	installer_fixture="$(mktemp -d)"
+	mkdir -p "${installer_fixture}/bin" "${installer_fixture}/packages"
+	printf '%s\n' "${installer_verify_run}" >"${installer_fixture}/step.sh"
+	# shellcheck disable=SC2016 # The stub body is written literally; it expands when it runs.
+	printf '#!/bin/sh\necho "$*" >>"${COSIGN_LOG}"\n[ -z "${COSIGN_FAIL:-}" ]\n' >"${installer_fixture}/bin/cosign"
+	chmod +x "${installer_fixture}/bin/cosign"
+	# The step runs sha256sum on the Linux runner; macOS hosts only have shasum.
+	if ! command -v sha256sum >/dev/null 2>&1; then
+		printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' >"${installer_fixture}/bin/sha256sum"
+		chmod +x "${installer_fixture}/bin/sha256sum"
+	fi
+	printf '#!/bin/sh\necho "echo hi"\n' >"${installer_fixture}/packages/install-package.sh"
+	installer_hash="$(shasum -a 256 "${installer_fixture}/packages/install-package.sh" | cut -d' ' -f1)"
+	printf '%s  install-package.sh\n' "${installer_hash}" >"${installer_fixture}/packages/checksums.txt"
+	run_installer_verify() {
+		: >"${installer_fixture}/cosign.log"
+		(cd "${installer_fixture}" && PATH="${installer_fixture}/bin:${PATH}" GITHUB_REF_NAME="v9.9.9" \
+			COSIGN_LOG="${installer_fixture}/cosign.log" COSIGN_FAIL="${1:-}" bash step.sh >/dev/null 2>&1)
+	}
+	if ! run_installer_verify; then
+		echo "FAIL: the install script verification must pass when cosign and the checksum line both pass" >&2
+		failures=$((failures + 1))
+	fi
+	for verified_file in install-package.sh checksums.txt; do
+		if ! grep -Fq -- "--bundle=packages/${verified_file}.bundle packages/${verified_file}" "${installer_fixture}/cosign.log" ||
+			! grep -Fq -- "release.yml@refs/tags/v9.9.9" "${installer_fixture}/cosign.log"; then
+			echo "FAIL: the install script verification must run cosign verify-blob on ${verified_file} with its bundle and the tag-pinned signer" >&2
+			failures=$((failures + 1))
+		fi
+	done
+	if run_installer_verify 1; then
+		echo "FAIL: the install script verification must fail when cosign rejects a signature" >&2
+		failures=$((failures + 1))
+	fi
+	printf '%s  install-package.sh\n' "$(printf 'a%.0s' {1..64})" >"${installer_fixture}/packages/checksums.txt"
+	if run_installer_verify; then
+		echo "FAIL: the install script verification must fail when checksums.txt has the wrong hash for install-package.sh" >&2
+		failures=$((failures + 1))
+	fi
+	printf '%s  other-file\n' "${installer_hash}" >"${installer_fixture}/packages/checksums.txt"
+	if run_installer_verify; then
+		echo "FAIL: the install script verification must fail when checksums.txt does not list install-package.sh" >&2
+		failures=$((failures + 1))
+	fi
+	rm -rf "${installer_fixture}"
+fi
+
+# The verified installer then runs in the same digest-pinned images as the
+# direct package installs, with the verified script and packages mounted.
+for installer_step in "Verify installer deb install" "Verify installer rpm install"; do
+	installer_run="$(workflow_step_run "${native_job}" "${installer_step}")"
+	if [ -z "${installer_run}" ]; then
+		echo "FAIL: verify-native-packages must have a \"${installer_step}\" step with a run script" >&2
+		failures=$((failures + 1))
+		continue
+	fi
+	require_block_text "${installer_run}" "sh /installer/install-package.sh --from-dir /packages --skip-signature" \
+		"${installer_step} must run the downloaded installer against the draft's packages"
+	require_block_text "${installer_run}" "packages/install-package.sh:/installer/install-package.sh:ro" \
+		"${installer_step} must mount the signature-verified script read-only"
+	require_block_text "${installer_run}" "Checksum verified for portwing_" \
+		"${installer_step} must assert the installer checked the package checksum"
+	require_block_text "${installer_run}" "@sha256:" \
+		"${installer_step} must use a digest-pinned image"
+done
 
 # `needs` alone does not stop promote: with !cancelled() in `if`, a job runs
 # after a failed need unless the condition names that need's success. Every
