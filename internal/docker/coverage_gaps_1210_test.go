@@ -62,7 +62,10 @@ func TestDoRejectsPathThatIsNotAValidRequestURI1210(t *testing.T) {
 	rt := &closeErrTransport{status: http.StatusOK, body: &closeErrBody{Reader: strings.NewReader("")}}
 	c := &Client{apiVersion: "v1.44", httpClient: &http.Client{Transport: rt}}
 
-	_, err := c.Do(t.Context(), http.MethodGet, "/containers/\x00/json", nil)
+	resp, err := c.Do(t.Context(), http.MethodGet, "/containers/\x00/json", nil)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
 	if err == nil || !strings.Contains(err.Error(), "creating Docker API request") {
 		t.Fatalf("Do with a control byte in the path: err = %v, want creating Docker API request", err)
 	}
@@ -217,7 +220,7 @@ func lockedDir(t *testing.T, path string) {
 	if err := os.Chmod(path, 0o000); err != nil {
 		t.Fatalf("Chmod: %v", err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
+	t.Cleanup(func() { _ = os.Chmod(path, 0o700) }) //nolint:gosec // test-owned dir
 }
 
 func TestWriteStackFilesUnopenableStacksDirFails1210(t *testing.T) {

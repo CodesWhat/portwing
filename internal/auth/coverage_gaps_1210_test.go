@@ -84,10 +84,10 @@ func TestSignatureLocksLockSurfacesPersistFailure(t *testing.T) {
 	if _, err := locks.Lock("aaaaaaaaaaaaaaaa", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(dir, 0o500); err != nil {
+	if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // test-owned dir
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // test-owned dir
 
 	_, err = locks.Lock("bbbbbbbbbbbbbbbb", time.Now())
 	if err == nil {
@@ -97,7 +97,7 @@ func TestSignatureLocksLockSurfacesPersistFailure(t *testing.T) {
 		t.Fatalf("error %q does not name the persist step", err)
 	}
 
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // test-owned dir
 		t.Fatal(err)
 	}
 	if _, ok := locks.LockedSince("bbbbbbbbbbbbbbbb"); !ok {

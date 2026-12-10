@@ -4,6 +4,7 @@ package server
 
 import (
 	"bufio"
+	"errors"
 	"io"
 	"math/bits"
 	"net"
@@ -257,7 +258,7 @@ func TestHandleDockerHijackClosesDaemonConnectionWhenShuttingDown(t *testing.T) 
 	s.handleDockerHijack(hrw, httptest.NewRequest(http.MethodPost, "/exec/abc123/start", strings.NewReader(`{}`)))
 
 	// The handler has returned, so a closed daemon side reads EOF at once.
-	if n, err := dockerPeer.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+	if n, err := dockerPeer.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
 		t.Fatalf("daemon connection read = (%d, %v), want (0, EOF)", n, err)
 	}
 }
