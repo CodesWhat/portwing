@@ -1700,6 +1700,11 @@ else
 	# shellcheck disable=SC2016 # The stub body is written literally; it expands when it runs.
 	printf '#!/bin/sh\necho "$*" >>"${COSIGN_LOG}"\n[ -z "${COSIGN_FAIL:-}" ]\n' >"${installer_fixture}/bin/cosign"
 	chmod +x "${installer_fixture}/bin/cosign"
+	# The step runs sha256sum on the Linux runner; macOS hosts only have shasum.
+	if ! command -v sha256sum >/dev/null 2>&1; then
+		printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' >"${installer_fixture}/bin/sha256sum"
+		chmod +x "${installer_fixture}/bin/sha256sum"
+	fi
 	printf '#!/bin/sh\necho "echo hi"\n' >"${installer_fixture}/packages/install-package.sh"
 	installer_hash="$(shasum -a 256 "${installer_fixture}/packages/install-package.sh" | cut -d' ' -f1)"
 	printf '%s  install-package.sh\n' "${installer_hash}" >"${installer_fixture}/packages/checksums.txt"
