@@ -5,6 +5,7 @@ package metrics
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -315,59 +316,86 @@ func WriteContainerPrometheus(
 		return
 	}
 
+	// Each container's label set is escaped once and reused by every series it
+	// appears in, so a scrape does one escape pass per container instead of
+	// one per series, and the series are appended rather than formatted.
+	labels := make([]string, len(valid))
+	total := 0
+	for i, result := range valid {
+		labels[i] = `id="` + escapeLabel(result.id) + `",name="` + escapeLabel(result.name) + `",image="` + escapeLabel(result.image) + `"`
+		total += len(labels[i]) + 64
+	}
+	// Seven resource series, eleven one-hot series, and their headers.
+	b.Grow(total*(len(containerStates)+len(containerHealthStatuses)+5) + 2048)
+
+	scratch := make([]byte, 0, 32)
+	// emit writes name{labels[,extraKey="extraVal"]} value, where the value is
+	// built by the caller into scratch.
+	emit := func(name, lbl, extra string, value []byte) {
+		b.WriteString(name)
+		b.WriteByte('{')
+		b.WriteString(lbl)
+		b.WriteString(extra)
+		b.WriteString("} ")
+		b.Write(value)
+		b.WriteByte('\n')
+	}
+	uintVal := func(v uint64) []byte { return strconv.AppendUint(scratch[:0], v, 10) }
+
 	fmt.Fprintf(b, "# HELP container_cpu_usage_seconds_total Cumulative CPU time consumed by the container in seconds.\n")
 	fmt.Fprintf(b, "# TYPE container_cpu_usage_seconds_total counter\n")
-	stats := make([]containerResult, 0, len(valid))
-	for _, result := range valid {
+	stats := make([]int, 0, len(valid))
+	for i, result := range valid {
 		if result.hasStats {
-			stats = append(stats, result)
+			stats = append(stats, i)
 		}
 	}
-	for _, result := range stats {
-		fmt.Fprintf(b, "container_cpu_usage_seconds_total{id=\"%s\",name=\"%s\",image=\"%s\"} %g\n",
-			escapeLabel(result.id), escapeLabel(result.name), escapeLabel(result.image), result.cpu)
+	for _, i := range stats {
+		emit("container_cpu_usage_seconds_total", labels[i], "", strconv.AppendFloat(scratch[:0], valid[i].cpu, 'g', -1, 64))
 	}
 	fmt.Fprintf(b, "# HELP container_memory_usage_bytes Current memory usage of the container in bytes.\n")
 	fmt.Fprintf(b, "# TYPE container_memory_usage_bytes gauge\n")
-	for _, result := range stats {
-		fmt.Fprintf(b, "container_memory_usage_bytes{id=\"%s\",name=\"%s\",image=\"%s\"} %d\n",
-			escapeLabel(result.id), escapeLabel(result.name), escapeLabel(result.image), result.memU)
+	for _, i := range stats {
+		emit("container_memory_usage_bytes", labels[i], "", uintVal(valid[i].memU))
 	}
 	fmt.Fprintf(b, "# HELP container_spec_memory_limit_bytes Memory limit configured for the container in bytes.\n")
 	fmt.Fprintf(b, "# TYPE container_spec_memory_limit_bytes gauge\n")
-	for _, result := range stats {
-		if result.memL == 0 {
+	for _, i := range stats {
+		if valid[i].memL == 0 {
 			continue
 		}
-		fmt.Fprintf(b, "container_spec_memory_limit_bytes{id=\"%s\",name=\"%s\",image=\"%s\"} %d\n",
-			escapeLabel(result.id), escapeLabel(result.name), escapeLabel(result.image), result.memL)
+		emit("container_spec_memory_limit_bytes", labels[i], "", uintVal(valid[i].memL))
 	}
 	fmt.Fprintf(b, "# HELP container_network_receive_bytes_total Cumulative bytes received by the container across all network interfaces.\n")
 	fmt.Fprintf(b, "# TYPE container_network_receive_bytes_total counter\n")
-	for _, result := range stats {
-		fmt.Fprintf(b, "container_network_receive_bytes_total{id=\"%s\",name=\"%s\",image=\"%s\"} %d\n",
-			escapeLabel(result.id), escapeLabel(result.name), escapeLabel(result.image), result.rxB)
+	for _, i := range stats {
+		emit("container_network_receive_bytes_total", labels[i], "", uintVal(valid[i].rxB))
 	}
 	fmt.Fprintf(b, "# HELP container_network_transmit_bytes_total Cumulative bytes transmitted by the container across all network interfaces.\n")
 	fmt.Fprintf(b, "# TYPE container_network_transmit_bytes_total counter\n")
-	for _, result := range stats {
-		fmt.Fprintf(b, "container_network_transmit_bytes_total{id=\"%s\",name=\"%s\",image=\"%s\"} %d\n",
-			escapeLabel(result.id), escapeLabel(result.name), escapeLabel(result.image), result.txB)
+	for _, i := range stats {
+		emit("container_network_transmit_bytes_total", labels[i], "", uintVal(valid[i].txB))
 	}
 	fmt.Fprintf(b, "# HELP portwing_container_state Container lifecycle state: 1 for the container's current state, 0 for the others.\n")
 	fmt.Fprintf(b, "# TYPE portwing_container_state gauge\n")
-	for _, result := range valid {
-		for _, state := range containerStates {
-			fmt.Fprintf(b, "portwing_container_state{id=\"%s\",name=\"%s\",image=\"%s\",state=\"%s\"} %d\n",
-				escapeLabel(result.id), escapeLabel(result.name), escapeLabel(result.image), state, boolGauge(result.state == state))
+	stateExtras := make([]string, len(containerStates))
+	for j, state := range containerStates {
+		stateExtras[j] = `,state="` + state + `"`
+	}
+	for i, result := range valid {
+		for j, state := range containerStates {
+			emit("portwing_container_state", labels[i], stateExtras[j], strconv.AppendInt(scratch[:0], int64(boolGauge(result.state == state)), 10))
 		}
 	}
 	fmt.Fprintf(b, "# HELP portwing_container_health_status Container healthcheck status: 1 for the container's current status, 0 for the others. none means the container list reported no health status.\n")
 	fmt.Fprintf(b, "# TYPE portwing_container_health_status gauge\n")
-	for _, result := range valid {
-		for _, status := range containerHealthStatuses {
-			fmt.Fprintf(b, "portwing_container_health_status{id=\"%s\",name=\"%s\",image=\"%s\",status=\"%s\"} %d\n",
-				escapeLabel(result.id), escapeLabel(result.name), escapeLabel(result.image), status, boolGauge(result.health == status))
+	healthExtras := make([]string, len(containerHealthStatuses))
+	for j, status := range containerHealthStatuses {
+		healthExtras[j] = `,status="` + status + `"`
+	}
+	for i, result := range valid {
+		for j, status := range containerHealthStatuses {
+			emit("portwing_container_health_status", labels[i], healthExtras[j], strconv.AppendInt(scratch[:0], int64(boolGauge(result.health == status)), 10))
 		}
 	}
 }
