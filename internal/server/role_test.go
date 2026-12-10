@@ -413,6 +413,8 @@ func TestReadonlyTopPsArgs(t *testing.T) {
 		{"/containers/abc/top?ps_args=-ef&ps_args=eww", false},
 		{"/containers/abc/top?ps_args", false},
 		{"/containers/abc/top?ps%5Fargs=eww", false},
+		{"/containers/abc/top?x=%41", true},
+		{"/containers/abc/top?%70s_args=eww", false},
 		{"/containers/abc/top?x=1;ps_args=eww", false},
 		{"/v1.47/containers/abc/top?ps_args=eww", false},
 		{"/v1.47.0/containers/web/db/top?ps_args=eww", false},

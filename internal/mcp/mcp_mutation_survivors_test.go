@@ -132,3 +132,20 @@ func TestHostMetricsToolMatchesPlatform(t *testing.T) {
 		t.Fatalf("host_metrics = (%q, isError=%v), want a collect metrics error off linux", text, isError)
 	}
 }
+
+// A top-level null decodes without error to a nil map, and a top-level array
+// fails to decode. Both are refused as not an object, with that message: the
+// later "jsonrpc must be 2.0" refusal carries the same code but says the wrong
+// thing about the request.
+func TestMCPNonObjectBodyIsRefusedAsNotAnObject(t *testing.T) {
+	h := NewHandler(nil, nil)
+	for _, body := range []string{`null`, `[]`, `7`} {
+		resp := decodeResponse(t, postMCPRaw(h, body))
+		if resp.Error == nil || resp.Error.Code != errInvalidRequest {
+			t.Fatalf("body %s: error = %+v, want code %d", body, resp.Error, errInvalidRequest)
+		}
+		if resp.Error.Message != "request must be an object" {
+			t.Errorf("body %s: message = %q, want %q", body, resp.Error.Message, "request must be an object")
+		}
+	}
+}
