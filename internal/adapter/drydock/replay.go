@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -72,7 +73,11 @@ func (r *eventRing) evictLocked() {
 		drop++
 	}
 	if drop > 0 {
-		r.entries = append(r.entries[:0:0], r.entries[drop:]...)
+		// Reslice instead of copying the survivors on every eviction: with a
+		// full ring that copy ran on every add. Clearing the dropped slots lets
+		// their strings go, and append reclaims the front when it regrows.
+		clear(r.entries[:drop])
+		r.entries = r.entries[drop:]
 	}
 }
 
@@ -112,13 +117,13 @@ func (r *eventRing) after(seq uint64) []replayEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.evictLocked()
-	var out []replayEntry
-	for _, e := range r.entries {
-		if e.seq > seq {
-			out = append(out, e)
-		}
+	// seq is strictly increasing along entries, so the first one past it is
+	// found by search and the result is sized exactly.
+	i := sort.Search(len(r.entries), func(i int) bool { return r.entries[i].seq > seq })
+	if i == len(r.entries) {
+		return nil
 	}
-	return out
+	return append([]replayEntry(nil), r.entries[i:]...)
 }
 
 // markDelivered advances the watermark to seq.

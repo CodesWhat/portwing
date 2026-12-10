@@ -92,7 +92,10 @@ func readonlyRequestAllowed(r *http.Request) bool {
 	if !readonlyAllowed(r.Method, r.URL.Path) {
 		return false
 	}
-	if strings.Contains(strings.ToLower(r.URL.RawQuery), "ps_args") || r.URL.Query().Has("ps_args") {
+	// The parsed query is only needed when percent-encoding could spell the
+	// key without the literal substring.
+	q := r.URL.RawQuery
+	if strings.Contains(strings.ToLower(q), "ps_args") || (strings.IndexByte(q, '%') >= 0 && r.URL.Query().Has("ps_args")) {
 		return !docker.IsResourceRoute(docker.StripAPIVersion(r.URL.Path), "containers", "top")
 	}
 	return true

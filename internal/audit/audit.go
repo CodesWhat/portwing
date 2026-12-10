@@ -172,9 +172,6 @@ func WithCaller(keyID, role string) Option {
 	return func(o *options) { o.keyID, o.role = keyID, role }
 }
 
-// roleOf returns the role set by WithRole, or "".
-func roleOf(opts []Option) string { return resolveOptions(opts).role }
-
 // roleAttr appends the role attribute to attrs when role is set.
 func roleAttr(role string, attrs []slog.Attr) []slog.Attr {
 	if role != "" {
@@ -321,10 +318,8 @@ func (l *Logger) Stats() Stats {
 
 // APIRequest records an authenticated (or rejected) HTTP API call.
 func (l *Logger) APIRequest(actor, method, path, outcome string, status int, durationMs float64, opts ...Option) {
-	keyID := keyIDOf(opts)
-	role := roleOf(opts)
-	reason := reasonOf(opts)
-	budgeted := budgetedOf(opts)
+	o := resolveOptions(opts)
+	keyID, role, reason, budgeted := o.keyID, o.role, o.reason, o.budgeted
 	if l.log == nil && l.ring == nil {
 		return
 	}
@@ -412,9 +407,8 @@ func (l *Logger) RateLimited(actor, method, path string) {
 
 // ComposeOp records a Docker Compose lifecycle operation.
 func (l *Logger) ComposeOp(actor, operation, stack, outcome string, opts ...Option) {
-	keyID := keyIDOf(opts)
-	role := roleOf(opts)
-	reason := reasonOf(opts)
+	o := resolveOptions(opts)
+	keyID, role, reason := o.keyID, o.role, o.reason
 	if l.log == nil && l.ring == nil {
 		return
 	}
@@ -531,9 +525,8 @@ func ExecOutcome(admitted bool) string {
 // anything reaches the Docker daemon. outcome is OutcomeAllowed when the exec
 // was admitted and OutcomeDenied when a limit refused it.
 func (l *Logger) ExecStart(actor, container, execID, outcome string, opts ...Option) {
-	keyID := keyIDOf(opts)
-	role := roleOf(opts)
-	reason := reasonOf(opts)
+	o := resolveOptions(opts)
+	keyID, role, reason := o.keyID, o.role, o.reason
 	if l.log == nil && l.ring == nil {
 		return
 	}
