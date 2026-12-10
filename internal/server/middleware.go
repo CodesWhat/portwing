@@ -119,6 +119,9 @@ type RateLimiter struct {
 	// Entries exist only while a request holds or waits for a slot.
 	preAuthMu sync.Mutex
 	preAuth   map[string]*preAuthSem
+	// preAuthFree is a bounded free list of idle semaphores. Guarded by
+	// preAuthMu.
+	preAuthFree []*preAuthSem
 	// overBudgetReads counts, per limiter key, the reduced-allowance body
 	// reads an over-budget source has in progress. Guarded by preAuthMu.
 	overBudgetReads map[string]int
@@ -481,9 +484,22 @@ func (rl *RateLimiter) finishEnrollment(ip string, success bool) {
 
 const defaultMaxPreAuth = 16
 
+// maxPreAuthFree bounds how many idle semaphores and release handles the
+// limiter keeps for reuse. It is a cap on retained memory, not on concurrency.
+const maxPreAuthFree = 64
+
 type preAuthSem struct {
 	slots chan struct{}
 	refs  int
+}
+
+// preAuthHold is one granted slot. Its release is once-guarded and the hold is
+// never reused, so a late second call can't free a slot someone else took.
+type preAuthHold struct {
+	rl   *RateLimiter
+	sem  *preAuthSem
+	key  string
+	once sync.Once
 }
 
 // acquirePreAuth waits for one of the source's pre-verification slots. It
@@ -491,46 +507,77 @@ type preAuthSem struct {
 // gets refused for lack of a slot, it queues; the slots only bound how many
 // of one source's unauthenticated reads and checks run at once. The entry is
 // dropped when its last holder or waiter leaves, so the table can't grow past
-// the requests in flight.
+// the requests in flight. Dropped entries (map entry and channel) go to a
+// small free list, capped at maxPreAuthFree, so a source that comes and goes
+// doesn't reallocate them. The returned release is idempotent.
 func (rl *RateLimiter) acquirePreAuth(ctx context.Context, ip string) (func(), error) {
 	key := limiterKey(ip)
+	n := rl.maxPreAuth
+	if n <= 0 {
+		n = defaultMaxPreAuth
+	}
 	rl.preAuthMu.Lock()
 	if rl.preAuth == nil {
 		rl.preAuth = make(map[string]*preAuthSem)
 	}
 	e, ok := rl.preAuth[key]
 	if !ok {
-		n := rl.maxPreAuth
-		if n <= 0 {
-			n = defaultMaxPreAuth
-		}
-		e = &preAuthSem{slots: make(chan struct{}, n)}
+		e = rl.takeSemLocked(n)
 		rl.preAuth[key] = e
 	}
 	e.refs++
 	rl.preAuthMu.Unlock()
 
-	leave := func() {
-		rl.preAuthMu.Lock()
-		e.refs--
-		if e.refs == 0 {
-			delete(rl.preAuth, key)
-		}
-		rl.preAuthMu.Unlock()
-	}
 	select {
 	case e.slots <- struct{}{}:
 	case <-ctx.Done():
-		leave()
+		rl.preAuthMu.Lock()
+		rl.leaveSemLocked(key, e)
+		rl.preAuthMu.Unlock()
 		return nil, ctx.Err()
 	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			<-e.slots
-			leave()
-		})
-	}, nil
+
+	h := &preAuthHold{rl: rl, sem: e, key: key}
+	return h.releaseSlot, nil
+}
+
+// takeSemLocked returns an idle semaphore with n slots, reusing a free one of
+// the right size. preAuthMu must be held.
+func (rl *RateLimiter) takeSemLocked(n int) *preAuthSem {
+	for len(rl.preAuthFree) > 0 {
+		last := len(rl.preAuthFree) - 1
+		e := rl.preAuthFree[last]
+		rl.preAuthFree[last] = nil
+		rl.preAuthFree = rl.preAuthFree[:last]
+		if cap(e.slots) == n {
+			return e
+		}
+	}
+	return &preAuthSem{slots: make(chan struct{}, n)}
+}
+
+// leaveSemLocked drops one reference to e. The last one removes the entry from
+// the table and keeps the semaphore, which is empty by then, for reuse.
+// preAuthMu must be held.
+func (rl *RateLimiter) leaveSemLocked(key string, e *preAuthSem) {
+	e.refs--
+	if e.refs > 0 {
+		return
+	}
+	delete(rl.preAuth, key)
+	if len(rl.preAuthFree) < maxPreAuthFree {
+		rl.preAuthFree = append(rl.preAuthFree, e)
+	}
+}
+
+func (h *preAuthHold) releaseSlot() {
+	h.once.Do(func() {
+		rl := h.rl
+		rl.preAuthMu.Lock()
+		defer rl.preAuthMu.Unlock()
+		<-h.sem.slots
+		rl.leaveSemLocked(h.key, h.sem)
+	})
 }
 
 // maxOverBudgetReads is how many pre-auth body reads one over-budget source may
