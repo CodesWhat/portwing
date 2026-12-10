@@ -143,7 +143,7 @@ State and health metrics cover every container Docker lists, including stopped o
 | `portwing_container_health_status` | gauge | `id`, `name`, `image`, `status` | One series per status (`healthy`, `unhealthy`, `starting`, `none`). The current status is `1` and the rest are `0`. `none` means the container list reported no health status, which covers containers without a healthcheck and stopped containers. |
 | `portwing_container_events_total` | counter | `event` | Docker events the agent has seen since it started, for `die`, `oom`, `restart`, `kill` and `health_status`. It has no per-container label, so container churn doesn't add series. |
 
-Health comes from the status text in Docker's container list, so it costs no extra call per container. The event counters come from the Docker event stream the agent already reads, and they count from agent start under every adapter, whether or not a client is subscribed. If the stream drops, the agent asks Docker for the events since the last one it saw on reconnect, so they still count. That only recovers what Docker still holds in its bounded event history; anything older is lost.
+Health comes from the status text in Docker's container list, so it costs no extra call per container. The event counters come from the Docker event stream the agent already reads, and they count from agent start, whether or not a client is subscribed, under either adapter in Standard mode and under the Drydock adapter in Edge mode. If the stream drops, the agent asks Docker for the events since the last one it saw on reconnect, so they still count. That only recovers what Docker still holds in its bounded event history; anything older is lost.
 
 Alert on a container that has a healthcheck and is failing it:
 

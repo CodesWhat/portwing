@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `portwing_container_events_total` now counts from agent start under `ADAPTER=generic` too. It only moved while an SSE client was connected, because the count lived in the per-subscriber event pump. The agent now reads the Docker event stream for the counter whether or not any client is subscribed.
+- `portwing_container_events_total` now counts from agent start under `ADAPTER=generic` in Standard mode too. It only moved while an SSE client was connected, because the count lived in the per-subscriber event pump. The agent now reads the Docker event stream for the counter whether or not any client is subscribed.
 - An edge agent shutting down on SIGTERM now sends the controller close 1000 "shutdown", as the docs say. It used to drop the socket before the close frame went out, so the controller saw an abnormal close (1006).
 - The image health check no longer fails in edge mode when `TLS_CERT` is set. The edge operations listener serves plain HTTP, so the probe now uses HTTP there too, and startup warns that `TLS_CERT` and `TLS_KEY` are ignored in edge mode.
 - The generic `/api/v1/events` stream no longer lists the daemon's `restarting` attribute on a `die` event under `labels`. It isn't a container label, so it is dropped like `exitCode` and `signal`.
