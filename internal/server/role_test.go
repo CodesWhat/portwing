@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -384,5 +385,98 @@ func TestWriteRedactedInspectKeepsCodedTimeout(t *testing.T) {
 	s.writeRedactedInspect(rec, resp, false)
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("default deadline: %d", rec.Code)
+	}
+}
+
+func envOf(t *testing.T, doc []byte, key string) any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(doc, &m); err != nil {
+		t.Fatalf("redacted output is not JSON: %v\n%s", err, doc)
+	}
+	cfg, _ := m[key].(map[string]any)
+	return cfg["Env"]
+}
+
+func TestRedactEnvRewritesOnlyEnv(t *testing.T) {
+	t.Parallel()
+	in := `{ "Id":"a\"b", "Config" : {"Image":"x","Env":["S=1"],"Cmd":["a"]}, "ContainerConfig":{"Env":["S=2"]}, "HostConfig":{"Env":["keep"]} }`
+	out, err := redactEnv(strings.NewReader(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"Id":"a\"b", "Config" : {"Image":"x","Env":[],"Cmd":["a"]}, "ContainerConfig":{"Env":[]}, "HostConfig":{"Env":["keep"]} }`
+	want = strings.Replace(want, `{"Id"`, `{ "Id"`, 1)
+	if string(out) != want {
+		t.Errorf("got  %s\nwant %s", out, want)
+	}
+}
+
+func TestRedactEnvScalarEnvAndEscapedKeys(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{
+		`{"Config":{"Env":7}}`,
+		`{"Config":{"Env":null}}`,
+		`{"Config":{"Env":"S=1"}}`,
+		`{"Config":{"Env":["S=1"]}}`,
+		`{"Config":{"Env":["S=1"]}}`,
+	} {
+		out, err := redactEnv(strings.NewReader(in))
+		if err != nil || strings.Contains(string(out), "S=1") || bytes.Contains(out, []byte("7")) {
+			t.Errorf("redactEnv(%s) = %s, %v", in, out, err)
+		}
+	}
+}
+
+func TestRedactEnvDuplicateKeysDoNotLeak(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{
+		`{"Config":{"Env":["S=first"]},"Config":{"Env":["S=second"]}}`,
+		`{"Config":{"Env":["S=first"]},"Config":null}`,
+		`{"Config":{"Env":["S=first"],"Env":["S=second"]}}`,
+		`{"ContainerConfig":{"Env":["S=first"]},"ContainerConfig":{"Env":["S=second"]}}`,
+		`{"Config":{"Env":["S=first"]},"Config":{"Env":["S=second"]}}`,
+	} {
+		out, err := redactEnv(strings.NewReader(in))
+		if err != nil {
+			t.Errorf("redactEnv(%s): %v", in, err)
+			continue
+		}
+		if strings.Contains(string(out), "S=") {
+			t.Errorf("redactEnv(%s) leaked env: %s", in, out)
+		}
+		if !json.Valid(out) {
+			t.Errorf("redactEnv(%s) = %s, not valid JSON", in, out)
+		}
+	}
+	// A non-object duplicate fails closed instead of passing through.
+	if out, err := redactEnv(strings.NewReader(`{"Config":{"Env":["S=1"]},"Config":[1]}`)); err == nil {
+		t.Errorf("duplicate with a non-object Config = %s, want an error", out)
+	}
+}
+
+func TestRedactEnvSizeHintAndLimit(t *testing.T) {
+	t.Parallel()
+	doc := `{"Config":{"Env":["S=1"],"Image":"x"}}`
+	for _, hint := range []int64{-1, 0, 1, int64(len(doc)), int64(len(doc)) + 100, 1 << 40} {
+		out, err := redactEnvSized(strings.NewReader(doc), hint)
+		if err != nil || envOf(t, out, "Config") == nil || len(envOf(t, out, "Config").([]any)) != 0 {
+			t.Errorf("hint %d: %s, %v", hint, out, err)
+		}
+	}
+	// Over the cap still fails closed even when the hint claims it is small.
+	if _, err := redactEnvSized(roleZeroReader{}, 10); err == nil || !errors.Is(err, errRedactBody) {
+		t.Errorf("oversized body with a small hint: %v", err)
+	}
+	// Exactly at the cap is accepted.
+	padded := `{"Config":{"Env":["S=1"]},"p":"` + strings.Repeat("a", maxRedactedBody-len(`{"Config":{"Env":["S=1"]},"p":""}`)) + `"}`
+	if len(padded) != maxRedactedBody {
+		t.Fatalf("padded is %d bytes", len(padded))
+	}
+	if out, err := redactEnvSized(strings.NewReader(padded), int64(len(padded))); err != nil || bytes.Contains(out, []byte("S=1")) {
+		t.Errorf("document at the cap: %v", err)
+	}
+	if _, err := redactEnvSized(strings.NewReader(padded+" "), -1); err == nil {
+		t.Error("document one byte over the cap must fail")
 	}
 }

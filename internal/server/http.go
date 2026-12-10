@@ -898,7 +898,7 @@ func (s *Server) writeRedactedInspect(w http.ResponseWriter, resp *http.Response
 	if resp.Header.Get("Content-Encoding") != "" {
 		err = fmt.Errorf("%w: unexpected Content-Encoding", errRedactBody)
 	} else {
-		body, err = redactEnv(resp.Body)
+		body, err = redactEnvSized(resp.Body, resp.ContentLength)
 	}
 	if err != nil {
 		slog.Warn("readonly inspect response not forwarded", "error", err)
