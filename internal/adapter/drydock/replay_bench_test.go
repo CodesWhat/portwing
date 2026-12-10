@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/codeswhat/portwing/internal/docker"
 	"github.com/codeswhat/portwing/internal/protocol"
@@ -136,6 +137,10 @@ func (s *discardBulkSender) SendBulkTypedMessage(_ context.Context, _ string, _ 
 // until the session flips live.
 func BenchmarkReplayReconnectDrain(b *testing.B) {
 	a := &Adapter{}
+	// A frozen clock keeps the ring full however long the run is, instead of
+	// the age bound evicting entries mid-benchmark.
+	frozen := time.Now()
+	a.eventRing().now = func() time.Time { return frozen }
 	for i := 0; i < defaultReplayMaxEvents; i++ {
 		a.eventRing().add(benchEventMsg(i), true)
 	}
