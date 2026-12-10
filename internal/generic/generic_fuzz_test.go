@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -139,16 +140,23 @@ func FuzzGenericFilterLabels(f *testing.F) {
 		}
 
 		if out != nil {
+			probe := "fuzz-added-key"
+			for {
+				if _, taken := before[probe]; !taken {
+					break
+				}
+				probe += "+"
+			}
 			for k := range out {
 				out[k] = "mutated"
 			}
-			out["fuzz-added-key"] = "x"
+			out[probe] = "x"
 			for k, v := range before {
 				if attrs[k] != v {
 					t.Fatalf("result aliases the input: %q is now %q", k, attrs[k])
 				}
 			}
-			if _, ok := attrs["fuzz-added-key"]; ok {
+			if _, ok := attrs[probe]; ok {
 				t.Fatal("result aliases the input: added key leaked back")
 			}
 		}
@@ -186,15 +194,16 @@ func (d *fuzzLogsDaemon) take() []fuzzLogsHit {
 // fuzzLogsClient starts the fake daemon on a unix socket and returns a client
 // pointed at it. The socket lives in a short temp path because unix socket
 // paths are length limited.
-func fuzzLogsClient(f *testing.F) (*docker.Client, *fuzzLogsDaemon) {
+func fuzzLogsClient() (*docker.Client, *fuzzLogsDaemon, func()) {
 	dir, err := os.MkdirTemp("", "lk")
 	if err != nil {
-		f.Fatalf("create temp dir: %v", err)
+		panic(fmt.Sprintf("create temp dir: %v", err))
 	}
 	socketPath := filepath.Join(dir, "d.sock")
 	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
-		f.Fatalf("listen on unix socket: %v", err)
+		_ = os.RemoveAll(dir)
+		panic(fmt.Sprintf("listen on unix socket: %v", err))
 	}
 
 	d := &fuzzLogsDaemon{}
@@ -224,20 +233,21 @@ func fuzzLogsClient(f *testing.F) (*docker.Client, *fuzzLogsDaemon) {
 		defer close(done)
 		_ = server.Serve(listener)
 	}()
-	f.Cleanup(func() {
+	cleanup := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		_ = server.Shutdown(ctx)
 		_ = listener.Close()
 		<-done
 		_ = os.RemoveAll(dir)
-	})
+	}
 
 	client, err := docker.NewClient(socketPath, 2)
 	if err != nil {
-		f.Fatalf("new docker client: %v", err)
+		cleanup()
+		panic(fmt.Sprintf("new docker client: %v", err))
 	}
-	return client, d
+	return client, d, cleanup
 }
 
 var fuzzContainerRef = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,127}$`)
@@ -263,7 +273,10 @@ var fuzzContainerRef = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,127}$`)
 // The file is self-contained on purpose: ClusterFuzzLite compiles only the
 // _test.go file that declares the target, so helpers live here.
 func FuzzGenericContainerLogsQuery(f *testing.F) {
-	client, daemon := fuzzLogsClient(f)
+	// The shim's F.Cleanup does nothing and it runs this function once per
+	// input, so the daemon is torn down with a defer instead.
+	client, daemon, cleanup := fuzzLogsClient()
+	defer cleanup()
 	a := New(client, "fuzz-agent")
 
 	for _, seed := range [][2]string{
@@ -384,7 +397,6 @@ func FuzzGenericContainerLogsQuery(f *testing.F) {
 		}
 
 		check := func(key, want string, wantSet bool) {
-			t.Helper()
 			got, set := hit.query[key]
 			if set != wantSet {
 				t.Fatalf("%s set=%v, want %v (raw %q)", key, set, wantSet, hit.rawQuery)
