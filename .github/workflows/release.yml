@@ -611,10 +611,15 @@ jobs:
               expected+=("portwing_${VERSION}_linux_${arch}.${format}" "portwing_${VERSION}_linux_${arch}.${format}.bundle")
             done
           done
+          # install-package.sh.bundle is the keyless signature for the install
+          # script (scripts/install-package.sh), signed by goreleaser's
+          # `install-script` entry. Without it the documented verify-then-run
+          # install has nothing to verify, so the draft must carry it.
+          expected+=("install-package.sh.bundle")
           # Publishing exposes every asset on the draft, so the signed set must
           # be the whole set: an extra package or bundle would ship unverified.
-          # checksums.txt.bundle is the one expected bundle that is not a
-          # native package's.
+          # checksums.txt.bundle and install-package.sh.bundle are the expected
+          # bundles that are not a native package's.
           extra="$(jq -r --argjson expected "$(printf '%s\n' "${expected[@]}" | jq -R . | jq -sc .)" '
             .assets[].name
             | select(test("\\.(deb|rpm|apk|ipk|archlinux|bundle)$|\\.pkg\\.tar\\.|\\.(msi|pkg|dmg|snap|flatpak|appimage)$"; "i"))

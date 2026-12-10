@@ -92,6 +92,73 @@ portwing version
 
 Use `linux_arm64.rpm` on 64-bit Arm or `linux_armv7.rpm` on 32-bit Arm.
 
+## Scripted install
+
+`install-package.sh` is attached to every release. It installs the deb or rpm
+for your host, writes the service config and starts the service. It never pipes
+into a shell: you download it, verify it, and run it from disk.
+
+```bash
+VERSION=1.9.0
+BASE="https://github.com/CodesWhat/portwing/releases/download/v${VERSION}"
+curl -fsSLO "${BASE}/install-package.sh"
+curl -fsSLO "${BASE}/install-package.sh.bundle"
+
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle="install-package.sh.bundle" \
+  "install-package.sh" \
+  && sudo sh install-package.sh \
+    --version "v${VERSION}" \
+    --drydock-url https://drydock.example:3001 \
+    --enroll-code-file ./enroll-code
+```
+
+The script is a short POSIX shell file, so read it before you run it.
+
+What it does, in order. A validation or verification failure (steps 1 to 4)
+stops it before anything is installed. The Drydock URL must be `https://` or
+`wss://`; plaintext `http://` and `ws://` are refused up front:
+
+1. Detects the distribution family (deb or rpm) and the architecture (`amd64`,
+   `arm64`, `armv7`). Anything else is refused.
+2. Downloads the package, `checksums.txt` and `checksums.txt.bundle` into a
+   temporary directory it removes on exit. Without `--version` it installs the
+   latest release.
+3. Verifies `checksums.txt` with `cosign verify-blob`, pinned to the
+   `release.yml@refs/tags/<tag>` identity and the GitHub Actions OIDC issuer.
+   If `cosign` isn't installed the script refuses. `--skip-signature` installs
+   anyway and prints a warning.
+4. Checks the package's SHA-256 against `checksums.txt`. This is always
+   enforced, including with `--skip-signature`.
+5. Runs `dpkg -i` or `rpm -U`.
+6. Writes `/etc/portwing/config` (mode `0600`, the file the systemd unit reads)
+   and enables and restarts the service.
+
+If the package installs but writing the config or starting the service then
+fails, you can be left with a partial install. Rerun the script with `--force`
+to replace the config, or check `systemctl status portwing` for the reason the
+service didn't start.
+
+The enroll code is single-use and secret, so the script takes it from a file
+(`--enroll-code-file`) or a prompt that doesn't echo, never from an argument
+that would show in `ps` and your shell history. Make the file with `0600`
+permissions before you put the code in it:
+
+```bash
+install -m 0600 /dev/null enroll-code
+cat > enroll-code   # paste the code, press Enter, then Ctrl-D
+```
+
+An enroll code is for Edge mode, so it comes with `--drydock-url`. Leave the
+code out and the script still installs the package, but it won't start the
+service until `/etc/portwing/config` exists. An existing config is kept unless you pass
+`--force`, which saves the old file as `/etc/portwing/config.bak` (mode `0600`) first.
+
+Other options: `--version vX.Y.Z`, `--from-dir DIR` to use release files you
+already downloaded (it still checks them), and `--help`.
+
 ## Install script
 
 `scripts/install.sh` installs the release binary, a config template and a
@@ -126,15 +193,15 @@ Native Linux packages install:
 - `/etc/portwing/` for operator-owned configuration;
 - `/data/stacks/` for Compose stack state.
 
-The package creates no state directory. Signature version 3 needs a writable,
-persistent one for the agent ID and the downgrade locks, and setting `AGENT_ID`
-does not replace it. The agent checks only that the directory is writable, so
-persistence is the operator's responsibility. Without a writable directory the
-agent serves version 2 and legacy signatures only and refuses version 3
-(`agent-id-not-persistent`, or `state-not-writable` when it has an ID). The
-configuration commands below create `/var/lib/portwing`, set `STATE_DIR` in
-`/etc/portwing/config` and add the directory to the unit's `ReadWritePaths` in a
-drop-in.
+Signature version 3 needs a writable, persistent state directory for the agent
+ID and the downgrade locks, and setting `AGENT_ID` does not replace it. The
+packaged unit sets `StateDirectory=portwing`, so systemd creates
+`/var/lib/portwing` (mode `0700`, owned by root) and keeps it writable under
+`ProtectSystem=strict`. Set `STATE_DIR=/var/lib/portwing` in
+`/etc/portwing/config`. Only a custom path needs `install -d` and a
+`ReadWritePaths` drop-in. Without a writable directory the agent serves version
+2 and legacy signatures only and refuses version 3 (`agent-id-not-persistent`,
+or `state-not-writable` when it has an ID).
 The unit sets no `User=`, so it runs as root and root ownership is right; if
 you add a service user, own the directory with it. `AGENT_ID` stays optional. See [Authentication](/authentication#signature-version-3-audience-bound).
 
@@ -143,7 +210,6 @@ Portwing fails closed without authentication, so create the configuration first:
 
 ```bash
 sudo install -d -m 0750 /etc/portwing
-sudo install -d -m 0700 /var/lib/portwing
 sudo sh -c 'umask 077; cat > /etc/portwing/config' <<'EOF'
 TOKEN_FILE=/etc/portwing/token
 PORT=3000
@@ -151,8 +217,6 @@ BIND_ADDRESS=127.0.0.1
 LOG_LEVEL=info
 STATE_DIR=/var/lib/portwing
 EOF
-sudo install -d /etc/systemd/system/portwing.service.d
-printf '[Service]\nReadWritePaths=/var/lib/portwing\n' | sudo tee /etc/systemd/system/portwing.service.d/state.conf >/dev/null
 openssl rand -hex 32 | sudo tee /etc/portwing/token >/dev/null
 sudo chmod 0600 /etc/portwing/config /etc/portwing/token
 sudo systemctl enable --now portwing.service
