@@ -35,6 +35,8 @@ fuzzers=(
 	"FuzzParseAllowlists|./internal/config/"
 	"FuzzParseOperatorConfig|./internal/docker/"
 	"FuzzEnrollerServeHTTP|./internal/auth/"
+	"FuzzParseSourceAllowlist|./internal/config/"
+	"FuzzSourceAllowlistAdmits|./internal/config/"
 )
 
 # --- seed-replay tier (PW-7.37) ----------------------------------------------
