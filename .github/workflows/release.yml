@@ -628,8 +628,13 @@ jobs:
             echo "::error::Draft release ${GITHUB_REF_NAME} has package or bundle assets outside the expected set: ${extra//$'\n'/, }"
             exit 1
           fi
+          # The installer's own inputs ride along: the script, plus the signed
+          # checksums.txt it checks the package against. checksums.txt.bundle
+          # is index 0 of expected, which the slice below skips, so it is
+          # named again here.
+          downloads=("${expected[@]:1}" "checksums.txt.bundle" "checksums.txt" "install-package.sh")
           missing=0
-          for name in "${expected[@]:1}"; do
+          for name in "${downloads[@]}"; do
             asset_id="$(jq -r --arg name "${name}" '[.assets[] | select(.name == $name) | .id] | if length == 1 then .[0] else empty end' <<<"${release}")"
             if [ -z "${asset_id}" ]; then
               echo "::error::Draft release ${GITHUB_REF_NAME} has no unique asset named ${name}."
@@ -651,6 +656,26 @@ jobs:
               --bundle="${package}.bundle" \
               "${package}"
           done
+
+      # The installer is the documented way to install these packages, so it
+      # gets the same keyless check as the packages: the script, and the
+      # checksums.txt it trusts, each against their bundle and the pinned
+      # release.yml signer for this tag. checksums.txt must also list the
+      # script's own hash. Verifying here, on the host, is what lets the
+      # container steps below pass --skip-signature: they mount these same
+      # bytes read-only, and the stock ubuntu image has no CA bundle for
+      # cosign's TUF fetch.
+      - name: Verify install script and checksums signatures
+        run: |
+          set -euo pipefail
+          for file in install-package.sh checksums.txt; do
+            cosign verify-blob \
+              --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/${GITHUB_REF_NAME}" \
+              --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+              --bundle="packages/${file}.bundle" \
+              "packages/${file}"
+          done
+          (cd packages && grep -E '[[:space:]]\*?install-package\.sh$' checksums.txt | sha256sum -c -)
 
       # release.yml's "Attest checksummed release assets" step already attests
       # every entry in dist/checksums.txt (archives, native packages, and
@@ -691,6 +716,40 @@ jobs:
               /usr/bin/portwing version
               test -f /usr/lib/systemd/system/portwing.service
               grep -Fq "ExecStart=/usr/bin/portwing" /usr/lib/systemd/system/portwing.service
+            '
+
+      # Runs the verified install-package.sh itself against the draft's
+      # packages (--from-dir), the way a user would after the documented
+      # verify-then-run. The signatures were checked on the host above, so
+      # --skip-signature is safe here and only the checksum check runs in the
+      # container. No enroll code and no terminal: the script skips enrollment
+      # and, with no systemd in the container, doesn't start the service.
+      - name: Verify installer deb install
+        run: |
+          docker run --rm \
+            --volume "${PWD}/packages:/packages:ro" \
+            --volume "${PWD}/packages/install-package.sh:/installer/install-package.sh:ro" \
+            ubuntu:24.04@sha256:4fbb8e6a8395de5a7550b33509421a2bafbc0aab6c06ba2cef9ebffbc7092d90 \
+            bash -euxo pipefail -c '
+              sh /installer/install-package.sh --from-dir /packages --skip-signature 2>&1 | tee /tmp/installer.log
+              grep -Fq "Checksum verified for portwing_" /tmp/installer.log
+              dpkg -s portwing
+              /usr/bin/portwing version
+              test -f /usr/lib/systemd/system/portwing.service
+            '
+
+      - name: Verify installer rpm install
+        run: |
+          docker run --rm \
+            --volume "${PWD}/packages:/packages:ro" \
+            --volume "${PWD}/packages/install-package.sh:/installer/install-package.sh:ro" \
+            fedora:42@sha256:99e203b80b1c3d8f7e161ec10a68fd02b081ef83a3963553e513c82846b97814 \
+            bash -euxo pipefail -c '
+              sh /installer/install-package.sh --from-dir /packages --skip-signature 2>&1 | tee /tmp/installer.log
+              grep -Fq "Checksum verified for portwing_" /tmp/installer.log
+              rpm -q portwing
+              /usr/bin/portwing version
+              test -f /usr/lib/systemd/system/portwing.service
             '
 
   # Makes a release public. Runs in the Production environment and only after
