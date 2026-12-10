@@ -167,8 +167,12 @@ detect_family() {
 		os_ids=$(. "${OS_RELEASE_FILE}" && printf '%s %s' "${ID:-}" "${ID_LIKE:-}")
 	fi
 	case " ${os_ids} " in
-	*" debian "* | *" ubuntu "*) echo deb; return 0 ;;
-	*" rhel "* | *" fedora "* | *" centos "*) echo rpm; return 0 ;;
+	*" debian "* | *" ubuntu "*)
+		echo deb; return 0
+		;;
+	*" rhel "* | *" fedora "* | *" centos "*)
+		echo rpm; return 0
+		;;
 	esac
 	if [ -z "${os_ids# }" ]; then
 		if command -v dpkg >/dev/null 2>&1; then
