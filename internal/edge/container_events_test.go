@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/codeswhat/portwing/internal/adapter/drydock"
 	"github.com/codeswhat/portwing/internal/config"
 	"github.com/codeswhat/portwing/internal/docker"
+	"github.com/codeswhat/portwing/internal/metrics"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
 
@@ -116,14 +118,90 @@ func TestForwardContainerEventsDropsWhileDisconnected(t *testing.T) {
 	<-done
 }
 
-func TestForwardContainerEventsSkipsAdapterWithoutSupport(t *testing.T) {
-	t.Parallel()
-	c := newWireClient(t, &config.Config{})
-	c.eventSubscribe = func(context.Context) (<-chan docker.DockerEvent, error) {
-		t.Error("subscribed for an adapter that does not forward events")
-		return nil, nil
+// edgeEventCount reads portwing_container_events_total for one event label.
+func edgeEventCount(t *testing.T, event string) uint64 {
+	t.Helper()
+	var b strings.Builder
+	metrics.NewRegistry().WritePrometheus(&b, metrics.EscapeLabelValue)
+	prefix := `portwing_container_events_total{event="` + event + `"} `
+	for _, line := range strings.Split(b.String(), "\n") {
+		if rest, ok := strings.CutPrefix(line, prefix); ok {
+			n, err := strconv.ParseUint(rest, 10, 64)
+			if err != nil {
+				t.Fatalf("parse %q: %v", line, err)
+			}
+			return n
+		}
 	}
-	c.forwardContainerEvents(context.Background())
+	t.Fatalf("no %s series in metrics output", event)
+	return 0
+}
+
+// An adapter that doesn't forward events (generic) still gets a counting-only
+// consumer, so the counter moves exactly once per event. Not parallel: the
+// counters are process-wide.
+func TestForwardContainerEventsCountsForAdapterWithoutSupport(t *testing.T) {
+	c := newWireClient(t, &config.Config{})
+	ch := make(chan docker.DockerEvent, 4)
+	c.eventSubscribe = func(context.Context) (<-chan docker.DockerEvent, error) { return ch, nil }
+	before := edgeEventCount(t, "die")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.forwardContainerEvents(ctx)
+	}()
+	ch <- docker.DockerEvent{Type: "container", Action: "die", Actor: docker.Actor{ID: "abc"}}
+	deadline := time.After(2 * time.Second)
+	for edgeEventCount(t, "die")-before < 1 {
+		select {
+		case <-deadline:
+			t.Fatal("generic adapter event was not counted")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("forwardContainerEvents did not stop on cancel")
+	}
+	if got := edgeEventCount(t, "die") - before; got != 1 {
+		t.Fatalf("die counter moved by %d, want 1", got)
+	}
+}
+
+// The drydock path counts once per event too, not once in the loop and again in
+// the adapter. Not parallel: the counters are process-wide.
+func TestForwardContainerEventsCountsOnceForDrydock(t *testing.T) {
+	ch := make(chan docker.DockerEvent, 4)
+	var subscribes atomic.Int32
+	c := newEventClient(t, ch, &subscribes)
+	sendCh := make(chan protocol.Envelope, 8)
+	c.connMu.Lock()
+	c.sendCh = sendCh
+	c.sendState = &outboundQueueState{}
+	c.connMu.Unlock()
+	before := edgeEventCount(t, "die")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.forwardContainerEvents(ctx)
+	}()
+	ch <- docker.DockerEvent{Type: "container", Action: "die", Actor: docker.Actor{ID: "abc", Attributes: map[string]string{"name": "web"}}}
+	select {
+	case <-sendCh:
+	case <-time.After(time.Second):
+		t.Fatal("no dd:container_event on the tunnel")
+	}
+	cancel()
+	<-done
+	if got := edgeEventCount(t, "die") - before; got != 1 {
+		t.Fatalf("die counter moved by %d, want 1", got)
+	}
 }
 
 // One subscription per Run, however many times the controller connection is

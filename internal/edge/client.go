@@ -556,12 +556,11 @@ func (c *Client) Run(ctx context.Context) error {
 }
 
 // forwardContainerEvents streams raw Docker container events to the adapter
-// while the tunnel is up. It is a no-op when the adapter doesn't forward events.
+// while the tunnel is up. An adapter that doesn't forward events still gets a
+// counting-only consumer, so portwing_container_events_total moves whether or
+// not a controller is connected. RunContainerEvents does the counting, once per
+// event, for both kinds of adapter.
 func (c *Client) forwardContainerEvents(ctx context.Context) {
-	fw, ok := c.adapter.(adapter.ContainerEventAdapter)
-	if !ok {
-		return
-	}
 	subscribe := c.eventSubscribe
 	if subscribe == nil {
 		if c.rawDockerClient == nil {
@@ -569,18 +568,22 @@ func (c *Client) forwardContainerEvents(ctx context.Context) {
 		}
 		subscribe = adapter.DockerEventSubscriber(c.rawDockerClient)
 	}
-	adapter.RunContainerEvents(ctx, subscribe, func(ev docker.DockerEvent) {
-		sender, connected := c.connectedMessageSender()
-		if !connected {
-			if rec, ok := c.adapter.(adapter.ContainerEventRecorder); ok {
-				rec.RecordDockerEvent(ev)
+	handle := func(docker.DockerEvent) {}
+	if fw, ok := c.adapter.(adapter.ContainerEventAdapter); ok {
+		handle = func(ev docker.DockerEvent) {
+			sender, connected := c.connectedMessageSender()
+			if !connected {
+				if rec, ok := c.adapter.(adapter.ContainerEventRecorder); ok {
+					rec.RecordDockerEvent(ev)
+					return
+				}
+				slog.Debug("controller not connected, dropping container event", "action", ev.Action)
 				return
 			}
-			slog.Debug("controller not connected, dropping container event", "action", ev.Action)
-			return
+			fw.OnDockerEvent(ctx, sender, ev)
 		}
-		fw.OnDockerEvent(ctx, sender, ev)
-	})
+	}
+	adapter.RunContainerEvents(ctx, subscribe, handle)
 }
 
 // connectedMessageSender returns a lossy sender bound to one captured outbound
