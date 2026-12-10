@@ -1537,8 +1537,7 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 				writeRoleForbidden(w, role)
 				return
 			}
-			r = r.WithContext(context.WithValue(r.Context(), verifiedKeyIDContextKey{}, keyID))
-			r = r.WithContext(context.WithValue(r.Context(), verifiedRoleContextKey{}, role))
+			r = r.WithContext(context.WithValue(context.WithValue(r.Context(), verifiedKeyIDContextKey{}, keyID), verifiedRoleContextKey{}, role))
 			rw := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
 			if reg != nil {
 				reg.IncInFlight()
