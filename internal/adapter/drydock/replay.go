@@ -215,17 +215,23 @@ func (a *Adapter) ContainerEventDelivered(data json.RawMessage) {
 
 // beginReplaySession starts the replay state for a newly authenticated edge
 // session. Its cursor starts at the delivery watermark, so everything produced
-// after the last event a controller was sent is replayed.
+// after the last event a controller was sent is replayed, except what was sent
+// directly on this very connection before the session began (the first
+// connection's queue is published a moment before OnConnect), which would
+// otherwise go out twice. That exemption is consumed here: if the connection
+// dies before the frame is written, the watermark never reached it, so the next
+// session replays it.
 func (a *Adapter) beginReplaySession(ctx context.Context, sender adapter.MessageSender) *replaySession {
 	s := &replaySession{
 		ctx:     ctx,
 		sender:  sender,
-		cursor:  a.eventRing().deliveredSeq(),
 		running: true,
 	}
 	a.sessMu.Lock()
+	defer a.sessMu.Unlock()
+	s.cursor = max(a.eventRing().deliveredSeq(), a.directSeq)
+	a.directSeq = 0
 	a.sess = s
-	a.sessMu.Unlock()
 	return s
 }
 

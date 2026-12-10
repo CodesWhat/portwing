@@ -700,7 +700,9 @@ Two gaps are covered:
   resume. Until that catch-up finishes new events are only recorded, so an event
   is sent at most once per session. Standard mode tracks one watermark for all
   SSE clients: a second controller connecting later is not sent what the first
-  already took.
+  already took. An SSE client whose buffer is full when a container event
+  arrives is closed rather than skipped, so it reconnects and the replay resends
+  what it missed.
 - *Docker socket.* When the Docker event stream reconnects it asks
   `/events?since=<seconds>.<nanoseconds>` from the last event it processed (or
   from when it last connected, if none). Events from the outage are delivered

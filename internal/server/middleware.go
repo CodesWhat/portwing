@@ -1757,6 +1757,14 @@ func (sr *statusRecorder) Flush() {
 	}
 }
 
+// FlushError reports a failed flush. http.ResponseController prefers it to
+// Flush, which has no return value, so without it a stream handler that checks
+// the flush (SSE does, before counting an event as delivered) would always see
+// success through this wrapper.
+func (sr *statusRecorder) FlushError() error {
+	return http.NewResponseController(sr.ResponseWriter).Flush()
+}
+
 func (sr *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if hj, ok := sr.ResponseWriter.(http.Hijacker); ok {
 		return hj.Hijack()

@@ -415,11 +415,13 @@ func (b *SSEBroadcaster) broadcast(data []byte) {
 
 // broadcastFrame is broadcast for a frame that may carry a replay seq. A
 // replaying client, or one whose cursor is already at or past seq, skips a
-// sequenced frame.
+// sequenced frame. A client whose buffer is full is dropped for a sequenced
+// frame instead of skipping it: a later event that flushed would move the
+// delivery watermark past the one it missed, so the client is closed and
+// reconnects, and the replay resends from the watermark.
 func (b *SSEBroadcaster) broadcastFrame(data []byte, seq uint64) {
+	var evict []string
 	b.mu.RLock()
-	defer b.mu.RUnlock()
-
 	for _, client := range b.clients {
 		if seq != 0 && (client.replaying.Load() || seq <= client.cursor.Load()) {
 			continue
@@ -430,8 +432,17 @@ func (b *SSEBroadcaster) broadcastFrame(data []byte, seq uint64) {
 				client.cursor.Store(seq)
 			}
 		default:
+			if seq != 0 {
+				slog.Warn("SSE client buffer full, closing it so it replays on reconnect", "clientId", client.id)
+				evict = append(evict, client.id)
+				continue
+			}
 			slog.Warn("SSE client buffer full, dropping event", "clientId", client.id)
 		}
+	}
+	b.mu.RUnlock()
+	for _, id := range evict {
+		b.removeClient(id)
 	}
 }
 

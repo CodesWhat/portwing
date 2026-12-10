@@ -3002,6 +3002,12 @@ func (d *deadlineResponseWriter) Flush() {
 	_ = d.rc.Flush()
 }
 
+// FlushError is Flush that reports the failure, for http.ResponseController.
+func (d *deadlineResponseWriter) FlushError() error {
+	d.arm()
+	return d.rc.Flush()
+}
+
 // Unwrap supports http.ResponseController.
 func (d *deadlineResponseWriter) Unwrap() http.ResponseWriter { return d.ResponseWriter }
 

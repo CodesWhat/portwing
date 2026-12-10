@@ -886,3 +886,77 @@ func TestSSEReplaySendsEventRecordedBeforeItFlipsLive(t *testing.T) {
 		t.Fatalf("body = %q replaying = %v", w.body.String(), client.replaying.Load())
 	}
 }
+
+// A sequenced frame that finds the client's buffer full closes the client
+// instead of being skipped. Otherwise a later event that flushed would move the
+// watermark past it, and the reconnect could never resend it.
+func TestSSEFullBufferClosesClientAndReconnectReplaysTheDroppedEvent(t *testing.T) {
+	t.Parallel()
+	a := NewAdapter(nil, "agent", AgentInfo{})
+	const t0 = 1_700_000_000_000_000_000
+	slow := &SSEClient{id: "slow", events: make(chan sseFrame, 1)}
+	a.sse.mu.Lock()
+	a.sse.clients[slow.id] = slow
+	a.sse.mu.Unlock()
+
+	a.OnDockerEvent(context.Background(), nil, replayEvent("die", "one", t0+1)) // fills the buffer
+	a.OnDockerEvent(context.Background(), nil, replayEvent("die", "two", t0+2)) // finds it full
+	a.OnDockerEvent(context.Background(), nil, replayEvent("die", "three", t0+3))
+
+	if n := clientCount(a); n != 0 {
+		t.Fatalf("%d clients still registered, want the full one closed", n)
+	}
+	// What ServeHTTP would do: write the buffered frame, then see the channel close.
+	frame, ok := <-slow.events
+	if !ok || frame.seq != 1 {
+		t.Fatalf("buffered frame = %+v ok=%v, want seq 1", frame, ok)
+	}
+	a.eventRing().markDelivered(frame.seq)
+	if _, ok := <-slow.events; ok {
+		t.Fatal("client channel still open")
+	}
+	if got := a.eventRing().deliveredSeq(); got != 1 {
+		t.Fatalf("watermark = %d, want 1 (the dropped event was never flushed)", got)
+	}
+
+	reconnect, closeReconnect := openSSE(t, a)
+	defer closeReconnect()
+	for _, want := range []string{"two:1700000000000000002:die", "three:1700000000000000003:die"} {
+		key, msg, _ := reconnect.nextContainerEvent()
+		if key != want || !msg.Replayed {
+			t.Fatalf("reconnect replayed %+v, want %s", msg, want)
+		}
+	}
+}
+
+// A frame sent directly on the first connection, before OnConnect, is not sent
+// again by that connection's own replay. If the connection dies before the
+// frame is written, the next session replays it.
+func TestDirectSendIsNotRepeatedByItsOwnSessionButReplayedByTheNext(t *testing.T) {
+	t.Parallel()
+	a := replayAdapter(t)
+	first := &eventSink{}
+	a.OnDockerEvent(context.Background(), first, replayEvent("die", "web", 1_700_000_000_000_000_001))
+	if got := first.events(); len(got) != 1 || got[0].Replayed {
+		t.Fatalf("direct send = %+v, want one live frame", got)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := a.OnConnect(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if got := first.events(); len(got) != 1 {
+		t.Fatalf("sink has %d copies after OnConnect, want exactly one: %v", len(got), keysOf(got))
+	}
+	cancel()
+
+	// The socket never wrote it, so the watermark is untouched and the next
+	// session sends it again.
+	next := &eventSink{}
+	if err := a.OnConnect(context.Background(), next); err != nil {
+		t.Fatal(err)
+	}
+	if got := next.events(); len(got) != 1 || !got[0].Replayed || got[0].DedupeKey != "web:1700000000000000001:die" {
+		t.Fatalf("next session replayed %+v", got)
+	}
+}
