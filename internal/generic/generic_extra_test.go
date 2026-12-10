@@ -128,6 +128,36 @@ func TestHandleContainerLogsDockerError(t *testing.T) {
 	}
 }
 
+// TestHandleContainerLogsMalformedID checks that an id failing the container
+// ref validation is a 400 and never reaches the daemon, while a well-formed id
+// the daemon doesn't know stays a 404 (TestHandleContainerLogsDockerError).
+func TestHandleContainerLogsMalformedID(t *testing.T) {
+	t.Parallel()
+
+	client, calls, shutdown := newTestDockerClient(t)
+	defer shutdown()
+
+	a := New(client, "test-agent")
+
+	for _, id := range []string{"../etc/passwd", "c/logs", "-leading", "c d", strings.Repeat("a", 129)} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/containers/x/logs", nil)
+		req.SetPathValue("id", id)
+		rec := httptest.NewRecorder()
+
+		a.handleContainerLogs(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("id %q: want 400, got %d", id, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "getting logs") {
+			t.Fatalf("id %q: expected the adapter's error body, got %q", id, rec.Body.String())
+		}
+	}
+	if n := calls.logsCalls.Load(); n != 0 {
+		t.Fatalf("malformed ids reached the daemon %d times", n)
+	}
+}
+
 // TestHandleContainerLogsFollow exercises the follow=true path (line 47).
 func TestHandleContainerLogsFollow(t *testing.T) {
 	t.Parallel()

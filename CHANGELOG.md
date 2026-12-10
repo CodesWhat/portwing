@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A malformed container id now returns `400` instead of `500` on the generic container-logs route, and on the Drydock container delete route, which shares the mapping. Valid ids the daemon doesn't know still return `404`.
 - Edge mode with `ADAPTER=generic` now counts `portwing_container_events_total` too. The edge client skipped the Docker event stream for adapters that don't forward events, so the counter never moved.
 - `portwing_container_events_total` now counts from agent start under `ADAPTER=generic` in Standard mode too. It only moved while an SSE client was connected, because the count lived in the per-subscriber event pump. The agent now reads the Docker event stream for the counter whether or not any client is subscribed.
 - An edge agent shutting down on SIGTERM now sends the controller close 1000 "shutdown", as the docs say. It used to drop the socket before the close frame went out, so the controller saw an abnormal close (1006).
