@@ -489,8 +489,9 @@ func (c *Client) Run(ctx context.Context) error {
 	}()
 
 	// One Docker event subscription per Run, outside the reconnect loop. It
-	// outlives controller reconnects; events that fire while the tunnel is down
-	// are dropped and the poll-diff inventory covers final state.
+	// outlives controller reconnects. Events that fire while the tunnel is down
+	// are held by the adapter and replayed on the next session, and the stream
+	// itself backfills across a Docker socket gap.
 	go c.forwardContainerEvents(ctx)
 
 	delay := time.Duration(c.cfg.ReconnectDelay) * time.Second
@@ -571,6 +572,10 @@ func (c *Client) forwardContainerEvents(ctx context.Context) {
 	adapter.RunContainerEvents(ctx, subscribe, func(ev docker.DockerEvent) {
 		sender, connected := c.connectedMessageSender()
 		if !connected {
+			if rec, ok := c.adapter.(adapter.ContainerEventRecorder); ok {
+				rec.RecordDockerEvent(ev)
+				return
+			}
 			slog.Debug("controller not connected, dropping container event", "action", ev.Action)
 			return
 		}
@@ -2443,7 +2448,7 @@ func (c *Client) sendLossyTypedMessageTo(target outboundTarget, msgType string, 
 
 	if target.ch == nil || target.state == nil {
 		slog.Debug("dropping best-effort message, no send queue", "type", msgType)
-		return nil
+		return adapter.ErrMessageDropped
 	}
 	var reason string
 	switch target.state.enqueueBelowBulkMark(target.ch, env) {
@@ -2460,7 +2465,7 @@ func (c *Client) sendLossyTypedMessageTo(target outboundTarget, msgType string, 
 		c.metrics.IncDroppedEvent()
 	}
 	slog.Debug("dropping best-effort message", "type", msgType, "reason", reason)
-	return nil
+	return adapter.ErrMessageDropped
 }
 
 func (s *outboundQueueState) enqueue(ch chan protocol.Envelope, env protocol.Envelope) outboundEnqueueResult {
@@ -2685,7 +2690,19 @@ func (c *Client) sendPump(ctx, shutdownCtx context.Context, conn *websocket.Conn
 				return
 			}
 			state.release(env)
+			if env.Type == protocol.TypeDDContainerEvent {
+				c.noteContainerEventWritten(env.Data)
+			}
 		}
+	}
+}
+
+// noteContainerEventWritten tells an adapter that replays container events that
+// one reached the controller socket, so its replay watermark only moves past
+// events that really left the agent.
+func (c *Client) noteContainerEventWritten(data json.RawMessage) {
+	if obs, ok := c.adapter.(adapter.ContainerEventDeliveryObserver); ok {
+		obs.ContainerEventDelivered(data)
 	}
 }
 
@@ -2983,6 +3000,12 @@ func (d *deadlineResponseWriter) Write(p []byte) (int, error) {
 func (d *deadlineResponseWriter) Flush() {
 	d.arm()
 	_ = d.rc.Flush()
+}
+
+// FlushError is Flush that reports the failure, for http.ResponseController.
+func (d *deadlineResponseWriter) FlushError() error {
+	d.arm()
+	return d.rc.Flush()
 }
 
 // Unwrap supports http.ResponseController.

@@ -76,6 +76,16 @@ type Adapter struct {
 
 	logStreamsMu sync.Mutex
 	logStreams   map[string]activeContainerLogStream
+
+	// ring keeps produced dd:container-event payloads for replay after a
+	// controller or Docker socket gap; sess is the current edge session's
+	// replay state, guarded by sessMu. See replay.go.
+	ring     *eventRing
+	ringOnce sync.Once
+	sessMu   sync.Mutex
+	sess     *replaySession
+	// directSeq is the newest seq sent while no session existed; sessMu guards it.
+	directSeq uint64
 }
 
 type activeContainerLogStream struct {
@@ -87,9 +97,13 @@ type activeContainerLogStream struct {
 // runtime details reported to the controller in the dd:ack event.
 func NewAdapter(dockerClient *docker.Client, agentName string, info AgentInfo) *Adapter {
 	cm := adapter.NewContainerManager(dockerClient, agentName, ParseLabels)
+	ring := newEventRing()
+	sse := NewSSEBroadcaster(cm, protocol.AgentVersion, info)
+	sse.replay = ring
 	return &Adapter{
 		containers:   cm,
-		sse:          NewSSEBroadcaster(cm, protocol.AgentVersion, info),
+		sse:          sse,
+		ring:         ring,
 		dockerClient: dockerClient,
 		messageSem:   make(chan struct{}, defaultMessageHandlerConcurrency),
 		legacyLogSem: make(chan struct{}, 1),
@@ -107,6 +121,7 @@ func capabilities() []string {
 		"dd:container-event",
 		"dd:logs",
 		protocol.CapRequestTimeout,
+		protocol.CapEventReplay,
 	}
 }
 
@@ -124,6 +139,13 @@ func (a *Adapter) PollInterval() int { return 0 }
 // an edge-mode connection is established. Controllers must know which fields
 // they own before ingesting Portwing's raw container state.
 func (a *Adapter) OnConnect(ctx context.Context, sender adapter.MessageSender) error {
+	// The session is authenticated by now. Live container events are held back
+	// until the replay of the ones missed since the last delivery has caught up,
+	// which runs after the inventory sync so the controller knows the containers
+	// first.
+	session := a.beginReplaySession(ctx, sender)
+	defer a.runReplay(session)
+
 	a.sendComponentSync(sender)
 
 	// The sync is sent while the inventory operation is still held, so a
@@ -189,17 +211,18 @@ func (a *Adapter) OnContainerRefresh(ctx context.Context, sender adapter.Message
 // OnDockerEvent forwards one raw Docker container event as dd:container_event.
 // Edge mode (sender non-nil) sends it over the tunnel; standard mode broadcasts
 // it over SSE. Neither path blocks. The forwarded set matches the inventory:
-// BuildInventory and Refresh apply no filter, so neither does this.
+// BuildInventory and Refresh apply no filter, so neither does this. Every
+// forwarded event is also kept in the replay ring (see replay.go).
 func (a *Adapter) OnDockerEvent(_ context.Context, sender adapter.MessageSender, event docker.DockerEvent) {
-	msg, ok := ContainerEventFromDocker(event)
+	entry, ok := a.recordEvent(event)
 	if !ok {
 		return
 	}
 	if sender != nil {
-		a.sendTypedMessage(sender, protocol.TypeDDContainerEvent, msg)
+		a.sendLiveEvent(sender, entry)
 		return
 	}
-	a.sse.BroadcastContainerEvent(msg)
+	a.sse.broadcastContainerEvent(entry.seq, entry.msg)
 }
 
 // HandleMessage handles Drydock-specific WebSocket message types.

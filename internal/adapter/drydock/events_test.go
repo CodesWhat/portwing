@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -146,8 +147,19 @@ func TestContainerEventFromDocker(t *testing.T) {
 			if ok != tt.wantOK {
 				t.Fatalf("ok = %v, want %v", ok, tt.wantOK)
 			}
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Fatalf("message = %+v, want %+v", got, tt.want)
+			want := tt.want
+			if tt.wantOK {
+				// Every forwarded event is stamped with its identity; the
+				// dedicated tests below pin the exact strings.
+				nano := tt.event.TimeNano
+				if nano == 0 {
+					nano = tt.event.Time * 1e9
+				}
+				want.TimeNano = strconv.FormatInt(nano, 10)
+				want.DedupeKey = want.ContainerID + ":" + want.TimeNano + ":" + want.Action
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("message = %+v, want %+v", got, want)
 			}
 		})
 	}
@@ -160,7 +172,7 @@ func TestContainerEventMessageJSONShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"containerId":"abc","name":"web","action":"die","exitCode":137,"time":1700000000123}`
+	const want = `{"containerId":"abc","name":"web","action":"die","exitCode":137,"time":1700000000123,"timeNano":"1700000000123456789","dedupeKey":"abc:1700000000123456789:die"}`
 	if string(raw) != want {
 		t.Fatalf("json = %s, want %s", raw, want)
 	}
@@ -265,7 +277,7 @@ func TestOnDockerEventFilterParityWithInventory(t *testing.T) {
 func TestOnDockerEventStandardBroadcastsSSE(t *testing.T) {
 	t.Parallel()
 	a := NewAdapter(nil, "agent", AgentInfo{})
-	client := &SSEClient{id: "c1", events: make(chan []byte, 4)}
+	client := &SSEClient{id: "c1", events: make(chan sseFrame, 4)}
 	a.sse.mu.Lock()
 	a.sse.clients[client.id] = client
 	a.sse.mu.Unlock()
@@ -273,7 +285,8 @@ func TestOnDockerEventStandardBroadcastsSSE(t *testing.T) {
 	a.OnDockerEvent(context.Background(), nil, containerEvent("oom", "abc", map[string]string{"name": "web"}))
 
 	select {
-	case raw := <-client.events:
+	case frame := <-client.events:
+		raw := frame.data
 		var got struct {
 			Type string                           `json:"type"`
 			Data protocol.DDContainerEventMessage `json:"data"`
@@ -298,8 +311,8 @@ func TestBroadcastContainerEventNeverBlocks(t *testing.T) {
 	b.BroadcastContainerEvent(msg)
 
 	// Slow consumer with a full buffer: drops instead of blocking.
-	slow := &SSEClient{id: "slow", events: make(chan []byte, 1)}
-	slow.events <- []byte("occupied")
+	slow := &SSEClient{id: "slow", events: make(chan sseFrame, 1)}
+	slow.events <- sseFrame{data: []byte("occupied")}
 	b.mu.Lock()
 	b.clients[slow.id] = slow
 	b.mu.Unlock()

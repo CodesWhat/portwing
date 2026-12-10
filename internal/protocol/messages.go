@@ -325,6 +325,12 @@ type DDContainerRemovedMessage struct {
 // carries the daemon's restarting attribute (Docker API 1.57+) unchanged on
 // die, and is omitted when the daemon doesn't send it. Time is Unix
 // milliseconds.
+//
+// TimeNano is Docker's timeNano as a decimal string (a JSON number would lose
+// precision past 2^53) and DedupeKey is "<containerId>:<timeNano>:<action>",
+// the key a controller uses to drop an event it already has. Replayed is true
+// only on a catch-up event: one re-sent after a controller or Docker socket
+// gap. It is omitted on a live event.
 type DDContainerEventMessage struct {
 	ContainerID     string            `json:"containerId"`
 	Name            string            `json:"name"`
@@ -333,6 +339,9 @@ type DDContainerEventMessage struct {
 	OOMKilled       *bool             `json:"oomKilled,omitempty"`
 	ActorAttributes map[string]string `json:"actorAttributes,omitempty"`
 	Time            int64             `json:"time"`
+	TimeNano        string            `json:"timeNano,omitempty"`
+	DedupeKey       string            `json:"dedupeKey,omitempty"`
+	Replayed        bool              `json:"replayed,omitempty"`
 }
 
 type DDComponentSyncMessage struct {

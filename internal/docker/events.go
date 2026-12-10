@@ -6,11 +6,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 )
+
+// seenEventKeys bounds the dedupe set that keeps a since-backfill from handing
+// the consumer an event it already processed. A reconnect re-reads at most the
+// events at the since boundary, so a few thousand keys is far more than needed.
+const seenEventKeys = 2048
 
 var allowedActions = map[string]bool{
 	"create":        true,
@@ -37,6 +44,44 @@ type DockerEvent struct {
 	Actor    Actor  `json:"Actor"`
 	Time     int64  `json:"time"`
 	TimeNano int64  `json:"timeNano"`
+
+	// Replayed marks an event fetched through the since= backfill after the
+	// stream reconnected, rather than one that arrived live. It is set by
+	// EventStream, never decoded from Docker.
+	Replayed bool `json:"-"`
+}
+
+// Nano returns the event time in Unix nanoseconds, falling back to the
+// seconds-resolution time field older daemons send.
+func (e DockerEvent) Nano() int64 {
+	if e.TimeNano != 0 {
+		return e.TimeNano
+	}
+	return e.Time * int64(time.Second)
+}
+
+// ContainerID returns the container the event is about.
+func (e DockerEvent) ContainerID() string {
+	if e.Actor.ID != "" {
+		return e.Actor.ID
+	}
+	return e.ID
+}
+
+// DedupeKey returns "<id>:<timeNano>:<action>" with timeNano as a decimal
+// string, the identity a consumer uses to drop an event it has already seen.
+func (e DockerEvent) DedupeKey() string {
+	action := e.Action
+	if action == "" {
+		action = e.Status
+	}
+	return e.ContainerID() + ":" + strconv.FormatInt(e.Nano(), 10) + ":" + action
+}
+
+// FormatEventsSince renders Unix nanoseconds in the "<seconds>.<nanoseconds>"
+// form Docker's /events since parameter accepts.
+func FormatEventsSince(nano int64) string {
+	return fmt.Sprintf("%d.%09d", nano/int64(time.Second), nano%int64(time.Second))
 }
 
 type Actor struct {
@@ -50,6 +95,43 @@ type EventStream struct {
 	initialDelay time.Duration
 	maxDelay     time.Duration
 	after        func(time.Duration) <-chan time.Time
+
+	// now is the wall clock used to bound a since-backfill; nil means time.Now.
+	now func() time.Time
+
+	// cursor is the newest event time (Unix nanoseconds) the stream has
+	// processed, or the moment it started or last connected before any event.
+	// A reconnect asks Docker for everything since it. Only the run goroutine
+	// touches the fields below.
+	cursor    int64
+	attempted bool
+	seen      map[string]struct{}
+	seenOrder []string
+}
+
+func (es *EventStream) clock() time.Time {
+	if es.now != nil {
+		return es.now()
+	}
+	return time.Now()
+}
+
+// rememberKey records key and reports whether it was already known. The set is
+// bounded, evicting oldest first.
+func (es *EventStream) rememberKey(key string) bool {
+	if _, dup := es.seen[key]; dup {
+		return true
+	}
+	if es.seen == nil {
+		es.seen = make(map[string]struct{}, seenEventKeys)
+	}
+	es.seen[key] = struct{}{}
+	es.seenOrder = append(es.seenOrder, key)
+	if len(es.seenOrder) > seenEventKeys {
+		delete(es.seen, es.seenOrder[0])
+		es.seenOrder = es.seenOrder[1:]
+	}
+	return false
 }
 
 // NewEventStream creates an EventStream that will reconnect with exponential
@@ -118,7 +200,19 @@ func (es *EventStream) run(ctx context.Context, ch chan<- DockerEvent) {
 }
 
 func (es *EventStream) readEvents(ctx context.Context, ch chan<- DockerEvent) error {
-	body, err := es.client.GetEvents(ctx)
+	// The first attempt streams live events only. Every later one asks Docker
+	// for what happened since the last event this stream processed, so events
+	// fired while the socket was down are fetched instead of lost.
+	requestedAt := es.clock().UnixNano()
+	if es.cursor == 0 {
+		es.cursor = requestedAt
+	}
+	since := ""
+	if es.attempted {
+		since = FormatEventsSince(es.cursor)
+	}
+	es.attempted = true
+	body, err := es.client.GetEventsSince(ctx, since)
 	if err != nil {
 		return err
 	}
@@ -138,8 +232,22 @@ func (es *EventStream) readEvents(ctx context.Context, ch chan<- DockerEvent) er
 			return err
 		}
 
+		if n := event.Nano(); n > es.cursor {
+			es.cursor = n
+		}
+
 		if !isAllowedAction(event.Action) {
 			continue
+		}
+
+		// A since-backfill can re-send events at its boundary; drop any this
+		// stream already delivered so neither a consumer nor the event
+		// counters see it twice. Seconds-only events have no unique key.
+		if event.TimeNano != 0 && es.rememberKey(event.DedupeKey()) {
+			continue
+		}
+		if since != "" && event.Nano() < requestedAt {
+			event.Replayed = true
 		}
 
 		select {

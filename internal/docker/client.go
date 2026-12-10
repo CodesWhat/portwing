@@ -786,7 +786,19 @@ func (c *Client) ResizeExec(ctx context.Context, execID string, cols, rows int) 
 // GetEvents opens a streaming connection to the Docker events endpoint,
 // filtered to container events. The caller must close the returned ReadCloser.
 func (c *Client) GetEvents(ctx context.Context) (io.ReadCloser, error) {
-	resp, err := c.DoStream(ctx, http.MethodGet, "/events?type=container", nil)
+	return c.GetEventsSince(ctx, "")
+}
+
+// GetEventsSince is GetEvents with Docker's since parameter: the daemon replays
+// events it still holds from that timestamp, then streams live ones. since is
+// in Docker's "<seconds>.<nanoseconds>" form (see FormatEventsSince); empty
+// means live events only.
+func (c *Client) GetEventsSince(ctx context.Context, since string) (io.ReadCloser, error) {
+	path := "/events?type=container"
+	if since != "" {
+		path += "&since=" + url.QueryEscape(since)
+	}
+	resp, err := c.DoStream(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, fmt.Errorf("docker events: %w", err)
 	}

@@ -674,9 +674,50 @@ attribute, and is omitted when absent. `oomKilled` (`true`) appears only on
 when `timeNano` is 0). `name` has no leading slash. A user stop emits `kill`,
 `die`, `stop`; Portwing forwards the `die` and the `stop` as two messages and
 never dedupes a `stop` that follows a `die`. Events are sent as they happen
-and are not replayed after a Docker event-stream reconnect or while no
-controller is connected; the inventory poll still reports final state. Older
-controllers ignore the unknown type.
+and, with the `event-replay` capability (always advertised by the Drydock
+adapter), replayed after a gap; see below. The inventory poll still reports
+final state. Older controllers ignore the unknown type.
+
+**Event replay (`event-replay`).** Every `dd:container_event` and
+`dd:container-event`, live or replayed, carries `timeNano` (Docker's `timeNano`
+as a decimal string, since a JSON number loses precision past 2^53) and
+`dedupeKey` (`<containerId>:<timeNano>:<action>`). `replayed: true` is set only
+on catch-up events and omitted on live ones. `event-replay` is advertised
+additively in the Edge `hello`, `/_portwing/info` and `dd:ack`. A controller
+drops an event whose `dedupeKey` it already holds.
+
+```json
+{"containerId":"abc123","name":"web","action":"die","exitCode":137,"time":1749820800123,"timeNano":"1749820800123456789","dedupeKey":"abc123:1749820800123456789:die","replayed":true}
+```
+
+Two gaps are covered:
+
+- *Controller link.* The agent keeps the produced payloads in a bounded
+  in-memory ring (512 events, 1 MiB of encoded payload and 15 minutes, oldest
+  evicted first; fixed, not configurable) and tracks the newest event it wrote
+  to a controller session (the Edge send pump, or the SSE response writer, has
+  written it; an event still queued when the link dropped does not count). When
+  a new session is authenticated, Edge after the `hello`/`welcome` and the
+  initial sync, SSE after `dd:ack` and `dd:watcher-snapshot`, every ring event
+  newer than that is sent in order with `replayed: true`, then live events
+  resume. Until that catch-up finishes new events are only recorded, so an event
+  is sent at most once per session. Standard mode tracks one watermark for all
+  SSE clients: a second controller connecting later is not sent what the first
+  already took. An SSE client whose buffer is full when a container event
+  arrives is closed rather than skipped, so it reconnects and the replay resends
+  what it missed.
+- *Docker socket.* When the Docker event stream reconnects it asks
+  `/events?since=<seconds>.<nanoseconds>` from the last event it processed (or
+  from when it last connected, if none). Events from the outage are delivered
+  with `replayed: true`; one is a backfill when its time is before the moment
+  the reconnect was requested. The daemon re-sends the event at the boundary, so
+  the stream drops any it already delivered (by `dedupeKey`, last 2048 kept).
+
+`portwing_container_events_total` counts each Docker event once, when the
+stream first delivers it, so a backfilled event counts once and a re-sent one
+not at all. Replay to a controller doesn't touch the counters. Nothing is
+persisted: the ring is lost on agent restart, and events older than 15 minutes
+or beyond the bounds are not replayed.
 
 ## 11. Security Model
 

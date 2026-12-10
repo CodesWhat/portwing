@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,7 +28,22 @@ const sseHeartbeatInterval = 15 * time.Second
 
 type SSEClient struct {
 	id     string
-	events chan []byte
+	events chan sseFrame
+
+	// replaying is true from registration until the catch-up of missed
+	// container events has drained the ring; live container events skip a
+	// replaying client because that catch-up sends them. cursor is the newest
+	// container-event seq handed to the client.
+	replaying atomic.Bool
+	cursor    atomic.Uint64
+}
+
+// sseFrame is one queued SSE payload. seq is the replay seq of a container
+// event, or 0 for any other frame; it lets ServeHTTP advance the replay
+// watermark once the frame is actually written.
+type sseFrame struct {
+	data []byte
+	seq  uint64
 }
 
 // ContainerProvider supplies the current container inventory for SSE payloads.
@@ -57,6 +73,9 @@ type SSEBroadcaster struct {
 	// heartbeatInterval controls how often ServeHTTP writes the keepalive
 	// comment. Overridable per-instance in tests.
 	heartbeatInterval time.Duration
+
+	// replay holds the container events kept for catch-up; nil disables it.
+	replay *eventRing
 }
 
 func NewSSEBroadcaster(manager ContainerProvider, agentVersion string, info AgentInfo) *SSEBroadcaster {
@@ -90,7 +109,13 @@ func (b *SSEBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	client := &SSEClient{
 		id:     uuid.New().String(),
-		events: make(chan []byte, 64),
+		events: make(chan sseFrame, 64),
+	}
+	if b.replay != nil {
+		// Everything after the last event any controller was sent is replayed
+		// to this one, so live container events wait for that catch-up.
+		client.cursor.Store(b.replay.deliveredSeq())
+		client.replaying.Store(true)
 	}
 
 	b.mu.Lock()
@@ -118,7 +143,14 @@ func (b *SSEBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 	}
 
-	// Stream events until client disconnects.
+	if b.replay != nil && !b.replayMissedEvents(w, client) {
+		b.removeClient(client.id)
+		return
+	}
+
+	// Stream events until client disconnects. rc reports a flush that failed, so
+	// a frame is only counted as delivered once it has left the response buffer.
+	rc := http.NewResponseController(w)
 	ctx := r.Context()
 	heartbeat := time.NewTicker(b.heartbeatInterval)
 	defer heartbeat.Stop()
@@ -135,16 +167,59 @@ func (b *SSEBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			flusher.Flush()
-		case data, ok := <-client.events:
+		case frame, ok := <-client.events:
 			if !ok {
 				return
 			}
-			event := fmt.Sprintf("data: %s\n\n", data)
+			event := fmt.Sprintf("data: %s\n\n", frame.data)
 			if _, err := w.Write([]byte(event)); err != nil {
 				b.removeClient(client.id)
 				return
 			}
-			flusher.Flush()
+			if err := rc.Flush(); err != nil {
+				b.removeClient(client.id)
+				return
+			}
+			if frame.seq != 0 && b.replay != nil {
+				b.replay.markDelivered(frame.seq)
+			}
+		}
+	}
+}
+
+// replayMissedEvents writes every held container event past the client's cursor,
+// oldest first and flagged replayed, then clears the client's replaying flag so
+// live events flow. The final emptiness check and the flip happen under b.mu,
+// which broadcast also holds while it decides to skip a replaying client, so an
+// event recorded meanwhile is sent here or live, never both. It returns false
+// when a write fails.
+func (b *SSEBroadcaster) replayMissedEvents(w http.ResponseWriter, client *SSEClient) bool {
+	rc := http.NewResponseController(w)
+	for {
+		entries := b.replay.after(client.cursor.Load())
+		if len(entries) == 0 {
+			b.mu.Lock()
+			entries = b.replay.after(client.cursor.Load())
+			if len(entries) == 0 {
+				client.replaying.Store(false)
+				b.mu.Unlock()
+				return true
+			}
+			b.mu.Unlock()
+		}
+		for _, e := range entries {
+			msg := e.msg
+			msg.Replayed = true
+			// The payload holds only strings, ints and pointers, so Marshal can't fail.
+			data, _ := json.Marshal(map[string]any{"type": "dd:container-event", "data": msg})
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+				return false
+			}
+			if err := rc.Flush(); err != nil {
+				return false
+			}
+			client.cursor.Store(e.seq)
+			b.replay.markDelivered(e.seq)
 		}
 	}
 }
@@ -310,6 +385,13 @@ func (b *SSEBroadcaster) BroadcastContainerRemoved(id, name string) {
 // buffer is full drops it too (see broadcast), so the Docker event reader never
 // blocks.
 func (b *SSEBroadcaster) BroadcastContainerEvent(msg protocol.DDContainerEventMessage) {
+	b.broadcastContainerEvent(0, msg)
+}
+
+// broadcastContainerEvent is BroadcastContainerEvent for an event held in the
+// replay ring under seq (0 for none). A client that is still catching up skips
+// it, because the catch-up reads it from the ring.
+func (b *SSEBroadcaster) broadcastContainerEvent(seq uint64, msg protocol.DDContainerEventMessage) {
 	b.mu.RLock()
 	n := len(b.clients)
 	b.mu.RUnlock()
@@ -323,20 +405,44 @@ func (b *SSEBroadcaster) BroadcastContainerEvent(msg protocol.DDContainerEventMe
 	}
 	// The payload holds only strings, ints and pointers, so Marshal can't fail.
 	data, _ := json.Marshal(event)
-	b.broadcast(data)
+	b.broadcastFrame(data, seq)
 }
 
 // broadcast sends raw data to all connected SSE clients.
 func (b *SSEBroadcaster) broadcast(data []byte) {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
+	b.broadcastFrame(data, 0)
+}
 
+// broadcastFrame is broadcast for a frame that may carry a replay seq. A
+// replaying client, or one whose cursor is already at or past seq, skips a
+// sequenced frame. A client whose buffer is full is dropped for a sequenced
+// frame instead of skipping it: a later event that flushed would move the
+// delivery watermark past the one it missed, so the client is closed and
+// reconnects, and the replay resends from the watermark.
+func (b *SSEBroadcaster) broadcastFrame(data []byte, seq uint64) {
+	var evict []string
+	b.mu.RLock()
 	for _, client := range b.clients {
+		if seq != 0 && (client.replaying.Load() || seq <= client.cursor.Load()) {
+			continue
+		}
 		select {
-		case client.events <- data:
+		case client.events <- sseFrame{data: data, seq: seq}:
+			if seq != 0 {
+				client.cursor.Store(seq)
+			}
 		default:
+			if seq != 0 {
+				slog.Warn("SSE client buffer full, closing it so it replays on reconnect", "clientId", client.id)
+				evict = append(evict, client.id)
+				continue
+			}
 			slog.Warn("SSE client buffer full, dropping event", "clientId", client.id)
 		}
+	}
+	b.mu.RUnlock()
+	for _, id := range evict {
+		b.removeClient(id)
 	}
 }
 
