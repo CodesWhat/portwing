@@ -4,7 +4,12 @@
 
 package docker
 
-import "testing"
+import (
+	"os/exec"
+	"syscall"
+	"testing"
+	"time"
+)
 
 // The minimum a stat line needs after comm is exactly three fields (state,
 // ppid, pgrp), and comm's closing paren may be the very first byte when the
@@ -27,5 +32,41 @@ func TestParseProcStatBoundaries(t *testing.T) {
 		if state != tc.state || pgrp != tc.pgrp || ok != tc.ok {
 			t.Errorf("%s: got (%c, %d, %v), want (%c, %d, %v)", tc.name, state, pgrp, ok, tc.state, tc.pgrp, tc.ok)
 		}
+	}
+}
+
+// waitLeaderExit must block until the leader exits. Waitid with no WEXITED
+// option fails at once with EINVAL, which the loop reads as "done", so a
+// leader that is still running would be treated as gone.
+func TestWaitLeaderExitBlocksWhileTheLeaderRuns(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("sleep", "30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	t.Cleanup(func() {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+	})
+
+	done := make(chan struct{})
+	go func() {
+		waitLeaderExit(pid)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("waitLeaderExit returned while the leader was still running")
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("waitLeaderExit did not return after the leader exited")
 	}
 }
