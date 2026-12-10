@@ -363,7 +363,7 @@ find_local_package() {
 install_package() {
 	case "${family}" in
 	deb) dpkg -i "${tmpdir}/${package_name}" ;;
-	rpm) rpm -U "${tmpdir}/${package_name}" ;;
+	rpm) rpm -U --replacepkgs "${tmpdir}/${package_name}" ;;
 	esac
 }
 
