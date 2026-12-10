@@ -168,10 +168,12 @@ detect_family() {
 	fi
 	case " ${os_ids} " in
 	*" debian "* | *" ubuntu "*)
-		echo deb; return 0
+		echo deb
+		return 0
 		;;
 	*" rhel "* | *" fedora "* | *" centos "*)
-		echo rpm; return 0
+		echo rpm
+		return 0
 		;;
 	esac
 	if [ -z "${os_ids# }" ]; then
