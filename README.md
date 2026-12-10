@@ -292,10 +292,11 @@ cosign verify-blob \
   && sudo rpm --install ./portwing_1.8.0_linux_amd64.rpm
 ```
 
-On a deb or rpm host you can also run the verified `install-package.sh` attached to the release. It
-checks the signature and checksums, picks the package for your distribution and
+Starting with v1.9, releases also attach a verified `install-package.sh` for deb and rpm hosts.
+It checks the signature and checksums, picks the package for your distribution and
 architecture, and installs it; see
 [Scripted install](https://portwing.codeswhat.com/docs/installation#scripted-install).
+On v1.8 and earlier, use the manual install above.
 
 Packages install the command and, on Linux, a hardened `portwing.service`; they
 do not start it before authentication is configured. See the

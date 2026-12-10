@@ -95,7 +95,7 @@ sequenceDiagram
 {
   "type": "hello",
   "data": {
-    "version": "0.9.0",
+    "version": "1.9.0",
     "protocol": "portwing/1.0",
     "agentId": "uuid",
     "agentName": "my-server",
