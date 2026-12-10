@@ -202,8 +202,16 @@ func HasSignature(h http.Header) bool {
 //
 //	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 func CanonicalMessage(method, target, bodyHashHex string, timestampUnix int64, nonce string) []byte {
-	return []byte(fmt.Sprintf("%s\n%s\n%s\n%d\n%s",
-		method, target, bodyHashHex, timestampUnix, nonce))
+	msg := make([]byte, 0, len(method)+len(target)+len(bodyHashHex)+len(nonce)+24)
+	msg = append(msg, method...)
+	msg = append(msg, '\n')
+	msg = append(msg, target...)
+	msg = append(msg, '\n')
+	msg = append(msg, bodyHashHex...)
+	msg = append(msg, '\n')
+	msg = strconv.AppendInt(msg, timestampUnix, 10)
+	msg = append(msg, '\n')
+	return append(msg, nonce...)
 }
 
 // CanonicalMessageV3 constructs the version 3 canonical byte string. It is the
@@ -215,8 +223,20 @@ func CanonicalMessage(method, target, bodyHashHex string, timestampUnix int64, n
 //
 // target is the same query-inclusive form version 2 uses.
 func CanonicalMessageV3(agentID, method, target, bodyHashHex string, timestampUnix int64, nonce string) []byte {
-	return []byte(fmt.Sprintf("%s\n%s\n%s\n%s\n%s\n%d\n%s",
-		signatureV3Domain, agentID, method, target, bodyHashHex, timestampUnix, nonce))
+	msg := make([]byte, 0, len(signatureV3Domain)+len(agentID)+len(method)+len(target)+len(bodyHashHex)+len(nonce)+26)
+	msg = append(msg, signatureV3Domain...)
+	msg = append(msg, '\n')
+	msg = append(msg, agentID...)
+	msg = append(msg, '\n')
+	msg = append(msg, method...)
+	msg = append(msg, '\n')
+	msg = append(msg, target...)
+	msg = append(msg, '\n')
+	msg = append(msg, bodyHashHex...)
+	msg = append(msg, '\n')
+	msg = strconv.AppendInt(msg, timestampUnix, 10)
+	msg = append(msg, '\n')
+	return append(msg, nonce...)
 }
 
 // CanonicalRequestTarget returns the exact origin-form target covered by a
