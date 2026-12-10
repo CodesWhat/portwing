@@ -143,6 +143,23 @@ A stable feature can be deprecated only when all of the following are true:
 Security fixes may shorten this window when continuing the behavior would leave
 operators exposed. The advisory and release notes must explain the exception.
 
+## Planned for the next major release
+
+These changes break a stable surface, so they wait for v2.0.0. Each one is
+listed here before it ships so operators can plan for it.
+
+- **Health detail opt-in.** In standard mode the unauthenticated health
+  routes, `/_portwing/health` and `/ready`, report the exact agent version and
+  process uptime by default today. In v2 a new `HEALTH_EXPOSE_DETAILS` setting,
+  off by default, will control that. With it off, `version` is `""` and
+  `uptimeSeconds` is `0`; the fields stay in the response so parsers don't
+  break. Monitors that read either value from a health route should read the
+  version from the authenticated `/_portwing/info` route and uptime from
+  `/metrics`, or set `HEALTH_EXPOSE_DETAILS=true`. With authentication on, both
+  routes need a credential. For `/metrics`, a monitor can use the separate
+  read-only credential from `PORTWING_METRICS_AUTH_FILE` instead of the
+  standard one.
+
 ## Change-control gates
 
 A release that changes a stable surface must update the corresponding artifact:
