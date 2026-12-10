@@ -52,6 +52,8 @@ const FUZZERS = [
   ["FuzzSourceAllowlistAdmits", "./internal/config/"],
   ["FuzzGenericFilterLabels", "./internal/generic/"],
   ["FuzzGenericContainerLogsQuery", "./internal/generic/"],
+  ["FuzzIsExecRoute", "./internal/docker/"],
+  ["FuzzReadonlyAllowed", "./internal/server/"],
 ];
 
 // The X1 canary promoted; branch protection now requires only the reusable
