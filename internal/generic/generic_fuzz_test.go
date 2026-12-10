@@ -259,8 +259,9 @@ var fuzzContainerRef = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,127}$`)
 //   - never panics and always answers with a valid HTTP status;
 //   - answers 400 for a tail that is not a positive integer, without calling
 //     the daemon;
-//   - never calls the daemon for an id that is not a plain container name or
-//     id, so an id cannot add path segments or query parameters;
+//   - answers 400, without calling the daemon, for an id that is not a plain
+//     container name or id, so an id cannot add path segments or query
+//     parameters;
 //   - otherwise makes exactly one daemon call, on /v1.44/containers/{id}/logs
 //     with no extra path, whose query holds only stdout, stderr, tail, since,
 //     until, follow and timestamps, each at most once;
@@ -366,8 +367,8 @@ func FuzzGenericContainerLogsQuery(f *testing.F) {
 			if len(hits) != 0 {
 				t.Fatalf("id=%q reached the daemon: %#v", id, hits)
 			}
-			if rec.Code < 400 {
-				t.Fatalf("id=%q: status %d, want an error", id, rec.Code)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("id=%q: status %d, want 400", id, rec.Code)
 			}
 			return
 		}

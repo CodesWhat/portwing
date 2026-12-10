@@ -336,11 +336,15 @@ func (c *Client) Ping(ctx context.Context) error {
 // Docker names allow [a-zA-Z0-9_.-] and must start with an alphanumeric.
 var containerRefPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,127}$`)
 
+// ErrInvalidContainerRef is wrapped by every error validateContainerRef
+// returns, so StatusCodeForError can map a malformed id to 400 instead of 500.
+var ErrInvalidContainerRef = errors.New("invalid container id/name")
+
 // validateContainerRef returns an error if ref is not a valid Docker container
 // name or ID (safe to interpolate into a URL path segment).
 func validateContainerRef(ref string) error {
 	if !containerRefPattern.MatchString(ref) {
-		return fmt.Errorf("invalid container id/name: %q", ref)
+		return fmt.Errorf("%w: %q", ErrInvalidContainerRef, ref)
 	}
 	return nil
 }
@@ -418,12 +422,16 @@ func extractDockerErrorMessage(body []byte) string {
 // GetContainerLogs) to the HTTP status a caller should respond with, so a
 // container that doesn't exist reports 404 instead of a generic 500, and a
 // conflicting operation (e.g. removing a running container without force)
-// reports 409. Anything else, including a nil error, collapses to 500.
+// reports 409. A malformed container id or name (ErrInvalidContainerRef)
+// reports 400. Anything else, including a nil error, collapses to 500.
 //
 // The status is read off *APIError rather than matched in the formatted
 // message, because that message embeds the Docker error body and a
 // caller-supplied container name can appear inside it.
 func StatusCodeForError(err error) int {
+	if errors.Is(err, ErrInvalidContainerRef) {
+		return http.StatusBadRequest
+	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
 		switch apiErr.Status {
