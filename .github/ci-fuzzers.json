@@ -23,5 +23,7 @@
   { "name": "FuzzParseSourceAllowlist", "pkg": "./internal/config/" },
   { "name": "FuzzSourceAllowlistAdmits", "pkg": "./internal/config/" },
   { "name": "FuzzGenericFilterLabels", "pkg": "./internal/generic/" },
-  { "name": "FuzzGenericContainerLogsQuery", "pkg": "./internal/generic/" }
+  { "name": "FuzzGenericContainerLogsQuery", "pkg": "./internal/generic/" },
+  { "name": "FuzzIsExecRoute", "pkg": "./internal/docker/" },
+  { "name": "FuzzReadonlyAllowed", "pkg": "./internal/server/" }
 ]

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/codeswhat/portwing/internal/audit"
@@ -66,11 +67,15 @@ func readonlyAllowed(method, path string) bool {
 		"/networks", "/volumes", "/events", "/system/df":
 		return true
 	}
+	// IsResourceRoute strips the version prefix itself, so it takes the
+	// unstripped path. Handing it p would strip a second prefix, and
+	// "/v1.47/v1.47/containers/abc/json" would pass here though the daemon,
+	// which strips one, answers 404.
 	for _, rt := range [...]struct{ resource, action string }{
 		{"containers", "json"}, {"containers", "logs"}, {"containers", "stats"}, {"containers", "top"},
 		{"images", "json"},
 	} {
-		if docker.IsResourceRoute(p, rt.resource, rt.action) {
+		if docker.IsResourceRoute(path, rt.resource, rt.action) {
 			return true
 		}
 	}
@@ -92,13 +97,28 @@ func readonlyRequestAllowed(r *http.Request) bool {
 	if !readonlyAllowed(r.Method, r.URL.Path) {
 		return false
 	}
-	// The parsed query is only needed when percent-encoding could spell the
+	// The decoded keys are only needed when percent-encoding could spell the
 	// key without the literal substring.
 	q := r.URL.RawQuery
-	if strings.Contains(strings.ToLower(q), "ps_args") || (strings.IndexByte(q, '%') >= 0 && r.URL.Query().Has("ps_args")) {
-		return !docker.IsResourceRoute(docker.StripAPIVersion(r.URL.Path), "containers", "top")
+	if strings.Contains(strings.ToLower(q), "ps_args") || (strings.IndexByte(q, '%') >= 0 && queryHasPsArgs(q)) {
+		return !docker.IsResourceRoute(r.URL.Path, "containers", "top")
 	}
 	return true
+}
+
+// queryHasPsArgs reports whether any key of the raw query decodes to ps_args
+// in any case, so "ps%5fARGS" is refused the same way the literal "PS_ARGS" is.
+// It reads the keys straight from the raw pairs rather than from
+// url.Values, which drops a whole pair whose value has a bad escape: a key the
+// daemon would ignore still counts here, the safe side.
+func queryHasPsArgs(rawQuery string) bool {
+	for pair := range strings.SplitSeq(rawQuery, "&") {
+		key, _, _ := strings.Cut(pair, "=")
+		if decoded, err := url.QueryUnescape(key); err == nil && strings.EqualFold(decoded, "ps_args") {
+			return true
+		}
+	}
+	return false
 }
 
 // writeRoleForbidden writes the 403 JSON body for a route the caller's role

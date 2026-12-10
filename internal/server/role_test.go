@@ -397,6 +397,25 @@ func TestWriteRedactedInspectFailsClosed(t *testing.T) {
 	}
 }
 
+// The daemon strips one version prefix, so a second one in front of a route is
+// a 404. The role's allowlist must not strip it twice and wave it through.
+func TestReadonlyAllowedRefusesDoubleVersionPrefix(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{
+		"/v1.47/v1.47/containers/abc/json",
+		"/v1/v1.47/containers/abc/logs",
+		"/v1.47/v1.47/containers/abc/top",
+		"/v1.47/v1/images/img/json",
+	} {
+		if readonlyAllowed(http.MethodGet, path) {
+			t.Errorf("readonlyAllowed(GET, %q) = true, want false", path)
+		}
+	}
+	if !readonlyAllowed(http.MethodGet, "/v1.47/containers/abc/json") {
+		t.Error("a single prefix must still be allowed")
+	}
+}
+
 func TestReadonlyTopPsArgs(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -413,6 +432,9 @@ func TestReadonlyTopPsArgs(t *testing.T) {
 		{"/containers/abc/top?ps_args=-ef&ps_args=eww", false},
 		{"/containers/abc/top?ps_args", false},
 		{"/containers/abc/top?ps%5Fargs=eww", false},
+		{"/containers/abc/top?ps%5fARGS=eww", false},
+		{"/containers/abc/top?PS_ARGS=eww", false},
+		{"/containers/abc/top?ps%5fARGS=%", false},
 		{"/containers/abc/top?x=%41", true},
 		{"/containers/abc/top?%70s_args=eww", false},
 		{"/containers/abc/top?x=1;ps_args=eww", false},
