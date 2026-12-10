@@ -432,7 +432,7 @@ jobs:
     # own reports (mutation-advisory-*.json), not just the gating legs', so
     # this job now waits on both. always() (already on this job) already
     # tolerates a killed advisory leg; the cost is waiting on a matrix
-    # capped at timeout-minutes: 20.
+    # capped at timeout-minutes: 20 (35 for the edge and server legs).
     needs: [gremlins, mutation-advisory]
     if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-26.04
@@ -749,8 +749,9 @@ jobs:
   mutation-advisory:
     name: "Quality: Gremlins advisory mutators (${{ matrix.group }})"
     runs-on: ubuntu-26.04
-    # edge sets its own budget: it runs at a capped worker count (below), so
-    # its wall time is longer than the 20 minutes the other groups need.
+    # edge and server set their own budgets: edge runs at a capped worker
+    # count (below), and server has outgrown the 20 minutes the other groups
+    # need.
     timeout-minutes: ${{ matrix.timeout_minutes || 20 }}
 
     strategy:
@@ -762,6 +763,9 @@ jobs:
             # 33901506579 (2026-09-04): killed 68, lived 3 across
             # ./internal/server. Floor is floor(measured) - 2pp of slack.
             floor: 93
+            # 35 minute budget: the leg took 19m35s in run 48475118635 and
+            # was cancelled at the 20 minute cap in run 48545796287.
+            timeout_minutes: 35
             packages: |
               ./internal/server|server|84.74
           - group: edge
