@@ -217,12 +217,9 @@ func TestRunContainerEventsCountsLifecycleEvents(t *testing.T) {
 	}
 }
 
-// A backfilled event (flagged replayed by the stream) is counted once, when it
-// is first delivered, and a live one counts as usual. The stream drops events
-// it already delivered before they reach this loop (see the docker package's
-// since-backfill test), so no event is counted twice. Not parallel: the
+// Live and replayed-flagged events each count when delivered. Not parallel: the
 // counters are process-wide.
-func TestRunContainerEventsCountsReplayedEventsOnce(t *testing.T) {
+func TestRunContainerEventsCountsLiveAndReplayedEvents(t *testing.T) {
 	before := eventCount(t, "die")
 
 	ch := make(chan docker.DockerEvent, 4)
@@ -237,5 +234,43 @@ func TestRunContainerEventsCountsReplayedEventsOnce(t *testing.T) {
 
 	if got := eventCount(t, "die") - before; got != 3 || handled != 3 {
 		t.Fatalf("die counted %d times for %d delivered events, want 3 and 3", got, handled)
+	}
+}
+
+// A boundary event the daemon sends twice goes through the real EventStream,
+// which drops the duplicate, so the counter moves once. A trailing "start"
+// event proves both die lines were read before the count is checked. Not
+// parallel: the counters are process-wide.
+func TestRunContainerEventsCountsDuplicateBoundaryEventOnce(t *testing.T) {
+	die := `{"Type":"container","Action":"die","Actor":{"ID":"web"},"time":1700000000,"timeNano":1700000000123456789}`
+	start := `{"Type":"container","Action":"start","Actor":{"ID":"web"},"time":1700000001,"timeNano":1700000001123456789}`
+	client := fakeEventDaemon(t, die+"\n"+die+"\n"+start)
+	before := eventCount(t, "die")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	delivered := make(chan docker.DockerEvent, 4)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		RunContainerEvents(ctx, DockerEventSubscriber(client), func(ev docker.DockerEvent) { delivered <- ev })
+	}()
+
+	var actions []string
+	for len(actions) < 2 {
+		select {
+		case ev := <-delivered:
+			actions = append(actions, ev.Action)
+		case <-ctx.Done():
+			t.Fatalf("timed out; delivered %v", actions)
+		}
+	}
+	cancel()
+	<-done
+	if actions[0] != "die" || actions[1] != "start" {
+		t.Fatalf("delivered %v, want die then start (duplicate dropped)", actions)
+	}
+	if got := eventCount(t, "die") - before; got != 1 {
+		t.Fatalf("die counter moved by %d, want 1", got)
 	}
 }

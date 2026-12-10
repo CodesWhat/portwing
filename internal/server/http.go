@@ -1522,19 +1522,23 @@ func (s *Server) flushReplayMarks() {
 }
 
 // forwardContainerEvents streams raw Docker container events to the adapter for
-// the lifetime of ctx. It is a no-op when the adapter doesn't forward events.
+// the lifetime of ctx. An adapter that doesn't forward events still gets a
+// counting-only consumer, so portwing_container_events_total moves from agent
+// start whether or not a client is subscribed. RunContainerEvents does the
+// counting, once per event, for both kinds of adapter.
 func (s *Server) forwardContainerEvents(ctx context.Context) {
-	fw, ok := s.adapter.(adapter.ContainerEventAdapter)
-	if !ok {
-		return
-	}
 	subscribe := s.eventSubscribe
 	if subscribe == nil {
+		if s.dockerClient == nil {
+			return
+		}
 		subscribe = adapter.DockerEventSubscriber(s.dockerClient)
 	}
-	adapter.RunContainerEvents(ctx, subscribe, func(ev docker.DockerEvent) {
-		fw.OnDockerEvent(ctx, nil, ev)
-	})
+	handle := func(docker.DockerEvent) {}
+	if fw, ok := s.adapter.(adapter.ContainerEventAdapter); ok {
+		handle = func(ev docker.DockerEvent) { fw.OnDockerEvent(ctx, nil, ev) }
+	}
+	adapter.RunContainerEvents(ctx, subscribe, handle)
 }
 
 // pollContainers periodically refreshes the container inventory via the
