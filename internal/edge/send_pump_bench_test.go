@@ -33,7 +33,8 @@ func benchPumpClient(b *testing.B) (c *Client, target outboundTarget, wait func(
 		}
 	}))
 	b.Cleanup(srv.Close)
-	agent, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	dialer := newControllerDialer(nil)
+	agent, resp, err := dialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
 	if resp != nil {
 		_ = resp.Body.Close()
 	}
