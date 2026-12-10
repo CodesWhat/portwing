@@ -92,6 +92,66 @@ portwing version
 
 Use `linux_arm64.rpm` on 64-bit Arm or `linux_armv7.rpm` on 32-bit Arm.
 
+## Scripted install
+
+`install-package.sh` is attached to every release. It installs the deb or rpm
+for your host, writes the service config and starts the service. It never pipes
+into a shell: you download it, verify it, and run it from disk.
+
+```bash
+VERSION=1.8.0
+BASE="https://github.com/CodesWhat/portwing/releases/download/v${VERSION}"
+curl -fsSLO "${BASE}/install-package.sh"
+curl -fsSLO "${BASE}/install-package.sh.bundle"
+
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle="install-package.sh.bundle" \
+  "install-package.sh" \
+  && sudo sh install-package.sh \
+    --version "v${VERSION}" \
+    --drydock-url https://drydock.example:3001 \
+    --enroll-code-file ./enroll-code
+```
+
+The script is a short POSIX shell file, so read it before you run it.
+
+What it does, in order, and stops before installing anything if a step fails:
+
+1. Detects the distribution family (deb or rpm) and the architecture (`amd64`,
+   `arm64`, `armv7`). Anything else is refused.
+2. Downloads the package, `checksums.txt` and `checksums.txt.bundle` into a
+   temporary directory it removes on exit. Without `--version` it installs the
+   latest release.
+3. Verifies `checksums.txt` with `cosign verify-blob`, pinned to the
+   `release.yml@refs/tags/<tag>` identity and the GitHub Actions OIDC issuer.
+   If `cosign` isn't installed the script refuses. `--skip-signature` installs
+   anyway and prints a warning.
+4. Checks the package's SHA-256 against `checksums.txt`. This is always
+   enforced, including with `--skip-signature`.
+5. Runs `dpkg -i` or `rpm -U`.
+6. Writes `/etc/portwing/config` (mode `0600`, the file the systemd unit reads)
+   and enables and starts the service.
+
+The enroll code is single-use and secret, so the script takes it from a file
+(`--enroll-code-file`) or a prompt that doesn't echo, never from an argument
+that would show in `ps` and your shell history. Make the file with `0600`
+permissions before you put the code in it:
+
+```bash
+install -m 0600 /dev/null enroll-code
+cat > enroll-code   # paste the code, press Enter, then Ctrl-D
+```
+
+An enroll code is for Edge mode, so it comes with `--drydock-url`. Leave the
+code out and the script still installs the package, but it won't start the
+service until `/etc/portwing/config` exists. An existing config is kept unless you pass
+`--force`.
+
+Other options: `--version vX.Y.Z`, `--from-dir DIR` to use release files you
+already downloaded (it still checks them), and `--help`.
+
 ## Install script
 
 `scripts/install.sh` installs the release binary, a config template and a

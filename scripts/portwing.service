@@ -20,6 +20,8 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/data/stacks
+StateDirectory=portwing
+StateDirectoryMode=0700
 PrivateTmp=true
 
 [Install]
