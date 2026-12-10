@@ -95,7 +95,7 @@ sequenceDiagram
 {
   "type": "hello",
   "data": {
-    "version": "0.9.0",
+    "version": "1.9.0",
     "protocol": "portwing/1.0",
     "agentId": "uuid",
     "agentName": "my-server",
@@ -108,7 +108,7 @@ sequenceDiagram
     "capabilities": ["compose", "exec", "metrics", "events",
                       "edge-response-body-b64", "edge-request-body-stream",
                       "dd:container-sync", "dd:container-event", "dd:logs",
-                      "dd:request-timeout", "dd:cancel"],
+                      "dd:request-timeout", "dd:cancel", "event-replay"],
     "drydockCompat": "1.4.0",
     "watcherTypes": ["docker"],
     "triggerTypes": []

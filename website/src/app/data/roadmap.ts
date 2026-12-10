@@ -259,6 +259,8 @@ export const roadmap: Milestone[] = [
       "DISABLE_EXEC and DISABLE_COMPOSE turn off the exec, attach and compose routes; container create plus start still works, so pair them with Sockguard",
       "Container state, health and Docker lifecycle event metrics on /metrics",
       "A readonly key role for Standard mode, for MCP clients, scripts and monitors",
+      "Container events missed during an Edge tunnel drop or a Docker socket gap are replayed, flagged replayed and deduped by dedupeKey (event-replay capability). The in-memory ring keeps the last 512 events, 1 MiB or 15 minutes, so a long outage can evict older ones",
+      "A cosign-signed install-package.sh that verifies and installs the deb or rpm for your distribution",
     ],
   },
   {
