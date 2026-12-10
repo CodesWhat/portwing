@@ -1,0 +1,3 @@
+go test fuzz v1
+string("container-1")
+string("timestamps=1&stdout=0&stderr=0&details=1&Tail=5")

@@ -50,6 +50,8 @@ const FUZZERS = [
   ["FuzzEnrollerServeHTTP", "./internal/auth/"],
   ["FuzzParseSourceAllowlist", "./internal/config/"],
   ["FuzzSourceAllowlistAdmits", "./internal/config/"],
+  ["FuzzGenericFilterLabels", "./internal/generic/"],
+  ["FuzzGenericContainerLogsQuery", "./internal/generic/"],
 ];
 
 // The X1 canary promoted; branch protection now requires only the reusable
