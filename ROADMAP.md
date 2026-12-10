@@ -213,7 +213,12 @@ routes; container create plus start still works, so pair them with Sockguard or
 a socket policy. `/metrics` adds container state and health gauges, which
 include stopped containers, and Docker lifecycle event counters. A `readonly`
 key role for Standard mode gives MCP clients and monitors a key limited to read
-routes and the MCP endpoint. See [CHANGELOG.md](CHANGELOG.md).
+routes and the MCP endpoint. Container events are kept in a bounded in-memory
+ring (512 events, 1 MiB, 15 minutes) and replayed after an Edge tunnel drop or a
+Docker socket gap, flagged `replayed: true` and carrying `timeNano` and
+`dedupeKey` (capability `event-replay`). Releases also ship a cosign-signed
+`install-package.sh` that verifies and installs the deb or rpm. See
+[CHANGELOG.md](CHANGELOG.md).
 
 **Next.** Drydock v1.9.0-rc.3 (prerelease) and later send the request-timeout
 hint and cancel. Drydock [v1.9.0-rc.4](https://github.com/CodesWhat/drydock/releases/tag/v1.9.0-rc.4) (prerelease) and later support

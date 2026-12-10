@@ -292,6 +292,11 @@ cosign verify-blob \
   && sudo rpm --install ./portwing_1.8.0_linux_amd64.rpm
 ```
 
+On a deb or rpm host you can also run the verified `install-package.sh` attached to the release. It
+checks the signature and checksums, picks the package for your distribution and
+architecture, and installs it; see
+[Scripted install](https://portwing.codeswhat.com/docs/installation#scripted-install).
+
 Packages install the command and, on Linux, a hardened `portwing.service`; they
 do not start it before authentication is configured. See the
 [native installation guide](https://portwing.codeswhat.com/docs/installation)
@@ -508,7 +513,7 @@ High-level themes only; see [ROADMAP.md](ROADMAP.md) for direction and non-goals
 | **v1.6** ✅ | Timeouts, Cancel and Enrollment | `dd:request-timeout` per-request deadline hint, `dd:cancel` edge request cancellation, edge first-start enrollment with `ENROLL_CODE`, macOS binaries and the Homebrew cask removed (run the container image on a Mac), CI receipt reuse for promotion PRs. Drydock v1.9.0-rc.3 (prerelease) and later implement the timeout hint and cancel; Drydock [v1.9.0-rc.4](https://github.com/CodesWhat/drydock/releases/tag/v1.9.0-rc.4) (prerelease) and later support enrollment (see [COMPATIBILITY.md](COMPATIBILITY.md)) |
 | **v1.7** ✅ | Audit Hardening and Verified Releases | The 2026-11-29 audit hardening in two waves (replay floor, audit ring, pre-auth upload pool, per-source bearer-guess limits), a read-only `PORTWING_METRICS_AUTH_FILE` credential for Prometheus, request-scoped Compose registry credentials, and releases published as a draft and promoted only after verification. A follow-up patch release fixed [GHSA-x9mf-hwwc-68p3](https://github.com/CodesWhat/portwing/security/advisories/GHSA-x9mf-hwwc-68p3): unauthenticated callers could hold the pre-auth body pool and get signed requests refused with 429 |
 | **v1.8** ✅ | Compose Env and Secret File Checks | `clearEnvFile` on compose deploys removes a stale `.env.drydock` and skips `--env-file` for that run, the bundled Docker Compose plugin moves to v5.8.1, the bundled Sockguard presets match Sockguard 3.0.0, and startup refuses credential files that world can read or that group or world can write, and secret files that group can read (`0600` or `0400`; `ALLOW_GROUP_READABLE_SECRETS=true` still permits group read for those secret files on Docker and Kubernetes mounts, and private keys and state files accept `0640` regardless) |
-| **v1.9** (next) | Access Control and Observability | `SIGHUP` reload of the TLS certificate, key and client CA, `ALLOWED_CIDRS` source allowlist, `DISABLE_EXEC` and `DISABLE_COMPOSE` capability switches, container state, health and event Prometheus metrics, and a `readonly` key role for Standard mode. Merged on the dev line and unreleased; see [CHANGELOG.md](CHANGELOG.md) |
+| **v1.9** (next) | Access Control and Observability | `SIGHUP` reload of the TLS certificate, key and client CA, `ALLOWED_CIDRS` source allowlist, `DISABLE_EXEC` and `DISABLE_COMPOSE` capability switches, container state, health and event Prometheus metrics, a `readonly` key role for Standard mode, container event replay after a controller or Docker socket gap (`event-replay`), and a verified `install-package.sh` for deb and rpm hosts. Merged on the dev line and unreleased; see [CHANGELOG.md](CHANGELOG.md) |
 | **Post-v1** | Demand-Driven | Controller-owned upgrade and rollback waves; transport changes require a demonstrated deployment failure |
 
 SLSA Build L3 isn't tied to a version. It follows an org-shared reusable release workflow landing.
