@@ -112,6 +112,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 
 	if cfg.IsEdgeMode() {
 		slog.Info("starting in edge mode", "url", applog.RedactURL(cfg.DrydockURL))
@@ -123,9 +124,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		defer auditClose()
 		edgeClient := edge.NewClient(cfg, dockerClient, a, auditor)
 		go func() {
-			<-sigCh
-			slog.Info("shutting down...")
-			cancel()
+			select {
+			case <-sigCh:
+				slog.Info("shutting down...")
+				cancel()
+			case <-ctx.Done():
+			}
 		}()
 		if err := edgeClient.Run(ctx); err != nil && ctx.Err() == nil {
 			slog.Error("edge client error", "error", applog.SanitizeURLError(err))
@@ -148,9 +152,15 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		shutdownDone := make(chan struct{})
 		go func() {
 			defer close(shutdownDone)
-			<-sigCh
-			slog.Info("shutting down...")
-			cancel()
+			// ctx is also cancelled when ListenAndServe fails below, so this
+			// goroutine still stops the server's background pollers and
+			// event stream instead of leaving them running.
+			select {
+			case <-sigCh:
+				slog.Info("shutting down...")
+				cancel()
+			case <-ctx.Done():
+			}
 			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer shutdownCancel()
 			if err := srv.Shutdown(shutdownCtx); err != nil {
@@ -159,6 +169,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}()
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("server error", "error", err)
+			// ListenAndServe starts the container poller and event stream
+			// before it binds, so a bind failure leaves them running. Stop
+			// them through the same Shutdown path and wait for it.
+			cancel()
+			<-shutdownDone
 			return 1
 		}
 		// A nil or ErrServerClosed result only happens once Shutdown has
