@@ -898,7 +898,7 @@ func (s *Server) writeRedactedInspect(w http.ResponseWriter, resp *http.Response
 	if resp.Header.Get("Content-Encoding") != "" {
 		err = fmt.Errorf("%w: unexpected Content-Encoding", errRedactBody)
 	} else {
-		body, err = redactEnv(resp.Body)
+		body, err = redactEnvSized(resp.Body, resp.ContentLength)
 	}
 	if err != nil {
 		slog.Warn("readonly inspect response not forwarded", "error", err)
@@ -915,6 +915,7 @@ func (s *Server) writeRedactedInspect(w http.ResponseWriter, resp *http.Response
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(resp.StatusCode)
+	// #nosec G705 -- body is the Docker daemon's JSON inspect response with Env redacted, served with the daemon's own Content-Type to an authenticated API client, the same bytes the plain proxy path streams.
 	_, _ = w.Write(body)
 }
 

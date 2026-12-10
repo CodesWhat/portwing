@@ -136,38 +136,177 @@ func bearsEnv(method, path string) bool {
 var errRedactBody = errors.New("response body can't be redacted")
 
 // redactEnv reads a daemon response body and returns it with Config.Env and
-// ContainerConfig.Env replaced by an empty array. Every other field is passed
+// ContainerConfig.Env replaced by an empty array. Every other byte is passed
 // through untouched. A body that isn't a JSON object, or that is too large, is
 // an error, so the caller fails closed rather than forwarding an unredacted
-// document.
+// document. A body that reports its length (a *strings.Reader, say) sizes the
+// read buffer from it.
 func redactEnv(body io.Reader) ([]byte, error) {
-	raw, err := io.ReadAll(io.LimitReader(body, maxRedactedBody+1))
+	hint := int64(-1)
+	if l, ok := body.(interface{ Len() int }); ok {
+		hint = int64(l.Len())
+	}
+	return redactEnvSized(body, hint)
+}
+
+// redactEnvSized is redactEnv with a size hint, normally the response's
+// Content-Length, that sizes the read buffer. A hint of zero or less, or one
+// that turns out wrong, only costs a regrow.
+//
+// The document is validated once, then walked in place: only the top-level
+// members and the members of Config and ContainerConfig are visited, and
+// everything else is copied across as raw bytes. Every Config, ContainerConfig
+// and Env member is rewritten, so a duplicated key can't carry env past the
+// redaction.
+func redactEnvSized(body io.Reader, hint int64) ([]byte, error) {
+	raw, err := readRedactBody(body, hint)
 	if err != nil {
 		return nil, err
 	}
 	if len(raw) > maxRedactedBody {
 		return nil, fmt.Errorf("%w: over %d bytes", errRedactBody, maxRedactedBody)
 	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
+	if !json.Valid(raw) {
 		return nil, fmt.Errorf("%w: not a JSON object", errRedactBody)
 	}
-	for _, key := range [...]string{"Config", "ContainerConfig"} {
-		cfg, ok := doc[key]
-		if !ok || bytes.Equal(bytes.TrimSpace(cfg), []byte("null")) {
-			continue
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(cfg, &fields); err != nil {
-			return nil, fmt.Errorf("%w: %s is not an object", errRedactBody, key)
-		}
-		if _, has := fields["Env"]; !has {
-			continue
-		}
-		fields["Env"] = json.RawMessage("[]")
-		// fields holds only values json.Unmarshal just accepted plus "[]", so
-		// Marshal can't fail.
-		doc[key], _ = json.Marshal(fields)
+	start := skipJSONSpace(raw, 0)
+	if raw[start] != '{' {
+		return nil, fmt.Errorf("%w: not a JSON object", errRedactBody)
 	}
-	return json.Marshal(doc)
+	// Redaction never grows the document: "[]" replaces a value of at least
+	// that size except for a one-byte scalar Env, which the append covers.
+	out, end, err := rewriteEnvObject(make([]byte, 0, len(raw)+16), raw, start, 0)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, raw[end:]...), nil
+}
+
+// readRedactBody reads body up to maxRedactedBody+1 bytes into a buffer sized
+// from hint when there is one.
+func readRedactBody(body io.Reader, hint int64) ([]byte, error) {
+	const limit = maxRedactedBody + 1
+	size := int64(512)
+	if hint > 0 {
+		// One spare byte lets the read see EOF without a regrow.
+		// Clamp before adding it so a MaxInt64 Content-Length can't wrap.
+		size = min(hint, limit-1) + 1
+	}
+	buf := make([]byte, 0, size)
+	lr := &io.LimitedReader{R: body, N: limit}
+	for {
+		if len(buf) == cap(buf) {
+			buf = append(buf, 0)[:len(buf)]
+		}
+		n, err := lr.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err == io.EOF {
+			return buf, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
+// rewriteEnvObject appends the object at b[start] to out with its env members
+// replaced, and returns the offset just past it. At level 0 the targets are the
+// Config and ContainerConfig members, whose object values are rewritten at
+// level 1; at level 1 the target is Env, replaced by an empty array. b must be
+// valid JSON. The bytes between members are copied as they are.
+func rewriteEnvObject(out, b []byte, start, level int) ([]byte, int, error) {
+	last := start
+	i := start + 1
+	for {
+		i = skipJSONSpace(b, i)
+		switch b[i] {
+		case '}':
+			return append(out, b[last:i+1]...), i + 1, nil
+		case ',':
+			i++
+			continue
+		}
+		keyStart := i
+		i = skipJSONString(b, i)
+		key := b[keyStart:i]
+		i = skipJSONSpace(b, i) + 1 // the colon
+		valStart := skipJSONSpace(b, i)
+		valEnd := skipJSONValue(b, valStart)
+		i = valEnd
+
+		if level == 0 {
+			for _, name := range [...]string{"Config", "ContainerConfig"} {
+				if !jsonKeyIs(key, name) || string(b[valStart:valEnd]) == "null" {
+					continue
+				}
+				if b[valStart] != '{' {
+					return nil, 0, fmt.Errorf("%w: %s is not an object", errRedactBody, name)
+				}
+				out = append(out, b[last:valStart]...)
+				out, _, _ = rewriteEnvObject(out, b, valStart, 1) // level 1 never fails
+				last = valEnd
+				break
+			}
+		} else if jsonKeyIs(key, "Env") {
+			out = append(out, b[last:valStart]...)
+			out = append(out, '[', ']')
+			last = valEnd
+		}
+	}
+}
+
+// jsonKeyIs reports whether the raw JSON string key, quotes included, decodes
+// to name. Keys with escapes are decoded so "Conf\u0069g" can't hide a target.
+func jsonKeyIs(key []byte, name string) bool {
+	inner := key[1 : len(key)-1]
+	if bytes.IndexByte(inner, '\\') < 0 {
+		return string(inner) == name
+	}
+	var decoded string
+	return json.Unmarshal(key, &decoded) == nil && decoded == name
+}
+
+func skipJSONSpace(b []byte, i int) int {
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+// skipJSONString returns the offset just past the string starting at b[i].
+func skipJSONString(b []byte, i int) int {
+	for i++; ; i++ {
+		switch b[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1
+		}
+	}
+}
+
+// skipJSONValue returns the offset just past the value starting at b[i].
+func skipJSONValue(b []byte, i int) int {
+	switch b[i] {
+	case '"':
+		return skipJSONString(b, i)
+	case '{', '[':
+		depth := 0
+		for ; ; i++ {
+			switch b[i] {
+			case '"':
+				i = skipJSONString(b, i) - 1
+			case '{', '[':
+				depth++
+			case '}', ']':
+				if depth--; depth == 0 {
+					return i + 1
+				}
+			}
+		}
+	}
+	for i < len(b) && b[i] != ',' && b[i] != '}' && b[i] != ']' && b[i] != ' ' && b[i] != '\t' && b[i] != '\n' && b[i] != '\r' {
+		i++
+	}
+	return i
 }

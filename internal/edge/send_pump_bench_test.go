@@ -5,7 +5,6 @@ package edge
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -90,11 +89,7 @@ func BenchmarkSendPumpStream(b *testing.B) {
 			b.ReportAllocs()
 			var sent int64
 			for b.Loop() {
-				encoded := base64.StdEncoding.EncodeToString(chunk)
-				if err := c.sendBulkTypedMessageTo(ctx, target, protocol.TypeStream, protocol.StreamMessage{
-					RequestID: "req-1",
-					Data:      encoded,
-				}); err != nil {
+				if err := c.sendStreamChunkTo(ctx, target, "req-1", "", chunk); err != nil {
 					b.Fatal(err)
 				}
 				sent++
