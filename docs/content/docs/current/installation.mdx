@@ -99,7 +99,7 @@ for your host, writes the service config and starts the service. It never pipes
 into a shell: you download it, verify it, and run it from disk.
 
 ```bash
-VERSION=1.8.0
+VERSION=1.9.0
 BASE="https://github.com/CodesWhat/portwing/releases/download/v${VERSION}"
 curl -fsSLO "${BASE}/install-package.sh"
 curl -fsSLO "${BASE}/install-package.sh.bundle"
@@ -147,7 +147,7 @@ cat > enroll-code   # paste the code, press Enter, then Ctrl-D
 An enroll code is for Edge mode, so it comes with `--drydock-url`. Leave the
 code out and the script still installs the package, but it won't start the
 service until `/etc/portwing/config` exists. An existing config is kept unless you pass
-`--force`.
+`--force`, which saves the old file as `/etc/portwing/config.bak` (mode `0600`) first.
 
 Other options: `--version vX.Y.Z`, `--from-dir DIR` to use release files you
 already downloaded (it still checks them), and `--help`.
@@ -186,15 +186,15 @@ Native Linux packages install:
 - `/etc/portwing/` for operator-owned configuration;
 - `/data/stacks/` for Compose stack state.
 
-The package creates no state directory. Signature version 3 needs a writable,
-persistent one for the agent ID and the downgrade locks, and setting `AGENT_ID`
-does not replace it. The agent checks only that the directory is writable, so
-persistence is the operator's responsibility. Without a writable directory the
-agent serves version 2 and legacy signatures only and refuses version 3
-(`agent-id-not-persistent`, or `state-not-writable` when it has an ID). The
-configuration commands below create `/var/lib/portwing`, set `STATE_DIR` in
-`/etc/portwing/config` and add the directory to the unit's `ReadWritePaths` in a
-drop-in.
+Signature version 3 needs a writable, persistent state directory for the agent
+ID and the downgrade locks, and setting `AGENT_ID` does not replace it. The
+packaged unit sets `StateDirectory=portwing`, so systemd creates
+`/var/lib/portwing` (mode `0700`, owned by root) and keeps it writable under
+`ProtectSystem=strict`. Set `STATE_DIR=/var/lib/portwing` in
+`/etc/portwing/config`. Only a custom path needs `install -d` and a
+`ReadWritePaths` drop-in. Without a writable directory the agent serves version
+2 and legacy signatures only and refuses version 3 (`agent-id-not-persistent`,
+or `state-not-writable` when it has an ID).
 The unit sets no `User=`, so it runs as root and root ownership is right; if
 you add a service user, own the directory with it. `AGENT_ID` stays optional. See [Authentication](/authentication#signature-version-3-audience-bound).
 
@@ -203,7 +203,6 @@ Portwing fails closed without authentication, so create the configuration first:
 
 ```bash
 sudo install -d -m 0750 /etc/portwing
-sudo install -d -m 0700 /var/lib/portwing
 sudo sh -c 'umask 077; cat > /etc/portwing/config' <<'EOF'
 TOKEN_FILE=/etc/portwing/token
 PORT=3000
@@ -211,8 +210,6 @@ BIND_ADDRESS=127.0.0.1
 LOG_LEVEL=info
 STATE_DIR=/var/lib/portwing
 EOF
-sudo install -d /etc/systemd/system/portwing.service.d
-printf '[Service]\nReadWritePaths=/var/lib/portwing\n' | sudo tee /etc/systemd/system/portwing.service.d/state.conf >/dev/null
 openssl rand -hex 32 | sudo tee /etc/portwing/token >/dev/null
 sudo chmod 0600 /etc/portwing/config /etc/portwing/token
 sudo systemctl enable --now portwing.service

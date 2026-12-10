@@ -58,7 +58,8 @@ Options:
   --enroll-code-file PATH   File holding the single-use enroll code. Without it
                             the script prompts (no echo). An empty answer skips
                             Edge enrollment.
-  --force                   Overwrite an existing /etc/portwing/config.
+  --force                   Replace an existing /etc/portwing/config. The old
+                            file is kept as /etc/portwing/config.bak (mode 0600).
   --skip-signature          Install without cosign verification. The checksum
                             is still enforced. Not recommended.
   --from-dir DIR            Use release files already in DIR instead of
@@ -369,6 +370,11 @@ install_package() {
 
 write_config_file() {
 	mkdir -p "${CONFIG_DIR}"
+	if [ -e "${CONFIG_FILE}" ]; then
+		(umask 077 && cp "${CONFIG_FILE}" "${CONFIG_FILE}.bak") || die "Could not back up ${CONFIG_FILE}. Nothing was replaced."
+		chmod 0600 "${CONFIG_FILE}.bak"
+		info "Backed up the old config to ${CONFIG_FILE}.bak (mode 0600)"
+	fi
 	chmod 0750 "${CONFIG_DIR}" 2>/dev/null || true
 	config_tmp=$(umask 077 && mktemp "${CONFIG_DIR}/.config.XXXXXX")
 	{
@@ -413,7 +419,8 @@ main() {
 	if [ -n "${from_dir}" ]; then
 		[ -d "${from_dir}" ] || die "--from-dir ${from_dir} is not a directory."
 	elif [ -z "${version}" ]; then
-		version=$(normalize_version "$(latest_version)")
+		latest=$(latest_version)
+		version=$(normalize_version "${latest}")
 	fi
 
 	collect_config_inputs

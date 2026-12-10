@@ -414,7 +414,16 @@ if [ "${archive_mtime_overrides}" -ne 3 ]; then
 fi
 # shellcheck disable=SC2016 # literal GoReleaser template, not a shell expansion
 require_text ".goreleaser.yml" 'signature: "${artifact}.bundle"' "checksums and packages must keep their .bundle cosign signatures"
-require_text ".goreleaser.yml" "glob: scripts/install-package.sh" "the install script must be checksummed and published with the release"
+for install_block in checksum release; do
+	if ! awk -v block="${install_block}" '
+		/^[a-z_]+:/ { in_block = ($1 == block ":") }
+		in_block && /glob: scripts\/install-package\.sh$/ { found = 1 }
+		END { exit !found }
+	' .goreleaser.yml; then
+		echo "FAIL: the install script must be listed in ${install_block}.extra_files (.goreleaser.yml)" >&2
+		failures=$((failures + 1))
+	fi
+done
 require_text ".goreleaser.yml" 'signature: "install-package.sh.bundle"' "the install script must get a detached keyless signature"
 require_text ".goreleaser.yml" "id: install-script" "the install script signature must have its own signs entry"
 # shellcheck disable=SC2016 # literal GoReleaser template, not a shell expansion

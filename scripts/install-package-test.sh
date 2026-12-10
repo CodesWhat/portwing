@@ -223,8 +223,25 @@ run_case existing "${deb_release}" debian - ok --skip-signature --drydock-url ht
 if [ "$(cat "${existing_root}/etc/portwing/config")" != "PORT=4187" ]; then
 	fail "existing: config was overwritten without --force"
 fi
+mkdir -p "${test_root}/case-existing-force/etc/portwing"
+printf 'PORT=4187\n' >"${test_root}/case-existing-force/etc/portwing/config"
 run_case existing-force "${deb_release}" debian - ok --skip-signature --force --drydock-url https://drydock.example:3001 --enroll-code-file "${test_root}/enroll-code"
 assert_log_has "${test_root}/case-existing-force/etc/portwing/config" "ENROLL_CODE=" "existing-force: --force must write the new config"
+fb="${test_root}/case-existing-force/etc/portwing/config.bak"
+if [ ! -f "${fb}" ] || [ "$(cat "${fb}")" != "PORT=4187" ] || [ "$(file_mode "${fb}")" != "600" ]; then
+	fail "existing-force: --force must keep the old config as config.bak at mode 600"
+fi
+assert_log_has "${test_root}/case-existing-force/out.log" "config.bak" "existing-force: must say where the backup went"
+
+# A failed latest-release lookup stops the run before any prompt or install.
+mkdir -p "${test_root}/curl-fail"
+printf '#!/bin/sh\nexit 22\n' >"${test_root}/curl-fail/curl"
+chmod +x "${test_root}/curl-fail/curl"
+run_case latest-lookup-fails - debian "${test_root}/curl-fail" fail --skip-signature
+assert_log_has "${test_root}/case-latest-lookup-fails/out.log" "Could not look up the latest release" "latest-lookup-fails: must report the failed lookup"
+if grep -Fq -- "Enroll code" "${test_root}/case-latest-lookup-fails/out.log" || grep -Fq "Installing" "${test_root}/case-latest-lookup-fails/out.log"; then
+	fail "latest-lookup-fails: the script went past the failed lookup"
+fi
 
 # Bad inputs fail before anything is installed.
 printf 'short\n' >"${test_root}/short-code"
