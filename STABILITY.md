@@ -155,7 +155,10 @@ listed here before it ships so operators can plan for it.
   `uptimeSeconds` is `0`; the fields stay in the response so parsers don't
   break. Monitors that read either value from a health route should read the
   version from the authenticated `/_portwing/info` route and uptime from
-  `/metrics`, or set `HEALTH_EXPOSE_DETAILS=true`.
+  `/metrics`, or set `HEALTH_EXPOSE_DETAILS=true`. With authentication on, both
+  routes need a credential. For `/metrics`, a monitor can use the separate
+  read-only credential from `PORTWING_METRICS_AUTH_FILE` instead of the
+  standard one.
 
 ## Change-control gates
 
