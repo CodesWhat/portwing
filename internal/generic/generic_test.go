@@ -797,6 +797,64 @@ func TestFilterLabelsOCIKeys(t *testing.T) {
 	}
 }
 
+// The synthetic key set is pinned literally so removing a key (a daemon
+// attribute would leak into labels) or adding a real label (it would vanish)
+// fails here instead of passing through the production map.
+func TestFilterLabelsSyntheticKeysLiteral(t *testing.T) {
+	t.Parallel()
+
+	synthetic := []string{
+		"name",
+		"image",
+		"exitCode",
+		"signal",
+		"restarting",
+		"execID",
+		"maintainer",
+		"org.opencontainers.image.created",
+		"org.opencontainers.image.revision",
+		"org.opencontainers.image.source",
+		"org.opencontainers.image.title",
+		"org.opencontainers.image.url",
+		"org.opencontainers.image.version",
+	}
+
+	if len(syntheticKeys) != len(synthetic) {
+		t.Fatalf("syntheticKeys has %d keys, literal list has %d", len(syntheticKeys), len(synthetic))
+	}
+	for _, k := range synthetic {
+		if !syntheticKeys[k] {
+			t.Errorf("syntheticKeys is missing %q", k)
+		}
+	}
+
+	attrs := map[string]string{
+		"com.example.x":                        "1",
+		"com.docker.compose.project":           "app",
+		"org.opencontainers.image.vendor":      "kept",
+		"org.opencontainers.image.description": "kept",
+	}
+	for _, k := range synthetic {
+		attrs[k] = "synthetic"
+	}
+
+	got := filterLabels(attrs)
+	want := map[string]string{
+		"com.example.x":                        "1",
+		"com.docker.compose.project":           "app",
+		"org.opencontainers.image.vendor":      "kept",
+		"org.opencontainers.image.description": "kept",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("labels = %v, want exactly %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("label %q = %q, want %q", k, got[k], v)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // ServeHTTP — non-flusher path (exercises "streaming not supported" branch)
 // ---------------------------------------------------------------------------
