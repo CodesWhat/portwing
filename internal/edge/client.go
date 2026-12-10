@@ -1921,11 +1921,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 			}
 			n, readErr := resp.Body.Read(buf)
 			if n > 0 {
-				encoded := base64.StdEncoding.EncodeToString(buf[:n])
-				if sendErr := c.sendBulkTypedMessageTo(ctx, target, protocol.TypeStream, protocol.StreamMessage{
-					RequestID: req.RequestID,
-					Data:      encoded,
-				}); sendErr != nil {
+				if sendErr := c.sendStreamChunkTo(ctx, target, req.RequestID, "", buf[:n]); sendErr != nil {
 					pool.PutStreamBuffer(buf)
 					if reason, ok := cancelledByController(ctx); ok {
 						c.auditCancelledAPI(req, resp.StatusCode, msEdge(start), target, reason)
@@ -2394,6 +2390,16 @@ func (c *Client) sendBulkTypedMessageTo(ctx context.Context, target outboundTarg
 		return fmt.Errorf("marshaling %s: %w", msgType, err)
 	}
 	return c.sendBulkMessageTo(ctx, target, protocol.Envelope{Type: msgType, Data: json.RawMessage(rawData)})
+}
+
+// sendStreamChunkTo sends one protocol.TypeStream frame carrying chunk. It is
+// sendBulkTypedMessageTo with a protocol.StreamMessage, minus the intermediate
+// base64 string and the second marshal copy.
+func (c *Client) sendStreamChunkTo(ctx context.Context, target outboundTarget, requestID, sessionID string, chunk []byte) error {
+	return c.sendBulkMessageTo(ctx, target, protocol.Envelope{
+		Type: protocol.TypeStream,
+		Data: json.RawMessage(appendStreamMessage(nil, requestID, sessionID, chunk)),
+	})
 }
 
 // sendBulkMessageTo queues env once the bulk high-water marks leave room for
