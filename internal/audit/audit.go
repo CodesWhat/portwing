@@ -172,9 +172,6 @@ func WithCaller(keyID, role string) Option {
 	return func(o *options) { o.keyID, o.role = keyID, role }
 }
 
-// roleOf returns the role set by WithRole, or "".
-func roleOf(opts []Option) string { return resolveOptions(opts).role }
-
 // roleAttr appends the role attribute to attrs when role is set.
 func roleAttr(role string, attrs []slog.Attr) []slog.Attr {
 	if role != "" {
