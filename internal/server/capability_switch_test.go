@@ -120,6 +120,39 @@ func TestDisableExecAuditsExecStartAsExecStart(t *testing.T) {
 	}
 }
 
+// With signed keys, DISABLE_EXEC refuses a full key as a capability and the
+// exec_start record names the key. A readonly key still gets role_forbidden
+// (the role gate runs first) and an unsigned request is a 401.
+func TestDisableExecWithSignedKeys(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRigWith(t, func(c *config.Config) { c.DisableExec = true })
+	const target = "/v1.47/exec/e1/start"
+
+	full := rig.do(t, rig.full, http.MethodPost, target, `{}`)
+	if !isCapabilityRefusal(full) {
+		t.Fatalf("full key = %d %s, want 403 capability_disabled", full.Code, full.Body)
+	}
+	var got []audit.Record
+	for _, r := range rig.s.auditor.Records(0) {
+		if r.Event == audit.EventExecStart {
+			got = append(got, r)
+		}
+	}
+	if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied || got[0].Reason != audit.ReasonCapabilityDisabled {
+		t.Fatalf("exec_start records = %+v", got)
+	}
+	if got[0].KeyID == "" || got[0].KeyID != rig.fullID {
+		t.Errorf("exec_start KeyID = %q, want %q", got[0].KeyID, rig.fullID)
+	}
+
+	if ro := rig.do(t, rig.readonly, http.MethodPost, target, `{}`); !isRoleRefusal(ro) {
+		t.Errorf("readonly key = %d %s, want 403 role_forbidden", ro.Code, ro.Body)
+	}
+	if un := serve(rig.s, http.MethodPost, target, `{}`, nil); un.Code != http.StatusUnauthorized {
+		t.Errorf("unsigned = %d %s, want 401", un.Code, un.Body)
+	}
+}
+
 func TestExecPathsAllowedByDefault(t *testing.T) {
 	t.Parallel()
 	for _, tc := range execPaths {

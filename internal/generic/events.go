@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/codeswhat/portwing/internal/docker"
-	"github.com/codeswhat/portwing/internal/metrics"
 )
 
 // genericEvent is the stable envelope written on the SSE stream.
@@ -226,7 +225,6 @@ func (b *EventBroadcaster) stopUpstreamLocked() {
 // one out to every connected client.
 func (b *EventBroadcaster) pumpUpstream(eventCh <-chan docker.DockerEvent) {
 	for de := range eventCh {
-		metrics.RecordContainerEvent(de.Action)
 		ge := genericEvent{
 			TS:          time.Unix(de.Time, 0).UTC().Format(time.RFC3339),
 			Type:        de.Type,

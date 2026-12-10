@@ -556,6 +556,35 @@ func TestWriteContainerPrometheusStateAndHealth(t *testing.T) {
 	}
 }
 
+// A running container whose stats call fails still reports its state and
+// health, and has no resource series.
+func TestWriteContainerPrometheusRunningWithStatsErrorKeepsStateAndHealth(t *testing.T) {
+	t.Parallel()
+
+	client := &dockerMetricsFake{
+		containers: []docker.ContainerJSON{
+			{ID: "flaky", Names: []string{"/flaky"}, Image: "img:1", State: "running", Status: "Up 1 minute (healthy)"},
+		},
+		statsErr: map[string]error{"flaky": errors.New("stats unavailable")},
+	}
+
+	var b strings.Builder
+	metrics.WriteContainerPrometheus(context.Background(), &b, metrics.NewContainerCollector(client), metrics.EscapeLabelValue)
+	body := b.String()
+
+	for _, want := range []string{
+		`portwing_container_state{id="flaky",name="flaky",image="img:1",state="running"} 1`,
+		`portwing_container_health_status{id="flaky",name="flaky",image="img:1",status="healthy"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q in:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, `container_cpu_usage_seconds_total{id="flaky"`) {
+		t.Errorf("container with failed stats has a cpu series:\n%s", body)
+	}
+}
+
 func TestWriteContainerPrometheusDropsRemovedContainerSeries(t *testing.T) {
 	t.Parallel()
 

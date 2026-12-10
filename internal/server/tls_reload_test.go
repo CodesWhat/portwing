@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
@@ -92,6 +93,13 @@ type tlsReloadFixture struct {
 // (nil means no mTLS) and server certificate CN "old".
 func startTLSReloadServer(t *testing.T, caPEM []byte) *tlsReloadFixture {
 	t.Helper()
+	return startTLSReloadServerWith(t, caPEM, nil)
+}
+
+// startTLSReloadServerWith is startTLSReloadServer with a hook to adjust the
+// config before the server is built.
+func startTLSReloadServerWith(t *testing.T, caPEM []byte, mutate func(*config.Config)) *tlsReloadFixture {
+	t.Helper()
 	dir := t.TempDir()
 	f := &tlsReloadFixture{}
 	f.certPath, f.keyPath = writeServerPair(t, dir, "server", "old")
@@ -109,6 +117,9 @@ func startTLSReloadServer(t *testing.T, caPEM []byte) *tlsReloadFixture {
 		f.caPath = filepath.Join(dir, "ca.pem")
 		replaceFile(t, f.caPath, caPEM)
 		cfg.TLSClientCA = f.caPath
+	}
+	if mutate != nil {
+		mutate(cfg)
 	}
 	dockerClient, stop := newStubDockerClient(t)
 	t.Cleanup(stop)
@@ -380,6 +391,39 @@ func TestTLSReloadOnSIGHUPChannel(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("SIGHUP never swapped the certificate")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A failed authorized_keys reload on SIGHUP must not stop the TLS reload.
+func TestTLSReloadRunsWhenAuthorizedKeysReloadFails(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keysPath := writeAuthorizedKeys(t, pub)
+	f := startTLSReloadServerWith(t, nil, func(c *config.Config) {
+		c.AuthorizedKeysFile = keysPath
+		c.AllowUnauthenticated = false
+	})
+	f.mustServe(t, nil, "old")
+
+	if err := os.Remove(keysPath); err != nil {
+		t.Fatal(err)
+	}
+	certPEM, keyPEM := newServerPairPEM(t, "new")
+	replaceFile(t, f.certPath, certPEM)
+	replaceFile(t, f.keyPath, keyPEM)
+	f.srv.hupCh <- syscall.SIGHUP
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if cn, err := f.get(nil); err == nil && cn == "new" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("TLS reload did not run after the authorized_keys reload failed")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

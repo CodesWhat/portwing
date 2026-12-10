@@ -618,19 +618,28 @@ func getEnvInt64(key string, fallback int64) int64 {
 	return n
 }
 
+// parseBool maps 1/true/yes and 0/false/no, in any case, to a bool. ok is false
+// for anything else.
+func parseBool(val string) (value, ok bool) {
+	switch strings.ToLower(val) {
+	case "1", "true", "yes":
+		return true, true
+	case "0", "false", "no":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
 func getEnvBool(key string, fallback bool) bool {
 	val := os.Getenv(key)
 	if val == "" {
 		return fallback
 	}
-	switch strings.ToLower(val) {
-	case "1", "true", "yes":
-		return true
-	case "0", "false", "no":
-		return false
-	default:
-		return fallback
+	if b, ok := parseBool(val); ok {
+		return b
 	}
+	return fallback
 }
 
 // getEnvBoolStrict parses a boolean setting like getEnvBool, but a value that
@@ -641,14 +650,11 @@ func getEnvBoolStrict(key string, fallback bool) (bool, error) {
 	if val == "" {
 		return fallback, nil
 	}
-	switch strings.ToLower(val) {
-	case "1", "true", "yes":
-		return true, nil
-	case "0", "false", "no":
-		return false, nil
-	default:
+	b, ok := parseBool(val)
+	if !ok {
 		return false, fmt.Errorf("%s: invalid boolean %q (use true or false)", key, val)
 	}
+	return b, nil
 }
 
 // DisabledCapabilities lists the capability names the operator switched off

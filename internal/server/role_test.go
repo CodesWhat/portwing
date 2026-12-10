@@ -23,6 +23,7 @@ import (
 	"github.com/codeswhat/portwing/internal/adapter/drydock"
 	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/auth"
+	"github.com/codeswhat/portwing/internal/config"
 	"github.com/codeswhat/portwing/internal/docker"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
@@ -36,9 +37,16 @@ type roleRig struct {
 	full     ed25519.PrivateKey
 	readonly ed25519.PrivateKey
 	roID     string
+	fullID   string
 }
 
 func newRoleRig(t *testing.T) *roleRig {
+	t.Helper()
+	return newRoleRigWith(t, nil)
+}
+
+// newRoleRigWith is newRoleRig with a hook to adjust the config first.
+func newRoleRigWith(t *testing.T, mutate func(*config.Config)) *roleRig {
 	t.Helper()
 	rig := &roleRig{}
 	var lines strings.Builder
@@ -50,6 +58,8 @@ func newRoleRig(t *testing.T) *roleRig {
 		lines.WriteString(prefix + "ed25519 " + base64.StdEncoding.EncodeToString(pub) + " k\n")
 		if prefix != "" {
 			rig.roID = auth.KeyIDForPublicKey(pub)
+		} else {
+			rig.fullID = auth.KeyIDForPublicKey(pub)
 		}
 		return priv
 	}
@@ -66,9 +76,9 @@ func newRoleRig(t *testing.T) *roleRig {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/containers/abc/json"):
+		case r.Method == http.MethodGet && isInspectPath(r.URL.Path, "/containers/"):
 			_, _ = io.WriteString(w, roleInspectBody)
-		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/images/img/json"):
+		case r.Method == http.MethodGet && isInspectPath(r.URL.Path, "/images/"):
 			_, _ = io.WriteString(w, roleImageBody)
 		default:
 			_, _ = io.WriteString(w, `{"ok":true}`)
@@ -81,6 +91,9 @@ func newRoleRig(t *testing.T) *roleRig {
 	cfg.AllowUnauthenticated = false
 	cfg.NonceLRUSize = 10000
 	cfg.AuthorizedKeysFile = keys
+	if mutate != nil {
+		mutate(cfg)
+	}
 	s, err := NewServer(cfg, client, drydock.NewAdapter(client, "test-agent", drydock.AgentInfo{}))
 	if err != nil {
 		t.Fatal(err)
@@ -88,6 +101,17 @@ func newRoleRig(t *testing.T) *roleRig {
 	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
 	rig.s = s
 	return rig
+}
+
+// isInspectPath reports whether path is an inspect route under kind
+// ("/containers/" or "/images/"), including linked container names and
+// multi-segment image names, but not the list route.
+func isInspectPath(path, kind string) bool {
+	i := strings.Index(path, kind)
+	if i < 0 || !strings.HasSuffix(path, "/json") {
+		return false
+	}
+	return strings.TrimSuffix(path[i+len(kind):], "/json") != ""
 }
 
 func (g *roleRig) do(t *testing.T, priv ed25519.PrivateKey, method, target, body string) *httptest.ResponseRecorder {
@@ -129,6 +153,8 @@ var roleMatrix = []struct {
 	{"volumes", "GET", "/volumes", true},
 	{"volume", "GET", "/volumes/v1", true},
 	{"events", "GET", "/events", true},
+	{"adapter events", "GET", "/api/events", false},
+	{"adapter events head", "HEAD", "/api/events", false},
 	{"df", "GET", "/system/df", true},
 	{"create", "POST", "/containers/create?name=x", false},
 	{"start", "POST", "/containers/abc/start", false},
@@ -206,7 +232,11 @@ func TestReadonlyRoleEndToEnd(t *testing.T) {
 			} else if !isRoleRefusal(ro) {
 				t.Errorf("readonly %s %s: status %d %s, want 403 role_forbidden", tc.method, target, ro.Code, ro.Body.String())
 			}
-			// The full role is unchanged: never refused by role.
+			// The full role is unchanged: never refused by role. The adapter SSE
+			// stream stays open for a full key, so it's only checked for readonly.
+			if tc.path == "/api/events" {
+				continue
+			}
 			if full := rig.do(t, rig.full, tc.method, target, body); isRoleRefusal(full) {
 				t.Errorf("full %s %s: refused by role", tc.method, target)
 			}
@@ -250,6 +280,29 @@ func TestReadonlyInspectStripsEnv(t *testing.T) {
 		img := rig.do(t, rig.readonly, http.MethodGet, prefix+"/images/img/json", "")
 		if img.Code != http.StatusOK || strings.Contains(img.Body.String(), "s3cret") {
 			t.Errorf("image inspect: %d %s", img.Code, img.Body.String())
+		}
+
+		// Linked container names and multi-segment image names redact too.
+		for _, path := range []string{
+			"/containers/web/db/json",
+			"/images/library/nginx/json",
+			"/images/registry.example/org/app:tag/json",
+		} {
+			rec := rig.do(t, rig.readonly, http.MethodGet, prefix+path, "")
+			if rec.Code != http.StatusOK {
+				t.Errorf("%s%s: %d %s", prefix, path, rec.Code, rec.Body.String())
+				continue
+			}
+			if strings.Contains(rec.Body.String(), "hunter2") || strings.Contains(rec.Body.String(), "s3cret") {
+				t.Errorf("%s%s leaked a secret: %s", prefix, path, rec.Body.String())
+			}
+			var doc struct{ Config struct{ Env []string } }
+			if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+				t.Fatalf("%s%s: %v", prefix, path, err)
+			}
+			if doc.Config.Env == nil || len(doc.Config.Env) != 0 {
+				t.Errorf("%s%s: Config.Env = %#v, want empty array", prefix, path, doc.Config.Env)
+			}
 		}
 	}
 
