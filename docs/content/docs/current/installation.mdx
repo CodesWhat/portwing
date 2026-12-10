@@ -117,7 +117,9 @@ cosign verify-blob \
 
 The script is a short POSIX shell file, so read it before you run it.
 
-What it does, in order, and stops before installing anything if a step fails:
+What it does, in order. A validation or verification failure (steps 1 to 4)
+stops it before anything is installed. The Drydock URL must be `https://` or
+`wss://`; plaintext `http://` and `ws://` are refused up front:
 
 1. Detects the distribution family (deb or rpm) and the architecture (`amd64`,
    `arm64`, `armv7`). Anything else is refused.
@@ -132,7 +134,12 @@ What it does, in order, and stops before installing anything if a step fails:
    enforced, including with `--skip-signature`.
 5. Runs `dpkg -i` or `rpm -U`.
 6. Writes `/etc/portwing/config` (mode `0600`, the file the systemd unit reads)
-   and enables and starts the service.
+   and enables and restarts the service.
+
+If the package installs but writing the config or starting the service then
+fails, you can be left with a partial install. Rerun the script with `--force`
+to replace the config, or check `systemctl status portwing` for the reason the
+service didn't start.
 
 The enroll code is single-use and secret, so the script takes it from a file
 (`--enroll-code-file`) or a prompt that doesn't echo, never from an argument

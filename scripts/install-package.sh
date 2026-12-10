@@ -11,8 +11,8 @@
 #   cosign verify-blob \
 #     --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/<tag>" \
 #     --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
-#     --bundle=install-package.sh.bundle install-package.sh
-#   sudo sh install-package.sh --drydock-url https://drydock.example:3001 --enroll-code-file ./enroll-code
+#     --bundle=install-package.sh.bundle install-package.sh \
+#     && sudo sh install-package.sh --drydock-url https://drydock.example:3001 --enroll-code-file ./enroll-code
 #
 # Nothing is installed until every check has passed:
 #   1. checksums.txt must verify against the release's keyless cosign bundle
@@ -55,6 +55,8 @@ starts the service. Run as root.
 Options:
   --version vX.Y.Z          Release to install. Default: the latest release.
   --drydock-url URL         Drydock URL for Edge mode, such as https://host:3001.
+                            Must be https:// or wss://. Plaintext http:// and
+                            ws:// are refused.
   --enroll-code-file PATH   File holding the single-use enroll code. Without it
                             the script prompts (no echo). An empty answer skips
                             Edge enrollment.
@@ -251,7 +253,7 @@ valid_enroll_code() {
 
 valid_url() {
 	case "$1" in
-	http://?* | https://?*) ;;
+	https://?* | wss://?*) ;;
 	*) return 1 ;;
 	esac
 	case "$1" in
@@ -298,7 +300,7 @@ collect_config_inputs() {
 		drydock_url="${REPLY_VALUE}"
 	fi
 	valid_url "${drydock_url}" ||
-		die "Invalid Drydock URL. Use an http:// or https:// URL with no spaces or quotes."
+		die "Invalid Drydock URL. Use an https:// or wss:// URL with no spaces or quotes. Plaintext http:// and ws:// enrollment is refused."
 	write_config=1
 }
 
@@ -391,15 +393,17 @@ write_config_file() {
 
 start_service() {
 	if [ ! -d "${SYSTEMD_RUN_DIR}" ] || ! command -v systemctl >/dev/null 2>&1; then
-		info "systemd isn't running here, so the service was not started. Start it with: systemctl enable --now ${SERVICE_NAME}"
+		info "systemd isn't running here, so the service was not started. Start it with: systemctl enable ${SERVICE_NAME} && systemctl restart ${SERVICE_NAME}"
 		return 0
 	fi
 	if [ ! -e "${CONFIG_FILE}" ]; then
-		info "No ${CONFIG_FILE} yet, so the service was not started. Create it, then run: systemctl enable --now ${SERVICE_NAME}"
+		info "No ${CONFIG_FILE} yet, so the service was not started. Create it, then run: systemctl enable ${SERVICE_NAME} && systemctl restart ${SERVICE_NAME}"
 		return 0
 	fi
 	systemctl daemon-reload
-	systemctl enable --now "${SERVICE_NAME}"
+	systemctl enable "${SERVICE_NAME}"
+	# restart, not --now: an upgrade or --force config must take effect on a running service
+	systemctl restart "${SERVICE_NAME}"
 	systemctl status "${SERVICE_NAME}" --no-pager || true
 }
 

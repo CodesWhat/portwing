@@ -161,7 +161,8 @@ assert_no_secret "${c}"
 # With systemd running and a config in place the service is enabled and started.
 mkdir -p "${test_root}/case-systemd/no-systemd"
 run_case systemd "${deb_release}" ubuntu - ok --skip-signature --drydock-url https://drydock.example:3001 --enroll-code-file "${test_root}/enroll-code"
-assert_log_has "${test_root}/case-systemd/stub.log" "systemctl enable --now portwing" "systemd: must enable and start the service"
+assert_log_has "${test_root}/case-systemd/stub.log" "systemctl enable portwing" "systemd: must enable the service"
+assert_log_has "${test_root}/case-systemd/stub.log" "systemctl restart portwing" "systemd: must restart the service"
 assert_no_secret "${test_root}/case-systemd"
 
 # Happy path, rpm.
@@ -248,6 +249,9 @@ printf 'short\n' >"${test_root}/short-code"
 run_case short-code "${deb_release}" debian - fail --skip-signature --drydock-url https://drydock.example:3001 --enroll-code-file "${test_root}/short-code"
 run_case missing-code-file "${deb_release}" debian - fail --skip-signature --enroll-code-file "${test_root}/does-not-exist"
 run_case bad-url "${deb_release}" debian - fail --skip-signature --drydock-url 'https://x.example/"; rm' --enroll-code-file "${test_root}/enroll-code"
+run_case http-url "${deb_release}" debian - fail --skip-signature --drydock-url http://drydock.example:3001 --enroll-code-file "${test_root}/enroll-code"
+run_case ws-url "${deb_release}" debian - fail --skip-signature --drydock-url ws://drydock.example:3001 --enroll-code-file "${test_root}/enroll-code"
+run_case wss-url "${deb_release}" debian - ok --skip-signature --drydock-url wss://drydock.example:3001 --enroll-code-file "${test_root}/enroll-code"
 run_case code-without-url "${deb_release}" debian - fail --skip-signature --enroll-code-file "${test_root}/enroll-code"
 
 # The enroll code is not accepted as an argument, and a refused one isn't echoed.
