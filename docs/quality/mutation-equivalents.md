@@ -175,3 +175,50 @@ Source: advisory (non-gating) mutators from run 47854383780. 35 lived in these t
 | edge/client.go:748 | INVERT_LOGICAL | `errors.Is(err, websocket.ErrBadHandshake) && resp != nil` as `\|\|`. gorilla's `DialContext` only returns a non-nil response alongside `ErrBadHandshake`, so no dial produces a 404 response with any other error |
 | docker/compose_procgroup_linux.go:167 | INVERT_LOOPCTRL | `continue` against `break` on a non-numeric `/proc` entry in `liveGroupMembers`. `ReadDir` sorts by name and every PID name sorts before any letter-led entry such as `cpuinfo`, so no PID follows the first non-numeric one |
 | docker/compose_registry_config.go:507 | INVERT_LOOPCTRL | `break` against `continue` when scanning `op.auths` for a key that normalizes to the supplied server. With one matching key both pick it. With several, the original takes the first in map order and the mutant the last, and Go randomizes that order, so a test sees one random match either way |
+
+## Run 48475118635 (dev/v1.0 at 45df3130)
+
+Source: the 2026-12-10 Gremlins run, gating and advisory legs. Line numbers are
+from that run; match by code. Rows from the sections above that only moved to
+a new line (the const initializers in `edge/client.go`, `edge/tunnel.go`,
+`auth`, `docker`, `mcp.go`, `pool` and `drydock`, the `make` capacity hints in
+`auth/rotation.go` and `docker`, and the boundary and loop-control rows in
+`auth`, `audit`, `edge` and `server`) were re-checked and still hold. The rest of that
+run's new survivors are killed by the `*_mutation_survivors_test.go` files in
+each package.
+
+One more kind of unkillable mutant shows up in this run:
+
+- **Case expression (NC).** A `case` expression sits outside the coverage
+  profile, as `siglock.go` notes, so Gremlins reports its mutants as not
+  covered however well the tests pin the behaviour. Where a refactor to an
+  `if` would have cleared them the code was left alone, because this change is
+  tests only.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| auth keys.go:293, 295, 297 | CONDITIONALS_NEGATION, INVERT_BITWISE, INVERT_LOGICAL | The `case mode&0o004 != 0:` family in `validateCredentialPermissions`. Case expressions (NC). the permission tests in `keys_test.go` and `secretfile_test.go` pin each refusal |
+| auth verify.go:167, 178, 181 | INVERT_BITWISE | The `case errors.As(err, &x):` lines of `RejectionDetail`. Case expressions (NC) |
+| edge capability_switch.go:39, 41 | CONDITIONALS_NEGATION, INVERT_LOGICAL | The `case` expressions in `disabledCapabilityFor`. Case expressions (NC); `capability_switch_test.go` pins both paths |
+| edge tunnel.go:450 | INVERT_BITWISE | The `&` of `&resizeOp{...}` in a `case session.inbox <- ...:` send. Case expression (NC) |
+| edge client.go:2523, 2567 | INVERT_ASSIGNMENTS, REMOVE_SELF_ASSIGNMENTS | `s.bytes -= size` in the `default` of the enqueue select. It runs only when the channel is full although `len(ch)` was under the bulk limit a few lines earlier, which needs a control frame to fill the headroom in that gap. No single-goroutine test can get there |
+| edge client.go:2991; proxy_connect.go:23; tunnel.go:34, 35, 601 | INVERT_BITWISE | `<<` shifts in const initializers (`opsWriteChunk`, `maxConnectResponseBytes`, `execInputFrameLimit`, `execInputQueuedLimit`, `execMaxFrameBytes`), no coverage block |
+| edge client.go:61, 77 | INVERT_BITWISE | `maxOutboundQueuedBytes` and `bulkQueuedBytesLimit` initializers |
+| edge stream_encode.go:17 | ARITHMETIC_BASE | The `need` capacity hint in `appendStreamMessage`. `append` grows past a short hint and a negative `make` capacity can't happen with these operands, so only the allocation changes |
+| edge stream_encode.go:46:8, 46:20 | CONDITIONALS_BOUNDARY | `c < 0x20` against `<= 0x20` and `c >= 0x7f` against `> 0x7f` in `appendJSONString`. A space and DEL need no escaping, so the `json.Marshal` fallback writes the same bytes the direct path does |
+| auth verify.go:205, 226 | ARITHMETIC_BASE | `make([]byte, 0, ...)` capacity hints for the signed message |
+| docker events.go:235 | CONDITIONALS_BOUNDARY | `n > es.cursor` against `>=`. At equality the assignment writes the value already there |
+| docker compose.go:418 | INVERT_BITWISE | The `ctx.Err()` check right after `lockStack`. `lockStack` returns the context error itself when cancellation and a free slot are ready together, so this one only fires if the context ends in the few instructions between the two |
+| drydock replay.go:75 | CONDITIONALS_BOUNDARY | `drop > 0` against `>= 0` in `evictLocked`. Clearing and reslicing zero entries changes nothing |
+| drydock replay.go:133, 145 | CONDITIONALS_BOUNDARY | `seq > r.delivered` and `r.entries[i].seq > r.delivered` against `>=`. At equality the assignment writes the value already there |
+| drydock replay.go:23, 24; sse.go:27 | INVERT_BITWISE, ARITHMETIC_BASE | `defaultReplayMaxBytes`, `defaultReplayMaxAge`, `sseHeartbeatInterval` initializers |
+| drydock sse.go:443 | INVERT_LOOPCTRL | `continue` against `break` in the `default` of the select in `broadcastFrame`. `break` leaves only the select and nothing follows it in the loop body |
+| config config.go:312 | INVERT_LOGICAL | `drydockURL != "" && (tlsCert != "" \|\| tlsKey != "")` with `&&` for the inner `\|\|`. The check above it already refuses exactly one of the two being set, so they are both set or both empty here |
+| server role.go:125 | INVERT_BITWISE | `maxRedactedBody` initializer |
+| server role.go:145, 190, 193 | INVERT_NEGATIVES, ARITHMETIC_BASE, CONDITIONALS_BOUNDARY, CONDITIONALS_NEGATION | The read buffer size hint in `redactEnv` and `readRedactBody`. A hint of 0, 1 or the wrong sign only changes the buffer's starting capacity, and the read loop regrows it, so the redacted bytes are the same |
+| server role.go:248 | INVERT_LOOPCTRL | `break` against `continue` after rewriting a matched `Config` or `ContainerConfig` key. The two names differ, so the key can't match the second one, and the loop ends there anyway |
+| server middleware.go:904, 907, 970, 1004 | INVERT_BITWISE | `maxSignedBodyBytes`, `maxSignedComposeBodyBytes`, `defaultPreAuthBodyBudget`, `preAuthBodyGrant` initializers |
+| metrics runtime_prom.go:326, 329 | REMOVE_SELF_ASSIGNMENTS, ARITHMETIC_BASE | The `b.Grow` size hint in `WriteContainerPrometheus`. Only the builder's initial capacity changes, never what it holds |
+| mcp mcp.go:96 | INVERT_BITWISE | `maxLogBytes` initializer |
+| docker logs.go:20 | INVERT_BITWISE | `maxLogFrameSize` initializer |
+| docker compose_procgroup_other.go:30 | INVERT_BITWISE | non-Linux build of the process group wrapper, not compiled into the measured test binary |

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"runtime"
 	"strconv"
 	"strings"
@@ -612,5 +613,52 @@ func TestWriteContainerPrometheusDropsRemovedContainerSeries(t *testing.T) {
 	}
 	if !strings.Contains(second.String(), `portwing_container_state{id="keep"`) {
 		t.Errorf("remaining container lost its series:\n%s", second.String())
+	}
+}
+
+// A container that is not running, or whose stats call fails, is reported
+// without figures and the pool moves on to the rest. More of them than workers
+// would deadlock the producer if the worker quit instead of taking its next job.
+func TestWriteContainerPrometheusManySkippedContainersStillReportEveryContainer(t *testing.T) {
+	t.Parallel()
+
+	const count = 24
+	for _, tc := range []struct {
+		name  string
+		state string
+		fail  bool
+	}{
+		{"not running", "exited", false},
+		{"stats error", "running", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := &dockerMetricsFake{statsErr: map[string]error{}}
+			for i := 0; i < count; i++ {
+				id := fmt.Sprintf("c%02d", i)
+				client.containers = append(client.containers, docker.ContainerJSON{ID: id, Names: []string{"/" + id}, Image: "img:1", State: tc.state, Status: "Up 1 minute"})
+				if tc.fail {
+					client.statsErr[id] = errors.New("stats unavailable")
+				}
+			}
+
+			done := make(chan string, 1)
+			go func() {
+				var b strings.Builder
+				metrics.WriteContainerPrometheus(context.Background(), &b, metrics.NewContainerCollector(client), metrics.EscapeLabelValue)
+				done <- b.String()
+			}()
+			select {
+			case body := <-done:
+				for i := 0; i < count; i++ {
+					want := fmt.Sprintf(`portwing_container_state{id="c%02d",name="c%02d",image="img:1",state="%s"} 1`, i, i, tc.state)
+					if !strings.Contains(body, want) {
+						t.Errorf("missing %q", want)
+					}
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("collection did not finish: a skipped container stopped its worker")
+			}
+		})
 	}
 }
