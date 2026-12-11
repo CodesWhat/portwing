@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -68,6 +70,38 @@ func TestServeContainerLogsNonFollowAbortKeepsBufferedBytes(t *testing.T) {
 	}()
 	if got := rec.Body.String(); got != "before\np" {
 		t.Fatalf("body = %q, want %q", got, "before\np")
+	}
+}
+
+// TestServeContainerLogsNonFollowAbortDeliversBytesOverHTTP runs the handler
+// behind a real server, where an abort skips net/http's normal completion and
+// would drop anything not flushed. The client must get the bytes read before the
+// failure and then a transfer error, not a clean 200.
+func TestServeContainerLogsNonFollowAbortDeliversBytesOverHTTP(t *testing.T) {
+	t.Parallel()
+
+	body := append(dockerLogFrame(1, []byte("before\n")), 1, 0, 0, 0, 0, 0, 0, 9, 'p')
+	client, _, shutdown := newLogDaemonClient(t, http.StatusOK, body)
+	defer shutdown()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /containers/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
+		ServeContainerLogs(w, r, ContainerLogOptions{Client: client})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/containers/container-1/logs")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	defer resp.Body.Close()
+	got, readErr := io.ReadAll(resp.Body)
+	if readErr == nil {
+		t.Fatalf("read error = nil, want a broken transfer (body %q)", got)
+	}
+	if !strings.HasPrefix(string(got), "before\n") {
+		t.Fatalf("body = %q, want it to start with %q", got, "before\n")
 	}
 }
 

@@ -199,6 +199,11 @@ func ServeContainerLogs(w http.ResponseWriter, r *http.Request, opts ContainerLo
 		// clean, shorter 200. Abort so the client sees a broken transfer. A
 		// client that went away or canceled needs nothing.
 		if !writeFailed && r.Context().Err() == nil {
+			// A non-follow close only fills net/http's own buffer, and an
+			// abort skips its normal completion, so push those bytes out.
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
 			panic(http.ErrAbortHandler)
 		}
 	}
