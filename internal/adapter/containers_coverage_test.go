@@ -871,3 +871,28 @@ func TestBuildRuntimeDetailsPorts(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildPortMappingsBranches(t *testing.T) {
+	t.Parallel()
+
+	got := buildPortMappings(map[string][]docker.InspectPortBinding{
+		"22":      {{HostIP: "0.0.0.0", HostPort: "2222"}},
+		"80/":     nil,
+		"81/tcp":  {{HostIP: "0.0.0.0", HostPort: "notaport"}},
+		"90/udp":  {{HostIP: "0.0.0.0", HostPort: "9001"}, {HostIP: "0.0.0.0", HostPort: "9000"}},
+		"90/tcp":  {{HostIP: "::", HostPort: "9000"}, {HostIP: "0.0.0.0", HostPort: "9000"}},
+		"70000/x": nil,
+	})
+	want := []PortMapping{
+		{Container: 22, Host: 2222, Protocol: "tcp", IP: "0.0.0.0"},
+		{Container: 80, Protocol: "tcp"},
+		{Container: 81, Protocol: "tcp"},
+		{Container: 90, Host: 9000, Protocol: "tcp", IP: "0.0.0.0"},
+		{Container: 90, Host: 9000, Protocol: "tcp", IP: "::"},
+		{Container: 90, Host: 9000, Protocol: "udp", IP: "0.0.0.0"},
+		{Container: 90, Host: 9001, Protocol: "udp", IP: "0.0.0.0"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ports = %#v, want %#v", got, want)
+	}
+}

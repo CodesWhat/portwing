@@ -161,6 +161,7 @@ func TestComposePluginMajor(t *testing.T) {
 		{"docker-compose version 1.29.2, build 5becea4c", 1, true},
 		{"", 0, false},
 		{"no version here", 0, false},
+		{"Docker Compose version v99999999999999999999.1", 0, false},
 	}
 	for _, tc := range cases {
 		major, ok := composePluginMajor(tc.out)
