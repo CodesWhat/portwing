@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A signed request with no body, such as `POST /containers/{id}/start`, is now forwarded to Docker with a zero length instead of `Transfer-Encoding: chunked`, so the daemon no longer answers it with a 400. Bearer requests were already unaffected.
 - The `readonly` key role no longer passes a route behind two version prefixes, such as `/v1.47/v1.47/containers/abc/json`, which the daemon answers with 404. A `ps_args` query key spelled with percent-encoding and mixed case, such as `ps%5fARGS`, is now refused on a top route like the literal `PS_ARGS` already was.
 - A malformed container id now returns `400` instead of `500` on the generic container-logs route, and on the Drydock container delete route, which shares the mapping. Valid ids the daemon doesn't know still return `404`.
 - Edge mode with `ADAPTER=generic` now counts `portwing_container_events_total` too. The edge client skipped the Docker event stream for adapters that don't forward events, so the counter never moved.
