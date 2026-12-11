@@ -37,7 +37,11 @@ func isReadonly(r *http.Request) bool { return callerRole(r) == auth.RoleReadonl
 // path is the decoded URL.Path. The Portwing routes match it exactly. The
 // Docker routes match after StripAPIVersion, the same normalisation the daemon's
 // router applies, so "/v1.47/containers/json" and "/containers/json" classify
-// alike.
+// alike. A path with a "." or ".." segment or an empty segment is refused
+// whole, however the name is spelled, because the name slots take any
+// non-empty string and the daemon, or a proxy in front of it, may clean the path
+// into a route outside this list. A single trailing slash is not an empty
+// segment.
 //
 // Allowed, GET and HEAD only:
 //
@@ -55,6 +59,9 @@ func readonlyAllowed(method, path string) bool {
 		return path == "/_portwing/mcp"
 	}
 	if method != http.MethodGet && method != http.MethodHead {
+		return false
+	}
+	if hasUncleanSegment(path) {
 		return false
 	}
 	switch path {
@@ -83,6 +90,23 @@ func readonlyAllowed(method, path string) bool {
 	// The prune routes are POST and never reach here.
 	for _, prefix := range [...]string{"/networks/", "/volumes/"} {
 		if len(p) > len(prefix) && p[:len(prefix)] == prefix {
+			return true
+		}
+	}
+	return false
+}
+
+// hasUncleanSegment reports whether path has a "." or ".." segment or an empty
+// segment. path is the decoded URL.Path, so an escaped slash or dot has already
+// been turned into the byte it names. One trailing slash is allowed.
+func hasUncleanSegment(path string) bool {
+	rest := strings.TrimPrefix(path, "/")
+	rest = strings.TrimSuffix(rest, "/")
+	if rest == "" {
+		return false
+	}
+	for seg := range strings.SplitSeq(rest, "/") {
+		if seg == "" || seg == "." || seg == ".." {
 			return true
 		}
 	}
