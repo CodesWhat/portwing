@@ -34,6 +34,14 @@ const (
 	defaultMessageHandlerConcurrency = 32
 	maxContainerLogStreams           = 128
 
+	// logChunkCoalesceMax is how many bytes of consecutive same-stream log
+	// frames go into one dd:container_log_chunk message.
+	logChunkCoalesceMax = 32 << 10
+
+	// logChunkFlushInterval bounds how long a follow stream holds a coalesced
+	// line when the container goes quiet.
+	logChunkFlushInterval = 25 * time.Millisecond
+
 	// maxContainerLogBytes caps a single dd:container_log_response payload.
 	// It travels as one JSON envelope that must fit the edge outbound byte
 	// budget and finish writing within the per-frame write deadline, so it
@@ -683,12 +691,61 @@ func (a *Adapter) forwardContainerLogStream(
 	// so a split on one must never be completed with the other's bytes.
 	var pending [2][]byte
 	var sendFailed bool
+
+	// Consecutive frames from one stream are coalesced into a single chunk
+	// message, up to logChunkCoalesceMax bytes. The chunk keeps its shape (one
+	// stream, complete UTF-8) and ordering across streams holds because a
+	// change of stream flushes first. A follow stream also flushes on a short
+	// ticker, so a quiet container's line is not held back. mu guards the
+	// coalescing state and serialises sends with that ticker.
+	var (
+		mu       sync.Mutex
+		acc      []byte
+		accName  string
+		accStamp time.Time
+	)
 	send := func(name string, logs []byte) error {
 		if err := a.sendContainerLogStreamChunk(ctx, sender, msg, name, logs); err != nil {
 			sendFailed = true
 			return err
 		}
 		return nil
+	}
+	// flushAcc sends the coalesced bytes. The send copies them into a string,
+	// so acc is free to be refilled afterwards. mu must be held.
+	flushAcc := func() error {
+		if len(acc) == 0 {
+			return nil
+		}
+		err := send(accName, acc)
+		acc = acc[:0]
+		return err
+	}
+	var tickDone chan struct{}
+	var tickStop chan struct{}
+	var tickErr error
+	if msg.Follow {
+		tickStop = make(chan struct{})
+		tickDone = make(chan struct{})
+		go func() {
+			defer close(tickDone)
+			t := time.NewTicker(logChunkFlushInterval)
+			defer t.Stop()
+			for {
+				select {
+				case <-tickStop:
+					return
+				case <-t.C:
+					mu.Lock()
+					if len(acc) > 0 && time.Since(accStamp) >= logChunkFlushInterval/2 {
+						if err := flushAcc(); err != nil && tickErr == nil {
+							tickErr = err
+						}
+					}
+					mu.Unlock()
+				}
+			}
+		}()
 	}
 	err := docker.DecodeContainerLogStream(body, func(stream docker.ContainerLogStream, payload []byte) error {
 		name, idx := "stdout", 0
@@ -711,8 +768,41 @@ func (a *Adapter) forwardContainerLogStream(
 		if len(data) == 0 {
 			return nil
 		}
-		return send(name, data)
+		mu.Lock()
+		defer mu.Unlock()
+		if tickErr != nil {
+			return tickErr
+		}
+		if len(acc) > 0 && (accName != name || len(acc)+len(data) > logChunkCoalesceMax) {
+			if err := flushAcc(); err != nil {
+				return err
+			}
+		}
+		if len(data) >= logChunkCoalesceMax {
+			// Already a full chunk: send it directly rather than copying.
+			return send(name, data)
+		}
+		if len(acc) == 0 {
+			accName, accStamp = name, time.Now()
+		}
+		// Copy: payload aliases the decoder's reusable buffer.
+		acc = append(acc, data...)
+		return nil
 	})
+	if tickDone != nil {
+		close(tickStop)
+		<-tickDone
+	}
+	mu.Lock()
+	if !sendFailed {
+		if flushErr := flushAcc(); flushErr != nil && err == nil {
+			err = flushErr
+		}
+	}
+	if err == nil && tickErr != nil {
+		err = tickErr
+	}
+	mu.Unlock()
 	// Stream end, clean or not: an incomplete final character is emitted as-is
 	// (it decodes to U+FFFD) rather than dropped. Skipped once a send failed,
 	// since the transport is already refusing chunks.

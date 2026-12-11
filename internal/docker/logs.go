@@ -154,6 +154,11 @@ func looksMultiplexed(b []byte) bool {
 
 func decodeMultiplexedLogStream(r io.Reader, emit func(ContainerLogStream, []byte) error) error {
 	hdr := make([]byte, 8)
+	// One payload buffer serves every frame. emit's payload is only valid
+	// until it returns (see DecodeContainerLogStream), so the next frame can
+	// overwrite it. It grows to the largest frame seen, capped at
+	// maxLogFrameSize.
+	var buffer []byte
 	for {
 		if _, err := io.ReadFull(r, hdr); err != nil {
 			if errors.Is(err, io.EOF) {
@@ -172,7 +177,10 @@ func decodeMultiplexedLogStream(r io.Reader, emit func(ContainerLogStream, []byt
 			stream = ContainerLogStderr
 		}
 		chunkSize := min(size, maxLogFrameSize)
-		buffer := make([]byte, chunkSize)
+		if uint32(cap(buffer)) < chunkSize {
+			buffer = make([]byte, chunkSize)
+		}
+		buffer = buffer[:chunkSize]
 		for remaining := size; remaining > 0; {
 			partSize := min(remaining, chunkSize)
 			payload := buffer[:partSize]
