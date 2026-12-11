@@ -1550,8 +1550,15 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 					rejectUnadmitted(w, r, "request body read failed", http.StatusBadRequest)
 					return
 				}
-				// Restore for downstream handlers.
-				r.Body = io.NopCloser(bytes.NewReader(body))
+				// Restore for downstream handlers. An empty body stays
+				// http.NoBody: a zero-length reader would make the proxy's
+				// outbound request chunked, and dockerd rejects a bodyless
+				// POST like /containers/{id}/start that way.
+				if len(body) == 0 {
+					r.Body = http.NoBody
+				} else {
+					r.Body = io.NopCloser(bytes.NewReader(body))
+				}
 			}
 
 			skew := ed.MaxSkewSeconds
