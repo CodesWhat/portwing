@@ -24,23 +24,23 @@ WORKDIR /compose
 RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/go/pkg/mod set -eu; \
     tar -xzf /tmp/compose.tar.gz --strip-components=1 \
     && go get github.com/containerd/containerd/v2@v2.4.2 \
-        golang.org/x/net@v0.63.0 github.com/klauspost/compress@v1.20.5 \
+        golang.org/x/net@v0.65.0 github.com/klauspost/compress@v1.20.5 \
         go.opentelemetry.io/otel@v1.47.0 go.opentelemetry.io/otel/sdk@v1.47.0 \
         go.opentelemetry.io/otel/trace@v1.47.0 \
     && go mod tidy \
     && go mod verify \
     && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} GOARM=7 go build -trimpath -tags e2e \
-        -ldflags="-w -X github.com/docker/compose/v5/internal.Version=v5.8.1-portwing.1" \
+        -ldflags="-w -X github.com/docker/compose/v5/internal.Version=v5.8.1-portwing.2" \
         -o /docker-compose ./cmd
 
 FROM scratch AS docker-amd64
-ADD --checksum=sha256:061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962 https://download.docker.com/linux/static/stable/x86_64/docker-29.10.1.tgz /tmp/docker.tgz
+ADD --checksum=sha256:6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9 https://download.docker.com/linux/static/stable/x86_64/docker-29.10.2.tgz /tmp/docker.tgz
 
 FROM scratch AS docker-arm64
-ADD --checksum=sha256:a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e https://download.docker.com/linux/static/stable/aarch64/docker-29.10.1.tgz /tmp/docker.tgz
+ADD --checksum=sha256:99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f https://download.docker.com/linux/static/stable/aarch64/docker-29.10.2.tgz /tmp/docker.tgz
 
 FROM scratch AS docker-arm
-ADD --checksum=sha256:64e904668b30def335d933d5318b6310927a90a68570073d81741af78e71b1fd https://download.docker.com/linux/static/stable/armhf/docker-29.10.1.tgz /tmp/docker.tgz
+ADD --checksum=sha256:603a42fb2bd472ce862bef545405a16fc4474dffe81fe3554cfaa23a9183cd70 https://download.docker.com/linux/static/stable/armhf/docker-29.10.2.tgz /tmp/docker.tgz
 
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS rootfs
 ARG TARGETARCH
