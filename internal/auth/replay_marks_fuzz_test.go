@@ -71,6 +71,10 @@ func FuzzLoadReplayMarks(f *testing.F) {
 	f.Add([]byte(`{"version":1,"window":60,"marks":{"":1800000030}}`))
 	f.Add([]byte(`{"version":1,"window":60,"marks":{"` + strings.Repeat("a", 4096) + `":1800000030}}`))
 	f.Add([]byte(`{"version":1,"window":60,"marks":{"0123456789abcdef":1800000030,"fedcba9876543210":1700000000,"1111111111111111":1900000000}}`))
+	// A valid file padded to exactly the size limit loads; one byte more is refused.
+	const markedFile = `{"version":1,"window":60,"marks":{"0123456789abcdef":1800000030}}`
+	f.Add([]byte(markedFile + strings.Repeat(" ", maxReplayMarksBytes-len(markedFile))))
+	f.Add([]byte(markedFile + strings.Repeat(" ", maxReplayMarksBytes-len(markedFile)+1)))
 	for _, seed := range realReplayMarksSeeds(f) {
 		f.Add(seed)
 	}
@@ -87,7 +91,7 @@ func FuzzLoadReplayMarks(f *testing.F) {
 		// The oracle reads the bytes with the same decoder the loader uses and
 		// applies the documented validity rules itself.
 		var want replayMarksFile
-		valid := json.Unmarshal(data, &want) == nil && want.Version == 1 && want.Window >= 1
+		valid := len(data) <= maxReplayMarksBytes && json.Unmarshal(data, &want) == nil && want.Version == 1 && want.Window >= 1
 		if valid {
 			for id, ts := range want.Marks {
 				if !ValidKeyID(id) || ts <= 0 {
@@ -191,14 +195,14 @@ func realReplayMarksSeeds(f *testing.F) [][]byte {
 	c := NewNonceLRUStartedAt(100, 120, now.Add(-time.Minute))
 	defer c.Close()
 	if err := c.EnableReplayMarks(dir); err != nil {
-		f.Fatalf("EnableReplayMarks: %v", err)
+		f.Fatal("EnableReplayMarks: ", err)
 	}
 	c.marks.record("0123456789abcdef", now.Unix()+30, now.Unix())
 	read(dir)
 	c.marks.record("fedcba9876543210", now.Unix()-5, now.Unix())
 	c.marks.record("1111111111111111", now.Unix(), now.Unix())
 	if err := c.FlushReplayMarks(); err != nil {
-		f.Fatalf("FlushReplayMarks: %v", err)
+		f.Fatal("FlushReplayMarks: ", err)
 	}
 	read(dir)
 	return seeds

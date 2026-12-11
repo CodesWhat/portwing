@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -187,8 +188,8 @@ func checkFuzzRotationLoad(t *testing.T, data []byte, withThird bool) {
 	if data != nil && !stateOK {
 		t.Fatalf("EnableRotation accepted a file the format rejects (file %q)", data)
 	}
-	if loadErr != nil && reg.Len() != 0 && reg.rotation == nil {
-		t.Fatalf("Load failed but left keys without rotation (file %q)", data)
+	if loadErr != nil && !errors.Is(loadErr, ErrRotationStatePersist) && reg.Len() != 0 {
+		t.Fatalf("Load failed (%v) but left keys registered (file %q)", loadErr, data)
 	}
 
 	snapshot := make(map[string]fuzzKeySnapshot)
