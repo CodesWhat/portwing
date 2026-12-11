@@ -20,6 +20,18 @@ type DockerMetricsClient interface {
 	ContainerStats(ctx context.Context, id string) (*docker.ContainerStatsResponse, error)
 }
 
+// WriteProcessPrometheus appends the process-level series every /metrics
+// endpoint leads with: build info and uptime. Standard mode and the edge ops
+// listener both call it so the two expose the same preamble.
+func WriteProcessPrometheus(b *strings.Builder, version string, start time.Time) {
+	fmt.Fprintf(b, "# HELP portwing_build_info Portwing agent build metadata.\n")
+	fmt.Fprintf(b, "# TYPE portwing_build_info gauge\n")
+	fmt.Fprintf(b, "portwing_build_info{version=\"%s\"} 1\n", EscapeLabelValue(version))
+	fmt.Fprintf(b, "# HELP portwing_uptime_seconds Seconds since the agent started.\n")
+	fmt.Fprintf(b, "# TYPE portwing_uptime_seconds gauge\n")
+	fmt.Fprintf(b, "portwing_uptime_seconds %g\n", time.Since(start).Seconds())
+}
+
 // WriteHostPrometheus appends host resource metrics when collection succeeds.
 //
 // A host with no procfs cannot produce these numbers, so the resource series

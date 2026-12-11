@@ -122,62 +122,6 @@ func TestHandleContainerLogsContextCancel(t *testing.T) {
 	}
 }
 
-// newTestDockerClientImmediateEventClose creates a stub whose /events endpoint
-// sends one event and then immediately closes the connection. This lets
-// docker.EventStream.run() exit its readEvents call quickly and close the
-// eventCh channel when the request context is done, exercising the `!ok`
-// branch in ServeHTTP (events.go:105-108).
-func newTestDockerClientImmediateEventClose(t *testing.T) (*docker.Client, func()) {
-	t.Helper()
-
-	socketPath := shortSocketPath(t)
-	listener, err := net.Listen("unix", socketPath)
-	if err != nil {
-		t.Fatalf("listen on unix socket: %v", err)
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(docker.VersionResponse{Version: "26.0.0", APIVersion: "1.44"})
-	})
-	mux.HandleFunc("/v1.44/events", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		// Send one event then immediately close — readEvents returns nil (EOF).
-		event := docker.DockerEvent{
-			Type:   "container",
-			Action: "start",
-			Actor: docker.Actor{
-				ID:         "xyz789",
-				Attributes: map[string]string{"name": "test-c", "image": "alpine"},
-			},
-			Time: time.Now().Unix(),
-		}
-		_ = json.NewEncoder(w).Encode(event)
-		// Return: HTTP handler exits, body closes, readEvents gets io.EOF.
-	})
-
-	server := &http.Server{Handler: mux}
-	serverDone := make(chan struct{})
-	go func() {
-		defer close(serverDone)
-		_ = server.Serve(listener)
-	}()
-
-	client, err := docker.NewClient(socketPath, 2)
-	if err != nil {
-		t.Fatalf("new docker client: %v", err)
-	}
-
-	return client, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		_ = server.Shutdown(ctx)
-		_ = listener.Close()
-		<-serverDone
-	}
-}
-
 // TestServeHTTPEventChannelClosed exercises the `case de, ok := <-eventCh; if !ok`
 // branch in ServeHTTP (events.go:105-108).
 //
@@ -197,10 +141,7 @@ func TestServeHTTPEventChannelClosed(t *testing.T) {
 	const attempts = 20
 	for i := 0; i < attempts; i++ {
 		func() {
-			client, shutdown := newTestDockerClientImmediateEventClose(t)
-			defer shutdown()
-
-			b := NewEventBroadcaster(client)
+			b := NewEventBroadcaster()
 
 			ctx, cancel := context.WithCancel(context.Background())
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil).WithContext(ctx)
@@ -249,10 +190,7 @@ func TestServeHTTPHeartbeatDocumented(t *testing.T) {
 	// heartbeat — the tick fires only after 30 s and this test does not wait
 	// that long. The goal here is to confirm no panic occurs and that other
 	// paths run correctly.
-	client, _, shutdown := newTestDockerClient(t)
-	defer shutdown()
-
-	b := NewEventBroadcaster(client)
+	b := NewEventBroadcaster()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
@@ -332,58 +270,6 @@ func TestHandleContainerLogsForwardsQueryParameters(t *testing.T) {
 	}
 }
 
-// newTestDockerClientWithHeartbeat creates a stub that keeps the /events
-// stream open indefinitely, letting us test the heartbeat path by waiting
-// for the ticker to fire — used only in integration-style tests.
-//
-// The heartbeat fires every 30 s, so this helper is defined for completeness
-// but the corresponding test is skipped in short mode (go test -short).
-func newTestDockerClientWithHeartbeat(t *testing.T) (*docker.Client, func()) {
-	t.Helper()
-
-	socketPath := shortSocketPath(t)
-	listener, err := net.Listen("unix", socketPath)
-	if err != nil {
-		t.Fatalf("listen on unix socket: %v", err)
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(docker.VersionResponse{Version: "26.0.0", APIVersion: "1.44"})
-	})
-	mux.HandleFunc("/v1.44/events", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		if f, ok := w.(http.Flusher); ok {
-			f.Flush()
-		}
-		// Block until client disconnects — no events sent, so only the
-		// heartbeat ticker can produce a write.
-		<-r.Context().Done()
-	})
-
-	server := &http.Server{Handler: mux}
-	serverDone := make(chan struct{})
-	go func() {
-		defer close(serverDone)
-		_ = server.Serve(listener)
-	}()
-
-	client, err := docker.NewClient(socketPath, 2)
-	if err != nil {
-		t.Fatalf("new docker client: %v", err)
-	}
-
-	return client, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = server.Shutdown(ctx)
-		_ = listener.Close()
-		<-serverDone
-	}
-}
-
 // TestServeHTTPHeartbeat exercises the heartbeat case (<-heartbeat.C) in
 // ServeHTTP (events.go:97-103) using a non-failing writer so flusher.Flush()
 // is reached. It overrides heartbeatInterval so the test doesn't have to wait
@@ -394,10 +280,7 @@ func newTestDockerClientWithHeartbeat(t *testing.T) (*docker.Client, func()) {
 func TestServeHTTPHeartbeat(t *testing.T) {
 	t.Parallel()
 
-	client, shutdown := newTestDockerClientWithHeartbeat(t)
-	defer shutdown()
-
-	b := NewEventBroadcaster(client)
+	b := NewEventBroadcaster()
 	b.heartbeatInterval = 20 * time.Millisecond
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -439,13 +322,9 @@ func TestServeHTTPHeartbeatWriteError(t *testing.T) {
 		t.Skip("heartbeat fires every 30 s — skipped in short mode")
 	}
 
-	// Use the blocking-events stub so no event writes happen before the
-	// heartbeat. failAfterNWriter{n:0} fails on the very first fmt.Fprintf call,
-	// which is the heartbeat write.
-	client, shutdown := newTestDockerClientWithHeartbeat(t)
-	defer shutdown()
-
-	b := NewEventBroadcaster(client)
+	// No event writes happen before the heartbeat. failAfterNWriter{n:0} fails
+	// on the very first fmt.Fprintf call, which is the heartbeat write.
+	b := NewEventBroadcaster()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()

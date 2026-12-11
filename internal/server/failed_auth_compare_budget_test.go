@@ -221,7 +221,7 @@ func TestReleaseLockedComparisonIgnoresStaleWindow(t *testing.T) {
 	rl.mu.Lock()
 	rl.attempts[ip].firstFail = time.Now().Add(-2 * rl.window)
 	rl.mu.Unlock()
-	rl.RecordFailure(ip) // starts a new window
+	rl.recordAuthFailure(ip) // starts a new window
 	lockOut(rl, ip)
 	current, ok := rl.reserveLockedComparison(ip)
 	if !ok || !current.held {
@@ -245,8 +245,8 @@ func TestUntrackedSourcesShareOneOverflowComparisonAllowance(t *testing.T) {
 	rl := NewRateLimiter()
 	defer rl.Stop()
 	rl.maxIPs = 2
-	rl.RecordFailure("198.51.100.1")
-	rl.RecordFailure("198.51.100.2")
+	rl.recordAuthFailure("198.51.100.1")
+	rl.recordAuthFailure("198.51.100.2")
 	h := rl.AuthMiddlewareWithEd25519(v, Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
 
 	for i := 0; i < 3*rl.maxFails; i++ {

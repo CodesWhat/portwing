@@ -923,10 +923,10 @@ func TestCleanupRemovesExpiredEntries(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// middleware.go — IsRateLimited: expired window resets to not-limited
+// middleware.go — LockedOut: expired window resets to not-limited
 // ---------------------------------------------------------------------------
 
-func TestIsRateLimitedExpiredWindowReset(t *testing.T) {
+func TestLockedOutExpiredWindowReset(t *testing.T) {
 	t.Parallel()
 
 	rl := &RateLimiter{
@@ -941,29 +941,31 @@ func TestIsRateLimitedExpiredWindowReset(t *testing.T) {
 		firstFail: time.Now().Add(-10 * time.Second), // long expired
 	}
 
-	if rl.IsRateLimited("10.0.0.1") {
+	if rl.lockedOut("10.0.0.1") {
 		t.Error("expected false after window expired, got true")
 	}
+
+	rl.sweepExpired(time.Now())
 
 	rl.mu.Lock()
 	_, exists := rl.attempts["10.0.0.1"]
 	rl.mu.Unlock()
 	if exists {
-		t.Error("expected expired entry to be deleted by IsRateLimited")
+		t.Error("expected expired entry to be deleted by sweepExpired")
 	}
 }
 
 // ---------------------------------------------------------------------------
-// middleware.go — RecordFailure paths
+// middleware.go — RecordAuthFailure paths
 // ---------------------------------------------------------------------------
 
-func TestRecordFailureNewEntry(t *testing.T) {
+func TestRecordAuthFailureNewEntry(t *testing.T) {
 	t.Parallel()
 
 	rl := NewRateLimiter()
 	defer rl.Stop()
 
-	rl.RecordFailure("10.0.0.1")
+	rl.recordAuthFailure("10.0.0.1")
 
 	rl.mu.Lock()
 	a := rl.attempts["10.0.0.1"]
@@ -977,14 +979,14 @@ func TestRecordFailureNewEntry(t *testing.T) {
 	}
 }
 
-func TestRecordFailureIncrementsCount(t *testing.T) {
+func TestRecordAuthFailureIncrementsCount(t *testing.T) {
 	t.Parallel()
 
 	rl := NewRateLimiter()
 	defer rl.Stop()
 
 	for i := 0; i < 5; i++ {
-		rl.RecordFailure("10.0.0.2")
+		rl.recordAuthFailure("10.0.0.2")
 	}
 
 	rl.mu.Lock()
@@ -996,7 +998,7 @@ func TestRecordFailureIncrementsCount(t *testing.T) {
 	}
 }
 
-func TestRecordFailureExpiredWindowReset(t *testing.T) {
+func TestRecordAuthFailureExpiredWindowReset(t *testing.T) {
 	t.Parallel()
 
 	rl := &RateLimiter{
@@ -1012,7 +1014,7 @@ func TestRecordFailureExpiredWindowReset(t *testing.T) {
 		firstFail: time.Now().Add(-10 * time.Second),
 	}
 
-	rl.RecordFailure("10.0.0.3")
+	rl.recordAuthFailure("10.0.0.3")
 
 	rl.mu.Lock()
 	a := rl.attempts["10.0.0.3"]
@@ -1023,7 +1025,7 @@ func TestRecordFailureExpiredWindowReset(t *testing.T) {
 	}
 }
 
-func TestRecordFailureDropsWhenAtMaxIPs(t *testing.T) {
+func TestRecordAuthFailureAtMaxIPs(t *testing.T) {
 	t.Parallel()
 
 	rl := &RateLimiter{
@@ -1033,53 +1035,66 @@ func TestRecordFailureDropsWhenAtMaxIPs(t *testing.T) {
 		maxIPs:   2,
 		done:     make(chan struct{}),
 	}
-	rl.RecordFailure("10.0.0.1")
-	rl.RecordFailure("10.0.0.2")
-	// This one should be silently dropped.
-	rl.RecordFailure("10.0.0.3")
+	rl.recordAuthFailure("10.0.0.1")
+	rl.recordAuthFailure("10.0.0.2")
+	// An untracked source at capacity is locked out and gets no entry.
+	if !rl.recordAuthFailure("10.0.0.3") {
+		t.Error("expected an untracked source at capacity to be reported locked out")
+	}
+	if !rl.lockedOut("10.0.0.3") {
+		t.Error("expected lockedOut=true for an untracked source at capacity")
+	}
+	// A tracked source still counts its failure at capacity.
+	if rl.recordAuthFailure("10.0.0.1") {
+		t.Error("expected a tracked source below the failure limit not to be locked out")
+	}
 
 	rl.mu.Lock()
 	_, exists := rl.attempts["10.0.0.3"]
 	count := len(rl.attempts)
+	tracked := rl.attempts["10.0.0.1"].count
 	rl.mu.Unlock()
 
 	if exists {
-		t.Error("expected 10.0.0.3 to be dropped, but it was recorded")
+		t.Error("expected 10.0.0.3 to be refused, but it was recorded")
 	}
 	if count != 2 {
 		t.Errorf("expected 2 entries, got %d", count)
 	}
+	if tracked != 2 {
+		t.Errorf("tracked source count: got %d, want 2", tracked)
+	}
 }
 
 // ---------------------------------------------------------------------------
-// middleware.go — IsRateLimited threshold
+// middleware.go — LockedOut threshold
 // ---------------------------------------------------------------------------
 
-func TestIsRateLimitedTripsAtThreshold(t *testing.T) {
+func TestLockedOutTripsAtThreshold(t *testing.T) {
 	t.Parallel()
 
 	rl := NewRateLimiter() // maxFails=10
 	defer rl.Stop()
 
 	for i := 0; i < 10; i++ {
-		rl.RecordFailure("10.1.2.3")
+		rl.recordAuthFailure("10.1.2.3")
 	}
-	if !rl.IsRateLimited("10.1.2.3") {
-		t.Error("expected IsRateLimited=true after 10 failures")
+	if !rl.lockedOut("10.1.2.3") {
+		t.Error("expected LockedOut=true after 10 failures")
 	}
 }
 
-func TestIsRateLimitedBelowThreshold(t *testing.T) {
+func TestLockedOutBelowThreshold(t *testing.T) {
 	t.Parallel()
 
 	rl := NewRateLimiter()
 	defer rl.Stop()
 
 	for i := 0; i < 9; i++ {
-		rl.RecordFailure("10.1.2.4")
+		rl.recordAuthFailure("10.1.2.4")
 	}
-	if rl.IsRateLimited("10.1.2.4") {
-		t.Error("expected IsRateLimited=false with 9 failures (threshold=10)")
+	if rl.lockedOut("10.1.2.4") {
+		t.Error("expected LockedOut=false with 9 failures (threshold=10)")
 	}
 }
 

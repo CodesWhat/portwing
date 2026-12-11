@@ -166,35 +166,35 @@ func BenchmarkAgentToken(b *testing.B) {
 
 // BenchmarkRateLimiter measures the two hot rate-limiter operations under both
 // sequential and concurrent access, since every request takes the mutex once for
-// the IsRateLimited check and rejected requests take it again to record.
+// the lockedOut check and rejected requests take it again to record.
 func BenchmarkRateLimiter(b *testing.B) {
-	b.Run("is_rate_limited", func(b *testing.B) {
+	b.Run("locked_out", func(b *testing.B) {
 		rl := NewRateLimiter()
 		b.Cleanup(rl.Stop)
-		rl.RecordFailure("203.0.113.5")
+		rl.recordAuthFailure("203.0.113.5")
 		b.ReportAllocs()
 		for b.Loop() {
-			_ = rl.IsRateLimited("203.0.113.5")
+			_ = rl.lockedOut("203.0.113.5")
 		}
 	})
 
-	b.Run("record_failure", func(b *testing.B) {
+	b.Run("record_auth_failure", func(b *testing.B) {
 		rl := NewRateLimiter()
 		b.Cleanup(rl.Stop)
 		b.ReportAllocs()
 		for b.Loop() {
-			rl.RecordFailure("203.0.113.5")
+			rl.recordAuthFailure("203.0.113.5")
 		}
 	})
 
-	b.Run("is_rate_limited_parallel", func(b *testing.B) {
+	b.Run("locked_out_parallel", func(b *testing.B) {
 		rl := NewRateLimiter()
 		b.Cleanup(rl.Stop)
-		rl.RecordFailure("203.0.113.5")
+		rl.recordAuthFailure("203.0.113.5")
 		b.ReportAllocs()
 		b.RunParallel(func(pb *testing.PB) {
 			for pb.Next() {
-				_ = rl.IsRateLimited("203.0.113.5")
+				_ = rl.lockedOut("203.0.113.5")
 			}
 		})
 	})

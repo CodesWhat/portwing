@@ -89,14 +89,14 @@ func TestRateLimiterCleanupSweepsOnTicker(t *testing.T) {
 	})
 }
 
-func TestIsRateLimitedIgnoresEntryWithoutFailure(t *testing.T) {
+func TestLockedOutIgnoresEntryWithoutFailure(t *testing.T) {
 	t.Parallel()
 	rl := NewRateLimiter()
 	defer rl.Stop()
 	rl.mu.Lock()
 	rl.attempts[limiterKey("203.0.113.2")] = &ipAttempts{count: 99, inFlight: 1}
 	rl.mu.Unlock()
-	if rl.IsRateLimited("203.0.113.2") {
+	if rl.lockedOut("203.0.113.2") {
 		t.Fatal("an entry with no recorded failure must not limit the source")
 	}
 }
