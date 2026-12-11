@@ -673,3 +673,12 @@ func TestNonceReplayStillRefusedPerKey(t *testing.T) {
 		}
 	}
 }
+
+func TestHasUncleanSegmentRootPaths(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"", "/"} {
+		if hasUncleanSegment(path) {
+			t.Errorf("hasUncleanSegment(%q) = true, want false", path)
+		}
+	}
+}
