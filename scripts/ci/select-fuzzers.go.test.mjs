@@ -251,6 +251,7 @@ describe("select-fuzzers against the real module", () => {
     assert.deepEqual(namesOf(selectReal(["internal/edge/dispatch.go"])), [
       "FuzzEdgeRequestPath",
       "FuzzEdgeInboundFrames",
+      "FuzzExecDemuxer",
     ]);
   });
 

@@ -25,5 +25,6 @@
   { "name": "FuzzGenericFilterLabels", "pkg": "./internal/generic/" },
   { "name": "FuzzGenericContainerLogsQuery", "pkg": "./internal/generic/" },
   { "name": "FuzzIsExecRoute", "pkg": "./internal/docker/" },
-  { "name": "FuzzReadonlyAllowed", "pkg": "./internal/server/" }
+  { "name": "FuzzReadonlyAllowed", "pkg": "./internal/server/" },
+  { "name": "FuzzExecDemuxer", "pkg": "./internal/edge/" }
 ]
