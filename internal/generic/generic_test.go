@@ -588,7 +588,8 @@ func TestHandleContainerLogsDecodesRawAndMultiplexedStreams(t *testing.T) {
 		minFlush int
 	}{
 		{name: "short raw TTY", body: []byte("tty\n"), want: "tty\n", minFlush: 1},
-		{name: "multiplexed stdout and stderr", body: append(stdout, stderr...), want: "stdout line\nstderr line\n", minFlush: 2},
+		// Both frames fit in one 32 KiB batch, so the log writer flushes them together.
+		{name: "multiplexed stdout and stderr", body: append(stdout, stderr...), want: "stdout line\nstderr line\n", minFlush: 1},
 	}
 
 	for _, tt := range tests {

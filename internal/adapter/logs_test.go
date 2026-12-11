@@ -30,7 +30,7 @@ func (c *logDaemonCalls) query() string {
 
 // newLogDaemonClient builds a docker client pointed at a fake daemon whose
 // container-logs endpoint answers with status and body. Any other path 404s.
-func newLogDaemonClient(t *testing.T, status int, body []byte) (*docker.Client, *logDaemonCalls, func()) {
+func newLogDaemonClient(t testing.TB, status int, body []byte) (*docker.Client, *logDaemonCalls, func()) {
 	t.Helper()
 
 	socketPath := shortSocketPath(t)
@@ -161,6 +161,12 @@ func TestServeContainerLogsDecodesAndFlushesPayloads(t *testing.T) {
 
 	rec := &flushRecorder{ResponseRecorder: httptest.NewRecorder()}
 	ServeContainerLogs(rec, logRequest("/logs?tail=5"), ContainerLogOptions{Client: client})
+	if rec.flushes != 0 {
+		t.Fatalf("flushes = %d, want 0 for a non-follow dump", rec.flushes)
+	}
+	// Follow streams flush what they have buffered once the stream ends.
+	rec = &flushRecorder{ResponseRecorder: httptest.NewRecorder()}
+	ServeContainerLogs(rec, logRequest("/logs?tail=5&follow=1"), ContainerLogOptions{Client: client})
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
@@ -168,14 +174,14 @@ func TestServeContainerLogsDecodesAndFlushesPayloads(t *testing.T) {
 	if got := rec.Body.String(); got != "out\nerr\n" {
 		t.Fatalf("body = %q, want %q", got, "out\nerr\n")
 	}
-	if rec.flushes < 2 {
-		t.Fatalf("flushes = %d, want one per payload", rec.flushes)
+	if rec.flushes < 1 {
+		t.Fatalf("flushes = %d, want the buffered payloads flushed", rec.flushes)
 	}
 	if got := rec.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
 		t.Fatalf("content-type = %q", got)
 	}
-	if got := rec.Header().Get("Transfer-Encoding"); got != "" {
-		t.Fatalf("transfer-encoding = %q, want unset for a non-follow read", got)
+	if got := rec.Header().Get("Transfer-Encoding"); got != "chunked" {
+		t.Fatalf("transfer-encoding = %q, want chunked for a follow read", got)
 	}
 	if got := calls.query(); !strings.Contains(got, "tail=5") {
 		t.Fatalf("daemon query = %q, want tail=5", got)
