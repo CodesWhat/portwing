@@ -126,7 +126,14 @@ func (l *NonceLRU) EnableReplayMarks(dir string) error {
 			// A legitimate mark cannot sit further ahead of the start than the
 			// widest skew window of its writer, unless the agent clock moved
 			// backwards or the file was forged.
-			ceiling = l.started.Unix() + m.window
+			// A window read from the file can be as large as MaxInt64, so the
+			// sum saturates: a wrapped ceiling would be negative and drop
+			// every mark, which loosens replay protection.
+			if start := l.started.Unix(); m.window > math.MaxInt64-start {
+				ceiling = math.MaxInt64
+			} else {
+				ceiling = start + m.window
+			}
 		}
 		var dropped int
 		for id, ts := range file.Marks {

@@ -87,6 +87,8 @@ go test -run=^$ -fuzz=^FuzzReadonlyAllowed$ -fuzztime=5s ./internal/server/
 go test -run=^$ -fuzz=^FuzzExecDemuxer$ -fuzztime=5s ./internal/edge/
 go test -run=^$ -fuzz=^FuzzParseHostAllowlist$ -fuzztime=5s ./internal/config/
 go test -run=^$ -fuzz=^FuzzParseOriginAllowlist$ -fuzztime=5s ./internal/config/
+go test -run=^$ -fuzz=^FuzzLoadReplayMarks$ -fuzztime=5s ./internal/auth/
+go test -run=^$ -fuzz=^FuzzLoadRotationState$ -fuzztime=5s ./internal/auth/
 ```
 
 Every target ships a committed seed corpus under

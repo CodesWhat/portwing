@@ -900,3 +900,32 @@ func TestReplayMarks_GracefulFlushWritesExactMarks(t *testing.T) {
 	}
 	wantSkew(t, verifyMarks(reg, b, signedFor(t, "v2", priv, pub, mark, randomNonce(t))))
 }
+
+// A window read from the file can be as large as MaxInt64. The ceiling is the
+// start plus that window, and a wrapped sum is negative: it would drop every
+// mark and let a replay through. The ceiling saturates instead.
+func TestReplayMarks_HugeWindowDoesNotWrapTheCeiling(t *testing.T) {
+	start := marksBase
+	id := keyIDOf(ed25519.PublicKey(make([]byte, ed25519.PublicKeySize)))
+	for _, tc := range []struct {
+		name   string
+		window int64
+		mark   int64
+	}{
+		{"max window, near mark", math.MaxInt64, start.Unix() + 30},
+		{"max window, max mark", math.MaxInt64, math.MaxInt64},
+		{"window just wraps the sum", math.MaxInt64 - start.Unix() + 1, start.Unix() + 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeMarksFile(t, dir, replayMarksFile{Version: 1, Window: tc.window, Marks: map[string]int64{id: tc.mark}})
+			c := marksCache(t, dir, start)
+			if got := c.marks.prior[id]; got != tc.mark {
+				t.Fatalf("mark = %d, want %d kept", got, tc.mark)
+			}
+			if !c.marks.refuses(id, tc.mark) || !c.marks.refuses(id, 1) {
+				t.Fatal("a kept mark must refuse timestamps at or below it")
+			}
+		})
+	}
+}

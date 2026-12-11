@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"version\":1,\"window\":9223372036854775807,\"marks\":{\"0123456789abcdef\":1800000030}}")
