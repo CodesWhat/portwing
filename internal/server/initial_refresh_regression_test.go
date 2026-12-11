@@ -288,7 +288,7 @@ func TestInitialDrydockRefreshCorrectsAlreadyConnectedEmptySnapshot(t *testing.T
 		t.Fatalf("new SSE request: %v", err)
 	}
 	//nolint:bodyclose // The scanner captures resp.Body in a goroutine; the deferred close below owns it.
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := newTestHTTPClient(t).Do(req)
 	if err != nil {
 		if resp != nil {
 			_ = resp.Body.Close()

@@ -325,7 +325,7 @@ func TestAdapterStreamSharesDockerProxyStreamLimit(t *testing.T) {
 	proxyDone := make(chan int, 1)
 	go func() {
 		//nolint:bodyclose // Closed in the goroutine after reading the status.
-		resp, err := http.Get(srv.URL + "/v1.44/containers/abc/logs?follow=1")
+		resp, err := newTestHTTPClient(t).Get(srv.URL + "/v1.44/containers/abc/logs?follow=1")
 		if err != nil {
 			proxyDone <- -1
 			return
@@ -337,7 +337,7 @@ func TestAdapterStreamSharesDockerProxyStreamLimit(t *testing.T) {
 
 	// The sole stream slot is held by the proxy request; a concurrent
 	// /api/events request must be rejected.
-	eventsResp, err := http.Get(srv.URL + "/api/events")
+	eventsResp, err := newTestHTTPClient(t).Get(srv.URL + "/api/events")
 	if err != nil {
 		t.Fatalf("GET /api/events while saturated: %v", err)
 	}
@@ -370,7 +370,7 @@ func TestAdapterStreamSharesDockerProxyStreamLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new /api/events request: %v", err)
 	}
-	eventsResp2, err := http.DefaultClient.Do(req)
+	eventsResp2, err := newTestHTTPClient(t).Do(req)
 	if err != nil {
 		t.Fatalf("GET /api/events after slot release: %v", err)
 	}
@@ -416,7 +416,7 @@ func TestAdapterStreamUnboundedWithoutStreamLimit(t *testing.T) {
 				codes <- -1
 				return
 			}
-			resp, err := http.DefaultClient.Do(req)
+			resp, err := newTestHTTPClient(t).Do(req)
 			if err != nil {
 				codes <- -1
 				return

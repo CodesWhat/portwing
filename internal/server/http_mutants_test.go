@@ -407,7 +407,8 @@ func TestListenAndServePlainHTTPWhenOnlyOneTLSFieldSet(t *testing.T) {
 	// that something is listening: poll a plain GET against the bound
 	// address until it succeeds within a deadline.
 	probeDeadline := time.Now().Add(3 * time.Second)
-	httpClient := &http.Client{Timeout: 300 * time.Millisecond}
+	httpClient := newTestHTTPClient(t)
+	httpClient.Timeout = 300 * time.Millisecond
 	url := "http://" + addr.String() + "/health"
 	var lastErr error
 	gotOK := false

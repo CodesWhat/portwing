@@ -75,7 +75,7 @@ func TestEnrollmentWrongCredentialReachesLockoutOnRegisteredRoute(t *testing.T) 
 			t.Fatal(err)
 		}
 		req.Host = "localhost"
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := newTestHTTPClient(t).Do(req)
 		if err != nil {
 			t.Fatalf("attempt %d: %v", i+1, err)
 		}

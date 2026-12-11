@@ -116,7 +116,8 @@ func rawProxyRequest(t *testing.T, ts *httptest.Server, method, path string, hea
 		}
 	}
 	req.Header.Set(headerPortwingToken, "proxy-secret")
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := newTestHTTPClient(t)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
