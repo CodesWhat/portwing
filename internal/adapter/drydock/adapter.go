@@ -92,7 +92,7 @@ type Adapter struct {
 	// keeps standard mode (audited by the server middleware) and every test
 	// that builds an Adapter directly unchanged.
 	auditMu   sync.RWMutex
-	auditHook func(msgType, containerID, outcome string, durationMs float64)
+	auditHook func(msgType, containerID, outcome, keyID string, durationMs float64)
 }
 
 // Audit outcomes passed to the audit hook. They match the audit package's
@@ -104,21 +104,24 @@ const (
 )
 
 // SetAuditHook installs the hook that receives one call per typed
-// dd:container_delete_request and dd:container_log_request frame handled.
-func (a *Adapter) SetAuditHook(h func(msgType, containerID, outcome string, durationMs float64)) {
+// dd:container_delete_request and dd:container_log_request frame handled. The
+// key ID is the one the dispatcher put on the request context when the frame
+// arrived (see adapter.WithAuditKeyID), so a handler that finishes after a
+// reconnect still reports the key that signed its request.
+func (a *Adapter) SetAuditHook(h func(msgType, containerID, outcome, keyID string, durationMs float64)) {
 	a.auditMu.Lock()
 	a.auditHook = h
 	a.auditMu.Unlock()
 }
 
-func (a *Adapter) audit(msgType, containerID, outcome string, start time.Time) {
+func (a *Adapter) audit(ctx context.Context, msgType, containerID, outcome string, start time.Time) {
 	a.auditMu.RLock()
 	h := a.auditHook
 	a.auditMu.RUnlock()
 	if h == nil {
 		return
 	}
-	h(msgType, containerID, outcome, float64(time.Since(start).Microseconds())/1000)
+	h(msgType, containerID, outcome, adapter.AuditKeyID(ctx), float64(time.Since(start).Microseconds())/1000)
 }
 
 type activeContainerLogStream struct {
@@ -313,7 +316,7 @@ func (a *Adapter) HandleMessage(ctx context.Context, sender adapter.MessageSende
 		case <-ctx.Done():
 			return true
 		default:
-			a.audit(protocol.TypeDDContainerLogRequest, msg.ContainerID, auditDenied, time.Now())
+			a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditDenied, time.Now())
 			a.sendTypedMessage(sender, protocol.TypeDDContainerLogResponse, protocol.DDContainerLogResponseMessage{
 				RequestID:   msg.RequestID,
 				ContainerID: msg.ContainerID,
@@ -327,7 +330,7 @@ func (a *Adapter) HandleMessage(ctx context.Context, sender adapter.MessageSende
 		}, func() { <-legacyLogSem }) {
 			<-legacyLogSem
 			if ctx.Err() == nil {
-				a.audit(protocol.TypeDDContainerLogRequest, msg.ContainerID, auditDenied, time.Now())
+				a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditDenied, time.Now())
 				a.sendTypedMessage(sender, protocol.TypeDDContainerLogResponse, protocol.DDContainerLogResponseMessage{
 					RequestID:   msg.RequestID,
 					ContainerID: msg.ContainerID,
@@ -373,7 +376,7 @@ func (a *Adapter) HandleMessage(ctx context.Context, sender adapter.MessageSende
 			a.handleContainerDeleteRequest(ctx, sender, msg)
 		})
 		if !spawned && ctx.Err() == nil {
-			a.audit(protocol.TypeDDContainerDeleteRequest, msg.ContainerID, auditDenied, time.Now())
+			a.audit(ctx, protocol.TypeDDContainerDeleteRequest, msg.ContainerID, auditDenied, time.Now())
 			a.sendTypedMessage(sender, protocol.TypeDDContainerDeleteResponse, protocol.DDContainerDeleteResponseMessage{
 				RequestID:   msg.RequestID,
 				ContainerID: msg.ContainerID,
@@ -498,7 +501,7 @@ func (a *Adapter) handleContainerLogRequest(ctx context.Context, sender adapter.
 	start := time.Now()
 	body, err := a.dockerClient.GetContainerLogs(ctx, msg.ContainerID, tail, msg.Since, until, msg.Follow, msg.Timestamps)
 	if err != nil {
-		a.audit(protocol.TypeDDContainerLogRequest, msg.ContainerID, auditError, start)
+		a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditError, start)
 		slog.Warn("failed to get container logs", "container", applog.Sanitize(msg.ContainerID), "error", applog.Sanitize(err.Error()))
 		a.sendTypedMessage(sender, protocol.TypeDDContainerLogResponse, protocol.DDContainerLogResponseMessage{
 			RequestID:   msg.RequestID,
@@ -507,7 +510,7 @@ func (a *Adapter) handleContainerLogRequest(ctx context.Context, sender adapter.
 		})
 		return
 	}
-	a.audit(protocol.TypeDDContainerLogRequest, msg.ContainerID, auditAllowed, start)
+	a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditAllowed, start)
 	defer body.Close()
 
 	// Decode to plain text: strip Docker's 8-byte multiplex frame headers for a
@@ -556,7 +559,7 @@ func (a *Adapter) handleContainerLogRequest(ctx context.Context, sender adapter.
 
 func (a *Adapter) startContainerLogStream(ctx context.Context, sender adapter.MessageSender, msg protocol.DDContainerLogRequestMessage) {
 	if msg.RequestID == "" || msg.ContainerID == "" {
-		a.audit(protocol.TypeDDContainerLogRequest, msg.ContainerID, auditDenied, time.Now())
+		a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditDenied, time.Now())
 		a.sendContainerLogStreamError(sender, msg, "requestId and containerId are required")
 		return
 	}
@@ -576,14 +579,14 @@ func (a *Adapter) startContainerLogStream(ctx context.Context, sender adapter.Me
 	if len(a.logStreams) >= maxContainerLogStreams {
 		a.logStreamsMu.Unlock()
 		cancel()
-		a.audit(protocol.TypeDDContainerLogRequest, msg.ContainerID, auditDenied, time.Now())
+		a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditDenied, time.Now())
 		a.sendContainerLogStreamError(sender, msg, "too many active container log streams")
 		return
 	}
 	if a.logStreams[msg.RequestID].cancel != nil {
 		a.logStreamsMu.Unlock()
 		cancel()
-		a.audit(protocol.TypeDDContainerLogRequest, msg.ContainerID, auditDenied, time.Now())
+		a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditDenied, time.Now())
 		a.sendContainerLogStreamError(sender, msg, "duplicate requestId")
 		return
 	}
@@ -634,7 +637,7 @@ func (a *Adapter) runContainerLogStream(ctx context.Context, cancel context.Canc
 		msg.Timestamps,
 	)
 	if err != nil {
-		a.audit(protocol.TypeDDContainerLogRequest, msg.ContainerID, auditError, start)
+		a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditError, start)
 		if ctx.Err() != nil {
 			a.sendContainerLogStreamEnd(sender, msg, "canceled")
 			return
@@ -647,7 +650,7 @@ func (a *Adapter) runContainerLogStream(ctx context.Context, cancel context.Canc
 		a.sendContainerLogStreamError(sender, msg, err.Error())
 		return
 	}
-	a.audit(protocol.TypeDDContainerLogRequest, msg.ContainerID, auditAllowed, start)
+	a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditAllowed, start)
 	defer body.Close()
 
 	if err := a.forwardContainerLogStream(ctx, sender, msg, body); err != nil {
@@ -799,7 +802,7 @@ func (a *Adapter) handleContainerDeleteRequest(ctx context.Context, sender adapt
 	start := time.Now()
 	err := a.dockerClient.RemoveContainer(ctx, msg.ContainerID, true)
 	if err != nil {
-		a.audit(protocol.TypeDDContainerDeleteRequest, msg.ContainerID, auditError, start)
+		a.audit(ctx, protocol.TypeDDContainerDeleteRequest, msg.ContainerID, auditError, start)
 		slog.Warn("failed to delete container", "container", applog.Sanitize(msg.ContainerID), "error", applog.Sanitize(err.Error()))
 		a.sendTypedMessage(sender, protocol.TypeDDContainerDeleteResponse, protocol.DDContainerDeleteResponseMessage{
 			RequestID:   msg.RequestID,
@@ -810,7 +813,7 @@ func (a *Adapter) handleContainerDeleteRequest(ctx context.Context, sender adapt
 		return
 	}
 
-	a.audit(protocol.TypeDDContainerDeleteRequest, msg.ContainerID, auditAllowed, start)
+	a.audit(ctx, protocol.TypeDDContainerDeleteRequest, msg.ContainerID, auditAllowed, start)
 	a.sendTypedMessage(sender, protocol.TypeDDContainerDeleteResponse, protocol.DDContainerDeleteResponseMessage{
 		RequestID:   msg.RequestID,
 		ContainerID: msg.ContainerID,

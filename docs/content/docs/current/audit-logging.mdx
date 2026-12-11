@@ -90,7 +90,7 @@ The `msg` field is always an empty string; all semantic content lives in the nam
 |-------|------|-------------|
 | `operation` | string | Compose subcommand: `up`, `down`, `pull`, etc. |
 | `stack` | string | Stack name label as provided by the caller. It doesn't select the target when `stackDir` is set |
-| `stack_dir` | string | Stack directory the operation ran against, relative to `STACKS_DIR` (the caller's `stackDir`, or `stackName` when `stackDir` is unset) |
+| `stack_dir` | string | The effective stack directory requested, as sent: the caller's `stackDir`, or `stackName` when `stackDir` is unset. It is recorded before validation, so an absolute or escaping value is rejected but still appears here, and the operation may not have run. Check `outcome` |
 
 **`exec_start`** — Exec tunnel events add:
 
@@ -126,12 +126,14 @@ ends. A clean EOF records `allowed`; a truncated body or read failure records
 spent reading the stream. An active stream has no completion record yet.
 
 In Edge mode, a typed `dd:container_delete_request` or `dd:container_log_request`
-adapter frame also writes one `api_request` record, with the frame type as
+adapter frame also writes one `api_request` record once its payload decodes, with the frame type as
 `method`, the container ID as `path` and `status` 0. `allowed` means the delete
 succeeded or Docker opened the log stream (a buffered or streamed log request
 writes its record when Docker answers, not after the read). `error` means Docker
-failed it, and `denied` means the agent refused it as busy or over its stream
-limit. `duration_ms` covers the Docker call.
+failed it, and `denied` means the agent refused it: busy, over its stream
+limit, or, for a streamed log request, a missing request ID or container ID or a request ID that is already active. `duration_ms` covers the Docker call.
+
+Not every frame leaves a record. A valid envelope whose data fails typed decoding, such as `{"containerId":5}`, is logged as a warning and produces no audit record. A disconnect before a spawned handler starts can also prevent one. The `key_id` on these records is the key that signed the session when the frame arrived, even if the handler finishes after a key rotation reconnect.
 
 ## Sample events
 

@@ -444,10 +444,13 @@ func NewClient(cfg *config.Config, dockerClient *docker.Client, a adapter.EdgeAd
 	// Typed adapter frames (container delete and log requests) bypass the
 	// tunneled request path, so the adapter reports them for audit here.
 	if h, ok := a.(interface {
-		SetAuditHook(func(msgType, containerID, outcome string, durationMs float64))
+		SetAuditHook(func(msgType, containerID, outcome, keyID string, durationMs float64))
 	}); ok && auditor != nil {
-		h.SetAuditHook(func(msgType, containerID, outcome string, durationMs float64) {
-			c.auditor.APIRequest(c.redactedControllerURL(), msgType, containerID, outcome, 0, durationMs, c.auditKeyID())
+		h.SetAuditHook(func(msgType, containerID, outcome, keyID string, durationMs float64) {
+			// keyID was captured when the frame arrived. Reading the
+			// current key here would misattribute a handler that finishes
+			// after a key-rotation reconnect.
+			c.auditor.APIRequest(c.redactedControllerURL(), msgType, containerID, outcome, 0, durationMs, audit.WithKeyID(keyID))
 		})
 	}
 	return c
@@ -1407,8 +1410,9 @@ func (c *Client) readPump(ctx context.Context) error {
 			)
 
 		default:
-			// Delegate to adapter for unrecognized message types.
-			if !c.adapter.HandleMessage(ctx, sender, env.Type, env.Data) {
+			// Delegate to adapter for unrecognized message types. The
+			// dispatch-time key rides on the context for the adapter's audit.
+			if !c.adapter.HandleMessage(adapter.WithAuditKeyID(ctx, c.currentOutboundTarget().keyID), sender, env.Type, env.Data) {
 				slog.Debug("unhandled message type", "type", c.logControllerText(env.Type))
 			}
 		}

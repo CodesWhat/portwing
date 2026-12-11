@@ -20,12 +20,14 @@ type auditCall struct {
 type auditRecorder struct {
 	mu    sync.Mutex
 	calls []auditCall
+	keys  []string
 }
 
-func (r *auditRecorder) hook(msgType, containerID, outcome string, _ float64) {
+func (r *auditRecorder) hook(msgType, containerID, outcome, keyID string, _ float64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, auditCall{msgType, containerID, outcome})
+	r.keys = append(r.keys, keyID)
 }
 
 func (r *auditRecorder) snapshot() []auditCall {
@@ -176,3 +178,26 @@ func TestAuditHookNilIsSafe(t *testing.T) {
 }
 
 var _ adapter.MessageSender = (*logStreamTestSender)(nil)
+
+// The hook receives the key ID carried on the request context, so a handler
+// that finishes after the session changed still reports the dispatch-time key.
+func TestContainerDeleteRequestAuditUsesContextKeyID(t *testing.T) {
+	t.Parallel()
+	client, _, shutdown := newDeleteTestDockerClient(t, http.StatusNoContent)
+	defer shutdown()
+	a := NewAdapter(client, "test-agent", AgentInfo{})
+	rec := &auditRecorder{}
+	a.SetAuditHook(rec.hook)
+	sender := newLogStreamTestSender()
+
+	ctx := adapter.WithAuditKeyID(context.Background(), "dispatchkey00001")
+	if !a.HandleMessage(ctx, sender, protocol.TypeDDContainerDeleteRequest, json.RawMessage(`{"requestId":"r1","containerId":"prod-db"}`)) {
+		t.Fatal("delete not handled")
+	}
+	waitForLogStreamEvent(t, sender)
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.keys) != 1 || rec.keys[0] != "dispatchkey00001" {
+		t.Fatalf("hook key IDs = %v, want [dispatchkey00001]", rec.keys)
+	}
+}
