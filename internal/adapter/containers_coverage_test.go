@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -821,4 +822,52 @@ func TestRefreshKeepsBuiltContainerWhenFirstInspectFails(t *testing.T) {
 	if c2.Name != "c2" {
 		t.Fatalf("c2 name = %q, want the build BuildInventory produced", c2.Name)
 	}
+}
+
+const portsInspectJSON = `{
+	"NetworkSettings": {"Ports": {
+		"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}, {"HostIp": "::", "HostPort": "8080"}],
+		"443/tcp": null,
+		"53/udp": [{"HostIp": "127.0.0.1", "HostPort": "5353"}],
+		"abc/tcp": null
+	}}
+}`
+
+func TestBuildRuntimeDetailsPorts(t *testing.T) {
+	t.Parallel()
+
+	var inspect docker.ContainerInspect
+	if err := json.Unmarshal([]byte(portsInspectJSON), &inspect); err != nil {
+		t.Fatal(err)
+	}
+	want := []PortMapping{
+		{Container: 53, Host: 5353, Protocol: "udp", IP: "127.0.0.1"},
+		{Container: 80, Host: 8080, Protocol: "tcp", IP: "0.0.0.0"},
+		{Container: 80, Host: 8080, Protocol: "tcp", IP: "::"},
+		{Container: 443, Protocol: "tcp"},
+	}
+	for i := 0; i < 20; i++ {
+		got := BuildRuntimeDetails(&inspect).Ports
+		if !slices.Equal(got, want) {
+			t.Fatalf("ports = %#v, want %#v", got, want)
+		}
+	}
+
+	t.Run("nil network settings", func(t *testing.T) {
+		t.Parallel()
+		if got := BuildRuntimeDetails(&docker.ContainerInspect{}).Ports; got != nil {
+			t.Fatalf("ports = %#v, want nil", got)
+		}
+	})
+
+	t.Run("no ports", func(t *testing.T) {
+		t.Parallel()
+		var in docker.ContainerInspect
+		if err := json.Unmarshal([]byte(`{"NetworkSettings":{"Ports":{}}}`), &in); err != nil {
+			t.Fatal(err)
+		}
+		if got := BuildRuntimeDetails(&in).Ports; len(got) != 0 {
+			t.Fatalf("ports = %#v, want none", got)
+		}
+	})
 }

@@ -145,3 +145,51 @@ func TestDetectCompose_V2DetectionPrefersV2OverV1Fallback(t *testing.T) {
 		t.Fatal("isV2 = false, want true (must prefer v2 detection over v1 fallback)")
 	}
 }
+
+func TestComposePluginMajor(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		out    string
+		major  int
+		wantOK bool
+	}{
+		{"Docker Compose version v5.8.1-portwing.2", 5, true},
+		{"Docker Compose version v2.29.0", 2, true},
+		{"Docker Compose version 5.8.1", 5, true},
+		{"Docker Compose version 1.29.0", 1, true},
+		{"docker-compose version 1.29.2, build 5becea4c", 1, true},
+		{"", 0, false},
+		{"no version here", 0, false},
+	}
+	for _, tc := range cases {
+		major, ok := composePluginMajor(tc.out)
+		if ok != tc.wantOK || major != tc.major {
+			t.Errorf("composePluginMajor(%q) = %d, %v; want %d, %v", tc.out, major, ok, tc.major, tc.wantOK)
+		}
+	}
+}
+
+// Not parallel because it mutates PATH.
+func TestDetectCompose_V5PluginPreferredOverStandalone(t *testing.T) {
+	for _, version := range []string{
+		"Docker Compose version v5.8.1-portwing.1",
+		"Docker Compose version 5.8.1",
+	} {
+		binDir := t.TempDir()
+		script := "#!/bin/sh\necho '" + version + "'\n"
+		for _, name := range []string{"docker", "docker-compose"} {
+			if err := os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o755); err != nil {
+				t.Fatalf("writing fake %s: %v", name, err)
+			}
+		}
+		t.Setenv("PATH", binDir)
+
+		cm := &ComposeManager{stacksDir: t.TempDir()}
+		cm.detectCompose()
+
+		if cm.composeBin != "docker" || !cm.isV2 {
+			t.Fatalf("%q: composeBin = %q, isV2 = %v; want docker, true", version, cm.composeBin, cm.isV2)
+		}
+	}
+}
