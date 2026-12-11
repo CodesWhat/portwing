@@ -103,3 +103,114 @@ func TestDockerHijackHandshakeTimeoutReleasesExecSlot(t *testing.T) {
 		}
 	}
 }
+
+// deadlineFailConn wraps a real conn and fails SetDeadline from the failOn-th
+// call on (1-based), so tests can hit each deadline error branch in the hijack
+// handshake.
+type deadlineFailConn struct {
+	net.Conn
+	failOn int
+	calls  int
+}
+
+func (c *deadlineFailConn) SetDeadline(t time.Time) error {
+	c.calls++
+	if c.calls >= c.failOn {
+		return fmt.Errorf("set deadline failed (call %d)", c.calls)
+	}
+	return c.Conn.SetDeadline(t)
+}
+
+// A SetDeadline failure arming the handshake deadline (call 1) or clearing it
+// after the response (call 2) must fail the hijack with a 502 and release the
+// exec slot, not leave the connection pinned.
+func TestDockerHijackSetDeadlineErrorReleasesExecSlot(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		failOn int
+	}{
+		{"arm", 1},
+		{"clear", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sockPath, cleanupSocket := shortSocketPath(t)
+			defer cleanupSocket()
+			listener, err := net.Listen("unix", sockPath)
+			if err != nil {
+				t.Fatalf("listen on Docker socket: %v", err)
+			}
+			defer listener.Close()
+			go func() {
+				for {
+					conn, acceptErr := listener.Accept()
+					if acceptErr != nil {
+						return
+					}
+					go func() {
+						defer conn.Close()
+						req, readErr := http.ReadRequest(bufio.NewReader(conn))
+						if readErr != nil {
+							return
+						}
+						_, _ = io.Copy(io.Discard, req.Body)
+						_ = req.Body.Close()
+						if !strings.HasSuffix(req.URL.Path, "/start") {
+							body := `{"Version":"26.0.0","ApiVersion":"1.44"}`
+							_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+							return
+						}
+						_, _ = io.WriteString(conn, "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+					}()
+				}
+			}()
+
+			dockerClient, err := docker.NewClient(sockPath, 5)
+			if err != nil {
+				t.Fatalf("docker.NewClient: %v", err)
+			}
+			cfg := minimalConfig()
+			cfg.MaxExecSessions = 1
+			s, err := NewServer(cfg, dockerClient, &stubServerAdapter{})
+			if err != nil {
+				t.Fatalf("NewServer: %v", err)
+			}
+			defer s.rateLimiter.Stop()
+			defer s.auditor.Close()
+			s.dockerDialer = func(network, addr string) (net.Conn, error) {
+				conn, dialErr := net.Dial(network, addr)
+				if dialErr != nil {
+					return nil, dialErr
+				}
+				return &deadlineFailConn{Conn: conn, failOn: tc.failOn}, nil
+			}
+
+			proxy := httptest.NewServer(s.httpServer.Handler)
+			defer proxy.Close()
+
+			for i := 1; i <= 2; i++ {
+				conn, err := net.Dial("tcp", strings.TrimPrefix(proxy.URL, "http://"))
+				if err != nil {
+					t.Fatalf("dial Portwing: %v", err)
+				}
+				t.Cleanup(func() { _ = conn.Close() })
+				raw := "POST /v1.44/exec/abc123/start HTTP/1.1\r\nHost: portwing\r\n" +
+					"Connection: Upgrade\r\nUpgrade: tcp\r\n" +
+					"Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+				if _, err := io.WriteString(conn, raw); err != nil {
+					t.Fatalf("write request: %v", err)
+				}
+				if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+					t.Fatalf("set read deadline: %v", err)
+				}
+				resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+				if err != nil {
+					t.Fatalf("exec start %d: no response: %v", i, err)
+				}
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusBadGateway {
+					t.Fatalf("exec start %d status = %d, want 502 (a 503 means the slot was never released)", i, resp.StatusCode)
+				}
+			}
+		})
+	}
+}

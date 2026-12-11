@@ -1102,9 +1102,6 @@ func (s *Server) handleDockerHijack(w http.ResponseWriter, r *http.Request) {
 
 	// Connect to Docker daemon.
 	handshakeTimeout := hijackHandshakeTimeout
-	if handshakeTimeout <= 0 {
-		handshakeTimeout = defaultHijackHandshakeTimeout
-	}
 	dialer := s.dockerDialer
 	if dialer == nil {
 		dialer = func(network, addr string) (net.Conn, error) {
