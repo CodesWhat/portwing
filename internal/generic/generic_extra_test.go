@@ -324,10 +324,7 @@ func (f *failAfterNWriter) Flush() {} // implements http.Flusher
 func TestServeHTTPDataWriteError(t *testing.T) {
 	t.Parallel()
 
-	client, shutdown := newTestDockerClientWithEvents(t)
-	defer shutdown()
-
-	b := NewEventBroadcaster(client)
+	b := NewEventBroadcaster()
 
 	// n=0 means fail on the very first Write (the "data: ..." event line).
 	w := &failAfterNWriter{n: 0}
@@ -341,6 +338,10 @@ func TestServeHTTPDataWriteError(t *testing.T) {
 		defer close(done)
 		b.ServeHTTP(w, req)
 	}()
+
+	// Publish once the client is registered so the data write is the one that fails.
+	waitForClients(t, b, 1)
+	b.Publish(docker.DockerEvent{Type: "container", Action: "start", Actor: docker.Actor{ID: "abc"}})
 
 	select {
 	case <-done:

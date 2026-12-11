@@ -780,7 +780,7 @@ func TestReserveRecoveryRefusesUnlessLockedAndUnused(t *testing.T) {
 		t.Fatal("an untracked source got a recovery comparison")
 	}
 
-	rl.RecordFailure("203.0.113.2")
+	rl.recordAuthFailure("203.0.113.2")
 	if _, ok := rl.reserveRecovery("203.0.113.2"); ok {
 		t.Fatal("a source under the failure limit got a recovery comparison")
 	}
@@ -856,7 +856,7 @@ func TestReserveLockedComparisonOverflowNeedsUntrackedAndFullTable(t *testing.T)
 	}
 
 	lockOut(rl, "203.0.113.2")
-	rl.RecordFailure("203.0.113.3")
+	rl.recordAuthFailure("203.0.113.3")
 	c, ok = rl.reserveLockedComparison("203.0.113.2")
 	if !ok || !c.held || c.overflow || c.key == "" {
 		t.Fatalf("tracked locked source in a full table: got %+v ok=%v, want its own reservation", c, ok)

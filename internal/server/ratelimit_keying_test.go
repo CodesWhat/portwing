@@ -44,9 +44,9 @@ func TestRateLimiterIPv6SharesBudgetWithinSlash64(t *testing.T) {
 	defer rl.Stop()
 
 	for i := 0; i < rl.maxFails; i++ {
-		rl.RecordFailure(fmt.Sprintf("2001:db8:aaaa:1::%x", i+1))
+		rl.recordAuthFailure(fmt.Sprintf("2001:db8:aaaa:1::%x", i+1))
 	}
-	if !rl.IsRateLimited("2001:db8:aaaa:1:ffff::1") {
+	if !rl.lockedOut("2001:db8:aaaa:1:ffff::1") {
 		t.Fatal("a fresh address in the same /64 must share the exhausted budget")
 	}
 	if rl.tryBeginAuth("2001:db8:aaaa:1::dead") {
@@ -60,9 +60,9 @@ func TestRateLimiterIPv6DifferentSlash64DoNotShare(t *testing.T) {
 	defer rl.Stop()
 
 	for i := 0; i < rl.maxFails; i++ {
-		rl.RecordFailure("2001:db8:aaaa:1::1")
+		rl.recordAuthFailure("2001:db8:aaaa:1::1")
 	}
-	if rl.IsRateLimited("2001:db8:aaaa:2::1") {
+	if rl.lockedOut("2001:db8:aaaa:2::1") {
 		t.Fatal("a different /64 must keep its own budget")
 	}
 	if !rl.tryBeginAuth("2001:db8:aaaa:2::1") {
@@ -76,18 +76,18 @@ func TestRateLimiterIPv4IsPerAddress(t *testing.T) {
 	defer rl.Stop()
 
 	for i := 0; i < rl.maxFails; i++ {
-		rl.RecordFailure("192.0.2.10")
+		rl.recordAuthFailure("192.0.2.10")
 	}
-	if !rl.IsRateLimited("192.0.2.10") {
+	if !rl.lockedOut("192.0.2.10") {
 		t.Fatal("the failing IPv4 address must be limited")
 	}
-	if rl.IsRateLimited("192.0.2.11") {
+	if rl.lockedOut("192.0.2.11") {
 		t.Fatal("a neighbouring IPv4 address must not share the budget")
 	}
-	if !rl.IsRateLimited("::ffff:192.0.2.10") {
+	if !rl.lockedOut("::ffff:192.0.2.10") {
 		t.Fatal("the IPv4-mapped form must share the IPv4 address's budget")
 	}
-	if rl.IsRateLimited("::ffff:192.0.2.11") {
+	if rl.lockedOut("::ffff:192.0.2.11") {
 		t.Fatal("an IPv4-mapped neighbour must stay per address, not collapse into a /64")
 	}
 }
@@ -127,7 +127,7 @@ func TestAuthMiddlewareUntrackedSourceAtCapacity(t *testing.T) {
 	rl := NewRateLimiter()
 	defer rl.Stop()
 	rl.maxIPs = 1
-	rl.RecordFailure("192.0.2.1")
+	rl.recordAuthFailure("192.0.2.1")
 
 	h := rl.AuthMiddlewareWithEd25519(newRawTokenVerifier("correct"), Ed25519Config{}, noAudit(t), nil, http.HandlerFunc(okHandler))
 	do := func(remote, token string) int {

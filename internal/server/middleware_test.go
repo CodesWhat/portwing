@@ -164,7 +164,7 @@ func TestRateLimiterAuthReservationStateTransitions(t *testing.T) {
 		}
 		rl.finishAuth("failing", false)
 	}
-	if !rl.IsRateLimited("failing") {
+	if !rl.lockedOut("failing") {
 		t.Fatal("completed failures at the threshold must rate limit the client")
 	}
 	if rl.tryBeginAuth("failing") {
@@ -172,9 +172,10 @@ func TestRateLimiterAuthReservationStateTransitions(t *testing.T) {
 	}
 
 	rl.attempts["failing"].firstFail = time.Now().Add(-2 * rl.window)
-	if rl.IsRateLimited("failing") {
+	if rl.lockedOut("failing") {
 		t.Fatal("expired failure window must not remain rate limited")
 	}
+	rl.sweepExpired(time.Now())
 	if _, ok := rl.attempts["failing"]; ok {
 		t.Fatal("expired idle failure record must be removed")
 	}
@@ -184,10 +185,17 @@ func TestRateLimiterAuthReservationStateTransitions(t *testing.T) {
 		firstFail: time.Now().Add(-2 * rl.window),
 		inFlight:  1,
 	}
-	if rl.IsRateLimited("busy") {
+	if rl.lockedOut("busy") {
 		t.Fatal("expired busy record must reset instead of remaining rate limited")
 	}
-	if got := rl.attempts["busy"]; got.count != 0 || !got.firstFail.IsZero() || got.inFlight != 1 {
+	rl.sweepExpired(time.Now())
+	if got, ok := rl.attempts["busy"]; !ok || got.inFlight != 1 {
+		t.Fatalf("expired busy record must survive the sweep with its reservation: %+v", got)
+	}
+	if !rl.tryBeginAuth("busy") {
+		t.Fatal("expired busy record must admit a second reservation")
+	}
+	if got := rl.attempts["busy"]; got.count != 0 || !got.firstFail.IsZero() || got.inFlight != 2 {
 		t.Fatalf("expired busy record was not reset safely: %+v", got)
 	}
 
@@ -1257,7 +1265,7 @@ func TestEd25519LockoutRejectionRecordsMetrics(t *testing.T) {
 
 	const clientIP = "198.51.100.20"
 	for i := 0; i < rl.maxFails; i++ {
-		rl.RecordFailure(clientIP)
+		rl.recordAuthFailure(clientIP)
 	}
 
 	reg := newMetricsRegistry()

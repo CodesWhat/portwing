@@ -351,47 +351,9 @@ func (rl *RateLimiter) stallBudgetSpent(ip string) bool {
 	return time.Since(a.firstFail) <= rl.window && a.count >= rl.maxFails
 }
 
-// IsRateLimited returns true if the given IP has exceeded the failure threshold
-// within the current window.
-func (rl *RateLimiter) IsRateLimited(ip string) bool {
-	ip = limiterKey(ip)
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-
-	a, ok := rl.attempts[ip]
-	if !ok {
-		return false
-	}
-
-	if a.firstFail.IsZero() {
-		return false
-	}
-
-	// If the window has expired, remove the entry and allow through when no
-	// verification currently holds a reservation.
-	if time.Since(a.firstFail) > rl.window {
-		if a.inFlight == 0 {
-			delete(rl.attempts, ip)
-		} else {
-			a.count = 0
-			a.firstFail = time.Time{}
-			a.recoveryUsed = false
-		}
-		return false
-	}
-
-	return a.count >= rl.maxFails
-}
-
-// tryBeginAuth atomically reserves one per-IP verification slot. It combines
-// the failure-limit check with in-flight accounting so a concurrent cold-start
-// burst cannot race every request past a completed-failure counter.
-func (rl *RateLimiter) tryBeginAuth(ip string) bool {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	return rl.tryBeginAuthLocked(ip)
-}
-
+// tryBeginAuthLocked atomically reserves one per-IP verification slot. It
+// combines the failure-limit check with in-flight accounting so a concurrent
+// cold-start burst cannot race every request past a completed-failure counter.
 func (rl *RateLimiter) tryBeginAuthLocked(ip string) bool {
 	ip = limiterKey(ip)
 	a, ok := rl.attempts[ip]
@@ -423,14 +385,8 @@ func (rl *RateLimiter) tryBeginAuthLocked(ip string) bool {
 	return true
 }
 
-// finishAuth releases a verification reservation and records a failed check.
-// Successful checks do not consume the rolling failure budget.
-func (rl *RateLimiter) finishAuth(ip string, success bool) {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	rl.finishAuthLocked(ip, success)
-}
-
+// finishAuthLocked releases a verification reservation and records a failed
+// check. Successful checks do not consume the rolling failure budget.
 func (rl *RateLimiter) finishAuthLocked(ip string, success bool) {
 	ip = limiterKey(ip)
 	a, ok := rl.attempts[ip]
@@ -821,36 +777,6 @@ func (rl *RateLimiter) releaseLockedComparison(c lockedComparison) {
 // The caller holds rl.mu.
 func (rl *RateLimiter) inLockedWindow(a *ipAttempts) bool {
 	return !a.firstFail.IsZero() && time.Since(a.firstFail) <= rl.window && a.count >= rl.maxFails
-}
-
-// RecordFailure records a failed authentication attempt for the given IP.
-// If the total number of tracked IPs exceeds the limit, the failure is silently
-// dropped to prevent memory exhaustion. The admission check refuses untracked
-// sources at that point, so a dropped failure never lets one through.
-func (rl *RateLimiter) RecordFailure(ip string) {
-	ip = limiterKey(ip)
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-
-	if len(rl.attempts) >= rl.maxIPs {
-		return
-	}
-
-	a, ok := rl.attempts[ip]
-	if !ok {
-		rl.attempts[ip] = &ipAttempts{count: 1, firstFail: time.Now()}
-		return
-	}
-
-	// If the window has expired, start a new one.
-	if time.Since(a.firstFail) > rl.window {
-		a.count = 1
-		a.firstFail = time.Now()
-		a.recoveryUsed = false
-		return
-	}
-
-	a.count++
 }
 
 // rateLimitOnly wraps a handler with rate limiting (by IP) but no auth check.

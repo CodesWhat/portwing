@@ -2851,7 +2851,7 @@ func (c *Client) startHealthServer() {
 			Version:       protocol.AgentVersion,
 			UptimeSeconds: time.Since(c.startTime).Seconds(),
 			Docker:        "unknown",
-			Controller:    currentControllerState(c.metrics.ControllerConnected()),
+			Controller:    connectionState(c.metrics.ControllerConnected()),
 		})
 	})
 	readiness := func(w http.ResponseWriter, r *http.Request) {
@@ -2872,8 +2872,8 @@ func (c *Client) startHealthServer() {
 			Mode:          "edge",
 			Version:       protocol.AgentVersion,
 			UptimeSeconds: time.Since(c.startTime).Seconds(),
-			Docker:        currentDockerState(dockerConnected),
-			Controller:    currentControllerState(controllerConnected),
+			Docker:        connectionState(dockerConnected),
+			Controller:    connectionState(controllerConnected),
 		})
 	}
 	mux.HandleFunc("GET /ready", readiness)
@@ -2887,12 +2887,7 @@ func (c *Client) startHealthServer() {
 			c.metrics.SetAuditState(stats.Records, stats.Capacity, stats.SinkEnabled)
 		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "# HELP portwing_build_info Portwing agent build metadata.\n")
-		fmt.Fprintf(&b, "# TYPE portwing_build_info gauge\n")
-		fmt.Fprintf(&b, "portwing_build_info{version=\"%s\"} 1\n", metrics.EscapeLabelValue(protocol.AgentVersion))
-		fmt.Fprintf(&b, "# HELP portwing_uptime_seconds Seconds since the agent started.\n")
-		fmt.Fprintf(&b, "# TYPE portwing_uptime_seconds gauge\n")
-		fmt.Fprintf(&b, "portwing_uptime_seconds %g\n", time.Since(c.startTime).Seconds())
+		metrics.WriteProcessPrometheus(&b, protocol.AgentVersion, c.startTime)
 		// The host series need the real collector's concrete type, which
 		// production always holds. A test-injected fake leaves them out, the
 		// same absence a nil collector produced before.
@@ -3083,14 +3078,7 @@ func (c *Client) dockerReady(ctx context.Context) bool {
 	return c.readiness.Check(ctx, c.dockerClient.Ping) == nil
 }
 
-func currentDockerState(connected bool) string {
-	if connected {
-		return "connected"
-	}
-	return "disconnected"
-}
-
-func currentControllerState(connected bool) string {
+func connectionState(connected bool) string {
 	if connected {
 		return "connected"
 	}

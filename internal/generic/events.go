@@ -3,7 +3,6 @@
 package generic
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -32,35 +31,18 @@ type sseClient struct {
 	events chan []byte
 }
 
-// EventBroadcaster subscribes to Docker container events and fans them out
-// to connected SSE clients. It keeps exactly one upstream docker.EventStream
-// subscription alive regardless of how many clients are connected: the
-// subscription starts lazily when the first client registers and stops when
-// the last one leaves, so N dashboards watching the same agent cost the
-// daemon one /events connection, not N.
+// EventBroadcaster fans Docker container events out to connected SSE clients.
+// It opens no Docker subscription of its own: Adapter.OnDockerEvent feeds it
+// from the one process-lifetime stream (server.forwardContainerEvents or
+// edge.Client.forwardContainerEvents), so N dashboards watching the same
+// agent add no daemon connections.
 type EventBroadcaster struct {
-	dockerClient *docker.Client
-
 	mu      sync.RWMutex
 	clients map[string]*sseClient
 
-	// upstreamCancel stops the current shared docker.EventStream
-	// subscription. Non-nil only while at least one client is connected;
-	// guarded by mu like the clients map, since both change together at
-	// the first-join/last-leave edges.
-	upstreamCancel context.CancelFunc
-
-	// newEventStream constructs the shared upstream subscriber. Defaults to
-	// a real *docker.EventStream; overridable per-instance in tests to reach
-	// the defensive Subscribe-error branch in startUpstreamLocked that a
-	// live *docker.EventStream never triggers today. Instance-scoped (not a
-	// package var) so overriding it in one test can't race with another
-	// test's broadcaster instance under -race.
-	newEventStream func(client *docker.Client) eventSubscriber
-
 	// marshalEvent serializes a genericEvent for the SSE wire. Defaults to
 	// json.Marshal; overridable per-instance in tests to reach the marshal-
-	// error branch in pumpUpstream, which genericEvent's plain string/map
+	// error branch in Publish, which genericEvent's plain string/map
 	// fields can't trigger in practice.
 	marshalEvent func(v any) ([]byte, error)
 
@@ -72,18 +54,11 @@ type EventBroadcaster struct {
 }
 
 // NewEventBroadcaster creates an EventBroadcaster.
-func NewEventBroadcaster(dockerClient *docker.Client) *EventBroadcaster {
-	// newEventStream goes last. The cover tool ends a statement's block at
-	// its first function literal, so a field written after one is in no
-	// block and mutation testing scores it as not covered.
+func NewEventBroadcaster() *EventBroadcaster {
 	return &EventBroadcaster{
-		dockerClient:      dockerClient,
 		clients:           make(map[string]*sseClient),
 		marshalEvent:      json.Marshal,
 		heartbeatInterval: 30 * time.Second,
-		newEventStream: func(client *docker.Client) eventSubscriber {
-			return docker.NewEventStream(client)
-		},
 	}
 }
 
@@ -106,9 +81,7 @@ func (b *EventBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		events: make(chan []byte, 64),
 	}
 
-	if !b.registerClient(client) {
-		return
-	}
+	b.registerClient(client)
 
 	slog.Info("generic SSE client connected", "clientId", client.id)
 
@@ -144,24 +117,14 @@ func (b *EventBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// registerClient adds a client and, if it is the first one, starts the
-// shared upstream Docker event subscription that will feed it.
-func (b *EventBroadcaster) registerClient(client *sseClient) bool {
+// registerClient adds a client to the fan-out set.
+func (b *EventBroadcaster) registerClient(client *sseClient) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.clients[client.id] = client
-	if len(b.clients) == 1 {
-		if !b.startUpstreamLocked() {
-			delete(b.clients, client.id)
-			close(client.events)
-			return false
-		}
-	}
-	return true
 }
 
-// removeClient cleans up a disconnected client and, if it was the last one,
-// stops the shared upstream subscription — nothing is left to feed.
+// removeClient cleans up a disconnected client.
 func (b *EventBroadcaster) removeClient(id string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -173,81 +136,42 @@ func (b *EventBroadcaster) removeClient(id string) {
 
 	close(client.events)
 	delete(b.clients, id)
-	if len(b.clients) == 0 {
-		b.stopUpstreamLocked()
-	}
 	slog.Info("generic SSE client removed", "clientId", id)
 }
 
-// eventSubscriber is the subset of *docker.EventStream that
-// startUpstreamLocked needs. It exists so tests can substitute a stub whose
-// Subscribe returns an error, exercising the defensive branch below that a
-// live *docker.EventStream never triggers today.
-type eventSubscriber interface {
-	Subscribe(ctx context.Context) (<-chan docker.DockerEvent, error)
-}
+// Publish serializes one Docker event and fans it out to every connected
+// client. It never blocks: a client with a full buffer drops the event. With
+// no clients connected it returns before marshaling.
+func (b *EventBroadcaster) Publish(de docker.DockerEvent) {
+	b.mu.RLock()
+	idle := len(b.clients) == 0
+	b.mu.RUnlock()
+	if idle {
+		return
+	}
 
-// startUpstreamLocked opens the shared docker.EventStream subscription and
-// starts the goroutine that fans its events out to every registered client.
-// Callers must hold mu.
-func (b *EventBroadcaster) startUpstreamLocked() bool {
-	ctx, cancel := context.WithCancel(context.Background())
+	ge := genericEvent{
+		TS:          time.Unix(de.Time, 0).UTC().Format(time.RFC3339),
+		Type:        de.Type,
+		Action:      de.Action,
+		ContainerID: de.Actor.ID,
+		Name:        de.Actor.Attributes["name"],
+		Image:       de.Actor.Attributes["image"],
+		Labels:      filterLabels(de.Actor.Attributes),
+	}
 
-	stream := b.newEventStream(b.dockerClient)
-	eventCh, err := stream.Subscribe(ctx)
+	data, err := b.marshalEvent(ge)
 	if err != nil {
-		// EventStream.Subscribe's current implementation never fails
-		// synchronously — it reconnects with backoff internally and only
-		// reports failures via log lines — but don't leave upstreamCancel
-		// unset with clients waiting on a subscription that never started.
-		// The caller removes and closes the failed client so a reconnect retries.
-		cancel()
-		slog.Error("failed to subscribe to docker events", "error", err)
-		return false
+		slog.Error("failed to marshal generic event", "error", err)
+		return
 	}
 
-	b.upstreamCancel = cancel
-	go b.pumpUpstream(eventCh)
-	return true
-}
-
-// stopUpstreamLocked cancels the shared upstream subscription, if any.
-// Callers must hold mu.
-func (b *EventBroadcaster) stopUpstreamLocked() {
-	if b.upstreamCancel != nil {
-		b.upstreamCancel()
-		b.upstreamCancel = nil
-	}
-}
-
-// pumpUpstream reads events off the shared subscription until it closes
-// (which happens once stopUpstreamLocked cancels its context) and fans each
-// one out to every connected client.
-func (b *EventBroadcaster) pumpUpstream(eventCh <-chan docker.DockerEvent) {
-	for de := range eventCh {
-		ge := genericEvent{
-			TS:          time.Unix(de.Time, 0).UTC().Format(time.RFC3339),
-			Type:        de.Type,
-			Action:      de.Action,
-			ContainerID: de.Actor.ID,
-			Name:        de.Actor.Attributes["name"],
-			Image:       de.Actor.Attributes["image"],
-			Labels:      filterLabels(de.Actor.Attributes),
-		}
-
-		data, err := b.marshalEvent(ge)
-		if err != nil {
-			slog.Error("failed to marshal generic event", "error", err)
-			continue
-		}
-
-		b.broadcast(data)
-	}
+	b.broadcast(data)
 }
 
 // broadcast sends raw event data to every connected SSE client. A client
 // whose buffer is full is slow or stuck; drop the event for that client
-// rather than block the shared upstream pump on it.
+// rather than block the shared event stream on it.
 func (b *EventBroadcaster) broadcast(data []byte) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()

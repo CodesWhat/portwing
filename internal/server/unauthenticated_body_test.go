@@ -42,7 +42,7 @@ func TestUnauthenticatedRoutesRejectUnreadBodies(t *testing.T) {
 	})
 	t.Run("enrollment admission", func(t *testing.T) {
 		for i := 0; i < 10; i++ {
-			s.rateLimiter.RecordFailure("127.0.0.1")
+			s.rateLimiter.recordAuthFailure("127.0.0.1")
 		}
 		assertUnreadBodyRejected(t, ts.URL, http.MethodPost, "/api/portwing/enroll", "Content-Length: 1\r\n", "", http.StatusTooManyRequests)
 	})
@@ -101,7 +101,7 @@ func TestEnrollmentTransportRejectsUnreadBodyAfterAdmission(t *testing.T) {
 		t.Fatal("transport refusal consumed enrollment credential")
 	}
 	for i := 0; i < 10; i++ {
-		s.rateLimiter.RecordFailure("127.0.0.1")
+		s.rateLimiter.recordAuthFailure("127.0.0.1")
 	}
 	assertUnreadBodyRejected(t, ts.URL, http.MethodPost, "/api/portwing/enroll", "Content-Length: 1\r\n", "", http.StatusTooManyRequests)
 }

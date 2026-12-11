@@ -298,66 +298,6 @@ func TestVersionRoute(t *testing.T) {
 	}
 }
 
-// newTestDockerClientWithEvents creates a stub that additionally streams a
-// single Docker event then closes the connection.
-func newTestDockerClientWithEvents(t *testing.T) (*docker.Client, func()) {
-	t.Helper()
-
-	socketPath := shortSocketPath(t)
-	listener, err := net.Listen("unix", socketPath)
-	if err != nil {
-		t.Fatalf("listen on unix socket: %v", err)
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(docker.VersionResponse{
-			Version:    "26.0.0",
-			APIVersion: "1.44",
-		})
-	})
-	mux.HandleFunc("/v1.44/events", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		// Write one container start event, then close.
-		event := docker.DockerEvent{
-			Type:   "container",
-			Action: "start",
-			Actor: docker.Actor{
-				ID: "abc123",
-				Attributes: map[string]string{
-					"name":  "my-container",
-					"image": "nginx:latest",
-				},
-			},
-			Time: time.Now().Unix(),
-		}
-		_ = json.NewEncoder(w).Encode(event)
-	})
-
-	server := &http.Server{Handler: mux}
-	serverDone := make(chan struct{})
-	go func() {
-		defer close(serverDone)
-		_ = server.Serve(listener)
-	}()
-
-	client, err := docker.NewClient(socketPath, 2)
-	if err != nil {
-		t.Fatalf("new docker client: %v", err)
-	}
-
-	shutdown := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		_ = server.Shutdown(ctx)
-		_ = listener.Close()
-		<-serverDone
-	}
-
-	return client, shutdown
-}
-
 // syncRecorder wraps httptest.ResponseRecorder so the test can read the body
 // while ServeHTTP is still writing from another goroutine.
 type syncRecorder struct {
@@ -885,10 +825,7 @@ func (r *strictNonFlusher) WriteHeader(code int) {
 func TestServeHTTPNonFlusher(t *testing.T) {
 	t.Parallel()
 
-	client, _, shutdown := newTestDockerClient(t)
-	defer shutdown()
-
-	b := NewEventBroadcaster(client)
+	b := NewEventBroadcaster()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil)
 	w := &strictNonFlusher{}
@@ -907,10 +844,7 @@ func TestServeHTTPNonFlusher(t *testing.T) {
 func TestEventSSESendsNoStoreCacheControl(t *testing.T) {
 	t.Parallel()
 
-	client, shutdown := newTestDockerClientWithEvents(t)
-	defer shutdown()
-
-	b := NewEventBroadcaster(client)
+	b := NewEventBroadcaster()
 	ctx, cancel := context.WithCancel(context.Background())
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil).WithContext(ctx)
 	rec := &syncRecorder{rec: httptest.NewRecorder()}
@@ -932,10 +866,7 @@ func TestEventSSESendsNoStoreCacheControl(t *testing.T) {
 func TestEventSSEWritesWellFormedEvent(t *testing.T) {
 	t.Parallel()
 
-	client, shutdown := newTestDockerClientWithEvents(t)
-	defer shutdown()
-
-	b := NewEventBroadcaster(client)
+	b := NewEventBroadcaster()
 
 	// Use a context that the test can cancel after receiving the event.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -950,6 +881,14 @@ func TestEventSSEWritesWellFormedEvent(t *testing.T) {
 		defer close(done)
 		b.ServeHTTP(rec, req)
 	}()
+
+	waitForClients(t, b, 1)
+	b.Publish(docker.DockerEvent{
+		Type:   "container",
+		Action: "start",
+		Actor:  docker.Actor{ID: "abc123", Attributes: map[string]string{"name": "my-container", "image": "nginx:latest"}},
+		Time:   time.Now().Unix(),
+	})
 
 	// Poll until the response body contains a "data:" line or the context expires.
 	deadline := time.Now().Add(4 * time.Second)

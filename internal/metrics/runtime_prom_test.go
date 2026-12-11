@@ -662,3 +662,41 @@ func TestWriteContainerPrometheusManySkippedContainersStillReportEveryContainer(
 		})
 	}
 }
+
+func TestWriteProcessPrometheus(t *testing.T) {
+	t.Parallel()
+
+	var b strings.Builder
+	metrics.WriteProcessPrometheus(&b, `1.0"x\y`, time.Now().Add(-time.Second))
+
+	lines := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("got %d lines, want 6:\n%s", len(lines), b.String())
+	}
+	wantPrefix := []string{
+		"# HELP portwing_build_info Portwing agent build metadata.",
+		"# TYPE portwing_build_info gauge",
+		`portwing_build_info{version="` + metrics.EscapeLabelValue(`1.0"x\y`) + `"} 1`,
+		"# HELP portwing_uptime_seconds Seconds since the agent started.",
+		"# TYPE portwing_uptime_seconds gauge",
+		"portwing_uptime_seconds ",
+	}
+	for i, want := range wantPrefix {
+		if i == 5 {
+			if !strings.HasPrefix(lines[i], want) {
+				t.Fatalf("line %d = %q, want prefix %q", i, lines[i], want)
+			}
+			continue
+		}
+		if lines[i] != want {
+			t.Fatalf("line %d = %q, want %q", i, lines[i], want)
+		}
+	}
+	if strings.Contains(lines[2], `1.0"x`) {
+		t.Fatalf("version label not escaped: %q", lines[2])
+	}
+	uptime, err := strconv.ParseFloat(strings.TrimPrefix(lines[5], "portwing_uptime_seconds "), 64)
+	if err != nil || uptime < 1 {
+		t.Fatalf("uptime line %q: value %v err %v, want a float >= 1", lines[5], uptime, err)
+	}
+}

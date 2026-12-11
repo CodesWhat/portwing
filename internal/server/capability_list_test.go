@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"github.com/codeswhat/portwing/internal/adapter"
 	"github.com/codeswhat/portwing/internal/adapter/drydock"
 	"github.com/codeswhat/portwing/internal/docker"
+	"github.com/codeswhat/portwing/internal/generic"
 	"github.com/codeswhat/portwing/internal/metrics"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
@@ -204,6 +206,80 @@ func TestForwardContainerEventsCountsWithoutForwardingAdapter(t *testing.T) {
 	}
 	if got := serverEventCount(t, "die") - before; got != 1 {
 		t.Fatalf("die counter moved by %d, want exactly 1", got)
+	}
+}
+
+// The generic adapter's SSE fan-out rides the one process-wide subscription:
+// one Docker subscribe, one counter increment, and the connected client still
+// sees the event. Not parallel: the counters are process-wide.
+func TestForwardContainerEventsFeedsGenericSSEFromSingleSubscription(t *testing.T) {
+	before := serverEventCount(t, "die")
+	ga := generic.New(nil, "test-agent")
+	mux := http.NewServeMux()
+	ga.RegisterRoutes(mux, func(h http.HandlerFunc) http.Handler { return h }, nil)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/api/v1/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	ch := make(chan docker.DockerEvent, 1)
+	var subscribes atomic.Int32
+	s := &Server{adapter: ga, eventSubscribe: func(context.Context) (<-chan docker.DockerEvent, error) {
+		subscribes.Add(1)
+		return ch, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.forwardContainerEvents(ctx)
+	}()
+
+	// Publish drops events while no client is registered, and the response
+	// headers arrive before registration, so retry until a frame shows up.
+	lines := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			if strings.HasPrefix(sc.Text(), "data: ") {
+				lines <- sc.Text()
+				return
+			}
+		}
+	}()
+	var line string
+	sent := 0
+	for deadline := time.Now().Add(3 * time.Second); line == "" && time.Now().Before(deadline); {
+		select {
+		case ch <- docker.DockerEvent{Type: "container", Action: "die", Actor: docker.Actor{ID: "abc", Attributes: map[string]string{"name": "web"}}}:
+			sent++
+		default:
+		}
+		select {
+		case line = <-lines:
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if line == "" {
+		t.Fatal("SSE client never received the forwarded event")
+	}
+	if !strings.Contains(line, `"containerId":"abc"`) {
+		t.Fatalf("SSE frame = %s, want containerId abc", line)
+	}
+
+	cancel()
+	<-done
+	if got := subscribes.Load(); got != 1 {
+		t.Fatalf("Docker subscribed %d times, want 1", got)
+	}
+	// Each event is counted once, by the shared stream, not again by the
+	// SSE fan-out.
+	if got := int(serverEventCount(t, "die") - before); got < 1 || got > sent {
+		t.Fatalf("die counter moved by %d for %d event(s) sent, want each counted once", got, sent)
 	}
 }
 

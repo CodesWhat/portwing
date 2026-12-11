@@ -32,8 +32,16 @@ func New(dockerClient *docker.Client, agentName string) *Adapter {
 	return &Adapter{
 		containers:   cm,
 		dockerClient: dockerClient,
-		events:       NewEventBroadcaster(dockerClient),
+		events:       NewEventBroadcaster(),
 	}
+}
+
+var _ adapter.ContainerEventAdapter = (*Adapter)(nil)
+
+// OnDockerEvent feeds the SSE fan-out from the process-wide Docker event
+// stream. It never blocks.
+func (a *Adapter) OnDockerEvent(_ context.Context, _ adapter.MessageSender, event docker.DockerEvent) {
+	a.events.Publish(event)
 }
 
 func (a *Adapter) Name() string { return "generic" }
