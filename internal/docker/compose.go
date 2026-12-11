@@ -310,10 +310,26 @@ func (cm *ComposeManager) SetContainerLister(l ContainerLister) {
 	cm.lister = l
 }
 
-// detectCompose checks for Compose v2 first, then falls back to v1.
+var composeVersionRe = regexp.MustCompile(`(?i)\bv?(\d+)\.\d+`)
+
+// composePluginMajor returns the major version in `docker compose version`
+// output, or false when none can be parsed.
+func composePluginMajor(out string) (int, bool) {
+	m := composeVersionRe.FindStringSubmatch(out)
+	if m == nil {
+		return 0, false
+	}
+	major, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0, false
+	}
+	return major, true
+}
+
+// detectCompose checks for a Compose v2 or later plugin first, then falls back to v1.
 func (cm *ComposeManager) detectCompose() {
 	if out, err := exec.Command("docker", "compose", "version").CombinedOutput(); err == nil {
-		if strings.Contains(string(out), "v2") || strings.Contains(string(out), "V2") {
+		if major, ok := composePluginMajor(string(out)); ok && major >= 2 {
 			cm.composeBin = "docker"
 			cm.isV2 = true
 			return

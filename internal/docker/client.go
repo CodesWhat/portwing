@@ -100,6 +100,16 @@ type MountPoint struct {
 
 type NetworkSettings struct {
 	Networks map[string]NetworkEndpoint `json:"Networks"`
+	// Ports maps "80/tcp" to its host bindings. The value is null for an
+	// exposed but unpublished port.
+	Ports map[string][]InspectPortBinding `json:"Ports"`
+}
+
+// InspectPortBinding is one host binding in an inspect response. It differs
+// from the list-shaped PortBinding.
+type InspectPortBinding struct {
+	HostIP   string `json:"HostIp"`
+	HostPort string `json:"HostPort"`
 }
 
 type NetworkEndpoint struct {
