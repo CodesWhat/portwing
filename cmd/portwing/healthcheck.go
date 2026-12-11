@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -23,6 +25,23 @@ func healthcheckTLSCert() string {
 		return ""
 	}
 	return os.Getenv("TLS_CERT")
+}
+
+// healthcheckHost returns the host the probe dials: BIND_ADDRESS when it names
+// a specific address, otherwise localhost (unset or a wildcard such as 0.0.0.0
+// or ::, which accept loopback connections).
+func healthcheckHost() string {
+	host := strings.TrimSpace(os.Getenv("BIND_ADDRESS"))
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	if host == "" {
+		return "localhost"
+	}
+	if addr, err := netip.ParseAddr(host); err == nil && addr.IsUnspecified() {
+		return "localhost"
+	}
+	return host
 }
 
 func healthcheckURL() (string, error) {
@@ -38,8 +57,12 @@ func healthcheckURL() (string, error) {
 	if healthcheckTLSCert() != "" {
 		scheme = "https"
 	}
-	return scheme + "://" + net.JoinHostPort("localhost", port) + "/health", nil
+	return scheme + "://" + net.JoinHostPort(healthcheckHost(), port) + "/health", nil
 }
+
+// healthcheckDialContext dials the probe's connection. Tests replace it to
+// resolve a hostname without DNS.
+var healthcheckDialContext = (&net.Dialer{}).DialContext
 
 func runHealthcheck() error {
 	endpoint, err := healthcheckURL()
@@ -70,6 +93,7 @@ func runHealthcheck() error {
 	}
 	transport := &http.Transport{
 		TLSClientConfig:        verification,
+		DialContext:            healthcheckDialContext,
 		DisableKeepAlives:      true,
 		MaxResponseHeaderBytes: 64 << 10,
 	}
@@ -79,7 +103,14 @@ func runHealthcheck() error {
 		Timeout:       4 * time.Second,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	resp, err := client.Get(endpoint)
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return fmt.Errorf("build probe request: %w", err)
+	}
+	// The probe may dial BIND_ADDRESS, which can be a dotted hostname the
+	// server's Host guard rejects. Always present as localhost.
+	req.Host = "localhost"
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("probe failed: %w", err)
 	}

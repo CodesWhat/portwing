@@ -654,7 +654,8 @@ func (d *execDemuxer) decode(chunk []byte) ([]byte, error) {
 }
 
 // readLoop reads output from the exec session's connection and sends it back
-// as exec_output messages. On error or EOF, it sends exec_end and cleans up.
+// as exec_output messages. On error or EOF, it sends exec_end and cleans up,
+// unless the controller's exec_end or a tunnel drop ended the session.
 func (s *ExecSession) readLoop() {
 	// Deferred first so it runs last: a panic in the teardown below, the close
 	// included, still stops here instead of taking the agent down. The close
@@ -723,6 +724,15 @@ func (s *ExecSession) readLoop() {
 
 		if err != nil {
 			slog.Debug("exec read ended", "execID", applog.Sanitize(s.execID), "error", applog.Sanitize(err.Error()))
+
+			// A session the controller's exec_end or a tunnel drop ended gets
+			// no exec_end from here, as in endAfterFailedSend and panicEnd:
+			// whoever ended it owns that. After a tunnel drop the queue is
+			// already closed, so a send would only take the eviction branch
+			// and warn.
+			if s.endedByPeer() {
+				return
+			}
 
 			// Send exec_end.
 			reason := "exited"

@@ -64,9 +64,12 @@ type NonceLRU struct {
 // The nonce cache is per process, so it cannot catch a replay of a request the
 // previous process accepted just before a restart. Such a request was signed
 // before the restart, so refusing every timestamp older than the start closes
-// that replay without a startup refusal window: a request signed after the
-// process came up is accepted at once. The comparison is in whole Unix seconds,
-// the resolution of a signed timestamp, with one second of grace so a request
+// that replay. A request signed after the process came up is accepted at once,
+// provided the signer's clock is not behind this process's by more than the
+// grace below; a signer D seconds behind is refused for about D seconds after
+// each start, because that is indistinguishable from a replay without state.
+// The comparison is in whole Unix seconds, the resolution of a signed
+// timestamp, with one second of grace so a request
 // signed in the same second as the start, or just before it by a controller
 // whose clock is a hair behind, still verifies.
 //

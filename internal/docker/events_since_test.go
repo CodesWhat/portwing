@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -168,12 +169,8 @@ func TestEventStreamBackfillsSinceAfterSocketDrop(t *testing.T) {
 	if len(queries) < 2 {
 		t.Fatalf("queries = %v, want a reconnect", queries)
 	}
-	if queries[0] != "type=container" {
-		t.Errorf("first query = %q, want live-only type=container", queries[0])
-	}
-	if want := "type=container&since=1700000000.123456789"; queries[1] != want {
-		t.Errorf("reconnect query = %q, want %q", queries[1], want)
-	}
+	assertEventsQuery(t, queries[0], "")
+	assertEventsQuery(t, queries[1], "1700000000.123456789")
 }
 
 // With no event seen yet, the reconnect still backfills from when the stream
@@ -210,9 +207,7 @@ func TestEventStreamBackfillWithoutPriorEventUsesConnectTime(t *testing.T) {
 	if len(queries) < 2 {
 		t.Fatalf("queries = %v, want a reconnect", queries)
 	}
-	if want := "type=container&since=1700000000.000000005"; queries[1] != want {
-		t.Fatalf("reconnect query = %q, want %q", queries[1], want)
-	}
+	assertEventsQuery(t, queries[1], "1700000000.000000005")
 }
 
 func TestEventStreamRememberKeyBounds(t *testing.T) {
@@ -232,5 +227,63 @@ func TestEventStreamRememberKeyBounds(t *testing.T) {
 	}
 	if es.rememberKey("k0") {
 		t.Fatal("oldest key should have been evicted")
+	}
+}
+
+// assertEventsQuery checks the /events query asks for container events through
+// the filters parameter (the Engine API has no type parameter) and carries
+// since only when one is expected.
+func assertEventsQuery(t *testing.T, raw, wantSince string) {
+	t.Helper()
+	q, err := url.ParseQuery(raw)
+	if err != nil {
+		t.Fatalf("parse query %q: %v", raw, err)
+	}
+	if q.Has("type") {
+		t.Errorf("query %q has a type parameter the Engine API ignores", raw)
+	}
+	var filters map[string][]string
+	if err := json.Unmarshal([]byte(q.Get("filters")), &filters); err != nil {
+		t.Fatalf("filters in %q: %v", raw, err)
+	}
+	if got := filters["type"]; len(got) != 1 || got[0] != "container" {
+		t.Errorf("filters = %v, want type container", filters)
+	}
+	if got := q.Get("since"); got != wantSince {
+		t.Errorf("since = %q, want %q", got, wantSince)
+	}
+}
+
+// A daemon or proxy that ignores the type filter still streams network and
+// volume events; only container events (and untyped ones from older daemons)
+// reach a subscriber, though create and destroy are allowlisted actions.
+func TestEventStreamDropsNonContainerEvents(t *testing.T) {
+	t.Parallel()
+
+	d := &sinceDaemon{first: []DockerEvent{
+		{Type: "network", Action: "create", Actor: Actor{ID: "net1"}},
+		{Type: "volume", Action: "destroy", Actor: Actor{ID: "vol1"}},
+		{Type: "container", Action: "create", Actor: Actor{ID: "c1"}},
+		{Action: "start", Actor: Actor{ID: "c2"}},
+	}}
+	srv := httptest.NewServer(http.HandlerFunc(d.handler))
+	defer srv.Close()
+
+	es := &EventStream{
+		client:       newTestClient(srv),
+		initialDelay: time.Hour,
+		maxDelay:     time.Hour,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ch, err := es.Subscribe(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := receive(t, ch); got.Actor.ID != "c1" {
+		t.Fatalf("first event = %+v, want c1", got)
+	}
+	if got := receive(t, ch); got.Actor.ID != "c2" {
+		t.Fatalf("second event = %+v, want c2", got)
 	}
 }
