@@ -61,28 +61,28 @@ func readonlyAllowed(method, path string) bool {
 	if method != http.MethodGet && method != http.MethodHead {
 		return false
 	}
-	if hasUncleanSegment(path) {
+	route := docker.RouteFromDecoded(path)
+	if route.Unclean() {
 		return false
 	}
 	switch path {
 	case "/_portwing/info", "/_portwing/metrics", "/_portwing/audit", "/_portwing/audit/export", "/metrics":
 		return true
 	}
-	p := docker.StripAPIVersion(path)
+	p := route.Stripped
 	switch p {
 	case "/_ping", "/version", "/info", "/containers/json", "/images/json",
 		"/networks", "/volumes", "/events", "/system/df":
 		return true
 	}
-	// IsResourceRoute strips the version prefix itself, so it takes the
-	// unstripped path. Handing it p would strip a second prefix, and
-	// "/v1.47/v1.47/containers/abc/json" would pass here though the daemon,
-	// which strips one, answers 404.
+	// The route strips one version prefix, as the daemon does, so
+	// "/v1.47/v1.47/containers/abc/json" is not a route here and the daemon
+	// answers it 404.
 	for _, rt := range [...]struct{ resource, action string }{
 		{"containers", "json"}, {"containers", "logs"}, {"containers", "stats"}, {"containers", "top"},
 		{"images", "json"},
 	} {
-		if docker.IsResourceRoute(path, rt.resource, rt.action) {
+		if route.Is(rt.resource, rt.action) {
 			return true
 		}
 	}
@@ -96,24 +96,10 @@ func readonlyAllowed(method, path string) bool {
 	return false
 }
 
-// hasUncleanSegment reports whether path has a "." or ".." segment or an empty
-// segment. path is the decoded URL.Path, so an escaped slash or dot has already
-// been turned into the byte it names. One trailing slash is allowed.
+// hasUncleanSegment reports whether the decoded path has a "." or ".." segment
+// or an empty segment; see docker.Route.Unclean.
 func hasUncleanSegment(path string) bool {
-	if path == "" || path == "/" {
-		return false
-	}
-	rest := strings.TrimPrefix(path, "/")
-	rest = strings.TrimSuffix(rest, "/")
-	if rest == "" {
-		return true
-	}
-	for seg := range strings.SplitSeq(rest, "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return true
-		}
-	}
-	return false
+	return docker.RouteFromDecoded(path).Unclean()
 }
 
 // readonlyRequestAllowed is readonlyAllowed plus the request's query. A /top
@@ -171,13 +157,14 @@ func auditRoleForbidden(a *audit.Logger, actor string, r *http.Request, keyID, r
 // container inspect is a few KiB; this is far past any real one.
 const maxRedactedBody = 32 << 20
 
-// bearsEnv reports whether a GET on path returns a document with a
+// bearsEnv reports whether a GET on the decoded path returns a document with a
 // Config.Env: a container inspect or an image inspect.
 func bearsEnv(method, path string) bool {
 	if method != http.MethodGet {
 		return false
 	}
-	return docker.IsResourceRoute(path, "containers", "json") || docker.IsResourceRoute(path, "images", "json")
+	route := docker.RouteFromDecoded(path)
+	return route.Is("containers", "json") || route.Is("images", "json")
 }
 
 var errRedactBody = errors.New("response body can't be redacted")

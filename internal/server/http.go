@@ -863,7 +863,7 @@ func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
 
 	// A readonly key never sees Config.Env. The document is rewritten below, so
 	// the daemon is asked for an uncompressed body to rewrite.
-	redact := isReadonly(r) && bearsEnv(r.Method, docker.StripAPIVersion(r.URL.Path))
+	redact := isReadonly(r) && bearsEnv(r.Method, r.URL.Path)
 	if redact {
 		proxyReq.Header.Del("Accept-Encoding")
 	}

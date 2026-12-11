@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -916,15 +915,12 @@ func rawExecStart(method, path string) (execID, routePath string, ok bool) {
 	if method != http.MethodPost {
 		return "", "", false
 	}
-	pathOnly, _, _ := strings.Cut(path, "?")
-	if decoded, err := url.PathUnescape(pathOnly); err == nil {
-		pathOnly = decoded
-	}
-	if !docker.IsResourceRoute(pathOnly, "exec", "start") {
+	route := docker.ParseRoute(path)
+	id, ok := route.Name("exec", "start")
+	if !ok {
 		return "", "", false
 	}
-	id := strings.TrimSuffix(strings.TrimPrefix(docker.StripAPIVersion(pathOnly), "/exec/"), "/start")
-	return id, pathOnly, true
+	return id, route.Path, true
 }
 
 // admitRawExecStart takes a slot for a raw exec start and writes its exec_start
