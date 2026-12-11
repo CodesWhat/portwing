@@ -36,6 +36,10 @@ func main() {
 	os.Exit(run(os.Args, os.Stdin, os.Stdout, os.Stderr))
 }
 
+// signalsReady fires once run() has registered its signal handlers. Tests use it
+// to avoid sending SIGTERM before the handler exists.
+var signalsReady = func() {}
+
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) >= 2 && args[1] == "healthcheck" {
 		if err := runHealthcheck(); err != nil {
@@ -113,6 +117,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
+	signalsReady()
 
 	if cfg.IsEdgeMode() {
 		slog.Info("starting in edge mode", "url", applog.RedactURL(cfg.DrydockURL))

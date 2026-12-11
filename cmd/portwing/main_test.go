@@ -12,10 +12,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -738,6 +740,35 @@ func TestRun_EdgeMode_FatalWSError(t *testing.T) {
 // run — edge mode: SIGTERM → graceful shutdown (run returns 0)
 // ---------------------------------------------------------------------------
 
+// armSignals prepares a test that signals its own process. It registers a
+// guard SIGTERM handler so a stray or early signal can never hit Go's default
+// handler and kill the test binary, and returns a channel closed once run()
+// has called signal.Notify. Tests must not be parallel: signals and the
+// signalsReady hook are process-wide.
+func armSignals(t *testing.T) <-chan struct{} {
+	t.Helper()
+	guard := make(chan os.Signal, 4)
+	signal.Notify(guard, syscall.SIGTERM)
+	ready := make(chan struct{})
+	var once sync.Once
+	orig := signalsReady
+	signalsReady = func() { once.Do(func() { close(ready) }) }
+	t.Cleanup(func() {
+		signalsReady = orig
+		signal.Stop(guard)
+	})
+	return ready
+}
+
+func waitSignalsReady(t *testing.T, ready <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ready:
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not register signal handlers within 10s")
+	}
+}
+
 func TestRun_EdgeMode_GracefulShutdown(t *testing.T) {
 	// Edge client connects to a dead WS address, enters reconnect loop.
 	// We send SIGTERM quickly → ctx cancelled → Run returns ctx.Err() →
@@ -757,6 +788,7 @@ func TestRun_EdgeMode_GracefulShutdown(t *testing.T) {
 	clearEdgeEnv(t)
 	setenv(t, "AUDIT_LOG", "")
 
+	ready := armSignals(t)
 	done := make(chan int, 1)
 	go func() {
 		var stdout, stderr bytes.Buffer
@@ -764,8 +796,9 @@ func TestRun_EdgeMode_GracefulShutdown(t *testing.T) {
 		done <- code
 	}()
 
-	// Allow the edge client to start its health server and attempt one connect
-	// before we cancel via SIGTERM.
+	// Wait for the signal handler, then allow the edge client to start its
+	// health server and attempt one connect before we cancel via SIGTERM.
+	waitSignalsReady(t, ready)
 	time.Sleep(150 * time.Millisecond)
 	_ = syscall.Kill(syscall.Getpid(), syscall.SIGTERM)
 
@@ -797,6 +830,7 @@ func TestRun_StandardMode_MockDocker(t *testing.T) {
 	unsetenv(t, "ENROLLMENT_TOKEN_FILE")
 	setenv(t, "ADAPTER", "drydock")
 
+	ready := armSignals(t)
 	done := make(chan int, 1)
 	go func() {
 		var stdout, stderr bytes.Buffer
@@ -804,7 +838,9 @@ func TestRun_StandardMode_MockDocker(t *testing.T) {
 		done <- code
 	}()
 
-	// Give the server a moment to start, then send SIGTERM to shut it down.
+	// Wait for the signal handler, then give the server a moment to start
+	// before sending SIGTERM to shut it down.
+	waitSignalsReady(t, ready)
 	time.Sleep(200 * time.Millisecond)
 	p, err := os.FindProcess(os.Getpid())
 	if err != nil {
@@ -935,6 +971,7 @@ func TestRun_StandardMode_DrainsInFlightRequestOnShutdown(t *testing.T) {
 		code       int
 		returnedAt time.Time
 	}
+	ready := armSignals(t)
 	runDone := make(chan runResult, 1)
 	go func() {
 		var stdout, stderr bytes.Buffer
@@ -991,6 +1028,7 @@ func TestRun_StandardMode_DrainsInFlightRequestOnShutdown(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("in-flight request never reached the docker ping")
 	}
+	waitSignalsReady(t, ready)
 	sigSentAt := time.Now()
 	p, err := os.FindProcess(os.Getpid())
 	if err != nil {
