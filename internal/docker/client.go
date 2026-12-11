@@ -706,40 +706,40 @@ func (c *Client) StartExec(ctx context.Context, execID string, tty bool) (net.Co
 		}
 	}()
 
-	// Bound the write and the 101 read with the same deadline: dockerd can
-	// accept a connection and then never answer (a wedged daemon, or its exec
-	// subsystem deadlocked), and without a deadline that leaves this goroutine
-	// blocked in http.ReadResponse forever. The ExecSession would stay
-	// registered - the only deletion path runs after this call returns - and
-	// since admission counts live sessions against maxExecSessions, enough
-	// stuck bring-ups permanently exhaust exec capacity until restart.
-	if err := conn.SetDeadline(deadline); err != nil {
-		closeConn(conn, "exec start deadline failure")
-		return nil, fmt.Errorf("setting exec start deadline: %w", err)
-	}
-
+	// The write and the 101 read share one deadline (see UpgradeHandshake).
+	// The ExecSession stays registered until this call returns, and admission
+	// counts live sessions against maxExecSessions, so enough stuck bring-ups
+	// would otherwise exhaust exec capacity until restart.
 	path := fmt.Sprintf("/%s/exec/%s/start", c.apiVersion, execID)
 	raw := fmt.Sprintf(
 		"POST %s HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: %d\r\n\r\n%s",
 		path, len(body), body,
 	)
 
-	if _, err := conn.Write([]byte(raw)); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, fmt.Errorf("writing exec start request: %w", ctxErr)
-		}
-		closeConn(conn, "exec start write failure")
-		return nil, fmt.Errorf("writing exec start request: %w", err)
-	}
-
-	br := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(br, nil)
+	resp, br, err := UpgradeHandshake(conn, deadline, func(w io.Writer) error {
+		_, werr := w.Write([]byte(raw))
+		return werr
+	}, nil)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, fmt.Errorf("reading exec start response: %w", ctxErr)
+		var hs *HandshakeError
+		errors.As(err, &hs)
+		switch hs.Stage {
+		case HandshakeStageDeadline:
+			closeConn(conn, "exec start deadline failure")
+			return nil, fmt.Errorf("setting exec start deadline: %w", hs.Err)
+		case HandshakeStageWrite:
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, fmt.Errorf("writing exec start request: %w", ctxErr)
+			}
+			closeConn(conn, "exec start write failure")
+			return nil, fmt.Errorf("writing exec start request: %w", hs.Err)
+		default:
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, fmt.Errorf("reading exec start response: %w", ctxErr)
+			}
+			closeConn(conn, "exec start response failure")
+			return nil, fmt.Errorf("reading exec start response: %w", hs.Err)
 		}
-		closeConn(conn, "exec start response failure")
-		return nil, fmt.Errorf("reading exec start response: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusSwitchingProtocols {
