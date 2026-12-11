@@ -23,10 +23,11 @@ func referenceExecDemux(stream []byte) (out []byte, bad bool) {
 		if h[0] > 3 || h[1] != 0 || h[2] != 0 || h[3] != 0 {
 			return out, true
 		}
-		size := int(binary.BigEndian.Uint32(h[4:8]))
-		if size > 256*1024 {
+		size32 := binary.BigEndian.Uint32(h[4:8])
+		if size32 > 256*1024 {
 			return out, true
 		}
+		size := int(size32)
 		pos += 8
 		end := min(pos+size, len(stream))
 		out = append(out, stream[pos:end]...)
