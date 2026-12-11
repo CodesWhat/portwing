@@ -470,7 +470,9 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 						return
 					}
 					if reg != nil {
-						if err := reg.Load(); err != nil {
+						if err := reg.Load(); errors.Is(err, auth.ErrRotationStatePersist) {
+							slog.Error("SIGHUP: authorized_keys reloaded but the rotation state was not saved", "error", err, "keys", reg.Len())
+						} else if err != nil {
 							slog.Error("SIGHUP: authorized_keys reload failed", "error", err)
 						} else {
 							slog.Info("SIGHUP: authorized_keys reloaded", "keys", reg.Len())
