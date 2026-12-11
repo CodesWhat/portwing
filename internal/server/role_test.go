@@ -681,4 +681,7 @@ func TestHasUncleanSegmentRootPaths(t *testing.T) {
 			t.Errorf("hasUncleanSegment(%q) = true, want false", path)
 		}
 	}
+	if !hasUncleanSegment("//") {
+		t.Error(`hasUncleanSegment("//") = false, want true for its empty segment`)
+	}
 }

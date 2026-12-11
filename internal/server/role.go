@@ -100,10 +100,13 @@ func readonlyAllowed(method, path string) bool {
 // segment. path is the decoded URL.Path, so an escaped slash or dot has already
 // been turned into the byte it names. One trailing slash is allowed.
 func hasUncleanSegment(path string) bool {
+	if path == "" || path == "/" {
+		return false
+	}
 	rest := strings.TrimPrefix(path, "/")
 	rest = strings.TrimSuffix(rest, "/")
 	if rest == "" {
-		return false
+		return true
 	}
 	for seg := range strings.SplitSeq(rest, "/") {
 		if seg == "" || seg == "." || seg == ".." {
