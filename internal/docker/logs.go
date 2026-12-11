@@ -177,7 +177,7 @@ func decodeMultiplexedLogStream(r io.Reader, emit func(ContainerLogStream, []byt
 			stream = ContainerLogStderr
 		}
 		chunkSize := min(size, maxLogFrameSize)
-		if uint32(cap(buffer)) < chunkSize {
+		if cap(buffer) < int(chunkSize) {
 			buffer = make([]byte, chunkSize)
 		}
 		buffer = buffer[:chunkSize]
