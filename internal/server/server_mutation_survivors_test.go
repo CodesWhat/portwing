@@ -28,11 +28,11 @@ import (
 	"time"
 
 	"github.com/codeswhat/portwing/internal/adapter"
-	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/auth"
 	"github.com/codeswhat/portwing/internal/config"
 	"github.com/codeswhat/portwing/internal/docker"
 	"github.com/codeswhat/portwing/internal/metrics"
+	"github.com/codeswhat/portwing/internal/ops"
 )
 
 // ---- middleware.go: pure boundaries ----
@@ -402,7 +402,7 @@ func TestOriginDenialsAreCountedInMetrics(t *testing.T) {
 	}
 	var out strings.Builder
 	f.s.metrics.WritePrometheus(&out, metrics.EscapeLabelValue)
-	want := fmt.Sprintf(`portwing_auth_failures_total{reason=%q} 1`, audit.DenialReasonOrigin)
+	want := fmt.Sprintf(`portwing_auth_failures_total{reason=%q} 1`, ops.DenialReasonOrigin)
 	// Compare whole lines: a substring ending in 1 also matches 10.
 	if !slices.Contains(strings.Split(out.String(), "\n"), want) {
 		t.Fatalf("metrics missing line %q:\n%s", want, out.String())

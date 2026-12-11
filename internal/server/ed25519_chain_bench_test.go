@@ -19,6 +19,7 @@ import (
 	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/auth"
 	"github.com/codeswhat/portwing/internal/config"
+	"github.com/codeswhat/portwing/internal/ops"
 )
 
 // benchEd25519 builds a registry holding one key with the given authorized_keys
@@ -153,7 +154,7 @@ func BenchmarkOriginGuardSources(b *testing.B) {
 			rl := NewRateLimiter()
 			b.Cleanup(rl.Stop)
 			rl.SetTrustedProxies(proxies)
-			h := audit.OriginGuard{Sources: sources, Actor: rl.clientIP}.Wrap(next)
+			h := ops.OriginGuard{Sources: sources, Actor: rl.clientIP}.Wrap(next)
 			req := httptest.NewRequest(http.MethodGet, "/containers/json", nil)
 			req.RemoteAddr = tc.remote
 			if tc.xff != "" {

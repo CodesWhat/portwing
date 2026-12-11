@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-package audit
+package ops
 
 import (
 	"net/http"
@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/config"
 )
 
@@ -100,7 +101,7 @@ func TestHostRejectionAuditsOnlyWhenAnAuditorIsSet(t *testing.T) {
 	t.Parallel()
 
 	allow, _ := config.ParseOriginAllowlist(nil)
-	auditor, _, err := New("", 16)
+	auditor, _, err := audit.New("", 16)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +116,7 @@ func TestHostRejectionAuditsOnlyWhenAnAuditorIsSet(t *testing.T) {
 	audited := OriginGuard{Allow: allow, CheckHost: true, Auditor: auditor}.Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	audited.ServeHTTP(httptest.NewRecorder(), hostReq("attacker.example"))
 	got := auditor.Records(0)
-	if len(got) != 1 || got[0].Outcome != OutcomeDenied || got[0].Status != http.StatusForbidden {
+	if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied || got[0].Status != http.StatusForbidden {
 		t.Fatalf("records = %+v, want one denied 403", got)
 	}
 }
