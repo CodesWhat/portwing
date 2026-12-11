@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
@@ -20,6 +21,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/codeswhat/portwing/internal/config"
 )
 
 func TestRunHealthcheck(t *testing.T) {
@@ -183,6 +186,44 @@ func TestHealthcheckProbesBindAddress(t *testing.T) {
 	t.Setenv("HTTP_PROXY", "")
 	if err := runHealthcheck(); err == nil {
 		t.Fatal("probe reached a listener that is not on localhost")
+	}
+}
+
+func TestHealthcheckDottedBindAddressSendsLocalhostHost(t *testing.T) {
+	guard, err := config.ParseHostAllowlist(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotHost string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.Host
+		if !guard.Admits(r.Host) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	const bind = "portwing.internal.example"
+	if guard.Admits(bind + ":" + port) {
+		t.Fatal("test premise broken: the default guard admits the dotted bind host")
+	}
+	orig := healthcheckDialContext
+	healthcheckDialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	defer func() { healthcheckDialContext = orig }()
+	t.Setenv("PORT", port)
+	t.Setenv("TLS_CERT", "")
+	t.Setenv("DRYDOCK_URL", "")
+	t.Setenv("BIND_ADDRESS", bind)
+	t.Setenv("HTTP_PROXY", "")
+	if err := runHealthcheck(); err != nil {
+		t.Fatalf("probe of a dotted BIND_ADDRESS failed: %v", err)
+	}
+	if gotHost != "localhost" {
+		t.Fatalf("probe sent Host %q, want localhost", gotHost)
 	}
 }
 

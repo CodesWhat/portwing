@@ -116,8 +116,10 @@ timestamp could still verify. The cache doesn't survive a restart, so the agent
 refuses any request signed before it started (with one second of grace), which
 keeps a request the previous process accepted from being replayed once after
 the restart. That refusal is reported as `timestamp-skew`. A request signed
-after the agent came up verifies at once when the controller's clock is level
-with or ahead of the agent's. The check compares the signed timestamp with the
+after the agent came up passes this startup check when the controller's clock
+is level with or ahead of the agent's, though a persisted replay mark (below)
+can still refuse it: a controller that was 40 s ahead and is now level is
+refused for about 40 s after a restart. The check compares the signed timestamp with the
 agent's own start time, so a controller whose clock runs D seconds behind the
 agent, still inside `MAX_CLOCK_SKEW_SECONDS`, is refused with `timestamp-skew`
 for about D seconds after each agent restart, then recovers on its own. Those

@@ -60,6 +60,10 @@ func healthcheckURL() (string, error) {
 	return scheme + "://" + net.JoinHostPort(healthcheckHost(), port) + "/health", nil
 }
 
+// healthcheckDialContext dials the probe's connection. Tests replace it to
+// resolve a hostname without DNS.
+var healthcheckDialContext = (&net.Dialer{}).DialContext
+
 func runHealthcheck() error {
 	endpoint, err := healthcheckURL()
 	if err != nil {
@@ -89,6 +93,7 @@ func runHealthcheck() error {
 	}
 	transport := &http.Transport{
 		TLSClientConfig:        verification,
+		DialContext:            healthcheckDialContext,
 		DisableKeepAlives:      true,
 		MaxResponseHeaderBytes: 64 << 10,
 	}
@@ -98,7 +103,14 @@ func runHealthcheck() error {
 		Timeout:       4 * time.Second,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	resp, err := client.Get(endpoint)
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return fmt.Errorf("build probe request: %w", err)
+	}
+	// The probe may dial BIND_ADDRESS, which can be a dotted hostname the
+	// server's Host guard rejects. Always present as localhost.
+	req.Host = "localhost"
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("probe failed: %w", err)
 	}
