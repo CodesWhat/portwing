@@ -336,12 +336,16 @@ func (l *Logger) APIRequest(actor, method, path, outcome string, status int, dur
 		return
 	}
 	if l.log != nil {
+		sinkActor, sinkMethod, sinkPath := actor, method, path
+		if budgeted || (outcome == OutcomeDenied && keyID == "") {
+			sinkActor, sinkMethod, sinkPath = boundPreAuthSink(actor, method, path)
+		}
 		l.log.LogAttrs(context.Background(), slog.LevelInfo, "", keyAttr(
 			keyID, roleAttr(role, reasonAttr(reason, []slog.Attr{
 				slog.String("event", EventAPIRequest),
-				slog.String("actor", applog.Sanitize(actor)),
-				slog.String("method", applog.Sanitize(method)),
-				slog.String("path", applog.Sanitize(path)),
+				slog.String("actor", applog.Sanitize(sinkActor)),
+				slog.String("method", applog.Sanitize(sinkMethod)),
+				slog.String("path", applog.Sanitize(sinkPath)),
 				slog.String("outcome", outcome),
 				slog.Int("status", status),
 				slog.Float64("duration_ms", durationMs),
@@ -365,12 +369,21 @@ func (l *Logger) APIRequest(actor, method, path, outcome string, status int, dur
 	}
 }
 
+// boundPreAuthSink applies the ring's retention limits to the fields of a
+// pre-auth denial before they reach the sink, so an unauthenticated caller
+// can't make each sink line as long as its request line. The limits match
+// ring.push, and the cut happens before sanitizing so the work stays bounded.
+func boundPreAuthSink(actor, method, path string) (string, string, string) {
+	return retainedDisplay(actor, 256), retainedDisplay(method, 64), retainedDisplay(path, 4096)
+}
+
 // AuthFailure records a failed authentication attempt.
 func (l *Logger) AuthFailure(actor, method, path string) {
 	if l.log == nil && l.ring == nil {
 		return
 	}
 	if l.log != nil {
+		actor, method, path := boundPreAuthSink(actor, method, path)
 		l.log.Info("",
 			slog.String("event", EventAuthFailure),
 			slog.String("actor", applog.Sanitize(actor)),
@@ -397,6 +410,7 @@ func (l *Logger) RateLimited(actor, method, path string) {
 		return
 	}
 	if l.log != nil {
+		actor, method, path := boundPreAuthSink(actor, method, path)
 		l.log.Info("",
 			slog.String("event", EventRateLimited),
 			slog.String("actor", applog.Sanitize(actor)),

@@ -372,6 +372,12 @@ func cursorAheadOfWindow(cursor, latest uint64) bool {
 	return cursor > latest
 }
 
+// recordsAfterLocked collects the records with a cursor above after, oldest
+// first, up to limit (limit <= 0 means all). Cursors rise along the list, so it
+// finds the first such record from whichever end is nearer in cursor terms and
+// walks forward from there. The cost follows the records it returns and the
+// distance from that end, not the ring size, and the result is sized to what it
+// returns instead of to the ring.
 func (rb *ring) recordsAfterLocked(after uint64, limit int) ([]Record, uint64, uint64) {
 	if rb.size == 0 {
 		return []Record{}, 0, rb.nextCur
@@ -379,13 +385,34 @@ func (rb *ring) recordsAfterLocked(after uint64, limit int) ([]Record, uint64, u
 
 	oldestCursor := rb.buf[rb.first].Cursor
 	latestCursor := rb.nextCur
-	out := make([]Record, 0, rb.size)
-	for slot := rb.first; slot >= 0; slot = rb.next[slot] {
-		record := rb.buf[slot]
-		if record.Cursor <= after {
-			continue
+	if rb.buf[rb.last].Cursor <= after {
+		return []Record{}, oldestCursor, latestCursor
+	}
+
+	// avail is how many records the walk can yield: exact when the start was
+	// found walking back from the tip, an upper bound otherwise.
+	start, avail := rb.first, rb.size
+	if after >= oldestCursor {
+		if after-oldestCursor < latestCursor-after {
+			for rb.buf[start].Cursor <= after {
+				start = rb.next[start]
+			}
+		} else {
+			start, avail = rb.last, 1
+			for p := rb.prev[start]; p >= 0 && rb.buf[p].Cursor > after; p = rb.prev[p] {
+				start = p
+				avail++
+			}
 		}
-		out = append(out, record)
+	}
+
+	n := avail
+	if limit > 0 && limit < n {
+		n = limit
+	}
+	out := make([]Record, 0, n)
+	for slot := start; slot >= 0; slot = rb.next[slot] {
+		out = append(out, rb.buf[slot])
 		if limit > 0 && len(out) >= limit {
 			break
 		}
