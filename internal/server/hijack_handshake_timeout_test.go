@@ -16,6 +16,26 @@ import (
 	"github.com/codeswhat/portwing/internal/docker"
 )
 
+// handlerWithDone wraps h so each finished ServeHTTP call, deferred slot
+// release included, sends on the returned channel. The handler writes its 502
+// before the release runs, so a test must wait on this before the next start.
+func handlerWithDone(h http.Handler) (http.Handler, chan struct{}) {
+	done := make(chan struct{}, 2)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { done <- struct{}{} }()
+		h.ServeHTTP(w, r)
+	}), done
+}
+
+func waitHandlerDone(t *testing.T, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not finish within 5s")
+	}
+}
+
 // A daemon that accepts the hijack connection and never answers must not pin
 // the exec slot: the handshake deadline fires, the client gets a 502, and the
 // next exec start is admitted. Not parallel: it shortens a package variable.
@@ -70,7 +90,8 @@ func TestDockerHijackHandshakeTimeoutReleasesExecSlot(t *testing.T) {
 	defer s.rateLimiter.Stop()
 	defer s.auditor.Close()
 
-	proxy := httptest.NewServer(s.httpServer.Handler)
+	handler, handlerDone := handlerWithDone(s.httpServer.Handler)
+	proxy := httptest.NewServer(handler)
 	defer proxy.Close()
 
 	execStart := func() int {
@@ -101,6 +122,7 @@ func TestDockerHijackHandshakeTimeoutReleasesExecSlot(t *testing.T) {
 		if status := execStart(); status != http.StatusBadGateway {
 			t.Fatalf("exec start %d status = %d, want 502 (a 503 means the slot was never released)", i, status)
 		}
+		waitHandlerDone(t, handlerDone)
 	}
 }
 
@@ -184,7 +206,8 @@ func TestDockerHijackSetDeadlineErrorReleasesExecSlot(t *testing.T) {
 				return &deadlineFailConn{Conn: conn, failOn: tc.failOn}, nil
 			}
 
-			proxy := httptest.NewServer(s.httpServer.Handler)
+			handler, handlerDone := handlerWithDone(s.httpServer.Handler)
+			proxy := httptest.NewServer(handler)
 			defer proxy.Close()
 
 			for i := 1; i <= 2; i++ {
@@ -210,6 +233,7 @@ func TestDockerHijackSetDeadlineErrorReleasesExecSlot(t *testing.T) {
 				if resp.StatusCode != http.StatusBadGateway {
 					t.Fatalf("exec start %d status = %d, want 502 (a 503 means the slot was never released)", i, resp.StatusCode)
 				}
+				waitHandlerDone(t, handlerDone)
 			}
 		})
 	}
