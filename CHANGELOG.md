@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A volume or network named `logs`, `events`, `stats` or `attach` no longer loses its request deadline. Streaming is now decided from the daemon's real streaming routes (resource and action) instead of a path suffix, so `GET /volumes/logs` is an ordinary inspect call again.
 - A Docker daemon that accepted an exec or attach upgrade and then never answered no longer holds the connection open. Standard mode now gives the dial and the wait for Docker's response 30 seconds, then answers the client `502` and frees the exec session slot instead of keeping it until the controller gives up.
 - Stop, restart and wait deadlines now apply to containers whose names contain a slash, such as a link alias `webapp/db`, or an encoded slash. A `POST /containers/webapp/db/stop?t=120` used to get the plain default timeout and could be cut off before the daemon finished.
 - In Edge mode, a compose request whose body can't be decoded is now written to the audit log as a `compose_op` record with outcome `error`. It used to get an error frame and no audit record.
