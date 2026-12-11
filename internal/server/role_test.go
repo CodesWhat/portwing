@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -188,6 +189,14 @@ var roleMatrix = []struct {
 	{"audit export", "GET", "/_portwing/audit/export", true},
 	{"audit POST", "POST", "/_portwing/audit", false},
 	{"mcp", "POST", "/_portwing/mcp", true},
+	{"networks traversal encoded slash", "GET", "/networks/..%2Fcontainers%2Fabc%2Fjson", false},
+	{"volumes traversal encoded slash", "GET", "/volumes/..%2Fcontainers%2Fabc%2Fjson", false},
+	{"networks traversal encoded dots and slash", "GET", "/networks/%2e%2e%2fcontainers%2fabc%2fjson", false},
+	{"volumes traversal encoded dots", "GET", "/volumes/%2e%2e/containers/abc/json", false},
+	{"networks traversal archive", "GET", "/networks/..%2Fcontainers%2Fabc%2Farchive?path=/etc", false},
+	{"networks single dot segment", "GET", "/networks/.%2Fn1", false},
+	{"container name traversal", "GET", "/containers/x/..%2F..%2Fexec%2Fe1/json", false},
+	{"image name traversal", "GET", "/images/x/..%2F..%2Fcontainers%2Fabc%2Fjson", false},
 }
 
 func TestReadonlyAllowedMatrix(t *testing.T) {
@@ -203,6 +212,10 @@ func TestReadonlyAllowedMatrix(t *testing.T) {
 			decoded := path
 			if i := strings.IndexByte(decoded, '?'); i >= 0 {
 				decoded = decoded[:i]
+			}
+			// The server hands readonlyAllowed the decoded URL.Path.
+			if u, err := url.PathUnescape(decoded); err == nil {
+				decoded = u
 			}
 			if got := readonlyAllowed(tc.method, decoded); got != tc.readonlyAllowed {
 				t.Errorf("%s %s: readonlyAllowed = %v, want %v", tc.method, path, got, tc.readonlyAllowed)
@@ -416,6 +429,42 @@ func TestReadonlyAllowedRefusesDoubleVersionPrefix(t *testing.T) {
 	}
 }
 
+// A name slot takes any non-empty string, so a dot or empty segment would let a
+// backend that cleans the path land on a route outside the list. The decoded
+// path is judged, so these are the forms the handler sees after Go has decoded
+// %2F and %2e. Literal forms never get here through the mux, which redirects
+// them, but the allowlist must not depend on that.
+func TestReadonlyAllowedRefusesDotSegments(t *testing.T) {
+	t.Parallel()
+	refused := []string{
+		"/networks/../containers/abc/json",
+		"/volumes/../containers/abc/json",
+		"/networks/../containers/abc/archive",
+		"/networks/./n1",
+		"/networks//n1",
+		"/containers/x/../../exec/e1/json",
+		"/containers/x/./json",
+		"/containers//abc/json",
+		"/images/x/../../containers/abc/json",
+		"/networks/n1/..",
+		"/volumes/v1/.",
+	}
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		for _, prefix := range []string{"", "/v1.47"} {
+			for _, path := range refused {
+				if readonlyAllowed(method, prefix+path) {
+					t.Errorf("readonlyAllowed(%s, %q) = true, want false", method, prefix+path)
+				}
+			}
+			for _, path := range []string{"/networks/n1", "/networks/a.b", "/networks/..name", "/volumes/v1/", "/volumes/v.1", "/containers/a/b/json"} {
+				if !readonlyAllowed(method, prefix+path) {
+					t.Errorf("readonlyAllowed(%s, %q) = false, want true", method, prefix+path)
+				}
+			}
+		}
+	}
+}
+
 func TestReadonlyTopPsArgs(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -622,5 +671,17 @@ func TestNonceReplayStillRefusedPerKey(t *testing.T) {
 		if rec.Code != http.StatusUnauthorized || rec.Header().Get(auth.HeaderReason) != "replay" {
 			t.Fatalf("%s key replay = %d %q, want 401 replay", name, rec.Code, rec.Header().Get(auth.HeaderReason))
 		}
+	}
+}
+
+func TestHasUncleanSegmentRootPaths(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"", "/"} {
+		if hasUncleanSegment(path) {
+			t.Errorf("hasUncleanSegment(%q) = true, want false", path)
+		}
+	}
+	if !hasUncleanSegment("//") {
+		t.Error(`hasUncleanSegment("//") = false, want true for its empty segment`)
 	}
 }

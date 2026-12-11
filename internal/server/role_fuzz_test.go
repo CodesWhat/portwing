@@ -24,6 +24,11 @@ var readonlyDockerRef = regexp.MustCompile(`(?s)^(?:/v[0-9.]+)?(?:` +
 	`|/networks|/networks/.+|/volumes|/volumes/.+` +
 	`)$`)
 
+// readonlyUncleanRef is an independent statement of the segment rule: a "."
+// or ".." segment, or an empty one, refuses the path. One trailing slash is not
+// an empty segment.
+var readonlyUncleanRef = regexp.MustCompile(`(?s)(?:^|/)\.\.?(?:/|$)|//`)
+
 // readonlyTopRef matches the container top route, with or without a version
 // prefix.
 var readonlyTopRef = regexp.MustCompile(`(?s)^(?:/v[0-9.]+)?/containers/.+/top$`)
@@ -93,6 +98,11 @@ func FuzzReadonlyAllowed(f *testing.F) {
 		{"GET", "/networks/"}, {"GET", "/volumes/"}, {"GET", "/containers//json"},
 		{"GET", "/v1.47"}, {"GET", "/v1.47/"}, {"GET", "/V1.47/containers/json"},
 		{"GET", "/v1.47/v1.47/containers/json"}, {"GET", "/v1.47//containers/json"},
+		{"GET", "/networks/../containers/abc/json"}, {"GET", "/volumes/../containers/abc/json"},
+		{"GET", "/networks/../containers/abc/archive"}, {"GET", "/containers/x/../../exec/e1/json"},
+		{"GET", "/images/x/../../containers/abc/json"}, {"GET", "/networks/./n1"}, {"GET", "/networks//n1"},
+		{"GET", "/networks/n1/.."}, {"GET", "/networks/n1/"}, {"GET", "/volumes/v1/"},
+		{"GET", "/networks/a.b"}, {"GET", "/networks/..name"}, {"HEAD", "/volumes/../containers/abc/json"},
 		{"GET", "/containers/a\nb/json"}, {"", "/containers/json"}, {"get", "/containers/json"},
 		// role_test.go ps_args cases.
 		{"GET", "/containers/abc/top?ps_args=eww"},
@@ -134,7 +144,8 @@ func FuzzReadonlyAllowed(f *testing.F) {
 		case http.MethodPost:
 			want = path == "/_portwing/mcp"
 		case http.MethodGet, http.MethodHead:
-			want = readonlyPortwingRefs[path] || readonlyDockerRef.MatchString(path)
+			want = readonlyPortwingRefs[path] ||
+				(readonlyDockerRef.MatchString(path) && !readonlyUncleanRef.MatchString(path))
 		}
 		if allowed != want {
 			t.Fatalf("readonlyAllowed(%q, %q) = %v, reference says %v", method, path, allowed, want)
