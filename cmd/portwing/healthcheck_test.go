@@ -430,3 +430,14 @@ func TestRunHealthcheckEdgeModeProbesPlainHTTP(t *testing.T) {
 		t.Fatalf("edge-mode probe failed: %v", err)
 	}
 }
+
+func TestHealthcheckRejectsUnparsableBindAddress(t *testing.T) {
+	t.Setenv("PORT", "4567")
+	t.Setenv("TLS_CERT", "")
+	t.Setenv("DRYDOCK_URL", "")
+	t.Setenv("BIND_ADDRESS", "bad host")
+	err := runHealthcheck()
+	if err == nil || !strings.Contains(err.Error(), "build probe request") {
+		t.Fatalf("runHealthcheck() = %v, want a build probe request error", err)
+	}
+}
