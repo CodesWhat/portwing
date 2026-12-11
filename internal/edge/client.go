@@ -429,7 +429,7 @@ func NewClient(cfg *config.Config, dockerClient *docker.Client, a adapter.EdgeAd
 	}
 	registry := metrics.NewRegistry()
 	registry.SetEdgeMode(true)
-	return &Client{
+	c := &Client{
 		cfg:             cfg,
 		dockerClient:    dockerClient,
 		rawDockerClient: dockerClient,
@@ -441,6 +441,16 @@ func NewClient(cfg *config.Config, dockerClient *docker.Client, a adapter.EdgeAd
 		startTime:       time.Now(),
 		streamSem:       make(chan struct{}, maxStreams),
 	}
+	// Typed adapter frames (container delete and log requests) bypass the
+	// tunneled request path, so the adapter reports them for audit here.
+	if h, ok := a.(interface {
+		SetAuditHook(func(msgType, containerID, outcome string, durationMs float64))
+	}); ok && auditor != nil {
+		h.SetAuditHook(func(msgType, containerID, outcome string, durationMs float64) {
+			c.auditor.APIRequest(c.redactedControllerURL(), msgType, containerID, outcome, 0, durationMs, c.auditKeyID())
+		})
+	}
+	return c
 }
 
 // newControllerDialer is the WebSocket dialer for the controller connection.
@@ -2091,11 +2101,11 @@ func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.Reques
 	// counts as cancelled.
 	if reason, ok := controllerCancelReason(ctx); ok && (err != nil || resp == nil || resp.Cancelled || !resp.Success) {
 		cancelledByController(ctx)
-		c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, audit.OutcomeCancelled, target.auditKeyID(), audit.WithReason(reason))
+		c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, audit.OutcomeCancelled, target.auditKeyID(), audit.WithReason(reason), audit.WithStackDir(composeReq.EffectiveStackDir()))
 		return
 	}
 	if err != nil {
-		c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, audit.OutcomeError, target.auditKeyID())
+		c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, audit.OutcomeError, target.auditKeyID(), audit.WithStackDir(composeReq.EffectiveStackDir()))
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   err.Error(),
 			RequestID: req.RequestID,
@@ -2109,7 +2119,7 @@ func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.Reques
 	} else if !resp.Success {
 		outcome = audit.OutcomeError
 	}
-	c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, outcome, target.auditKeyID())
+	c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, outcome, target.auditKeyID(), audit.WithStackDir(composeReq.EffectiveStackDir()))
 
 	// ComposeResponse is a plain struct of strings and bools, so Marshal
 	// cannot fail.

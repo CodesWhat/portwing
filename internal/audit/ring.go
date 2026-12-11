@@ -23,6 +23,7 @@ type Record struct {
 	DurationMs float64   `json:"duration_ms,omitempty"`
 	Operation  string    `json:"operation,omitempty"`
 	Stack      string    `json:"stack,omitempty"`
+	StackDir   string    `json:"stack_dir,omitempty"`
 	Container  string    `json:"container,omitempty"`
 	ExecID     string    `json:"exec_id,omitempty"`
 	KeyID      string    `json:"key_id,omitempty"`
@@ -165,6 +166,7 @@ func (rb *ring) push(r Record) {
 	r.Actor = retainedDisplay(r.Actor, 256)
 	r.Operation = retainedDisplay(r.Operation, 256)
 	r.Stack = retainedDisplay(r.Stack, 4096)
+	r.StackDir = retainedDisplay(r.StackDir, 4096)
 	r.Container = retainedDisplay(r.Container, 4096)
 	r.ExecID = retainedDisplay(r.ExecID, 256)
 	r.KeyID = retainedDisplay(r.KeyID, 256)

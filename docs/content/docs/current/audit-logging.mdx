@@ -89,7 +89,8 @@ The `msg` field is always an empty string; all semantic content lives in the nam
 | Field | Type | Description |
 |-------|------|-------------|
 | `operation` | string | Compose subcommand: `up`, `down`, `pull`, etc. |
-| `stack` | string | Stack name as provided by the caller |
+| `stack` | string | Stack name label as provided by the caller. It doesn't select the target when `stackDir` is set |
+| `stack_dir` | string | Stack directory the operation ran against, relative to `STACKS_DIR` (the caller's `stackDir`, or `stackName` when `stackDir` is unset) |
 
 **`exec_start`** — Exec tunnel events add:
 
@@ -123,6 +124,14 @@ For Edge Docker response streams, `api_request` is written when the Docker body
 ends. A clean EOF records `allowed`; a truncated body or read failure records
 `error`, retaining the original HTTP status. `duration_ms` includes the time
 spent reading the stream. An active stream has no completion record yet.
+
+In Edge mode, a typed `dd:container_delete_request` or `dd:container_log_request`
+adapter frame also writes one `api_request` record, with the frame type as
+`method`, the container ID as `path` and `status` 0. `allowed` means the delete
+succeeded or Docker opened the log stream (a buffered or streamed log request
+writes its record when Docker answers, not after the read). `error` means Docker
+failed it, and `denied` means the agent refused it as busy or over its stream
+limit. `duration_ms` covers the Docker call.
 
 ## Sample events
 

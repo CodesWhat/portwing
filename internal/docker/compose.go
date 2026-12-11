@@ -380,10 +380,16 @@ func (cm *ComposeManager) lockStack(ctx context.Context, stackDirKey string) (fu
 // explicit StackDir if set, else StackName (matching validateRequest,
 // writeStackFiles, and buildCommand).
 func effectiveStackDir(req ComposeRequest) string {
-	if req.StackDir != "" {
-		return req.StackDir
+	return req.EffectiveStackDir()
+}
+
+// EffectiveStackDir returns the stack directory the request operates on: the
+// explicit StackDir if set, else StackName.
+func (r ComposeRequest) EffectiveStackDir() string {
+	if r.StackDir != "" {
+		return r.StackDir
 	}
-	return req.StackName
+	return r.StackName
 }
 
 // Execute dispatches a compose operation and returns the result.
