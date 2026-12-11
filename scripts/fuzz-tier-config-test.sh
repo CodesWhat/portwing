@@ -41,6 +41,7 @@ fuzzers=(
 	"FuzzGenericContainerLogsQuery|./internal/generic/"
 	"FuzzIsExecRoute|./internal/docker/"
 	"FuzzReadonlyAllowed|./internal/server/"
+	"FuzzExecDemuxer|./internal/edge/"
 )
 
 # --- seed-replay tier (PW-7.37) ----------------------------------------------
