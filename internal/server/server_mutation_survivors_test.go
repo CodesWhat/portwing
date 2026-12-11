@@ -29,6 +29,7 @@ import (
 
 	"github.com/codeswhat/portwing/internal/adapter"
 	"github.com/codeswhat/portwing/internal/audit"
+	"github.com/codeswhat/portwing/internal/auth"
 	"github.com/codeswhat/portwing/internal/config"
 	"github.com/codeswhat/portwing/internal/docker"
 	"github.com/codeswhat/portwing/internal/metrics"
@@ -862,5 +863,73 @@ func TestReserveLockedComparisonOverflowNeedsUntrackedAndFullTable(t *testing.T)
 	}
 	if rl.overflowCompares != 0 {
 		t.Fatalf("tracked source drew from the shared overflow allowance: %d", rl.overflowCompares)
+	}
+}
+
+// A SIGHUP that removes a rotation root applies the new key set even when the
+// pruned rotation state can't be written, and logs that distinctly from a
+// failed reload. Not parallel: it swaps the default logger and signals the
+// process.
+func TestSIGHUPLogsRotationStatePersistFailure(t *testing.T) {
+	logs := installAttrLogCapture(t)
+
+	oldPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "authorized_keys")
+	if err := os.WriteFile(keyPath, []byte(auth.AuthorizedKeyLine(oldPub, "controller")+"\n"+auth.AuthorizedKeyLine(otherPub, "independent")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rotDir := filepath.Join(t.TempDir(), "managed")
+	seed := auth.NewKeyRegistry(keyPath)
+	if err := seed.EnableRotation(rotDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.PrepareRotation(auth.KeyIDForPublicKey(oldPub), nextPub); err != nil {
+		t.Fatal(err)
+	}
+
+	client, stop := newStubDockerClient(t)
+	defer stop()
+	cfg := minimalConfig()
+	cfg.AuthorizedKeysFile = keyPath
+	cfg.KeyRotationDir = rotDir
+	s, err := NewServer(cfg, client, &stubServerAdapter{})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = s.Shutdown(ctx)
+	}()
+
+	// Drop the root and take the rotation directory away so the prune can't save.
+	if err := os.WriteFile(keyPath, []byte(auth.AuthorizedKeyLine(otherPub, "independent")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(rotDir, rotDir+"-offline"); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatalf("Kill SIGHUP: %v", err)
+	}
+	waitUntil(t, "the rotation state persist failure record", func() bool {
+		return logs.find("SIGHUP: authorized_keys reloaded but the rotation state was not saved", "keys=1")
+	})
+	if logs.find("SIGHUP: authorized_keys reload failed") {
+		t.Fatal("a persist failure was logged as a failed reload")
 	}
 }
