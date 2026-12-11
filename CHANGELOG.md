@@ -31,7 +31,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A signed request with no body, such as `POST /containers/{id}/start`, is now forwarded to Docker with a zero length instead of `Transfer-Encoding: chunked`, so the daemon no longer answers it with a 400. Bearer requests were already unaffected.
-||||||| parent of edd89c2f (fix: report container port mappings and detect the bundled Compose v5 plugin)
 - Container port mappings are now reported to the controller. `details.ports` was always empty; it's now filled from the inspect response, with published ports as `host:port->port/proto` and unpublished ones as `port/proto`, in a stable order.
 - Compose detection now accepts any Compose plugin at v2 or later. The check looked for the text `v2`, so the bundled v5 plugin was rejected and a legacy `docker-compose` on PATH could be used instead.
 - The `readonly` key role no longer passes a route behind two version prefixes, such as `/v1.47/v1.47/containers/abc/json`, which the daemon answers with 404. A `ps_args` query key spelled with percent-encoding and mixed case, such as `ps%5fARGS`, is now refused on a top route like the literal `PS_ARGS` already was.
