@@ -1,0 +1,2 @@
+go test fuzz v1
+string("xn--hst-sna.example,app.example.com")

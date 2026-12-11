@@ -42,6 +42,8 @@ fuzzers=(
 	"FuzzIsExecRoute|./internal/docker/"
 	"FuzzReadonlyAllowed|./internal/server/"
 	"FuzzExecDemuxer|./internal/edge/"
+	"FuzzParseHostAllowlist|./internal/config/"
+	"FuzzParseOriginAllowlist|./internal/config/"
 )
 
 # --- seed-replay tier (PW-7.37) ----------------------------------------------

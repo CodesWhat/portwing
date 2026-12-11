@@ -26,5 +26,7 @@
   { "name": "FuzzGenericContainerLogsQuery", "pkg": "./internal/generic/" },
   { "name": "FuzzIsExecRoute", "pkg": "./internal/docker/" },
   { "name": "FuzzReadonlyAllowed", "pkg": "./internal/server/" },
-  { "name": "FuzzExecDemuxer", "pkg": "./internal/edge/" }
+  { "name": "FuzzExecDemuxer", "pkg": "./internal/edge/" },
+  { "name": "FuzzParseHostAllowlist", "pkg": "./internal/config/" },
+  { "name": "FuzzParseOriginAllowlist", "pkg": "./internal/config/" }
 ]

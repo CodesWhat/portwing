@@ -1,0 +1,2 @@
+go test fuzz v1
+string("https://[::ffff:7f00:1],http://127.0.0.1")
