@@ -1,0 +1,7 @@
+go test fuzz v1
+byte(2)
+byte(0)
+bool(true)
+string("POST")
+string("/_portwing/auth/rotation/edge/abort")
+[]byte("{}")
