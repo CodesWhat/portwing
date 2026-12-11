@@ -46,6 +46,8 @@ fuzzers=(
 	"FuzzParseOriginAllowlist|./internal/config/"
 	"FuzzLoadReplayMarks|./internal/auth/"
 	"FuzzLoadRotationState|./internal/auth/"
+	"FuzzServerKeyRotation|./internal/server/"
+	"FuzzEdgeKeyRotationRequest|./internal/edge/"
 )
 
 # --- seed-replay tier (PW-7.37) ----------------------------------------------

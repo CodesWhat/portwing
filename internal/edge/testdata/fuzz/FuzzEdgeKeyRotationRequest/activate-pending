@@ -1,0 +1,7 @@
+go test fuzz v1
+byte(1)
+byte(0)
+bool(false)
+string("POST")
+string("/_portwing/auth/rotation/edge/activate")
+[]byte("{\"key_id\":\"@PENDING@\"}")
