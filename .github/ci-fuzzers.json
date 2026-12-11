@@ -28,5 +28,7 @@
   { "name": "FuzzReadonlyAllowed", "pkg": "./internal/server/" },
   { "name": "FuzzExecDemuxer", "pkg": "./internal/edge/" },
   { "name": "FuzzParseHostAllowlist", "pkg": "./internal/config/" },
-  { "name": "FuzzParseOriginAllowlist", "pkg": "./internal/config/" }
+  { "name": "FuzzParseOriginAllowlist", "pkg": "./internal/config/" },
+  { "name": "FuzzLoadReplayMarks", "pkg": "./internal/auth/" },
+  { "name": "FuzzLoadRotationState", "pkg": "./internal/auth/" }
 ]

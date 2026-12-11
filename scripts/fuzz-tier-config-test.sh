@@ -44,6 +44,8 @@ fuzzers=(
 	"FuzzExecDemuxer|./internal/edge/"
 	"FuzzParseHostAllowlist|./internal/config/"
 	"FuzzParseOriginAllowlist|./internal/config/"
+	"FuzzLoadReplayMarks|./internal/auth/"
+	"FuzzLoadRotationState|./internal/auth/"
 )
 
 # --- seed-replay tier (PW-7.37) ----------------------------------------------
