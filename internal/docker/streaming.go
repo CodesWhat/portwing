@@ -4,7 +4,6 @@ package docker
 
 import (
 	"net/http"
-	"net/url"
 	"strings"
 )
 
@@ -15,14 +14,18 @@ import (
 // The path is classified percent-decoded, as the daemon routes it, so an
 // encoded spelling of a streaming route cannot dodge streaming treatment.
 func IsStreamingRequest(method, path string) bool {
-	pathOnly, query, _ := strings.Cut(path, "?")
-	pathOnly = decodePath(pathOnly)
-	stats, push := streamingRouteFamily(pathOnly)
+	return ParseRoute(path).IsStreaming(method)
+}
+
+// IsStreaming reports whether a request with this method and route produces a
+// streaming response; see IsStreamingRequest.
+func (r Route) IsStreaming(method string) bool {
+	stats, push := r.streamingFamily()
 	if stats {
 		if method != http.MethodGet {
 			return false
 		}
-		values, _ := url.ParseQuery(query)
+		values := r.values()
 		if _, present := values["stream"]; present {
 			switch strings.ToLower(strings.TrimSpace(values.Get("stream"))) {
 			case "", "0", "no", "false", "none":
@@ -34,23 +37,23 @@ func IsStreamingRequest(method, path string) bool {
 	if push {
 		return method == http.MethodPost
 	}
-	if strings.Contains(pathOnly, "/containers/") && strings.HasSuffix(pathOnly, "/archive") {
+	if strings.Contains(r.Path, "/containers/") && strings.HasSuffix(r.Path, "/archive") {
 		return method == http.MethodGet
 	}
-	return isStreamingPath(pathOnly)
+	return r.streamsByPath()
 }
 
 // IsStreamingPath returns true if the path corresponds to a Docker API
 // endpoint that produces a streaming response. The path is classified
 // percent-decoded, as the daemon routes it.
 func IsStreamingPath(path string) bool {
-	path, _, _ = strings.Cut(path, "?")
-	return isStreamingPath(decodePath(path))
+	return ParseRoute(path).streamsByPath()
 }
 
-// isStreamingPath classifies an already decoded path with no query.
-func isStreamingPath(path string) bool {
-	if stats, push := streamingRouteFamily(path); stats || push {
+// streamsByPath classifies the route by its path alone, whatever the method.
+func (r Route) streamsByPath() bool {
+	path := r.Path
+	if stats, push := r.streamingFamily(); stats || push {
 		return true
 	}
 
@@ -89,10 +92,14 @@ func isStreamingPath(path string) bool {
 	return false
 }
 
-// streamingRouteFamily matches the stats and named-image push routes after an
-// optional Docker API version prefix. Container and image names may contain
-// slashes, so the name is matched the way the daemon's router does (see
-// IsResourceRoute).
+// streamingFamily matches the stats and named-image push routes. Container and
+// image names may contain slashes, so the name is matched the way the daemon's
+// router does (see Route.Is).
+func (r Route) streamingFamily() (stats, push bool) {
+	return r.Is("containers", "stats"), r.Is("images", "push")
+}
+
+// streamingRouteFamily is streamingFamily for a decoded path.
 func streamingRouteFamily(path string) (stats, push bool) {
-	return IsResourceRoute(path, "containers", "stats"), IsResourceRoute(path, "images", "push")
+	return RouteFromDecoded(path).streamingFamily()
 }

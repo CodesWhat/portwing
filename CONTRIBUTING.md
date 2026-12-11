@@ -91,6 +91,8 @@ go test -run=^$ -fuzz=^FuzzLoadReplayMarks$ -fuzztime=5s ./internal/auth/
 go test -run=^$ -fuzz=^FuzzLoadRotationState$ -fuzztime=5s ./internal/auth/
 go test -run=^$ -fuzz=^FuzzServerKeyRotation$ -fuzztime=5s ./internal/server/
 go test -run=^$ -fuzz=^FuzzEdgeKeyRotationRequest$ -fuzztime=5s ./internal/edge/
+go test -run=^$ -fuzz=^FuzzIsResourceRoute$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzParseRoute$ -fuzztime=5s ./internal/docker/
 ```
 
 Every target ships a committed seed corpus under

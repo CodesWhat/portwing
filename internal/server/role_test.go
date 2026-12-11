@@ -685,3 +685,51 @@ func TestHasUncleanSegmentRootPaths(t *testing.T) {
 		t.Error(`hasUncleanSegment("//") = false, want true for its empty segment`)
 	}
 }
+
+// moby routes GET /networks/{id:.+} and /volumes/{name:.+}, so a name may carry
+// slashes and a nested GET is an inspect. connect and disconnect are POST, which
+// the readonly role never gets.
+func TestReadonlyAllowedNestedNetworkAndVolumeNames(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/networks/a/b", "/v1.47/networks/a/b", "/volumes/a/b", "/v1.47/volumes/a/b/c"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			if !readonlyAllowed(method, path) {
+				t.Errorf("readonlyAllowed(%s, %q) = false, want true", method, path)
+			}
+		}
+	}
+	for _, path := range []string{"/networks/a/connect", "/networks/a/disconnect", "/v1.47/networks/a/connect", "/volumes/a/b"} {
+		if readonlyAllowed(http.MethodPost, path) {
+			t.Errorf("readonlyAllowed(POST, %q) = true, want false", path)
+		}
+	}
+}
+
+// Dot segments are judged after one decode, which is the daemon's single
+// decode too. A single-encoded "%2e%2e" decodes to ".." and is refused. A
+// double-encoded one decodes to the literal "%2e%2e", which the daemon decodes
+// only once and so can never turn into "..": it passes the check and is
+// forwarded with RawPath untouched.
+func TestReadonlyAllowedDotSegmentsAreJudgedAfterOneDecode(t *testing.T) {
+	t.Parallel()
+	single := httptest.NewRequest(http.MethodGet, "/networks/%2e%2e/x", nil)
+	if single.URL.Path != "/networks/../x" || readonlyAllowed(http.MethodGet, single.URL.Path) {
+		t.Errorf("single-encoded dots: path %q allowed=%v, want refused", single.URL.Path, readonlyAllowed(http.MethodGet, single.URL.Path))
+	}
+
+	double := httptest.NewRequest(http.MethodGet, "/networks/%252e%252e/x", nil)
+	if double.URL.Path != "/networks/%2e%2e/x" {
+		t.Fatalf("double-encoded path decoded to %q", double.URL.Path)
+	}
+	if !readonlyAllowed(http.MethodGet, double.URL.Path) {
+		t.Errorf("readonlyAllowed(GET, %q) = false, want true", double.URL.Path)
+	}
+	proxyReq, err := newDockerProxyRequest(double, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proxyReq.URL.Path != "/networks/%2e%2e/x" || proxyReq.URL.RawPath != double.URL.RawPath ||
+		proxyReq.URL.EscapedPath() != "/networks/%252e%252e/x" {
+		t.Errorf("forwarded path %q raw %q escaped %q, want RawPath intact", proxyReq.URL.Path, proxyReq.URL.RawPath, proxyReq.URL.EscapedPath())
+	}
+}
