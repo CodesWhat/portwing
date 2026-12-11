@@ -13,16 +13,29 @@ import (
 // internal/server/middleware.go: a Mutex-protected map with a background
 // cleanup goroutine.
 //
-// Capacity is bounded to maxSize entries. At the cap the cache first evicts
-// every nonce whose TTL has expired; if that frees nothing it rejects rather
-// than admitting a nonce it cannot record. Accepting an unrecorded nonce made
-// that one request replayable for the rest of the timestamp window, which is
-// the whole thing this cache exists to prevent.
+// Replay detection is global: a nonce recorded under any key ID is refused
+// under every key ID, because key IDs can share a keypair and the key ID is not
+// part of the signed message. Capacity is per key ID: each key may hold up to
+// maxSize unexpired nonces. One key filling its share, such as a stolen
+// readonly key signing a flood of requests the role gate then refuses, gets
+// ErrNonceCapacity for itself and leaves every other key's share untouched.
+// Worst-case memory is maxSize times the number of authorized keys, a number
+// the operator controls.
+//
+// At a key's cap the cache first evicts that key's expired nonces; if that
+// frees nothing it rejects rather than admitting a nonce it cannot record.
+// Accepting an unrecorded nonce made that one request replayable for the rest
+// of the timestamp window, which is the whole thing this cache exists to
+// prevent.
 type NonceLRU struct {
 	mu      sync.Mutex
-	seen    map[string]time.Time // nonce → time first seen
-	maxSize int
-	order   list.List // oldest insertion first; all entries have the same TTL
+	seen    map[string]time.Time // nonce → time first seen, across every key ID
+	maxSize int                  // capacity per key ID
+	// perKey holds each key ID's nonces, oldest insertion first; all entries
+	// have the same TTL. A key's list is dropped when it empties, so keys that
+	// have gone away don't leak. Allocated on first use so hand-built caches
+	// in tests keep working.
+	perKey map[string]*list.List
 	// ttl is how long a nonce must be retained before it is safe to evict.
 	// Invariant: ttl must be >= the widest span a signed timestamp can stay
 	// valid for, measured from when the nonce was first recorded, or an
@@ -113,9 +126,11 @@ func (l *NonceLRU) Close() {
 	}
 }
 
-// Add atomically records a fresh nonce, or returns ErrNonceReplay or
-// ErrNonceCapacity. Only expired entries may be evicted to make room.
-func (l *NonceLRU) Add(nonce string) error {
+// Add atomically records a fresh nonce under keyID, or returns ErrNonceReplay
+// or ErrNonceCapacity. The replay check spans every key ID. The capacity check
+// counts only keyID's own nonces, and only that key's expired entries may be
+// evicted to make room.
+func (l *NonceLRU) Add(keyID, nonce string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -123,20 +138,36 @@ func (l *NonceLRU) Add(nonce string) error {
 		return ErrNonceReplay
 	}
 
-	if len(l.seen) >= l.maxSize {
+	order := l.perKey[keyID]
+	if listLen(order) >= l.maxSize {
 		now := l.clock()
-		if l.frontUnexpiredMonotonic(now) {
+		if l.frontUnexpiredMonotonic(order, now) {
 			return ErrNonceCapacity
 		}
-		l.evictExpiredLocked(now)
-	}
-	if len(l.seen) >= l.maxSize {
-		return ErrNonceCapacity
+		l.evictExpiredFromLocked(order, now)
+		if listLen(order) >= l.maxSize {
+			return ErrNonceCapacity
+		}
 	}
 
+	if order == nil {
+		order = list.New()
+		if l.perKey == nil {
+			l.perKey = make(map[string]*list.List)
+		}
+		l.perKey[keyID] = order
+	}
 	l.seen[nonce] = l.clock()
-	l.order.PushBack(nonce)
+	order.PushBack(nonce)
 	return nil
+}
+
+// listLen is Len for a list that may be nil, meaning the key has no nonces.
+func listLen(order *list.List) int {
+	if order == nil {
+		return 0
+	}
+	return order.Len()
 }
 
 // clock returns the cache's current time, monotonic reading included.
@@ -148,16 +179,19 @@ func (l *NonceLRU) clock() time.Time {
 	return l.now()
 }
 
-// frontUnexpiredMonotonic reports whether the oldest-inserted nonce is still
-// within the TTL on the monotonic clock, in which case no entry can have
-// expired and a full scan would free nothing. Insertion order is monotonic
+// frontUnexpiredMonotonic reports whether the oldest-inserted nonce of one key's
+// list is still within the TTL on the monotonic clock, in which case no entry
+// of that key can have expired and a full scan would free nothing. Insertion order is monotonic
 // order because the monotonic clock never goes back, so every later entry has
 // seen at most as much elapsed time as the front. A nonce is not expired at
 // exactly ttl, matching expired. Only the monotonic reading is used: after a
 // backward wall step an entry behind the front can be wall-expired, so the
 // wall clock cannot rule the scan out. The caller must hold l.mu.
-func (l *NonceLRU) frontUnexpiredMonotonic(now time.Time) bool {
-	front := l.order.Front()
+func (l *NonceLRU) frontUnexpiredMonotonic(order *list.List, now time.Time) bool {
+	if order == nil {
+		return false
+	}
+	front := order.Front()
 	if front == nil {
 		return false
 	}
@@ -228,19 +262,34 @@ func (l *NonceLRU) evictExpired() {
 	l.evictExpiredLocked(l.clock())
 }
 
-// evictExpiredLocked drops every nonce that has expired on both clocks. The
-// caller must hold l.mu. Add calls it to reclaim space at capacity rather than
-// waiting for the cleanup ticker.
+// evictExpiredLocked drops every nonce that has expired on both clocks, for
+// every key, and forgets keys left with none. The caller must hold l.mu. The
+// cleanup ticker calls it.
 func (l *NonceLRU) evictExpiredLocked(now time.Time) {
+	for keyID, order := range l.perKey {
+		l.evictExpiredFromLocked(order, now)
+		if order.Len() == 0 {
+			delete(l.perKey, keyID)
+		}
+	}
+}
+
+// evictExpiredFromLocked drops the expired nonces of one key's list from the
+// list and from seen. The caller must hold l.mu. Add calls it to reclaim a
+// key's space at its capacity rather than waiting for the cleanup ticker.
+func (l *NonceLRU) evictExpiredFromLocked(order *list.List, now time.Time) {
+	if order == nil {
+		return
+	}
 	// Scan the whole list: after a backward wall-clock step, insertion order no
 	// longer matches expiry order, so an unexpired entry can sit in front of
 	// expired ones.
-	for entry := l.order.Front(); entry != nil; {
+	for entry := order.Front(); entry != nil; {
 		next := entry.Next()
 		nonce := entry.Value.(string)
 		if l.expired(l.seen[nonce], now) {
 			delete(l.seen, nonce)
-			l.order.Remove(entry)
+			order.Remove(entry)
 		}
 		entry = next
 	}

@@ -93,6 +93,22 @@ type concurrencyLimiter struct {
 	slots chan struct{}
 }
 
+// readonlyStreamShare is how many of limit stream slots role=readonly keys may
+// hold together: half, so full-role callers always keep the other half. A limit
+// of 1 leaves nothing to split and gives readonly that one slot. A non-positive
+// limit is unbounded, so readonly is unbounded too and only the global bound
+// applies.
+func readonlyStreamShare(limit int) int {
+	switch {
+	case limit <= 0:
+		return 0
+	case limit == 1:
+		return 1
+	default:
+		return limit / 2
+	}
+}
+
 // newConcurrencyLimiter returns nil for a non-positive limit: an operator whose
 // controller legitimately runs more concurrent streams than the default needs a
 // way to turn the bound off.
@@ -178,6 +194,11 @@ type Server struct {
 	// concurrent hijacked exec/attach sessions. Both are nil when unbounded.
 	streamSem *concurrencyLimiter
 	execSem   *concurrencyLimiter
+	// readonlyStreamSem caps the share of streamSem that role=readonly keys may
+	// hold between them, so a stolen readonly key can't take every slot and
+	// starve the controller's streams. A readonly stream takes a slot here and
+	// one in streamSem. Nil when unbounded.
+	readonlyStreamSem *concurrencyLimiter
 
 	// pollCtx bounds the pollContainers goroutine started by ListenAndServe;
 	// pollCancel stops it on Shutdown. Both are set at construction so a
@@ -394,6 +415,7 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		streamSem:    newConcurrencyLimiter(cfg.MaxStreamSessions),
 		execSem:      newConcurrencyLimiter(cfg.MaxExecSessions),
 	}
+	s.readonlyStreamSem = newConcurrencyLimiter(readonlyStreamShare(cfg.MaxStreamSessions))
 	s.metricsVerifier = metricsVerifier
 	s.pollCtx, s.pollCancel = context.WithCancel(context.Background())
 	s.baseCtx, s.baseCancel = context.WithCancel(context.Background())
@@ -807,6 +829,16 @@ func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
 		// Bound concurrent streams (SPEC 7.3). Checked after the hijack branch so
 		// an upgraded exec takes an exec slot rather than one of each, and only
 		// for streaming paths so a short proxied request is never turned away.
+		// A readonly key is bounded by its own share first, so it is refused
+		// before it can take a slot a full-role caller needs.
+		if isReadonly(r) {
+			if !s.readonlyStreamSem.acquire() {
+				slog.Warn("readonly concurrent stream limit reached, rejecting", "max", s.readonlyStreamSem.limit())
+				http.Error(w, "agent busy: too many concurrent streams", http.StatusServiceUnavailable)
+				return
+			}
+			defer s.readonlyStreamSem.release()
+		}
 		if !s.streamSem.acquire() {
 			slog.Warn("concurrent stream limit reached, rejecting", "max", s.streamSem.limit())
 			http.Error(w, "agent busy: too many concurrent streams", http.StatusServiceUnavailable)

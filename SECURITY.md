@@ -80,7 +80,7 @@ Portwing implements the following:
 - **Audit log**: structured JSON audit trail (`AUDIT_LOG`) of auth failures, enrollment attempts, and mutating operations.
 - **TLS**: TLS 1.2+ with modern AEAD cipher suites only; certificate and key must be configured together or startup fails.
 - **Docker Compose security**: root-confined symlink-resistant file writes, path traversal protection, env var validation and denylist, service name injection prevention.
-- **Resource limits**: WebSocket read (16 MB), buffered response body (16 MiB), exec body (10 MB), signed-request body (1 MB, 32 MiB for compose; unauthenticated bodies share a 128 MiB pool with at most 1/4 per source), enrollment body (64 KiB / 10 seconds), concurrent enrollment handlers (32 agent-wide / 2 per client), concurrent sessions (100), cold Argon2 derivations (2), nonce LRU (10,000).
+- **Resource limits**: WebSocket read (16 MB), buffered response body (16 MiB), exec body (10 MB), signed-request body (1 MB, 32 MiB for compose; unauthenticated bodies share a 128 MiB pool with at most 1/4 per source), enrollment body (64 KiB / 10 seconds), concurrent enrollment handlers (32 agent-wide / 2 per client), concurrent sessions (100, role=readonly keys together at most half of the stream sessions), cold Argon2 derivations (2), nonce LRU (10,000 per key).
 
 ### Nonce cache capacity
 
@@ -89,9 +89,13 @@ and increments `portwing_auth_failures_total{reason="nonce-capacity"}`. It is
 distinct from `replay`, `timestamp-skew`, `unknown-key`, and `invalid-signature`.
 Expiry follows insertion order because all entries share one retention TTL;
 refusing a full cache of fresh nonces takes constant time, and each expired
-entry is removed once.
+entry is removed once. Capacity is counted per key ID, so a key that fills its
+own share, such as a stolen `role=readonly` key sending signed requests the role
+gate then refuses, gets `nonce-capacity` for itself and leaves every other key's
+requests alone. Replay detection stays global across keys: a nonce recorded
+under one key ID is refused under every other.
 
-The nonce LRU cache (capacity controlled by `NONCE_LRU_SIZE`, default 10,000) tracks nonces within the ±60 s timestamp window to block replayed Ed25519-signed requests. At capacity the cache first evicts every entry past its retention TTL — those nonces can no longer pass the timestamp check, so dropping them opens nothing — and records the new nonce in the space that frees. If nothing has expired, the request is refused instead of being admitted unrecorded: accepting a nonce the cache cannot store would leave that exact request replayable for the rest of its timestamp window. Nonces are only recorded *after* a valid Ed25519 signature has been verified, so an unauthenticated attacker cannot fill the cache; the default 10,000 entries exceeds expected request volume for a single-host agent, and an operator driving more can raise `NONCE_LRU_SIZE`.
+The nonce LRU cache (capacity controlled by `NONCE_LRU_SIZE`, default 10,000) tracks nonces within the ±60 s timestamp window to block replayed Ed25519-signed requests. At capacity the cache first evicts every entry past its retention TTL — those nonces can no longer pass the timestamp check, so dropping them opens nothing — and records the new nonce in the space that frees. If nothing has expired, the request is refused instead of being admitted unrecorded: accepting a nonce the cache cannot store would leave that exact request replayable for the rest of its timestamp window. Nonces are only recorded *after* a valid Ed25519 signature has been verified, so an unauthenticated attacker cannot fill the cache; the default 10,000 entries per key exceeds expected request volume for a single-host agent, and an operator driving more can raise `NONCE_LRU_SIZE`. Worst-case memory is that size times the number of authorized keys.
 
 - **Minimal attack surface**: static binary, six direct dependencies, stdlib crypto plus golang.org/x/crypto for Argon2id, scratch runtime with Alpine certificates/metadata and static Docker/Compose clients, without a runtime package manager.
 - **Supply chain**: SHA-pinned GitHub Actions with harden-runner on every job, weekly govulncheck/grype/gosec scans, OpenSSF Scorecard, cosign-signed images, SLSA Build L2 provenance, per-archive CycloneDX SBOMs, and a container-image SBOM attestation on every release.

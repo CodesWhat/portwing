@@ -6,6 +6,7 @@ package auth
 // after the initial 95% run.
 
 import (
+	"container/list"
 	"testing"
 	"time"
 )
@@ -35,7 +36,8 @@ func TestNonceLRU_CleanupTickerFires(t *testing.T) {
 		done:    make(chan struct{}),
 	}
 
-	lru.order.PushBack("stale")
+	lru.perKey = map[string]*list.List{"k": list.New()}
+	lru.perKey["k"].PushBack("stale")
 
 	// Start the cleanup goroutine. The ticker will fire after ~10 s.
 	go lru.cleanup()
