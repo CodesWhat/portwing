@@ -33,6 +33,13 @@ type blockingDocker struct {
 	stream  bool
 }
 
+// isBlockedPath marks the paths blockingDocker holds. /containers/blocked/... is
+// a real streaming route (logs) for a container named "blocked"; a bare
+// /blocked/events is no longer classified as a stream.
+func isBlockedPath(path string) bool {
+	return strings.HasPrefix(path, "/blocked") || strings.HasPrefix(path, "/containers/blocked/")
+}
+
 type ctxBody struct {
 	ctx   context.Context
 	first atomic.Bool
@@ -48,7 +55,7 @@ func (b *ctxBody) Read(p []byte) (int, error) {
 func (b *ctxBody) Close() error { return nil }
 
 func (d *blockingDocker) DoWithHeaders(ctx context.Context, method, path string, h http.Header, body io.Reader) (*http.Response, error) {
-	if !strings.HasPrefix(path, "/blocked") {
+	if !isBlockedPath(path) {
 		return d.fakeDocker.DoWithHeaders(ctx, method, path, h, body)
 	}
 	d.entered.Add(1)
@@ -63,7 +70,7 @@ func (d *blockingDocker) DoWithDeadline(ctx context.Context, method, path string
 }
 
 func (d *blockingDocker) DoStreamWithHeaders(ctx context.Context, method, path string, h http.Header, body io.Reader) (*http.Response, error) {
-	if !strings.HasPrefix(path, "/blocked") {
+	if !isBlockedPath(path) {
 		return d.fakeDocker.DoStreamWithHeaders(ctx, method, path, h, body)
 	}
 	d.entered.Add(1)
@@ -146,7 +153,7 @@ func TestCancelStreamMidBodyEmitsStreamEndCancelled(t *testing.T) {
 	c, bd, w := newCancelClient(t)
 	bd.stream = true
 
-	sendEnvelope(t, w.c, protocol.TypeRequest, protocol.RequestMessage{RequestID: "s1", Method: "GET", Path: "/blocked/events"})
+	sendEnvelope(t, w.c, protocol.TypeRequest, protocol.RequestMessage{RequestID: "s1", Method: "GET", Path: "/containers/blocked/logs"})
 	var rm protocol.ResponseMessage
 	decodeData(t, expectType(t, w.c, protocol.TypeResponse), &rm)
 	if !rm.IsStream {

@@ -48,12 +48,12 @@ func TestIsStreamingRequestVersionPrefixes(t *testing.T) {
 		{"push empty image name is not the route", http.MethodPost, "/v1.47/images//push", false},
 		{"push trailing slash is not the route", http.MethodPost, "/v1.47/images/nginx/push/", false},
 
-		// Suffix-matched families do not depend on the prefix at all, so an odd
+		// Routes matched by resource and action; an odd but daemon-accepted
 		// prefix cannot move them out of streaming.
 		{"logs under odd prefix still streams", http.MethodGet, "/v1.47.0/containers/abc/logs", true},
 		{"build under odd prefix still streams", http.MethodPost, "/v1.47.0/build", true},
 		{"exec start under odd prefix still streams", http.MethodPost, "/v1.47.0/exec/abc/start", true},
-		{"events under uppercase V still streams", http.MethodGet, "/V1.47/events", true},
+		{"events under uppercase V is not a version; daemon 404s it", http.MethodGet, "/V1.47/events", false},
 		{"archive GET under odd prefix still streams", http.MethodGet, "/v1.47.0/containers/abc/archive", true},
 		{"archive PUT under odd prefix does not stream", http.MethodPut, "/v1.47.0/containers/abc/archive", false},
 	}
