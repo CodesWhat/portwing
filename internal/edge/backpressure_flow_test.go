@@ -902,6 +902,101 @@ func TestExecEndNotSentWhenQueueClosed(t *testing.T) {
 	}
 }
 
+// A read loop parked in Read when the controller ends the session wakes on the
+// closed conn, and must not answer with an exec_end of its own.
+func TestExecEndNotSentWhenReadEndsAfterPeerEnd(t *testing.T) {
+	t.Parallel()
+
+	c, _ := newTestClient(t)
+	ch, _ := installUndrainedQueue(c, 4)
+	client, server := net.Pipe()
+	defer server.Close()
+	session := newExecSession(c, "peer-ended", client)
+	session.ctx, session.cancel = context.WithCancel(context.Background())
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		session.readLoop()
+	}()
+
+	session.endByPeer()
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("read loop did not exit")
+	}
+	for _, env := range drainQueue(ch) {
+		if env.Type == protocol.TypeExecEnd {
+			t.Fatal("exec_end sent for a peer-ended session")
+		}
+	}
+}
+
+// After a tunnel drop the queue is already closed, so a read loop ended by
+// closeAllExecSessions sends nothing and does not evict a connection.
+func TestExecEndNotSentWhenTunnelDropEndsRead(t *testing.T) {
+	t.Parallel()
+
+	c, _ := newTestClient(t)
+	ch, state := installUndrainedQueue(c, 4)
+	client, server := net.Pipe()
+	defer server.Close()
+	session := newExecSession(c, "tunnel-drop", client)
+	session.ctx, session.cancel = context.WithCancel(context.Background())
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		session.readLoop()
+	}()
+
+	state.mu.Lock()
+	state.closed = true
+	state.mu.Unlock()
+	c.closeAllExecSessions()
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("read loop did not exit")
+	}
+	if got := drainQueue(ch); len(got) != 0 {
+		t.Fatalf("enqueued %d frames after a tunnel drop, want none", len(got))
+	}
+}
+
+// A session closed without endByPeer (the input writer giving up) still owes
+// the controller exactly one exec_end.
+func TestExecEndSentWhenReadEndsWithoutPeerEnd(t *testing.T) {
+	t.Parallel()
+
+	c, _ := newTestClient(t)
+	ch, _ := installUndrainedQueue(c, 4)
+	client, server := net.Pipe()
+	defer server.Close()
+	session := newExecSession(c, "self-closed", client)
+	session.ctx, session.cancel = context.WithCancel(context.Background())
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		session.readLoop()
+	}()
+
+	session.Close()
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("read loop did not exit")
+	}
+	ends := 0
+	for _, env := range drainQueue(ch) {
+		if env.Type == protocol.TypeExecEnd {
+			ends++
+		}
+	}
+	if ends != 1 {
+		t.Fatalf("exec_end frames = %d, want 1", ends)
+	}
+}
+
 // With no send queue (the handshake phase) a bulk frame is written straight to
 // the connection instead of queued.
 func TestSendBulkMessageWritesDirectlyWithoutQueue(t *testing.T) {

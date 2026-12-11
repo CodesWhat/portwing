@@ -632,9 +632,11 @@ func (c *Client) proxyFunc() func(*http.Request) (*url.URL, error) {
 // configured base URL. RFC 3986 schemes are case-insensitive, so HTTPS://,
 // Wss:// and the like are treated exactly like their lowercase forms: http(s)
 // maps to ws(s) and the scheme comes out lowercase. Anything else is left
-// as-is for the dialer to reject.
+// as-is for the dialer to reject. Trailing slashes on the base are dropped so
+// https://host/ does not dial //api/portwing/ws, which the controller's exact
+// path match does not answer.
 func controllerWebSocketURL(base string) string {
-	wsURL := base + "/api/portwing/ws"
+	wsURL := strings.TrimRight(base, "/") + "/api/portwing/ws"
 	i := strings.Index(wsURL, "://")
 	if i < 0 {
 		return wsURL

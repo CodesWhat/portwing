@@ -236,6 +236,13 @@ func (es *EventStream) readEvents(ctx context.Context, ch chan<- DockerEvent) er
 			es.cursor = n
 		}
 
+		// The daemon is asked for container events only; this guards a proxy
+		// or daemon that ignores the filter. An empty Type passes, as older
+		// daemons omit it.
+		if event.Type != "" && event.Type != "container" {
+			continue
+		}
+
 		if !isAllowedAction(event.Action) {
 			continue
 		}

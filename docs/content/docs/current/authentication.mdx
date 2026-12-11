@@ -116,7 +116,14 @@ timestamp could still verify. The cache doesn't survive a restart, so the agent
 refuses any request signed before it started (with one second of grace), which
 keeps a request the previous process accepted from being replayed once after
 the restart. That refusal is reported as `timestamp-skew`. A request signed
-after the agent came up verifies at once.
+after the agent came up verifies at once when the controller's clock is level
+with or ahead of the agent's. The check compares the signed timestamp with the
+agent's own start time, so a controller whose clock runs D seconds behind the
+agent, still inside `MAX_CLOCK_SKEW_SECONDS`, is refused with `timestamp-skew`
+for about D seconds after each agent restart, then recovers on its own. Those
+refusals count toward the source's failure budget, so a polling controller can
+see `429` and blocked enrollment from that address for up to a minute. Keep both
+hosts on NTP.
 
 That start-time check can't catch a request dated ahead of the agent's clock,
 so the agent also keeps a replay mark per key: the highest signed timestamp it

@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -23,6 +25,23 @@ func healthcheckTLSCert() string {
 		return ""
 	}
 	return os.Getenv("TLS_CERT")
+}
+
+// healthcheckHost returns the host the probe dials: BIND_ADDRESS when it names
+// a specific address, otherwise localhost (unset or a wildcard such as 0.0.0.0
+// or ::, which accept loopback connections).
+func healthcheckHost() string {
+	host := strings.TrimSpace(os.Getenv("BIND_ADDRESS"))
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	if host == "" {
+		return "localhost"
+	}
+	if addr, err := netip.ParseAddr(host); err == nil && addr.IsUnspecified() {
+		return "localhost"
+	}
+	return host
 }
 
 func healthcheckURL() (string, error) {
@@ -38,7 +57,7 @@ func healthcheckURL() (string, error) {
 	if healthcheckTLSCert() != "" {
 		scheme = "https"
 	}
-	return scheme + "://" + net.JoinHostPort("localhost", port) + "/health", nil
+	return scheme + "://" + net.JoinHostPort(healthcheckHost(), port) + "/health", nil
 }
 
 func runHealthcheck() error {

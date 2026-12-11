@@ -33,6 +33,7 @@ func TestVerifyRequest_StartupFloor(t *testing.T) {
 		wantErr error
 	}{
 		{name: "signed well before start", ts: start - 30, wantErr: ErrTimestampSkew},
+		{name: "controller clock 40s behind, signed after start", ts: now.Unix() - 40, wantErr: ErrTimestampSkew},
 		{name: "two seconds before start", ts: start - 2, wantErr: ErrTimestampSkew},
 		{name: "one second before start, inside the grace", ts: start - 1, wantErr: nil},
 		{name: "signed at the start second", ts: start, wantErr: nil},

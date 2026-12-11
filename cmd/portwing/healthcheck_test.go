@@ -134,6 +134,58 @@ func TestRunHealthcheckTimeout(t *testing.T) {
 	}
 }
 
+func TestHealthcheckURLBindAddress(t *testing.T) {
+	for _, tc := range []struct{ bind, want string }{
+		{"", "http://localhost:4567/health"},
+		{"0.0.0.0", "http://localhost:4567/health"},
+		{"::", "http://localhost:4567/health"},
+		{"[::]", "http://localhost:4567/health"},
+		{"192.168.1.10", "http://192.168.1.10:4567/health"},
+		{"127.0.0.1", "http://127.0.0.1:4567/health"},
+		{"::1", "http://[::1]:4567/health"},
+		{"[::1]", "http://[::1]:4567/health"},
+		{"localhost", "http://localhost:4567/health"},
+	} {
+		t.Run(tc.bind, func(t *testing.T) {
+			t.Setenv("PORT", "4567")
+			t.Setenv("TLS_CERT", "")
+			t.Setenv("DRYDOCK_URL", "")
+			t.Setenv("BIND_ADDRESS", tc.bind)
+			got, err := healthcheckURL()
+			if err != nil || got != tc.want {
+				t.Fatalf("URL = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestHealthcheckProbesBindAddress(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Skipf("cannot listen on 127.0.0.2: %v", err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv.Listener.Close()
+	srv.Listener = ln
+	srv.Start()
+	defer srv.Close()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	t.Setenv("PORT", port)
+	t.Setenv("TLS_CERT", "")
+	t.Setenv("DRYDOCK_URL", "")
+	t.Setenv("BIND_ADDRESS", "127.0.0.2")
+	if err := runHealthcheck(); err != nil {
+		t.Fatalf("probe of the bound address failed: %v", err)
+	}
+	t.Setenv("BIND_ADDRESS", "")
+	t.Setenv("HTTP_PROXY", "")
+	if err := runHealthcheck(); err == nil {
+		t.Fatal("probe reached a listener that is not on localhost")
+	}
+}
+
 func TestHealthcheckURL(t *testing.T) {
 	for _, tc := range []struct{ port, cert, want string }{
 		{"", "", "http://localhost:3000/health"},
@@ -143,6 +195,7 @@ func TestHealthcheckURL(t *testing.T) {
 		t.Run(tc.want, func(t *testing.T) {
 			t.Setenv("PORT", tc.port)
 			t.Setenv("TLS_CERT", tc.cert)
+			t.Setenv("BIND_ADDRESS", "")
 			got, err := healthcheckURL()
 			if err != nil || got != tc.want {
 				t.Fatalf("URL = %q, %v; want %q", got, err, tc.want)
@@ -153,6 +206,7 @@ func TestHealthcheckURL(t *testing.T) {
 		t.Setenv("PORT", "4567")
 		t.Setenv("TLS_CERT", "cert.pem")
 		t.Setenv("DRYDOCK_URL", "https://drydock.example.com")
+		t.Setenv("BIND_ADDRESS", "")
 		got, err := healthcheckURL()
 		if want := "http://localhost:4567/health"; err != nil || got != want {
 			t.Fatalf("URL = %q, %v; want %q", got, err, want)

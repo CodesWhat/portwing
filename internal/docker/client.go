@@ -811,10 +811,12 @@ func (c *Client) GetEvents(ctx context.Context) (io.ReadCloser, error) {
 // in Docker's "<seconds>.<nanoseconds>" form (see FormatEventsSince); empty
 // means live events only.
 func (c *Client) GetEventsSince(ctx context.Context, since string) (io.ReadCloser, error) {
-	path := "/events?type=container"
+	q := url.Values{}
+	q.Set("filters", `{"type":["container"]}`)
 	if since != "" {
-		path += "&since=" + url.QueryEscape(since)
+		q.Set("since", since)
 	}
+	path := "/events?" + q.Encode()
 	resp, err := c.DoStream(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, fmt.Errorf("docker events: %w", err)
