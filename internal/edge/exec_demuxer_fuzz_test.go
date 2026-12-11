@@ -115,3 +115,16 @@ func FuzzExecDemuxer(f *testing.F) {
 		}
 	})
 }
+
+// mkExecFrame lives in this file, not tunnel_test.go, because ClusterFuzzLite
+// compiles each fuzz file without the package's other _test.go files.
+// mkExecFrame builds one frame of Docker's stream multiplexing: the stream
+// type byte, three zero bytes, a 4-byte big-endian payload length, then the
+// payload.
+func mkExecFrame(stream byte, payload string) []byte {
+	frame := make([]byte, execFrameHeaderLen+len(payload))
+	frame[0] = stream
+	binary.BigEndian.PutUint32(frame[4:], uint32(len(payload)))
+	copy(frame[execFrameHeaderLen:], payload)
+	return frame
+}

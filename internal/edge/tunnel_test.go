@@ -80,17 +80,6 @@ func TestReadLoopExecEndCarriesErrorReason(t *testing.T) {
 	}
 }
 
-// mkExecFrame builds one frame of Docker's stream multiplexing: the stream
-// type byte, three zero bytes, a 4-byte big-endian payload length, then the
-// payload.
-func mkExecFrame(stream byte, payload string) []byte {
-	frame := make([]byte, execFrameHeaderLen+len(payload))
-	frame[0] = stream
-	binary.BigEndian.PutUint32(frame[4:], uint32(len(payload)))
-	copy(frame[execFrameHeaderLen:], payload)
-	return frame
-}
-
 // drainExecOutput collects exec_output payloads until the terminal exec_end,
 // returning the concatenated bytes and the end message. Read splits decide how
 // many exec_output frames a session emits, so tests assert on the whole stream
