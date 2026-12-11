@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 
 	"github.com/codeswhat/portwing/internal/adapter"
-	"github.com/codeswhat/portwing/internal/audit"
 	applog "github.com/codeswhat/portwing/internal/log"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
@@ -217,9 +216,4 @@ func (c *Client) handleCancelFrame(ctx context.Context, sender adapter.MessageSe
 	if !c.adapter.HandleMessage(ctx, sender, env.Type, env.Data) {
 		slog.Debug("unhandled message type", "type", c.logControllerText(env.Type))
 	}
-}
-
-// auditCancelledAPI records a request ended by dd:cancel.
-func (c *Client) auditCancelledAPI(req protocol.RequestMessage, status int, durationMs float64, target outboundTarget, reason string) {
-	c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeCancelled, status, durationMs, target.auditKeyID(), audit.WithReason(reason))
 }
