@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-package audit
+package ops
 
 import (
 	"io"
@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/config"
 )
 
@@ -47,7 +48,7 @@ func TestOriginGuardRejects(t *testing.T) {
 	logs, restore := captureLogs()
 	t.Cleanup(restore)
 
-	auditor, _, err := New("", 16)
+	auditor, _, err := audit.New("", 16)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +79,7 @@ func TestOriginGuardRejects(t *testing.T) {
 		t.Fatalf("audit records = %+v, want 1", records)
 	}
 	got := records[0]
-	if got.Event != EventAPIRequest || got.Outcome != OutcomeDenied || got.Status != 403 ||
+	if got.Event != audit.EventAPIRequest || got.Outcome != audit.OutcomeDenied || got.Status != 403 ||
 		got.Actor != "192.0.2.10" || got.Method != "GET" || got.Path != "/api/v1/containers" {
 		t.Errorf("audit record = %+v", got)
 	}

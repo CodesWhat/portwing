@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-package audit
+package ops
 
 import (
 	"fmt"
@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/config"
 	"github.com/codeswhat/portwing/internal/metrics"
 )
@@ -22,7 +23,7 @@ func TestOriginGuardCountsRefusalsUnderFixedReasons(t *testing.T) {
 
 	// A four-slot ring budgets one pre-auth record, so almost every refusal's
 	// record is dropped and only the counter can hold the total.
-	auditor, _, err := New("", 4)
+	auditor, _, err := audit.New("", 4)
 	if err != nil {
 		t.Fatal(err)
 	}

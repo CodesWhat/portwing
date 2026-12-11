@@ -19,7 +19,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 
 	metrics.WriteProcessPrometheus(&b, protocol.AgentVersion, s.startTime)
 	metrics.WriteHostPrometheus(&b, s.collector)
-	metrics.WriteContainerPrometheus(r.Context(), &b, s.containerMetrics(), metrics.EscapeLabelValue)
+	metrics.WriteContainerPrometheus(r.Context(), &b, s.containerCollector(), metrics.EscapeLabelValue)
 
 	if s.metrics != nil {
 		if s.auditor != nil {
@@ -33,21 +33,17 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, b.String())
 }
 
-// containerMetrics returns the process-wide container collector, building it
+// containerCollector returns the process-wide container collector, building it
 // on first use so a Server assembled directly in a test shares one too. Every
 // scrape must go through the same collector: that is what keeps concurrent
 // scrapes down to a single Docker stats pool.
-func (s *Server) containerMetrics() *metrics.ContainerCollector {
-	s.containerMetricsOnce.Do(func() {
+func (s *Server) containerCollector() *metrics.ContainerCollector {
+	return s.containerMetrics.Get(func() metrics.DockerMetricsClient {
 		// A nil client has to be dropped here, while it is still a typed
-		// pointer: wrapped in the collector's interface field it would read as
-		// non-nil, and the collection now runs on a goroutine of its own where
-		// the resulting nil dereference would take the agent down instead of
-		// failing the one scrape.
+		// pointer: see ops.ContainerMetrics.Get.
 		if s.dockerClient == nil {
-			return
+			return nil
 		}
-		s.containerCollector = metrics.NewContainerCollector(s.dockerClient)
+		return s.dockerClient
 	})
-	return s.containerCollector
 }

@@ -37,6 +37,7 @@ import (
 	"github.com/codeswhat/portwing/internal/docker"
 	applog "github.com/codeswhat/portwing/internal/log"
 	"github.com/codeswhat/portwing/internal/metrics"
+	"github.com/codeswhat/portwing/internal/ops"
 	"github.com/codeswhat/portwing/internal/pool"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
@@ -314,11 +315,10 @@ type Client struct {
 	inflightMu sync.Mutex
 	inflight   map[string]*inflightRequest
 
-	// containerMetricsOnce guards containerCollector, the one collector every
-	// scrape of the health server's /metrics shares so overlapping scrapes
-	// cost Docker a single stats pool.
-	containerMetricsOnce sync.Once
-	containerCollector   *metrics.ContainerCollector
+	// containerMetrics is the one collector every scrape of the health
+	// server's /metrics shares so overlapping scrapes cost Docker a single
+	// stats pool.
+	containerMetrics ops.ContainerMetrics
 
 	// welcomePollInterval is the poll interval (seconds) received from the
 	// controller's welcome frame. Zero means the controller did not supply one,
@@ -2820,17 +2820,15 @@ func closeWebSocket(conn *websocket.Conn, context string) {
 	}
 }
 
-// containerMetrics returns the collector every /metrics scrape shares, built
+// containerCollector returns the collector every /metrics scrape shares, built
 // on first use because tests inject their Docker client after NewClient. It
 // stays nil for a client that cannot serve container stats, which leaves those
 // series out exactly as the failed type assertion did before.
-func (c *Client) containerMetrics() *metrics.ContainerCollector {
-	c.containerMetricsOnce.Do(func() {
-		if dockerMetrics, ok := c.dockerClient.(metrics.DockerMetricsClient); ok {
-			c.containerCollector = metrics.NewContainerCollector(dockerMetrics)
-		}
+func (c *Client) containerCollector() *metrics.ContainerCollector {
+	return c.containerMetrics.Get(func() metrics.DockerMetricsClient {
+		dockerMetrics, _ := c.dockerClient.(metrics.DockerMetricsClient)
+		return dockerMetrics
 	})
-	return c.containerCollector
 }
 
 // startHealthServer starts the local liveness, readiness, and operational
@@ -2896,7 +2894,7 @@ func (c *Client) startHealthServer() {
 		if hostCol, ok := c.collector.(*metrics.Collector); ok {
 			metrics.WriteHostPrometheus(&b, hostCol)
 		}
-		metrics.WriteContainerPrometheus(r.Context(), &b, c.containerMetrics(), metrics.EscapeLabelValue)
+		metrics.WriteContainerPrometheus(r.Context(), &b, c.containerCollector(), metrics.EscapeLabelValue)
 		c.metrics.WritePrometheus(&b, metrics.EscapeLabelValue)
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		_, _ = io.WriteString(w, b.String())
@@ -3028,18 +3026,9 @@ func (d *deadlineResponseWriter) Unwrap() http.ResponseWriter { return d.Respons
 // No Auditor is set: nothing else writes the audit ring from this listener, and
 // a page can fire rejected GETs fast enough to evict real records from it. The
 // rejection is still counted in the request metrics and logged, sampled.
-func (c *Client) originGuard() audit.OriginGuard {
-	allow, err := config.ParseOriginAllowlist(c.cfg.AllowedOrigins)
-	if err != nil {
-		slog.Error("invalid ALLOWED_ORIGINS, allowing no origins", "error", err)
-		allow = &config.OriginAllowlist{}
-	}
-	hosts, err := config.ParseHostAllowlist(c.cfg.AllowedHosts)
-	if err != nil {
-		slog.Error("invalid ALLOWED_HOSTS, allowing only built-in hosts", "error", err)
-		hosts = &config.HostAllowlist{}
-	}
-	guard := audit.OriginGuard{Allow: allow, CheckHost: true, Hosts: hosts}
+func (c *Client) originGuard() ops.OriginGuard {
+	allowlists := ops.ParseListenerAllowlists(c.cfg)
+	guard := ops.OriginGuard{Allow: allowlists.Origins, CheckHost: true, Hosts: allowlists.Hosts}
 	// A nil *Registry stored in the interface would not compare equal to nil.
 	if c.metrics != nil {
 		guard.Requests = c.metrics
