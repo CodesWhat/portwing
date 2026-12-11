@@ -216,3 +216,19 @@ func RunContainerEvents(ctx context.Context, subscribe EventSubscribe, handle fu
 		}
 	}
 }
+
+type auditKeyIDCtxKey struct{}
+
+// WithAuditKeyID returns ctx carrying the signing key ID of the session that
+// delivered a frame. The dispatcher sets it when the frame is received so an
+// adapter's audit records name that key even if the handler outlives the
+// session.
+func WithAuditKeyID(ctx context.Context, keyID string) context.Context {
+	return context.WithValue(ctx, auditKeyIDCtxKey{}, keyID)
+}
+
+// AuditKeyID returns the key ID set by WithAuditKeyID, or "" when none is set.
+func AuditKeyID(ctx context.Context) string {
+	id, _ := ctx.Value(auditKeyIDCtxKey{}).(string)
+	return id
+}

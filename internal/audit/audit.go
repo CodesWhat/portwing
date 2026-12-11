@@ -121,6 +121,7 @@ type Option func(*options)
 type options struct {
 	keyID, reason string
 	role          string
+	stackDir      string
 	budgeted      bool
 }
 
@@ -150,6 +151,17 @@ func reasonOf(opts []Option) string { return resolveOptions(opts).reason }
 func reasonAttr(reason string, attrs []slog.Attr) []slog.Attr {
 	if reason != "" {
 		attrs = append(attrs, slog.String("reason", applog.Sanitize(reason)))
+	}
+	return attrs
+}
+
+// WithStackDir records the stack directory a compose operation targeted.
+func WithStackDir(dir string) Option { return func(o *options) { o.stackDir = dir } }
+
+// stackDirAttr appends the stack_dir attribute to attrs when dir is set.
+func stackDirAttr(dir string, attrs []slog.Attr) []slog.Attr {
+	if dir != "" {
+		attrs = append(attrs, slog.String("stack_dir", applog.Sanitize(dir)))
 	}
 	return attrs
 }
@@ -414,13 +426,13 @@ func (l *Logger) ComposeOp(actor, operation, stack, outcome string, opts ...Opti
 	}
 	if l.log != nil {
 		l.log.LogAttrs(context.Background(), slog.LevelInfo, "", keyAttr(
-			keyID, roleAttr(role, reasonAttr(reason, []slog.Attr{
+			keyID, roleAttr(role, reasonAttr(reason, stackDirAttr(o.stackDir, []slog.Attr{
 				slog.String("event", EventComposeOp),
 				slog.String("actor", applog.Sanitize(actor)),
 				slog.String("operation", applog.Sanitize(operation)),
 				slog.String("stack", applog.Sanitize(stack)),
 				slog.String("outcome", outcome),
-			})))...)
+			}))))...)
 	}
 	if l.ring != nil {
 		l.ring.push(Record{
@@ -429,6 +441,7 @@ func (l *Logger) ComposeOp(actor, operation, stack, outcome string, opts ...Opti
 			Actor:     actor,
 			Operation: operation,
 			Stack:     stack,
+			StackDir:  o.stackDir,
 			Outcome:   outcome,
 			KeyID:     keyID,
 			Role:      role,

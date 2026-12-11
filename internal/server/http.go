@@ -753,7 +753,7 @@ func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := s.compose.Execute(r.Context(), req)
 	if err != nil {
-		s.auditor.ComposeOp(actor, req.Operation, req.StackName, audit.OutcomeError, auditKeyID(r))
+		s.auditor.ComposeOp(actor, req.Operation, req.StackName, audit.OutcomeError, auditKeyID(r), audit.WithStackDir(req.EffectiveStackDir()))
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -764,7 +764,7 @@ func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request) {
 	} else if !resp.Success {
 		outcome = audit.OutcomeError
 	}
-	s.auditor.ComposeOp(actor, req.Operation, req.StackName, outcome, auditKeyID(r))
+	s.auditor.ComposeOp(actor, req.Operation, req.StackName, outcome, auditKeyID(r), audit.WithStackDir(req.EffectiveStackDir()))
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)

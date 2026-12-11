@@ -100,3 +100,46 @@ func TestHandleComposeCancelledAudits(t *testing.T) {
 	}
 	t.Fatal("no compose_op record")
 }
+
+// The compose_op record carries the stack directory the operation ran against
+// next to the caller's stack label.
+func TestHandleComposeAuditsStackDir(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, body, wantStack, wantDir string
+	}{
+		{"stackDir selects target", `{"operation":"down","stackName":"scratch-test","stackDir":"prod-db"}`, "scratch-test", "prod-db"},
+		{"stackName only", `{"operation":"up","stackName":"app"}`, "app", "app"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			auditor, closeAudit, err := audit.New("", 16)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(closeAudit)
+			rl := NewRateLimiter()
+			t.Cleanup(rl.Stop)
+			s := &Server{compose: cancelledCompose{}, rateLimiter: rl, auditor: auditor, cfg: minimalConfig()}
+
+			req := httptest.NewRequest(http.MethodPost, "/_portwing/compose", bytes.NewReader([]byte(tc.body)))
+			req.RemoteAddr = "192.0.2.7:4000"
+			s.handleCompose(httptest.NewRecorder(), req)
+
+			var n int
+			for _, r := range auditor.Records(0) {
+				if r.Event != audit.EventComposeOp {
+					continue
+				}
+				n++
+				if r.Stack != tc.wantStack || r.StackDir != tc.wantDir {
+					t.Fatalf("record = %+v, want stack %q and stack_dir %q", r, tc.wantStack, tc.wantDir)
+				}
+			}
+			if n != 1 {
+				t.Fatalf("compose_op records = %d, want 1", n)
+			}
+		})
+	}
+}
