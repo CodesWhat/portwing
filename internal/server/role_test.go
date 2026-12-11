@@ -570,3 +570,57 @@ func TestRedactEnvSizeHintAndLimit(t *testing.T) {
 		t.Error("document one byte over the cap must fail")
 	}
 }
+
+// Every verified request records a nonce, including ones the role gate then
+// refuses, so a stolen readonly key can fill its share of the nonce cache with
+// requests that do nothing. That must refuse the readonly key alone.
+func TestReadonlyKeyNonceFloodDoesNotBlockFullKey(t *testing.T) {
+	t.Parallel()
+	const share = 5
+	rig := newRoleRigWith(t, func(cfg *config.Config) { cfg.NonceLRUSize = share })
+
+	for i := 0; i < share; i++ {
+		rec := rig.do(t, rig.readonly, http.MethodPost, "/", "")
+		if !isRoleRefusal(rec) {
+			t.Fatalf("readonly POST / %d = %d %s, want 403 role_forbidden", i, rec.Code, rec.Body.String())
+		}
+	}
+	rec := rig.do(t, rig.readonly, http.MethodPost, "/", "")
+	if rec.Code != http.StatusUnauthorized || rec.Header().Get(auth.HeaderReason) != "nonce-capacity" {
+		t.Fatalf("readonly request past its share = %d %q, want 401 nonce-capacity", rec.Code, rec.Header().Get(auth.HeaderReason))
+	}
+
+	for i := 0; i < share; i++ {
+		rec := rig.do(t, rig.full, http.MethodGet, "/_ping", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("full-role request %d with the readonly share exhausted = %d %s (reason %q), want 200",
+				i, rec.Code, rec.Body.String(), rec.Header().Get(auth.HeaderReason))
+		}
+	}
+}
+
+// Replay protection holds while the cache is partitioned by key: the same
+// signed request is refused the second time, whichever key signed it.
+func TestNonceReplayStillRefusedPerKey(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+
+	for name, priv := range map[string]ed25519.PrivateKey{"full": rig.full, "readonly": rig.readonly} {
+		nonce := freshNonce(t)
+		send := func() *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodGet, "http://localhost/_ping", nil)
+			req.RemoteAddr = "192.0.2.7:4000"
+			signEd25519Request(t, req, nil, priv, time.Now().Unix(), nonce)
+			rec := httptest.NewRecorder()
+			rig.s.httpServer.Handler.ServeHTTP(rec, req)
+			return rec
+		}
+		if rec := send(); rec.Code != http.StatusOK {
+			t.Fatalf("%s key first request = %d %s, want 200", name, rec.Code, rec.Body.String())
+		}
+		rec := send()
+		if rec.Code != http.StatusUnauthorized || rec.Header().Get(auth.HeaderReason) != "replay" {
+			t.Fatalf("%s key replay = %d %q, want 401 replay", name, rec.Code, rec.Header().Get(auth.HeaderReason))
+		}
+	}
+}

@@ -276,7 +276,7 @@ header set to `timestamp-skew`, `replay`, `unknown-key`, `invalid-signature`,
 `nonce-capacity`, `audience-mismatch`, `signature-locked`,
 `signature-version-too-low`, `agent-id-not-v3-compatible`,
 `agent-id-not-persistent`, or `state-not-writable`. `nonce-capacity` means the agent could not record
-a fresh nonce because the cache contained only unexpired entries; it is
+a fresh nonce because the signing key's share of the cache contained only unexpired entries; it is
 distinct from replay. `invalid-signature` also covers missing headers,
 malformed nonces, malformed signatures, and signatures that fail verification.
 The last six are described under

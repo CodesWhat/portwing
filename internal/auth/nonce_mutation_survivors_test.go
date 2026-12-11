@@ -4,6 +4,7 @@ package auth
 
 import (
 	"bytes"
+	"container/list"
 	"errors"
 	"log/slog"
 	"sync"
@@ -61,17 +62,17 @@ func TestNonceLRU_FrontUnexpiredBoundaryWithoutElapsedHook(t *testing.T) {
 			base := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 			cur := base
 			lru.now = func() time.Time { return cur }
-			if err := lru.Add("front"); err != nil {
+			if err := lru.Add("k", "front"); err != nil {
 				t.Fatal(err)
 			}
 			// A backward wall step: "behind" was recorded earlier on the wall
 			// clock than "front", so it expires first.
 			cur = base.Add(-time.Hour)
-			if err := lru.Add("behind"); err != nil {
+			if err := lru.Add("k", "behind"); err != nil {
 				t.Fatal(err)
 			}
 			cur = base.Add(tc.offset)
-			err := lru.Add("new")
+			err := lru.Add("k", "new")
 			if tc.wantAdmit {
 				if err != nil || !lru.Seen("new") {
 					t.Fatalf("Add past ttl = %v, want admitted", err)
@@ -128,7 +129,8 @@ func TestNonceLRU_CleanupIntervalFlooredAtTenSeconds(t *testing.T) {
 		now:     func() time.Time { return time.Now().Add(time.Hour) },
 	}
 	lru.seen["old"] = time.Now().Add(-time.Hour)
-	lru.order.PushBack("old")
+	lru.perKey = map[string]*list.List{"k": list.New()}
+	lru.perKey["k"].PushBack("old")
 	go lru.cleanup()
 	t.Cleanup(lru.Close)
 	time.Sleep(2500 * time.Millisecond)
@@ -159,11 +161,11 @@ func TestNonceLRU_FrontUnexpiredBoundaryWithElapsedHook(t *testing.T) {
 			base := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 			cur := base
 			lru.now = func() time.Time { return cur }
-			if err := lru.Add("front"); err != nil {
+			if err := lru.Add("k", "front"); err != nil {
 				t.Fatal(err)
 			}
 			cur = base.Add(time.Second)
-			if err := lru.Add("behind"); err != nil {
+			if err := lru.Add("k", "behind"); err != nil {
 				t.Fatal(err)
 			}
 			frontSeen := base
@@ -175,7 +177,7 @@ func TestNonceLRU_FrontUnexpiredBoundaryWithElapsedHook(t *testing.T) {
 			}
 			// Wall time is past the TTL for both entries.
 			cur = base.Add(ttl + time.Hour)
-			err := lru.Add("new")
+			err := lru.Add("k", "new")
 			if tc.wantAdmit {
 				if err != nil || !lru.Seen("new") {
 					t.Fatalf("Add past ttl = %v, want admitted", err)

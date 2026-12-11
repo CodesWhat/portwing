@@ -266,7 +266,7 @@ reference for deployment and published-availability details.
 | Concurrent enrollment handlers | 32 agent-wide, 2 per client | Bound unauthenticated handlers before body parsing |
 | Cold Argon2id derivations | 2 | Bound memory-hard authentication work across the agent |
 | Concurrent exec sessions | 100 | Prevent unbounded goroutine growth |
-| Concurrent stream sessions | 100 | Prevent unbounded goroutine growth |
+| Concurrent stream sessions | 100 (role=readonly keys together: at most half, which keeps slots free for full-role streams only at a limit of 2 or more) | Prevent unbounded goroutine growth |
 | Rate-limiter IP table | 10,000 entries | Prevent rate-limiter map exhaustion |
 
 ### 10. Panic Recovery
@@ -326,10 +326,14 @@ request carries `X-Portwing-Audience`.
 1. **Timestamp window:** Requests with `|now - timestamp| > MAX_CLOCK_SKEW_SECONDS`
    (default 60 s) are rejected with `X-Portwing-Reason: timestamp-skew`.
 2. **Nonce LRU:** An in-memory nonce cache (capacity `NONCE_LRU_SIZE`, default
-   10,000 entries) tracks nonces within the timestamp window. Repeated nonces
-   return `X-Portwing-Reason: replay`. A full cache with no expired entries
-   returns HTTP 401 with `X-Portwing-Reason: nonce-capacity`; it never accepts
-   a request without recording its nonce. The LRU is preserved across SIGHUP reloads.
+   10,000 entries per key) tracks nonces within the timestamp window. Repeated
+   nonces return `X-Portwing-Reason: replay`, whichever key signed them. A key
+   whose share is full of unexpired entries gets HTTP 401 with
+   `X-Portwing-Reason: nonce-capacity`, so a readonly key can't use up the
+   capacity a full-role key needs by flooding signed requests. Only capacity is
+   partitioned: the seen set is global, so a signer who observes another key's
+   nonce and uses it first gets that request refused as a replay. The cache
+   never accepts a request without recording its nonce. The LRU is preserved across SIGHUP reloads.
 3. **Replay marks:** The nonce cache and the startup check (refuse a timestamp
    older than the process start, with one second of grace) don't cover a request
    dated ahead of the agent's clock, whose nonce the next process doesn't know.

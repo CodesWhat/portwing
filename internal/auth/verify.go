@@ -533,8 +533,10 @@ func VerifyRequestDetailed(
 
 	// Record the nonce after successful verification. Add is the
 	// authoritative atomic check-and-set: if two copies of the same request
-	// race past the Seen() pre-check above, only one wins here.
-	if err := lru.Add(nonceHeader); err != nil {
+	// race past the Seen() pre-check above, only one wins here. Capacity is
+	// counted per key, so a key that fills its own share, whatever its role,
+	// cannot make another key's requests fail.
+	if err := lru.Add(kidHeader, nonceHeader); err != nil {
 		return VerifyResult{}, err
 	}
 	// Record the high-water mark. A timestamp ahead of the clock is written
