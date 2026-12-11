@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A Docker daemon that accepted an exec or attach upgrade and then never answered no longer holds the connection open. Standard mode now gives the dial and the wait for Docker's response 30 seconds, then answers the client `502` and frees the exec session slot instead of keeping it until the controller gives up.
+- Stop, restart and wait deadlines now apply to containers whose names contain a slash, such as a link alias `webapp/db`, or an encoded slash. A `POST /containers/webapp/db/stop?t=120` used to get the plain default timeout and could be cut off before the daemon finished.
+- In Edge mode, a compose request whose body can't be decoded is now written to the audit log as a `compose_op` record with outcome `error`. It used to get an error frame and no audit record.
 - A signed request with no body, such as `POST /containers/{id}/start`, is now forwarded to Docker with a zero length instead of `Transfer-Encoding: chunked`, so the daemon no longer answers it with a 400. Bearer requests were already unaffected.
 - Container port mappings are now reported to the controller. `details.ports` was always empty; it's now filled from the inspect response, with published ports as `host:port->port/proto` and unpublished ones as `port/proto`, in a stable order.
 - Compose detection now accepts any Compose plugin at v2 or later. The check looked for the text `v2`, so the bundled v5 plugin was rejected and a legacy `docker-compose` on PATH could be used instead.

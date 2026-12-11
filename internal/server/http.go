@@ -1101,9 +1101,15 @@ func (s *Server) handleDockerHijack(w http.ResponseWriter, r *http.Request) {
 	defer closeConnections()
 
 	// Connect to Docker daemon.
+	handshakeTimeout := hijackHandshakeTimeout
+	if handshakeTimeout <= 0 {
+		handshakeTimeout = defaultHijackHandshakeTimeout
+	}
 	dialer := s.dockerDialer
 	if dialer == nil {
-		dialer = net.Dial
+		dialer = func(network, addr string) (net.Conn, error) {
+			return net.DialTimeout(network, addr, handshakeTimeout)
+		}
 	}
 	dockerConn, err = dialer("unix", s.dockerClient.GetSocketPath())
 	if err != nil {
@@ -1136,6 +1142,14 @@ func (s *Server) handleDockerHijack(w http.ResponseWriter, r *http.Request) {
 	}
 	proxyReq.Header.Set("Upgrade", upgrade)
 
+	// Bound the handshake the way docker.Client.StartExec does: a daemon that
+	// accepts the connection and never answers would otherwise pin the exec slot
+	// and both connections until the controller gives up.
+	if err := dockerConn.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
+		failHijack(w, clientConn)
+		return
+	}
+
 	if err := proxyReq.Write(dockerConn); err != nil {
 		failHijack(w, clientConn)
 		return
@@ -1145,6 +1159,11 @@ func (s *Server) handleDockerHijack(w http.ResponseWriter, r *http.Request) {
 	dockerBuf := bufio.NewReader(dockerConn)
 	resp, err := http.ReadResponse(dockerBuf, proxyReq)
 	if err != nil {
+		failHijack(w, clientConn)
+		return
+	}
+	// The handshake is done; keep the deadline off a non-101 body and the relay.
+	if err := dockerConn.SetDeadline(time.Time{}); err != nil {
 		failHijack(w, clientConn)
 		return
 	}
@@ -1217,6 +1236,12 @@ func (s *Server) handleDockerHijack(w http.ResponseWriter, r *http.Request) {
 var hijackHalfCloseIdle = defaultHijackHalfCloseIdle
 
 const defaultHijackHalfCloseIdle = 30 * time.Second
+
+// hijackHandshakeTimeout bounds the dial and the wait for Docker's response
+// to a hijack request. A package variable so tests can shorten it.
+var hijackHandshakeTimeout = defaultHijackHandshakeTimeout
+
+const defaultHijackHandshakeTimeout = 30 * time.Second
 
 // idleDrainReader re-arms conn's read deadline after every read that returns
 // data, once active is set, so the idle window restarts on each Docker output.

@@ -2092,6 +2092,8 @@ func (c *Client) handleComposeRequest(ctx context.Context, req protocol.RequestM
 func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.RequestMessage, target outboundTarget) {
 	var composeReq docker.ComposeRequest
 	if err := json.Unmarshal(req.Body, &composeReq); err != nil {
+		// No operation or stack to name: the body could not be decoded.
+		c.auditor.ComposeOp(c.redactedControllerURL(), "", "", audit.OutcomeError, target.auditKeyID())
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   fmt.Sprintf("invalid compose request: %v", err),
 			RequestID: req.RequestID,
