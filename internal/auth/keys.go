@@ -69,6 +69,12 @@ func NewKeyRegistry(filePath string) *KeyRegistry {
 // Load reads the authorized_keys file and replaces the in-memory key map.
 // It logs keys that were added or removed relative to the previous load.
 // If filePath is empty, Load is a no-op (returns nil).
+//
+// With managed rotation enabled, a failure to persist the pruned rotation
+// state is returned (wrapping ErrRotationStatePersist) after the new key set
+// has been applied. Revocation never waits on the disk: a removed root and its
+// managed keys stop authenticating even when the state file can't be written.
+// The write is retried on the next Load.
 func (r *KeyRegistry) Load() error {
 	if r.filePath == "" {
 		return nil
@@ -81,16 +87,14 @@ func (r *KeyRegistry) Load() error {
 		return err
 	}
 	roots := newKeys
+	var pruneErr error
 	if r.rotation != nil {
 		newKeys, err = overlayRotationKeys(roots, r.rotation.keys)
 		if err != nil {
 			r.mu.Unlock()
 			return err
 		}
-		if err := r.pruneRotationRoots(roots); err != nil {
-			r.mu.Unlock()
-			return err
-		}
+		pruneErr = r.pruneRotationRoots(roots)
 	}
 	old := r.keys
 	r.roots = roots
@@ -109,7 +113,11 @@ func (r *KeyRegistry) Load() error {
 		}
 	}
 
-	return nil
+	if pruneErr != nil {
+		slog.Error("rotation state could not be saved after removing roots; removed keys are revoked in memory and the write will be retried on the next reload",
+			"error", pruneErr)
+	}
+	return pruneErr
 }
 
 // LookupByID returns the AuthorizedKey for the given key ID, or (nil, false)

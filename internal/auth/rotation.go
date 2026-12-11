@@ -18,6 +18,10 @@ var (
 	ErrRotationForbidden = errors.New("key cannot perform this rotation operation")
 	ErrRotationConflict  = errors.New("a different replacement key is already pending")
 	ErrRotationInvalid   = errors.New("invalid replacement key")
+
+	// ErrRotationStatePersist marks a reload that applied its key set but
+	// couldn't write the pruned rotation state to disk.
+	ErrRotationStatePersist = errors.New("persisting removed rotation roots")
 )
 
 type rotationStateFile interface {
@@ -55,6 +59,9 @@ type rotationState struct {
 type rotationStore struct {
 	path string
 	keys map[string]rotationKeys
+	// unsaved is set when keys was pruned in memory but the write failed, so
+	// the next Load retries even if nothing else differs.
+	unsaved bool
 }
 
 func (r *KeyRegistry) EnableRotation(dir string) error {
@@ -105,14 +112,18 @@ func (r *KeyRegistry) pruneRotationRoots(roots map[string]*AuthorizedKey) error 
 			retained[root] = keys
 		}
 	}
-	if len(retained) == len(r.rotation.keys) {
+	if len(retained) == len(r.rotation.keys) && !r.rotation.unsaved {
 		return nil
 	}
+	// Prune in memory first so a removed root can't come back through a later
+	// reload that re-adds it while the state file is still stale.
+	r.rotation.keys = retained
 	data, _ := json.Marshal(rotationState{Version: 1, Keys: retained})
 	if err := WriteRotationState(r.rotation.path, data); err != nil {
-		return fmt.Errorf("persisting removed rotation roots: %w", err)
+		r.rotation.unsaved = true
+		return fmt.Errorf("%w: %w", ErrRotationStatePersist, err)
 	}
-	r.rotation.keys = retained
+	r.rotation.unsaved = false
 	return nil
 }
 
@@ -249,6 +260,7 @@ func (r *KeyRegistry) persistRotation(root string, keys rotationKeys) (RotationS
 		return RotationStatus{}, err
 	}
 	r.rotation.keys = updated
+	r.rotation.unsaved = false
 	r.keys = merged
 	return rotationStatus(root, keys), nil
 }
