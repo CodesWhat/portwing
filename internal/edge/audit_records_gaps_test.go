@@ -33,6 +33,9 @@ func TestEdgeComposeAuditsOutcome(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(stacks, "app"), 0o750); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.WriteFile(filepath.Join(stacks, "app", "compose.yaml"), []byte("services: {}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			c.compose = docker.NewComposeManager(stacks, "1.44", "")
 
 			body, err := json.Marshal(docker.ComposeRequest{Operation: "up", StackName: "app"})
