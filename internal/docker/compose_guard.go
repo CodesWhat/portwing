@@ -3,22 +3,30 @@
 package docker
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
-	"github.com/compose-spec/compose-go/v2/dotenv"
-	"github.com/compose-spec/compose-go/v2/template"
-	"go.yaml.in/yaml/v4"
+	"github.com/compose-spec/compose-go/v2/cli"
+	"github.com/compose-spec/compose-go/v2/consts"
+	"github.com/compose-spec/compose-go/v2/interpolation"
+	"github.com/compose-spec/compose-go/v2/loader"
+	"github.com/compose-spec/compose-go/v2/paths"
+	"github.com/compose-spec/compose-go/v2/tree"
+	"github.com/compose-spec/compose-go/v2/types"
 )
 
 const (
-	// guardMaxDepth and guardMaxFiles bound how far the guard follows
-	// include and extends links between in-directory files.
-	guardMaxDepth = 8
-	guardMaxFiles = 64
+	// guardMaxFileBytes is the largest compose or env file the guard will load.
+	// Anything bigger is refused rather than read in part.
+	guardMaxFileBytes = 8 << 20
+	// guardMaxBases bounds the include and extends directories the guard tracks
+	// while it works out which files the loader opened.
+	guardMaxBases = 256
 )
 
 // composeInputError is the refusal the compose input guard returns. Execute
@@ -28,479 +36,616 @@ type composeInputError struct{ msg string }
 
 func (e *composeInputError) Error() string { return e.msg }
 
-// guardComposeInputs refuses a stack whose Compose files reference anything
-// outside the stack directory, before any Compose process starts.
+func refuse(reason string) error {
+	return &composeInputError{msg: "refusing compose input: " + reason}
+}
+
+// refuseOutside is the refusal for a path key that resolves outside the stack
+// directory. what and name say which service or job declared it ("" for none).
+func refuseOutside(key, what, name string) error {
+	if name == "" {
+		return refuse(fmt.Sprintf("%s references a path outside the stack directory", key))
+	}
+	return refuse(fmt.Sprintf("%s of %s %q references a path outside the stack directory", key, what, name))
+}
+
+// composePlan is what the Compose subprocess is told to run, as validated by
+// the guard: the exact compose files (-f) and env files (--env-file), so
+// Compose can't discover or select different ones, and the project name (-p)
+// and directory the validation was done with.
+type composePlan struct {
+	projectDir  string
+	projectName string // "" means the compose files name the project
+	files       []string
+	envFiles    []string
+	// explicit is set on a plan the guard produced. buildCommand then passes
+	// files and envFiles as given, including an empty envFiles, instead of
+	// looking for .env.drydock itself.
+	explicit bool
+}
+
+// guardComposeInputs loads the project the way the Compose subprocess will and
+// refuses it when anything it would read or build from lies outside the stack
+// directory, before any Compose process starts. On success it returns the
+// plan the subprocess must run.
 //
 // Compose reads every file a project references with the agent's own
 // filesystem access, so those reads never pass through the Docker API policy.
 // A stack could otherwise pull agent-local files into a container (an
 // env_file under the agent's credentials directory) or hand the daemon the
-// agent's filesystem (build.context "/"). The checked references are include
-// (path, project_directory, env_file; remote includes are refused outright),
-// extends.file, env_file, label_file, build.context, a local build.dockerfile,
-// local build.additional_contexts, top-level secrets and configs files, and
-// COMPOSE_FILE and COMPOSE_ENV_FILES from the stack's env. A service with a
-// provider key is refused too. Values are checked after variable
-// interpolation, with the symlinks of the existing part of the path resolved.
+// agent's filesystem (build.context "/").
+//
+// The guard doesn't re-implement Compose's loader. It runs compose-go v2.17.0,
+// the version the bundled Compose CLI is built against, over the same files,
+// project directory, env files, process environment, project name and
+// profiles the subprocess gets, and checks the resolved model: absolute,
+// cleaned paths after include, extends and override merge, with symlinks
+// resolved on the final path. env_file and label_file contents are not
+// resolved into the model, and nothing read from a file reaches the refusal.
+//
+// Checked: service and job env_file, label_file, build.context, a local
+// build.dockerfile, local build.additional_contexts, build.ssh key paths,
+// develop.watch paths, the same fields of pre_start hooks, top-level secrets
+// and configs files, the compose and env files themselves, and the files,
+// project directories and env files that include and extends name. A service
+// with a provider is refused. Remote includes, extends and COMPOSE_FILE
+// entries are refused: only the local resource loader is registered, and git
+// and OCI references are rejected before anything is fetched.
 //
 // Deliberately not checked: bind mount sources (they reach the daemon through
 // the Docker API, where Sockguard's policy applies), remote build contexts
 // (the daemon fetches those, not the agent), and image-only services.
+// build.ssh entries without a path forward an SSH agent (the default one is
+// the agent process's own SSH_AUTH_SOCK). That is a separate question from
+// file containment, so only explicit key paths are checked here.
 //
-// Every operation loads the project, so every operation is guarded. A file
-// that doesn't parse is left for Compose to report.
-func (cm *ComposeManager) guardComposeInputs(req ComposeRequest) error {
+// Every operation loads the project, so every operation is guarded. Any load
+// error, size cap or loader panic is a refusal with a generic reason.
+func (cm *ComposeManager) guardComposeInputs(ctx context.Context, req ComposeRequest, env []string, projectName string) (plan *composePlan, err error) {
 	stackAbs, err := cm.resolveStackRoot(effectiveStackDir(req))
 	if err != nil {
-		return nil // validateRequest already refused the path
+		return nil, refuse("the stack directory is not valid")
 	}
-	rootReal := evalSymlinksOrSelf(stackAbs)
-	if info, err := os.Stat(rootReal); err != nil || !info.IsDir() {
-		return nil
+	g := &composeGuard{projectDir: stackAbs, root: evalSymlinksOrSelf(stackAbs)}
+	if info, err := os.Stat(g.root); err != nil || !info.IsDir() {
+		return nil, refuse("the stack directory does not exist")
 	}
-	root, err := os.OpenRoot(rootReal)
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = root.Close() }()
 
-	g := &composeGuard{rootReal: rootReal, root: root, visited: map[string]bool{}}
-	g.env = g.loadEnv(req, cm.buildEnv())
-
-	var files []string
-	if cf := g.env["COMPOSE_FILE"]; cf != "" {
-		sep := g.env["COMPOSE_PATH_SEPARATOR"]
-		if sep == "" {
-			sep = string(os.PathListSeparator)
+	defer func() {
+		// compose-go decodes untrusted YAML. A panic in it is a refusal, not a
+		// crashed agent.
+		if r := recover(); r != nil {
+			plan, err = nil, refuse("the compose project could not be loaded")
 		}
-		for _, f := range strings.Split(cf, sep) {
+	}()
+
+	envMap := envMapOf(env)
+	envFiles, err := g.selectEnvFiles(cm, req, envMap)
+	if err != nil {
+		return nil, err
+	}
+
+	po, err := cli.NewProjectOptions(nil, cli.WithEnv(envSliceOf(envMap)), cli.WithWorkingDirectory(g.projectDir))
+	if err != nil {
+		return nil, refuse("the compose project could not be loaded")
+	}
+	po.EnvFiles = envFiles
+	if err := cli.WithDotEnv(po); err != nil {
+		return nil, refuse("an env file could not be read")
+	}
+
+	files, err := g.selectComposeFiles(po.Environment)
+	if err != nil {
+		return nil, err
+	}
+	po.ConfigPaths = files
+
+	for _, opt := range []cli.ProjectOptionsFn{
+		// Every service, so a service gated behind a profile is checked before
+		// "up <service>" can start it.
+		cli.WithProfiles([]string{"*"}),
+		cli.WithName(projectName),
+		cli.WithoutEnvironmentResolution,
+		cli.WithoutLabelsResolution,
+		cli.WithLoadOptions(g.observeDeclarations),
+	} {
+		if err := opt(po); err != nil {
+			return nil, refuse("the compose project could not be loaded")
+		}
+	}
+
+	project, loadErr := po.LoadProject(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// A declaration the loader choked on can be the very thing that's out of
+	// bounds, so the more specific reason wins over "could not be loaded".
+	if g.violation != nil {
+		return nil, g.violation
+	}
+	if err := g.checkOpenedFiles(); err != nil {
+		return nil, err
+	}
+	if loadErr != nil {
+		return nil, refuse("the compose project could not be loaded")
+	}
+	if err := g.checkProject(project); err != nil {
+		return nil, err
+	}
+	return &composePlan{
+		projectDir:  g.projectDir,
+		projectName: projectName,
+		files:       files,
+		envFiles:    envFiles,
+		explicit:    true,
+	}, nil
+}
+
+type composeGuard struct {
+	// projectDir is the lexical stack directory, as --project-directory gets it.
+	projectDir string
+	// root is projectDir with symlinks resolved: the containment boundary.
+	root string
+
+	// violation is the first out-of-bounds declaration seen while loading.
+	violation error
+	// refs are the relative include and extends declarations seen while
+	// loading, kept to work out afterwards which files the loader opened.
+	refs []guardRef
+}
+
+type refKind int
+
+const (
+	refIncludePath refKind = iota
+	refIncludeDir
+	refIncludeEnv
+	refExtendsFile
+)
+
+func (k refKind) key() string {
+	switch k {
+	case refIncludePath:
+		return "include.path"
+	case refIncludeDir:
+		return "include.project_directory"
+	case refIncludeEnv:
+		return "include.env_file"
+	default:
+		return "extends.file"
+	}
+}
+
+type guardRef struct {
+	kind  refKind
+	value string
+}
+
+// within reports whether p, cleaned, resolves inside the stack directory once
+// the symlinks of its existing part are followed. A path that can't be
+// resolved (a dangling link, a loop) is not within.
+func (g *composeGuard) within(p string) bool {
+	resolved, ok := resolveThroughSymlinks(filepath.Clean(p))
+	return ok && pathWithin(g.root, resolved)
+}
+
+// regularFileWithinCap reports whether p resolves to a regular file within the
+// size cap. The caller checks containment.
+func regularFileWithinCap(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.Mode().IsRegular() && info.Size() <= guardMaxFileBytes
+}
+
+// selectEnvFiles picks the env files Compose reads, the way the subprocess
+// does: the stack's .env.drydock when buildCommand passes it, else the
+// COMPOSE_ENV_FILES list from the process environment, else nothing when
+// COMPOSE_DISABLE_ENV_FILE is true, else the project directory's .env. The
+// returned paths are absolute and are passed to the subprocess as --env-file.
+func (g *composeGuard) selectEnvFiles(cm *ComposeManager, req ComposeRequest, env map[string]string) ([]string, error) {
+	var (
+		files []string
+		key   = "env file"
+	)
+	drydock := ""
+	if !req.ClearEnvFile {
+		if p, err := cm.statRootedEnvFile(effectiveStackDir(req)); err == nil {
+			drydock = p
+		}
+	}
+	switch {
+	case drydock != "":
+		files = []string{drydock}
+	case env["COMPOSE_ENV_FILES"] != "":
+		key = "COMPOSE_ENV_FILES"
+		for _, f := range strings.Split(env["COMPOSE_ENV_FILES"], ",") {
 			if f == "" {
 				continue
 			}
-			if err := g.check("COMPOSE_FILE", "", f, []string{rootReal}); err != nil {
-				return err
+			if !filepath.IsAbs(f) {
+				f = filepath.Join(g.projectDir, f)
 			}
 			files = append(files, f)
 		}
-	}
-	if ef := g.env["COMPOSE_ENV_FILES"]; ef != "" {
-		for _, f := range strings.Split(ef, ",") {
-			if err := g.check("COMPOSE_ENV_FILES", "", strings.TrimSpace(f), []string{rootReal}); err != nil {
-				return err
+	default:
+		if v, ok := env[consts.ComposeDisableDefaultEnvFile]; ok {
+			disabled, err := strconv.ParseBool(v)
+			if err != nil {
+				return nil, refuse(consts.ComposeDisableDefaultEnvFile + " is not a boolean")
+			}
+			if disabled {
+				return nil, nil
 			}
 		}
+		def := filepath.Join(g.projectDir, ".env")
+		if info, err := os.Stat(def); err == nil && !info.IsDir() {
+			files = []string{def}
+		}
 	}
-	if len(files) == 0 {
+	for _, f := range files {
+		if !g.within(f) {
+			return nil, refuse(key + " references a path outside the stack directory")
+		}
+		if !regularFileWithinCap(f) {
+			return nil, refuse(key + " is not a readable file within the size limit")
+		}
+	}
+	return files, nil
+}
+
+// selectComposeFiles picks the compose files the subprocess loads: the
+// COMPOSE_FILE list (process environment or env files) resolved against the
+// project directory, else the project directory's own default base file and
+// override file. Compose's upward search for a default file is deliberately
+// not followed: a stack with no compose file in its own directory is refused,
+// and the files returned here are passed to the subprocess with -f so it
+// can't find a different one.
+func (g *composeGuard) selectComposeFiles(env types.Mapping) ([]string, error) {
+	var files []string
+	if v := env[consts.ComposeFilePath]; v != "" {
+		sep := env[consts.ComposePathSeparator]
+		if sep == "" {
+			sep = string(os.PathListSeparator)
+		}
+		for _, f := range strings.Split(v, sep) {
+			switch {
+			case f == "":
+				continue
+			case f == "-" || isRemoteRef(f):
+				return nil, refuse("COMPOSE_FILE references a remote source")
+			case !filepath.IsAbs(f):
+				f = filepath.Join(g.projectDir, f)
+			}
+			files = append(files, filepath.Clean(f))
+		}
+	} else {
 		for _, group := range [][]string{composeBaseFiles, composeOverrideFiles} {
 			for _, name := range group {
-				if _, err := g.root.Stat(name); err == nil {
-					files = append(files, name)
+				if info, err := os.Stat(filepath.Join(g.projectDir, name)); err == nil && !info.IsDir() {
+					files = append(files, filepath.Join(g.projectDir, name))
 					break
 				}
 			}
 		}
 	}
+	if len(files) == 0 {
+		return nil, refuse("the stack directory has no compose file")
+	}
 	for _, f := range files {
-		abs, outside := g.resolve([]string{rootReal}, f)
-		if outside {
-			continue // already refused above
+		if !g.within(f) {
+			return nil, refuse("COMPOSE_FILE references a path outside the stack directory")
 		}
-		if err := g.walkFile(abs, []string{rootReal}, 0); err != nil {
+		if !regularFileWithinCap(f) {
+			return nil, refuse("a compose file is not a readable file within the size limit")
+		}
+	}
+	return files, nil
+}
+
+// observeDeclarations hooks the loader's interpolation step, which sees every
+// include and extends declaration in every file it opens, after variable
+// substitution and before the loader acts on it. That is the only point
+// before the loader reads an included file or its env files. Remote
+// references and absolute paths outside the stack directory are refused
+// there. Relative values depend on the directory of the file that declares
+// them, which the hook doesn't see, so they are recorded and checked once the
+// load is done (checkOpenedFiles).
+func (g *composeGuard) observeDeclarations(o *loader.Options) {
+	if o.Interpolate == nil {
+		o.Interpolate = &interpolation.Options{}
+	}
+	if o.Interpolate.TypeCastMapping == nil {
+		o.Interpolate.TypeCastMapping = map[tree.Path]interpolation.Cast{}
+	}
+	list := tree.PathMatchList
+	for path, kind := range map[tree.Path]refKind{
+		tree.NewPath("include", list):                                  refIncludePath,
+		tree.NewPath("include", list, "path"):                          refIncludePath,
+		tree.NewPath("include", list, "path", list):                    refIncludePath,
+		tree.NewPath("include", list, "project_directory"):             refIncludeDir,
+		tree.NewPath("include", list, "env_file"):                      refIncludeEnv,
+		tree.NewPath("include", list, "env_file", list):                refIncludeEnv,
+		tree.NewPath("services", tree.PathMatchAll, "extends", "file"): refExtendsFile,
+		tree.NewPath("jobs", tree.PathMatchAll, "extends", "file"):     refExtendsFile,
+	} {
+		o.Interpolate.TypeCastMapping[path] = func(value string) (any, error) {
+			if err := g.observe(kind, value); err != nil {
+				if g.violation == nil {
+					g.violation = err
+				}
+				return nil, err
+			}
+			return value, nil
+		}
+	}
+}
+
+func (g *composeGuard) observe(kind refKind, value string) error {
+	if value == "" || (kind == refIncludeEnv && value == "/dev/null") {
+		return nil
+	}
+	if kind != refIncludeDir && isRemoteRef(value) {
+		return refuse(strings.SplitN(kind.key(), ".", 2)[0] + " references a remote source")
+	}
+	if filepath.IsAbs(value) {
+		if !g.within(value) {
+			return refuseOutside(kind.key(), "", "")
+		}
+		return nil
+	}
+	// "~" and "~/x" are the agent's home for extends.file and a literal
+	// directory name for the rest. Both readings must stay inside.
+	if home := paths.ExpandUser(value); home != value && !g.within(home) {
+		return refuseOutside(kind.key(), "", "")
+	}
+	g.refs = append(g.refs, guardRef{kind: kind, value: value})
+	return nil
+}
+
+// checkOpenedFiles works out where the relative include and extends
+// declarations point, to refuse any that open a file or directory outside the
+// stack directory. A relative value resolves against the project directory of
+// the file that declares it: the stack directory for the stack's own files, the
+// including entry's directory for an included file, the extended file's
+// directory for an extended one. Those directories are each the stack
+// directory or the directory of a file reached from it, so every value is
+// tried against the stack directory and the directory of every file found so
+// far, to a fixed point. A candidate that lands outside counts only when
+// something exists there, which keeps "../base.yaml" from a subdirectory (it
+// would only leave the stack from the stack directory itself) from being
+// refused for a file that isn't there.
+func (g *composeGuard) checkOpenedFiles() error {
+	bases := []string{g.projectDir}
+	seen := map[string]bool{g.projectDir: true}
+	add := func(dir string) {
+		if !seen[dir] {
+			seen[dir] = true
+			bases = append(bases, dir)
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		before := len(bases)
+		for _, ref := range g.refs {
+			for _, base := range bases[:before] {
+				cand := filepath.Join(base, ref.value)
+				if !g.within(cand) {
+					if _, err := os.Lstat(cand); err == nil {
+						return refuseOutside(ref.kind.key(), "", "")
+					}
+					continue
+				}
+				info, err := os.Stat(cand)
+				switch {
+				case err != nil:
+				case ref.kind == refIncludeDir && info.IsDir():
+					add(cand)
+				case (ref.kind == refIncludePath || ref.kind == refExtendsFile) && info.Mode().IsRegular():
+					if info.Size() > guardMaxFileBytes {
+						return refuse("a compose file is larger than the size limit")
+					}
+					add(filepath.Dir(cand))
+				}
+			}
+		}
+		if len(bases) > guardMaxBases {
+			return refuse("the include and extends graph is too large")
+		}
+		changed = len(bases) > before
+	}
+	return nil
+}
+
+// checkProject walks the resolved project model.
+func (g *composeGuard) checkProject(p *types.Project) error {
+	services := p.AllServices()
+	for _, name := range sortedKeys(services) {
+		svc := services[name]
+		if svc.Provider != nil {
+			return refuse(fmt.Sprintf("service %q uses a provider", name))
+		}
+		if err := g.checkContainer("service", name, svc.ContainerSpec); err != nil {
+			return err
+		}
+		for _, hook := range svc.PreStart {
+			if err := g.checkContainer("service", name, hook.ContainerSpec); err != nil {
+				return err
+			}
+		}
+		if err := g.checkBuild("service", name, svc.Build); err != nil {
+			return err
+		}
+		if svc.Develop != nil {
+			for _, watch := range svc.Develop.Watch {
+				if err := g.checkPath("develop.watch", "service", name, watch.Path); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	jobs := p.AllJobs()
+	for _, name := range sortedKeys(jobs) {
+		job := jobs[name]
+		if err := g.checkContainer("job", name, job.ContainerSpec); err != nil {
+			return err
+		}
+		if err := g.checkBuild("job", name, job.Build); err != nil {
+			return err
+		}
+	}
+	for _, name := range sortedKeys(p.Secrets) {
+		if err := g.checkPath("secrets."+name+".file", "", "", p.Secrets[name].File); err != nil {
+			return err
+		}
+	}
+	for _, name := range sortedKeys(p.Configs) {
+		if err := g.checkPath("configs."+name+".file", "", "", p.Configs[name].File); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-type composeGuard struct {
-	rootReal string
-	root     *os.Root
-	env      map[string]string
-	visited  map[string]bool
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
-// loadEnv builds the variables Compose interpolates with: the subprocess
-// environment over the env file it would read (.env.drydock when present and
-// not cleared, else the project's .env).
-func (g *composeGuard) loadEnv(req ComposeRequest, procEnv []string) map[string]string {
-	env := map[string]string{}
-	name := ".env"
-	if !req.ClearEnvFile {
-		if info, err := g.root.Stat(".env.drydock"); err == nil && info.Mode().IsRegular() {
-			name = ".env.drydock"
+// checkPath refuses an absolute path outside the stack directory. The loader
+// has already made every path of the model absolute and cleaned.
+func (g *composeGuard) checkPath(key, what, name, p string) error {
+	if p == "" || g.within(p) {
+		return nil
+	}
+	return refuseOutside(key, what, name)
+}
+
+func (g *composeGuard) checkContainer(what, name string, spec types.ContainerSpec) error {
+	for _, f := range spec.EnvFiles {
+		if err := g.checkPath("env_file", what, name, f.Path); err != nil {
+			return err
 		}
 	}
-	proc := map[string]string{}
-	for _, entry := range procEnv {
-		if k, v, ok := strings.Cut(entry, "="); ok {
-			proc[k] = v
+	for _, f := range spec.LabelFiles {
+		if err := g.checkPath("label_file", what, name, f); err != nil {
+			return err
 		}
 	}
-	if data, err := readRootedFile(g.root, name); err == nil {
-		lookup := func(k string) (string, bool) { v, ok := proc[k]; return v, ok }
-		if parsed, err := dotenv.UnmarshalBytesWithLookup(data, lookup); err == nil {
-			for k, v := range parsed {
-				env[k] = v
+	return nil
+}
+
+func (g *composeGuard) checkBuild(what, name string, b *types.BuildConfig) error {
+	if b == nil {
+		return nil
+	}
+	ctx := b.Context
+	if ctx != "" && !filepath.IsAbs(ctx) {
+		// The loader leaves only remote forms unresolved: a URL, a service:
+		// reference, a git reference. The daemon fetches those, not the agent.
+		if !isRemoteBuildRef(ctx) {
+			return refuseOutside("build.context", what, name)
+		}
+		return nil
+	}
+	if ctx == "" {
+		ctx = g.projectDir
+	}
+	if err := g.checkPath("build.context", what, name, ctx); err != nil {
+		return err
+	}
+	// The loader doesn't resolve dockerfile: Compose joins it onto the context.
+	if df := b.Dockerfile; df != "" && b.DockerfileInline == "" {
+		if !filepath.IsAbs(df) {
+			df = filepath.Join(ctx, df)
+		}
+		if err := g.checkPath("build.dockerfile", what, name, df); err != nil {
+			return err
+		}
+	}
+	for _, k := range sortedKeys(b.AdditionalContexts) {
+		v := b.AdditionalContexts[k]
+		switch {
+		case v == "":
+		case filepath.IsAbs(v):
+			if err := g.checkPath("build.additional_contexts", what, name, v); err != nil {
+				return err
 			}
+		case !isRemoteBuildRef(v):
+			return refuseOutside("build.additional_contexts", what, name)
 		}
 	}
-	for k, v := range proc {
-		env[k] = v
+	for _, key := range b.SSH {
+		if err := g.checkPath("build.ssh", what, name, key.Path); err != nil {
+			return err
+		}
 	}
-	return env
+	return nil
 }
 
-func (g *composeGuard) interpolate(raw string) (string, bool) {
-	out, err := template.Substitute(raw, func(k string) (string, bool) {
-		v, ok := g.env[k]
-		return v, ok
-	})
-	if err != nil {
-		return "", false // an unresolvable value is Compose's to report
+// isRemoteRef reports whether v names something Compose fetches rather than
+// reads from disk: a URL or git or OCI reference. It mirrors the references
+// the Compose CLI's git and OCI loaders accept for include, extends and
+// COMPOSE_FILE, including the scheme-less github.com form and a ".git"
+// suffix, so a value the CLI would fetch is never mistaken for a local path.
+func isRemoteRef(v string) bool {
+	lower := strings.ToLower(v)
+	if strings.Contains(lower, "://") || strings.HasPrefix(lower, "git@") || strings.HasPrefix(lower, "github.com/") {
+		return true
 	}
-	return out, true
+	base, _, _ := strings.Cut(lower, "#")
+	return strings.HasSuffix(base, ".git")
 }
 
-// resolve returns the absolute, symlink-resolved path v names relative to each
-// base. The first base that lands outside the root wins. The returned path is
-// from the first base.
-func (g *composeGuard) resolve(bases []string, v string) (string, bool) {
-	first := ""
-	for i, base := range bases {
-		p := v
-		if strings.HasPrefix(v, "~") {
-			return v, true
-		}
-		if !filepath.IsAbs(v) {
-			p = base + string(os.PathSeparator) + v
-		}
-		resolved := resolveThroughSymlinks(p)
-		if !pathWithin(g.rootReal, resolved) {
-			return resolved, true
-		}
-		if i == 0 {
-			first = resolved
+// isRemoteBuildRef reports whether a build context value the loader left
+// unresolved is a form the daemon, not the agent, resolves.
+func isRemoteBuildRef(v string) bool {
+	if strings.HasPrefix(v, types.ServicePrefix) {
+		return true
+	}
+	return isRemoteRef(v)
+}
+
+func envMapOf(env []string) map[string]string {
+	m := make(map[string]string, len(env))
+	for _, entry := range env {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			m[k] = v
 		}
 	}
-	return first, false
+	return m
+}
+
+func envSliceOf(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k, v := range m {
+		out = append(out, k+"="+v)
+	}
+	return out
 }
 
 // resolveThroughSymlinks resolves symlinks in the part of p that exists and
 // appends the rest lexically, so a not-yet-created path still resolves
-// through an in-directory symlink to its real parent.
-func resolveThroughSymlinks(p string) string {
-	if resolved, err := filepath.EvalSymlinks(p); err == nil {
-		return resolved
-	}
+// through an in-directory symlink to its real parent. It reports false when a
+// component exists but can't be resolved (a dangling link, a loop), because
+// where such a path leads is not known.
+func resolveThroughSymlinks(p string) (string, bool) {
 	var tail []string
 	cur := p
 	for {
-		dir, base := filepath.Dir(cur), filepath.Base(cur)
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(append([]string{resolved}, tail...)...), true
+		}
+		if _, err := os.Lstat(cur); err == nil {
+			return "", false
+		}
+		dir := filepath.Dir(cur)
 		if dir == cur {
-			return filepath.Clean(p)
+			return filepath.Clean(p), true
 		}
-		tail = append([]string{base}, tail...)
-		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-			return filepath.Join(append([]string{resolved}, tail...)...)
-		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
 		cur = dir
 	}
-}
-
-func isRemoteRef(v string) bool {
-	return strings.Contains(v, "://") || strings.HasPrefix(v, "git@")
-}
-
-func refusal(key, service string) error {
-	if service == "" {
-		return &composeInputError{msg: fmt.Sprintf("refusing compose input: %s references a path outside the stack directory", key)}
-	}
-	return &composeInputError{msg: fmt.Sprintf("refusing compose input: %s of service %q references a path outside the stack directory", key, service)}
-}
-
-// check interpolates v and refuses it when it resolves outside the root.
-func (g *composeGuard) check(key, service, raw string, bases []string) error {
-	v, ok := g.interpolate(raw)
-	if !ok || v == "" {
-		return nil
-	}
-	if _, outside := g.resolve(bases, v); outside {
-		return refusal(key, service)
-	}
-	return nil
-}
-
-// walkFile checks one Compose file (absolute, inside the root) and follows its
-// in-directory include and extends targets.
-func (g *composeGuard) walkFile(abs string, bases []string, depth int) error {
-	if g.visited[abs] || len(g.visited) >= guardMaxFiles || depth > guardMaxDepth {
-		return nil
-	}
-	g.visited[abs] = true
-	rel, err := filepath.Rel(g.rootReal, abs)
-	if err != nil {
-		return nil
-	}
-	data, err := readRootedFile(g.root, rel)
-	if err != nil {
-		return nil
-	}
-	var doc map[string]any
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil // let Compose report the parse error
-	}
-
-	if err := g.walkIncludes(doc["include"], bases, depth); err != nil {
-		return err
-	}
-
-	if secrets, ok := doc["secrets"].(map[string]any); ok {
-		if err := g.checkFileEntries("secrets", secrets, bases); err != nil {
-			return err
-		}
-	}
-	if configs, ok := doc["configs"].(map[string]any); ok {
-		if err := g.checkFileEntries("configs", configs, bases); err != nil {
-			return err
-		}
-	}
-
-	services, _ := doc["services"].(map[string]any)
-	names := make([]string, 0, len(services))
-	for n := range services {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		svc, _ := services[name].(map[string]any)
-		if svc == nil {
-			continue
-		}
-		if err := g.walkService(name, svc, bases, depth); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (g *composeGuard) checkFileEntries(section string, entries map[string]any, bases []string) error {
-	names := make([]string, 0, len(entries))
-	for n := range entries {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		entry, _ := entries[name].(map[string]any)
-		if f, ok := entry["file"].(string); ok {
-			if err := g.check(section+"."+name+".file", "", f, bases); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (g *composeGuard) walkIncludes(raw any, bases []string, depth int) error {
-	list, _ := raw.([]any)
-	for _, item := range list {
-		var paths, envFiles []string
-		projectDir := ""
-		switch e := item.(type) {
-		case string:
-			paths = []string{e}
-		case map[string]any:
-			paths = stringsOf(e["path"])
-			envFiles = stringsOf(e["env_file"])
-			if pd, ok := e["project_directory"].(string); ok {
-				projectDir = pd
-			}
-		default:
-			continue
-		}
-		for _, p := range paths {
-			v, ok := g.interpolate(p)
-			if ok && isRemoteRef(v) {
-				return &composeInputError{msg: "refusing compose input: include references a remote source"}
-			}
-		}
-		for _, p := range paths {
-			if err := g.check("include.path", "", p, bases); err != nil {
-				return err
-			}
-		}
-		if projectDir != "" {
-			if err := g.check("include.project_directory", "", projectDir, bases); err != nil {
-				return err
-			}
-		}
-		for _, f := range envFiles {
-			if err := g.check("include.env_file", "", f, bases); err != nil {
-				return err
-			}
-		}
-		for _, p := range paths {
-			v, ok := g.interpolate(p)
-			if !ok || v == "" {
-				continue
-			}
-			abs, outside := g.resolve(bases, v)
-			if outside {
-				continue
-			}
-			sub := []string{filepath.Dir(abs)}
-			if projectDir != "" {
-				if pd, ok := g.interpolate(projectDir); ok && pd != "" {
-					if pabs, out := g.resolve(bases, pd); !out {
-						sub = []string{pabs}
-					}
-				}
-			}
-			if err := g.walkFile(abs, sub, depth+1); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (g *composeGuard) walkService(name string, svc map[string]any, bases []string, depth int) error {
-	if _, ok := svc["provider"]; ok {
-		return &composeInputError{msg: fmt.Sprintf("refusing compose input: service %q uses a provider", name)}
-	}
-
-	// Compose resolves a relative extends.file against the working directory of
-	// the load that reads the declaring file, which is bases: the project
-	// directory for a root file, the include's project directory for an
-	// included one, and for a file that was itself extended, that file's own
-	// directory (the loader rewrites its extends.file onto it). Everything
-	// declared in the extended service (env_file, build.context and the
-	// rest) resolves against the extended file's directory, so that file is
-	// walked with its own directory as the base.
-	switch ext := svc["extends"].(type) {
-	case map[string]any:
-		if f, ok := ext["file"].(string); ok {
-			if err := g.check("extends.file", name, f, bases); err != nil {
-				return err
-			}
-			if v, ok := g.interpolate(f); ok && v != "" {
-				if abs, outside := g.resolve(bases, v); !outside {
-					if err := g.walkFile(abs, []string{filepath.Dir(abs)}, depth+1); err != nil {
-						return err
-					}
-				}
-			}
-		}
-	}
-
-	for _, key := range []string{"env_file", "label_file"} {
-		switch v := svc[key].(type) {
-		case string:
-			if err := g.check(key, name, v, bases); err != nil {
-				return err
-			}
-		case []any:
-			for _, item := range v {
-				switch e := item.(type) {
-				case string:
-					if err := g.check(key, name, e, bases); err != nil {
-						return err
-					}
-				case map[string]any:
-					if p, ok := e["path"].(string); ok {
-						if err := g.check(key, name, p, bases); err != nil {
-							return err
-						}
-					}
-				}
-			}
-		}
-	}
-
-	switch b := svc["build"].(type) {
-	case string:
-		return g.checkBuildContext(name, b, "", bases)
-	case map[string]any:
-		ctx, _ := b["context"].(string)
-		df, _ := b["dockerfile"].(string)
-		if err := g.checkBuildContext(name, ctx, df, bases); err != nil {
-			return err
-		}
-		switch ac := b["additional_contexts"].(type) {
-		case map[string]any:
-			keys := make([]string, 0, len(ac))
-			for k := range ac {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			for _, k := range keys {
-				if s, ok := ac[k].(string); ok {
-					if err := g.checkAdditionalContext(name, s, bases); err != nil {
-						return err
-					}
-				}
-			}
-		case []any:
-			for _, item := range ac {
-				if s, ok := item.(string); ok {
-					_, val, found := strings.Cut(s, "=")
-					if !found {
-						continue
-					}
-					if err := g.checkAdditionalContext(name, val, bases); err != nil {
-						return err
-					}
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func (g *composeGuard) checkAdditionalContext(service, raw string, bases []string) error {
-	v, ok := g.interpolate(raw)
-	if !ok || v == "" || isRemoteRef(v) || strings.HasPrefix(v, "service:") || strings.HasPrefix(v, "target:") {
-		return nil
-	}
-	return g.check("build.additional_contexts", service, v, bases)
-}
-
-// checkBuildContext checks a build context and, for a local one, its
-// dockerfile path (resolved against the context, as Compose does). A remote
-// context is fetched by the daemon, so it and its dockerfile are left alone.
-func (g *composeGuard) checkBuildContext(service, rawCtx, rawDockerfile string, bases []string) error {
-	ctx, ok := g.interpolate(rawCtx)
-	if !ok {
-		return nil
-	}
-	if ctx == "" {
-		ctx = "."
-	}
-	if isRemoteRef(ctx) || strings.HasPrefix(ctx, "github.com/") {
-		return nil
-	}
-	if err := g.check("build.context", service, ctx, bases); err != nil {
-		return err
-	}
-	df, ok := g.interpolate(rawDockerfile)
-	if !ok || df == "" {
-		return nil
-	}
-	ctxAbs, _ := g.resolve(bases, ctx)
-	return g.check("build.dockerfile", service, df, []string{ctxAbs})
-}
-
-func stringsOf(v any) []string {
-	switch t := v.(type) {
-	case string:
-		return []string{t}
-	case []any:
-		var out []string
-		for _, i := range t {
-			if s, ok := i.(string); ok {
-				out = append(out, s)
-			}
-		}
-		return out
-	}
-	return nil
 }

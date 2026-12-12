@@ -84,9 +84,7 @@ func TestRegistryLogin_FailureReportsStderrAndStopsExecute(t *testing.T) {
 	const password = "s3cret-pw-value"
 	argvPath, _ := fakeLoginDocker(t, "1", "unauthorized: bad credentials")
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "app"), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mkStack(t, filepath.Join(dir, "app"))
 	cm := &ComposeManager{stacksDir: dir, composeBin: "docker", isV2: true}
 
 	err := cm.registryLogin(t.Context(), &RegistryAuth{Server: "registry.example.com", Username: "alice", Password: password}, cm.buildEnv())

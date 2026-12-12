@@ -295,9 +295,7 @@ func newIsolationManager(t *testing.T, stacks ...string) *ComposeManager {
 	t.Helper()
 	dir := t.TempDir()
 	for _, s := range stacks {
-		if err := os.MkdirAll(filepath.Join(dir, s), 0o750); err != nil {
-			t.Fatal(err)
-		}
+		mkStack(t, filepath.Join(dir, s))
 	}
 	return &ComposeManager{stacksDir: dir, composeBin: "docker", isV2: true}
 }
@@ -1488,6 +1486,10 @@ func TestCopyRegistryLogin_Spellings(t *testing.T) {
 func TestStackRegistryTexts(t *testing.T) {
 	cm := newIsolationManager(t, "app")
 	dir := filepath.Join(cm.stacksDir, "app")
+	// The helper seeds a compose file for Execute. These cases start empty.
+	if err := os.Remove(filepath.Join(dir, "compose.yaml")); err != nil {
+		t.Fatal(err)
+	}
 	write := func(name, body string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
