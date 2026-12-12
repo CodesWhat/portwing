@@ -478,14 +478,14 @@ func makeOpDir(base, stacksDir string) (string, *os.File, error) {
 	}
 	// The state directory names compose-txn, and compose-txn names the
 	// operation: each entry has to be durable before a journal in it is, the
-	// state directory's own included when this is what created it.
+	// state directory's own included when this is what created it. The
+	// operation's own entry in compose-txn is synced once it is published,
+	// below, which also flushes everything else compose-txn holds, so
+	// compose-txn is not synced a second time before that.
 	if err := mkdirAllDurable(base, 0o700); err != nil {
 		return "", nil, err
 	}
 	if err := syncDirPath(filepath.Dir(base)); err != nil {
-		return "", nil, err
-	}
-	if err := syncDirPath(base); err != nil {
 		return "", nil, err
 	}
 	for range 8 {
@@ -1224,7 +1224,11 @@ func (t *stackTxn) commit() error {
 
 // retireOpDir removes an operation directory. The journal goes first and is
 // synced, so an interrupted removal leaves a directory with no journal, which
-// recovery only deletes, and never a journal whose backups are gone.
+// recovery only deletes, and never a journal whose backups are gone. The
+// removal of the directory itself is not synced: a power loss that brings the
+// name back brings back a directory with no journal, which is that same
+// interrupted removal, and the sync would cost one fsync per transaction (and
+// one per leftover directory at startup) for nothing recovery relies on.
 func retireOpDir(opDir string) error {
 	if err := os.Remove(filepath.Join(opDir, txnJournalName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -1232,10 +1236,7 @@ func retireOpDir(opDir string) error {
 	if err := syncDirPath(opDir); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(opDir); err != nil {
-		return err
-	}
-	return syncDirPath(filepath.Dir(opDir))
+	return os.RemoveAll(opDir)
 }
 
 // rollback puts every replaced or removed file back, removes the files and
