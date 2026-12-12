@@ -67,6 +67,8 @@ func (r Route) streamsByPath() bool {
 		return true
 	}
 	return r.Is("containers", "logs") ||
+		r.Is("services", "logs") || // swarm service logs, follow-capable like the container route
+		r.Is("tasks", "logs") || // swarm task logs, likewise
 		r.Is("containers", "attach") ||
 		r.Is("containers", "attach/ws") || // a websocket stream
 		r.Is("containers", "export") || // container filesystem tar, routinely large

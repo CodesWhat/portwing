@@ -32,12 +32,16 @@ func TestStreamingClassifiesRealRoutesOnly(t *testing.T) {
 			{"GET", "/plugins/create", false},
 			{"GET", "/volumes/get", false},
 			{"GET", "/exec/start", false},
+			{"GET", "/volumes/services", false},
+			{"GET", "/volumes/tasks", false},
 
 			// Real streaming routes.
 			{"GET", "/events?since=1", true},
 			{"GET", "/containers/abc/logs?follow=1", true},
 			{"GET", "/containers/webapp/db/logs", true},
 			{"GET", "/containers/logs/logs", true},
+			{"GET", "/services/web/logs", true},
+			{"GET", "/tasks/abc/logs", true},
 			{"GET", "/containers/abc/stats", true},
 			{"GET", "/containers/abc/stats?stream=false", false},
 			{"POST", "/containers/abc/attach", true},
