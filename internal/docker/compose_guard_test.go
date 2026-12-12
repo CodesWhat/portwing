@@ -93,6 +93,10 @@ func TestGuardRefusesOutOfStackReferences(t *testing.T) {
 		{"extended file reference", "services:\n  web:\n    extends:\n      file: base.yaml\n      service: a\n", map[string]string{"base.yaml": "services:\n  a:\n    image: x\n    env_file: %OUT%/secret.env\n"}, "", `env_file of service "a"`},
 		{"COMPOSE_FILE from env", "services: {}\n", map[string]string{".env.drydock": "COMPOSE_FILE=%OUT%/x.yaml\n"}, "", `COMPOSE_FILE`},
 		{"COMPOSE_ENV_FILES from env", "services: {}\n", map[string]string{".env.drydock": "COMPOSE_ENV_FILES=%OUT%/secret.env\n"}, "", `COMPOSE_ENV_FILES`},
+		{"remote include https", "include:\n  - https://example.com/compose.yaml\n", nil, "", `remote source`},
+		{"remote include oci", "include:\n  - path: oci://example.com/x:1\n", nil, "", `remote source`},
+		{"remote include git", "include:\n  - path:\n      - git@github.com:o/r.git\n", nil, "", `remote source`},
+		{"provider service", "services:\n  db:\n    provider:\n      type: awesome\n", nil, "", `service "db" uses a provider`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

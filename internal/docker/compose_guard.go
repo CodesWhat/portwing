@@ -324,6 +324,12 @@ func (g *composeGuard) walkIncludes(raw any, bases []string, depth int) error {
 			continue
 		}
 		for _, p := range paths {
+			v, ok := g.interpolate(p)
+			if ok && isRemoteRef(v) {
+				return &composeInputError{msg: "refusing compose input: include references a remote source"}
+			}
+		}
+		for _, p := range paths {
 			if err := g.check("include.path", "", p, bases); err != nil {
 				return err
 			}
@@ -364,6 +370,10 @@ func (g *composeGuard) walkIncludes(raw any, bases []string, depth int) error {
 }
 
 func (g *composeGuard) walkService(name string, svc map[string]any, bases []string, depth int) error {
+	if _, ok := svc["provider"]; ok {
+		return &composeInputError{msg: fmt.Sprintf("refusing compose input: service %q uses a provider", name)}
+	}
+
 	switch ext := svc["extends"].(type) {
 	case map[string]any:
 		if f, ok := ext["file"].(string); ok {
