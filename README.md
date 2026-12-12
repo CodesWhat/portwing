@@ -151,7 +151,7 @@ This runs sockguard and Portwing as separate containers sharing a filtered socke
 
 services:
   sockguard:
-    image: ghcr.io/codeswhat/sockguard:3.5.3
+    image: ghcr.io/codeswhat/sockguard:3.5.4
     restart: unless-stopped
     read_only: true
     cap_drop:

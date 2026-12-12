@@ -64,7 +64,7 @@ The hardened compose file (`examples/docker-compose.with-sockguard.yml`) demonst
 ```yaml
 services:
   sockguard:
-    image: ghcr.io/codeswhat/sockguard:3.5.3
+    image: ghcr.io/codeswhat/sockguard:3.5.4
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -124,7 +124,7 @@ front.
 
 The baseline preset denies exec. The optional exec bundle requires
 [Sockguard 2.4.10 or newer](https://github.com/CodesWhat/sockguard/releases/tag/v2.4.10)
-in enforce mode (the examples pin 3.5.3, which is the recommended version; 2.4.10 is only the floor for this rule): exec create and start are refused when the target container
+in enforce mode (the examples pin 3.5.4, which is the recommended version; 2.4.10 is only the floor for this rule): exec create and start are refused when the target container
 has `com.sockguard.exec=deny`. The official Sockguard image carries this label,
 and the exec Compose bundle also sets it explicitly so custom image overrides
 retain the protection. Preserve it on the proxy and add it to other protected

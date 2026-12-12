@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/CodesWhat/sockguard",
-  "tag": "v3.5.3",
+  "tag": "v3.5.4",
   "files": {
     "sockguard.yaml": {
       "source": "app/configs/portwing.yaml",
@@ -11,5 +11,5 @@
       "sha256": "a5cec4db4322e7ae024a276472ee4f6690259738bf3f6fd9233c5b160f8f0a31"
     }
   },
-  "imageTag": "v3.5.3"
+  "imageTag": "v3.5.4"
 }
