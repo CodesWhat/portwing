@@ -96,8 +96,8 @@ func (t *stackTxn) replace(root *os.Root, staged, rel string) error {
 }
 
 // remove takes rel out of the way, keeping it as a backup. A missing file is
-// not an error. A directory is removed outright, as os.Root.Remove does, and
-// can't be put back.
+// not an error. A directory is refused: it can't be put back, and clearing the
+// env file is never a reason to delete one.
 func (t *stackTxn) remove(root *os.Root, rel string) error {
 	info, err := root.Lstat(rel)
 	if os.IsNotExist(err) {
@@ -107,7 +107,7 @@ func (t *stackTxn) remove(root *os.Root, rel string) error {
 		return err
 	}
 	if info.IsDir() {
-		return root.Remove(rel)
+		return fmt.Errorf("%q is a directory, not a file", rel)
 	}
 	backup := stackBackupName(rel)
 	if err := root.Rename(rel, backup); err != nil {

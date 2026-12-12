@@ -4,9 +4,11 @@ package docker
 
 import (
 	"context"
+	"encoding/csv"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,17 +59,38 @@ type composePlan struct {
 	projectDir  string
 	projectName string // "" means the compose files name the project
 	files       []string
-	envFiles    []string
+	// envFiles is empty on purpose when the stack has no env file: the
+	// subprocess is then told not to discover a default one (commandFor).
+	envFiles []string
 	// explicit is set on a plan the guard produced. buildCommand then passes
 	// files and envFiles as given, including an empty envFiles, instead of
 	// looking for .env.drydock itself.
 	explicit bool
 }
 
+// childEnv is the environment the subprocess gets for this plan. A plan with
+// no env files has none on purpose, and the CLI would otherwise fall back to
+// the project directory's .env, which the guard never validated, so default env
+// file discovery is switched off for the child.
+func (p *composePlan) childEnv(env []string) []string {
+	if !p.explicit || len(p.envFiles) > 0 {
+		return env
+	}
+	prefix := consts.ComposeDisableDefaultEnvFile + "="
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, prefix) {
+			out = append(out, entry)
+		}
+	}
+	return append(out, prefix+"true")
+}
+
 // guardComposeInputs loads the project the way the Compose subprocess will and
 // refuses it when anything it would read or build from lies outside the stack
 // directory, before any Compose process starts. On success it returns the
-// plan the subprocess must run.
+// plan the subprocess must run. nameFor works out the -p value ("" lets the
+// compose files name the project) from the validated compose files.
 //
 // Compose reads every file a project references with the agent's own
 // filesystem access, so those reads never pass through the Docker API policy.
@@ -92,16 +115,22 @@ type composePlan struct {
 // entries are refused: only the local resource loader is registered, and git
 // and OCI references are rejected before anything is fetched.
 //
+// A remote build context is the daemon's to fetch, but it doesn't excuse the
+// build's other local inputs: additional_contexts, an absolute dockerfile and
+// SSH key paths (each comma-separated member) are checked, cwd:// and
+// oci-layout:// values count as local paths, and a local cache_from or cache_to
+// (type=local src= or dest=) is refused.
+//
 // Deliberately not checked: bind mount sources (they reach the daemon through
-// the Docker API, where Sockguard's policy applies), remote build contexts
-// (the daemon fetches those, not the agent), and image-only services.
+// the Docker API, where Sockguard's policy applies), the remote context itself,
+// and image-only services.
 // build.ssh entries without a path forward an SSH agent (the default one is
 // the agent process's own SSH_AUTH_SOCK). That is a separate question from
 // file containment, so only explicit key paths are checked here.
 //
 // Every operation loads the project, so every operation is guarded. Any load
 // error, size cap or loader panic is a refusal with a generic reason.
-func (cm *ComposeManager) guardComposeInputs(ctx context.Context, req ComposeRequest, env []string, projectName string) (plan *composePlan, err error) {
+func (cm *ComposeManager) guardComposeInputs(ctx context.Context, req ComposeRequest, env []string, nameFor func(files []string) (string, error)) (plan *composePlan, err error) {
 	stackAbs, err := cm.resolveStackRoot(effectiveStackDir(req))
 	if err != nil {
 		return nil, refuse("the stack directory is not valid")
@@ -139,6 +168,13 @@ func (cm *ComposeManager) guardComposeInputs(ctx context.Context, req ComposeReq
 		return nil, err
 	}
 	po.ConfigPaths = files
+
+	// The project name comes from the files just validated, so a file the
+	// guard didn't select is never read for it.
+	projectName, err := nameFor(files)
+	if err != nil {
+		return nil, err
+	}
 
 	for _, opt := range []cli.ProjectOptionsFn{
 		// Every service, so a service gated behind a profile is checked before
@@ -238,9 +274,11 @@ func regularFileWithinCap(p string) bool {
 
 // selectEnvFiles picks the env files Compose reads, the way the subprocess
 // does: the stack's .env.drydock when buildCommand passes it, else the
-// COMPOSE_ENV_FILES list from the process environment, else nothing when
-// COMPOSE_DISABLE_ENV_FILE is true, else the project directory's .env. The
-// returned paths are absolute and are passed to the subprocess as --env-file.
+// COMPOSE_ENV_FILES list from the process environment (when it names at least
+// one file), else nothing when COMPOSE_DISABLE_ENV_FILE is true, else the
+// project directory's .env. The returned paths are absolute and are passed to
+// the subprocess as --env-file. When the list is empty the subprocess is told
+// not to look for a default env file itself (see composePlan.envFiles).
 func (g *composeGuard) selectEnvFiles(cm *ComposeManager, req ComposeRequest, env map[string]string) ([]string, error) {
 	var (
 		files []string
@@ -252,20 +290,25 @@ func (g *composeGuard) selectEnvFiles(cm *ComposeManager, req ComposeRequest, en
 			drydock = p
 		}
 	}
+	// The CLI splits COMPOSE_ENV_FILES on commas and drops empty entries, so
+	// "," is an empty list, and an empty list means the default rules below,
+	// the same as an unset variable.
+	var listed []string
+	for _, f := range strings.Split(env["COMPOSE_ENV_FILES"], ",") {
+		if f == "" {
+			continue
+		}
+		if !filepath.IsAbs(f) {
+			f = filepath.Join(g.projectDir, f)
+		}
+		listed = append(listed, f)
+	}
 	switch {
 	case drydock != "":
 		files = []string{drydock}
-	case env["COMPOSE_ENV_FILES"] != "":
+	case len(listed) > 0:
 		key = "COMPOSE_ENV_FILES"
-		for _, f := range strings.Split(env["COMPOSE_ENV_FILES"], ",") {
-			if f == "" {
-				continue
-			}
-			if !filepath.IsAbs(f) {
-				f = filepath.Join(g.projectDir, f)
-			}
-			files = append(files, f)
-		}
+		files = listed
 	default:
 		if v, ok := env[consts.ComposeDisableDefaultEnvFile]; ok {
 			disabled, err := strconv.ParseBool(v)
@@ -525,64 +568,226 @@ func (g *composeGuard) checkPath(key, what, name, p string) error {
 
 func (g *composeGuard) checkContainer(what, name string, spec types.ContainerSpec) error {
 	for _, f := range spec.EnvFiles {
-		if err := g.checkPath("env_file", what, name, f.Path); err != nil {
+		if err := g.checkFilePath("env_file", what, name, f.Path); err != nil {
 			return err
 		}
 	}
 	for _, f := range spec.LabelFiles {
-		if err := g.checkPath("label_file", what, name, f); err != nil {
+		if err := g.checkFilePath("label_file", what, name, f); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// checkFilePath is checkPath for a file Compose opens with the absolute
+// spelling the model keeps. The guard cleans a path lexically before it
+// resolves symlinks, but the kernel resolves ".." after the link before it, so
+// a symlink followed by ".." names a different file for each. That path is
+// refused as ambiguous.
+func (g *composeGuard) checkFilePath(key, what, name, p string) error {
+	if dotDotAfterSymlink(p) {
+		return refuse(fmt.Sprintf("%s of %s %q has a path with a symlink followed by \"..\", which is ambiguous", key, what, name))
+	}
+	return g.checkPath(key, what, name, p)
+}
+
+// dotDotAfterSymlink reports whether any ".." in the absolute path p would
+// step up from a symlink, going by the path's own spelling.
+func dotDotAfterSymlink(p string) bool {
+	if !filepath.IsAbs(p) {
+		return false
+	}
+	vol := filepath.VolumeName(p)
+	root := vol + string(filepath.Separator)
+	// prefixes holds the path of each component kept so far, spelled as given.
+	var prefixes []string
+	for _, elem := range strings.Split(strings.TrimPrefix(p, vol), string(filepath.Separator)) {
+		switch elem {
+		case "", ".":
+		case "..":
+			if len(prefixes) == 0 {
+				continue
+			}
+			top := prefixes[len(prefixes)-1]
+			prefixes = prefixes[:len(prefixes)-1]
+			if info, err := os.Lstat(top); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				return true
+			}
+		default:
+			parent := root
+			if len(prefixes) > 0 {
+				parent = prefixes[len(prefixes)-1]
+			}
+			prefixes = append(prefixes, filepath.Join(parent, elem))
+		}
+	}
+	return false
+}
+
+// buildRef is how Compose and Buildx read one build context value.
+type buildRef struct {
+	// path is the local directory the value names, "" when the daemon or
+	// another build resolves it.
+	path string
+	// dockerfileBase is set when a relative dockerfile is joined onto path.
+	dockerfileBase bool
+	// unresolved marks a plain relative value the loader should have made
+	// absolute, so its meaning is unknown.
+	unresolved bool
+}
+
+// classifyBuildRef sorts a build context value the way Compose v5's bake
+// path does (localBuildPaths): cwd:// and oci-layout:// name local
+// directories, service:, target: and docker-image: name another build or an
+// image, and URLs and git references are fetched by the daemon. Anything else
+// is a local path.
+func (g *composeGuard) classifyBuildRef(v string) buildRef {
+	switch {
+	case strings.HasPrefix(v, "cwd://"):
+		return buildRef{path: g.absFromProject(strings.TrimPrefix(v, "cwd://")), dockerfileBase: true}
+	case strings.HasPrefix(v, "oci-layout://"):
+		return buildRef{path: g.absFromProject(ociLayoutPath(strings.TrimPrefix(v, "oci-layout://")))}
+	case strings.HasPrefix(v, types.ServicePrefix), strings.HasPrefix(v, "target:"), strings.HasPrefix(v, "docker-image:"), isRemoteRef(v):
+		return buildRef{}
+	}
+	return buildRef{path: v, unresolved: true}
+}
+
+// absFromProject resolves a relative local value against the project
+// directory, which is where the subprocess runs.
+func (g *composeGuard) absFromProject(p string) string {
+	if p == "" || filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(g.projectDir, p)
+}
+
 func (g *composeGuard) checkBuild(what, name string, b *types.BuildConfig) error {
 	if b == nil {
 		return nil
 	}
-	ctx := b.Context
-	if ctx != "" && !filepath.IsAbs(ctx) {
-		// The loader leaves only remote forms unresolved: a URL, a service:
-		// reference, a git reference. The daemon fetches those, not the agent.
-		if !isRemoteBuildRef(ctx) {
+	var ctxRef buildRef
+	switch ctx := b.Context; {
+	case ctx == "":
+		ctxRef = buildRef{path: g.projectDir, dockerfileBase: true}
+	case filepath.IsAbs(ctx):
+		ctxRef = buildRef{path: ctx, dockerfileBase: true}
+	default:
+		// The loader leaves only remote forms and the Buildx cwd:// and
+		// oci-layout:// schemes unresolved. A remote context is the daemon's to
+		// fetch, but the other inputs below are still read by the agent.
+		ctxRef = g.classifyBuildRef(ctx)
+		if ctxRef.unresolved {
 			return refuseOutside("build.context", what, name)
 		}
-		return nil
 	}
-	if ctx == "" {
-		ctx = g.projectDir
-	}
-	if err := g.checkPath("build.context", what, name, ctx); err != nil {
-		return err
+	if ctxRef.path != "" {
+		if err := g.checkPath("build.context", what, name, ctxRef.path); err != nil {
+			return err
+		}
 	}
 	// The loader doesn't resolve dockerfile: Compose joins it onto the context.
 	if df := b.Dockerfile; df != "" && b.DockerfileInline == "" {
-		if !filepath.IsAbs(df) {
-			df = filepath.Join(ctx, df)
-		}
-		if err := g.checkPath("build.dockerfile", what, name, df); err != nil {
-			return err
+		switch {
+		case filepath.IsAbs(df):
+			if err := g.checkPath("build.dockerfile", what, name, df); err != nil {
+				return err
+			}
+		case ctxRef.path != "" && ctxRef.dockerfileBase:
+			if err := g.checkPath("build.dockerfile", what, name, filepath.Join(ctxRef.path, df)); err != nil {
+				return err
+			}
 		}
 	}
 	for _, k := range sortedKeys(b.AdditionalContexts) {
 		v := b.AdditionalContexts[k]
-		switch {
-		case v == "":
-		case filepath.IsAbs(v):
-			if err := g.checkPath("build.additional_contexts", what, name, v); err != nil {
+		if v == "" {
+			continue
+		}
+		ref := buildRef{path: v}
+		if !filepath.IsAbs(v) {
+			ref = g.classifyBuildRef(v)
+			if ref.unresolved {
+				return refuseOutside("build.additional_contexts", what, name)
+			}
+		}
+		if ref.path != "" {
+			if err := g.checkPath("build.additional_contexts", what, name, ref.path); err != nil {
 				return err
 			}
-		case !isRemoteBuildRef(v):
-			return refuseOutside("build.additional_contexts", what, name)
 		}
 	}
 	for _, key := range b.SSH {
-		if err := g.checkPath("build.ssh", what, name, key.Path); err != nil {
-			return err
+		// Compose hands each comma-separated member to Buildx as its own path.
+		for _, member := range strings.Split(key.Path, ",") {
+			if member == "" {
+				continue
+			}
+			if err := g.checkPath("build.ssh", what, name, g.absFromProject(member)); err != nil {
+				return err
+			}
+		}
+	}
+	for _, c := range []struct{ key, attr string }{{"build.cache_from", "src"}, {"build.cache_to", "dest"}} {
+		list := b.CacheFrom
+		if c.attr == "dest" {
+			list = b.CacheTo
+		}
+		for _, entry := range list {
+			if localCacheEntry(entry, c.attr) {
+				return refuse(fmt.Sprintf("%s of %s %q uses a local cache directory (type=local %s=), which the stack guard can't confine", c.key, what, name, c.attr))
+			}
 		}
 	}
 	return nil
+}
+
+var (
+	ociDigestSuffix = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*:[0-9a-fA-F]{32,}$`)
+	ociTagSuffix    = regexp.MustCompile(`^[\w][\w.-]{0,127}$`)
+)
+
+// ociLayoutPath strips the optional ":tag" and "@digest" from an oci-layout://
+// value, leaving the directory path, the way Compose v5.8.1 does.
+func ociLayoutPath(p string) string {
+	if i := strings.LastIndex(p, "@"); i >= 0 && ociDigestSuffix.MatchString(p[i+1:]) {
+		p = p[:i]
+	}
+	if i := strings.LastIndex(p, ":"); i >= 0 && !isWindowsDrivePath(p, i) && ociTagSuffix.MatchString(p[i+1:]) {
+		p = p[:i]
+	}
+	return p
+}
+
+func isWindowsDrivePath(p string, colon int) bool {
+	if colon != 1 || len(p) < 3 || (p[2] != '/' && p[2] != '\\') {
+		return false
+	}
+	c := p[0]
+	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
+// localCacheEntry reports whether a cache_from or cache_to entry is a local
+// cache with the given attribute (src for imports, dest for exports). Entries
+// are CSV like Buildx reads them. An entry that doesn't parse is treated as
+// local when it says so, rather than trusted.
+func localCacheEntry(entry, attr string) bool {
+	r := csv.NewReader(strings.NewReader(entry))
+	r.LazyQuotes = true
+	fields, err := r.Read()
+	if err != nil {
+		fields = strings.Split(entry, ",")
+	}
+	attrs := make(map[string]string, len(fields))
+	for _, f := range fields {
+		k, v, ok := strings.Cut(f, "=")
+		if !ok {
+			continue
+		}
+		attrs[strings.ToLower(strings.Trim(k, "\" \t"))] = strings.Trim(v, "\" \t")
+	}
+	return strings.EqualFold(attrs["type"], "local") && attrs[attr] != ""
 }
 
 // isRemoteRef reports whether v names something Compose fetches rather than
@@ -597,15 +802,6 @@ func isRemoteRef(v string) bool {
 	}
 	base, _, _ := strings.Cut(lower, "#")
 	return strings.HasSuffix(base, ".git")
-}
-
-// isRemoteBuildRef reports whether a build context value the loader left
-// unresolved is a form the daemon, not the agent, resolves.
-func isRemoteBuildRef(v string) bool {
-	if strings.HasPrefix(v, types.ServicePrefix) {
-		return true
-	}
-	return isRemoteRef(v)
 }
 
 func envMapOf(env []string) map[string]string {

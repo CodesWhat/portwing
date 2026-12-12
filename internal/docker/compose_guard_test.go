@@ -65,7 +65,7 @@ func guardReq() ComposeRequest { return ComposeRequest{Operation: "up", StackNam
 // environment and the given project name.
 func runGuard(t *testing.T, cm *ComposeManager, req ComposeRequest, projectName string) (*composePlan, error) {
 	t.Helper()
-	return cm.guardComposeInputs(t.Context(), req, cm.buildEnv(), projectName)
+	return cm.guardComposeInputs(t.Context(), req, cm.buildEnv(), func([]string) (string, error) { return projectName, nil })
 }
 
 type guardCase struct {
@@ -356,7 +356,7 @@ func TestGuardFailsClosed(t *testing.T) {
 		cm, _, _ := guardFixture(t, "services: {}\n", nil)
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		if _, err := cm.guardComposeInputs(ctx, guardReq(), cm.buildEnv(), ""); !errors.Is(err, context.Canceled) {
+		if _, err := cm.guardComposeInputs(ctx, guardReq(), cm.buildEnv(), func([]string) (string, error) { return "", nil }); !errors.Is(err, context.Canceled) {
 			t.Fatalf("err = %v, want context.Canceled", err)
 		}
 	})

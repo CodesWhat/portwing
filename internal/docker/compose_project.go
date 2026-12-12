@@ -224,6 +224,69 @@ func (cm *ComposeManager) projectNameFor(ctx context.Context, stackDir, projectD
 	if err != nil {
 		return "", fmt.Errorf("checking compose project name: %w", err)
 	}
+	return cm.projectNameGiven(ctx, stackDir, projectDir, declared)
+}
+
+// projectNameForFiles is projectNameFor for the compose files the input guard
+// validated, instead of the default discovery list. A read or parse failure is
+// a generic refusal: it never carries a YAML diagnostic, which could quote a
+// file the request has no business reading.
+func (cm *ComposeManager) projectNameForFiles(ctx context.Context, stackDir, projectDir string, files []string) (string, error) {
+	declared, err := declaresNameInFiles(files)
+	if err != nil {
+		return "", err
+	}
+	return cm.projectNameGiven(ctx, stackDir, projectDir, declared)
+}
+
+// declaresNameInFiles reports whether any of the validated compose files sets
+// a top-level "name:". Each file is read whole, under the guard's size limit.
+func declaresNameInFiles(files []string) (bool, error) {
+	declared := false
+	for _, file := range files {
+		data, err := readCappedFile(file, guardMaxFileBytes)
+		if err != nil {
+			return false, refuse("a compose file could not be read to find the project name")
+		}
+		name, err := composeFileName(data)
+		if err != nil {
+			return false, refuse("a compose file could not be parsed to find the project name")
+		}
+		if name != "" {
+			declared = true
+		}
+	}
+	return declared, nil
+}
+
+// readCappedFile reads a regular file in full, refusing one over limit bytes
+// instead of returning a prefix of it.
+func readCappedFile(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("file exceeds %d bytes", limit)
+	}
+	return data, nil
+}
+
+// projectNameGiven is the part of projectNameFor after the compose files have
+// been scanned for an explicit name.
+func (cm *ComposeManager) projectNameGiven(ctx context.Context, stackDir, projectDir string, declared bool) (string, error) {
 	if declared {
 		return "", nil
 	}

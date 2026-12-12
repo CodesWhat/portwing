@@ -264,12 +264,12 @@ type ComposeManager struct {
 	apiVersion   string
 	dockerSocket string
 
-	// stackLocks holds one reference-counted semaphore per active stack directory
-	// (canonical, cleaned, absolute path), not per StackName: file and
-	// process operations are keyed by directory, so the lock must be too, or
-	// two requests naming the same directory under different StackNames can
-	// interleave. Entries are removed after the final owner or waiter
-	// releases them.
+	// stackLocks holds one reference-counted shared/exclusive lock per active
+	// stack directory (canonical, cleaned, absolute path), not per StackName:
+	// file and process operations are keyed by directory, so the lock must be
+	// too, or two requests naming the same directory under different
+	// StackNames can interleave. Entries are removed after the final holder or
+	// waiter releases them.
 	stackLocksMu sync.Mutex
 	stackLocks   map[string]*stackLockEntry
 
@@ -282,9 +282,30 @@ type ComposeManager struct {
 	adoptionLogged sync.Map
 }
 
+// stackLockEntry is a reader/writer lock that waiters can abandon on context
+// cancellation. A request takes the lock exclusively for its own stack
+// directory and shared for each ancestor, so a parent excludes its descendants
+// while siblings under one parent run together. A waiting exclusive request
+// holds back new shared ones, so a busy parent can't starve a parent operation.
 type stackLockEntry struct {
-	sem  chan struct{}
-	refs int
+	refs           int // holders and waiters; the entry is dropped at zero
+	readers        int
+	writer         bool
+	writersWaiting int
+	// changed is closed and replaced whenever the entry's state changes.
+	changed chan struct{}
+}
+
+func (e *stackLockEntry) available(shared bool) bool {
+	if shared {
+		return !e.writer && e.writersWaiting == 0
+	}
+	return !e.writer && e.readers == 0
+}
+
+func (e *stackLockEntry) broadcast() {
+	close(e.changed)
+	e.changed = make(chan struct{})
 }
 
 // NewComposeManager creates a ComposeManager. It auto-detects whether the
@@ -351,10 +372,21 @@ func (cm *ComposeManager) detectCompose() {
 	cm.isV2 = true
 }
 
-// lockStack acquires the per-stack-directory semaphore and returns a release
-// function. The key must be a canonical directory path. Canceled waiters drop
-// their references immediately without disturbing the owner or other waiters.
+// lockStack acquires the exclusive per-stack-directory lock and returns a
+// release function. The key must be a canonical directory path. Canceled
+// waiters drop their references immediately without disturbing the holders or
+// other waiters.
 func (cm *ComposeManager) lockStack(ctx context.Context, stackDirKey string) (func(), error) {
+	return cm.acquireStack(ctx, stackDirKey, false)
+}
+
+// lockStackShared is lockStack for a shared hold: any number of shared holders
+// of one key coexist, and none coexists with an exclusive holder.
+func (cm *ComposeManager) lockStackShared(ctx context.Context, stackDirKey string) (func(), error) {
+	return cm.acquireStack(ctx, stackDirKey, true)
+}
+
+func (cm *ComposeManager) acquireStack(ctx context.Context, key string, shared bool) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -362,33 +394,59 @@ func (cm *ComposeManager) lockStack(ctx context.Context, stackDirKey string) (fu
 	if cm.stackLocks == nil {
 		cm.stackLocks = make(map[string]*stackLockEntry)
 	}
-	entry := cm.stackLocks[stackDirKey]
+	entry := cm.stackLocks[key]
 	if entry == nil {
-		entry = &stackLockEntry{sem: make(chan struct{}, 1)}
-		cm.stackLocks[stackDirKey] = entry
+		entry = &stackLockEntry{changed: make(chan struct{})}
+		cm.stackLocks[key] = entry
 	}
 	entry.refs++
+	if !shared {
+		entry.writersWaiting++
+	}
+	// dropReference runs with stackLocksMu held.
+	dropReference := func() {
+		entry.refs--
+		if entry.refs == 0 && cm.stackLocks[key] == entry {
+			delete(cm.stackLocks, key)
+		}
+	}
+	for !entry.available(shared) {
+		changed := entry.changed
+		cm.stackLocksMu.Unlock()
+		select {
+		case <-changed:
+			cm.stackLocksMu.Lock()
+		case <-ctx.Done():
+			cm.stackLocksMu.Lock()
+			if !shared {
+				entry.writersWaiting--
+			}
+			entry.broadcast()
+			dropReference()
+			cm.stackLocksMu.Unlock()
+			return nil, ctx.Err()
+		}
+	}
+	if shared {
+		entry.readers++
+	} else {
+		entry.writersWaiting--
+		entry.writer = true
+	}
 	cm.stackLocksMu.Unlock()
 
-	releaseReference := func() {
+	unlock := func() {
 		cm.stackLocksMu.Lock()
-		entry.refs--
-		if entry.refs == 0 && cm.stackLocks[stackDirKey] == entry {
-			delete(cm.stackLocks, stackDirKey)
+		if shared {
+			entry.readers--
+		} else {
+			entry.writer = false
 		}
+		entry.broadcast()
+		dropReference()
 		cm.stackLocksMu.Unlock()
 	}
-	select {
-	case entry.sem <- struct{}{}:
-	case <-ctx.Done():
-		releaseReference()
-		return nil, ctx.Err()
-	}
-	unlock := func() {
-		<-entry.sem
-		releaseReference()
-	}
-	// Cancellation and a free slot can become ready together.
+	// Cancellation and a free lock can become ready together.
 	if err := ctx.Err(); err != nil {
 		unlock()
 		return nil, err
@@ -398,9 +456,10 @@ func (cm *ComposeManager) lockStack(ctx context.Context, stackDirKey string) (fu
 
 // stackLockChain returns the lock keys for the stack at stackDirKey: every
 // directory from the first one below STACKS_DIR down to the stack itself,
-// root-first. STACKS_DIR is not locked, since that would serialize every stack.
-// Taking the keys in this one order is what keeps a parent's and a child's
-// requests from deadlocking.
+// root-first, so the stack is the last key. STACKS_DIR is not locked, since
+// that would serialize every stack, and validateRequest refuses a stack that
+// resolves to it. Taking the keys in this one order is what keeps a parent's
+// and a child's requests from deadlocking.
 func (cm *ComposeManager) stackLockChain(stackDirKey string) []string {
 	chain := []string{stackDirKey}
 	base, err := canonicalStackLockPath(cm.stacksDir)
@@ -413,8 +472,10 @@ func (cm *ComposeManager) stackLockChain(stackDirKey string) []string {
 	return chain
 }
 
-// lockStackChain locks the stack directory and each of its ancestors below
-// STACKS_DIR, root-first, and returns one function that releases them all. A
+// lockStackChain locks the stack directory exclusively and each of its
+// ancestors below STACKS_DIR shared, root-first, and returns one function that
+// releases them all. A parent's request therefore excludes its descendants and
+// theirs excludes it, while sibling stacks under one parent run together. A
 // failure on any one (a canceled wait) releases the ones already held.
 func (cm *ComposeManager) lockStackChain(ctx context.Context, stackDirKey string) (func(), error) {
 	var unlocks []func()
@@ -423,8 +484,13 @@ func (cm *ComposeManager) lockStackChain(ctx context.Context, stackDirKey string
 			unlocks[i]()
 		}
 	}
-	for _, key := range cm.stackLockChain(stackDirKey) {
-		unlock, err := cm.lockStack(ctx, key)
+	chain := cm.stackLockChain(stackDirKey)
+	for i, key := range chain {
+		lock := cm.lockStackShared
+		if i == len(chain)-1 {
+			lock = cm.lockStack
+		}
+		unlock, err := lock(ctx, key)
 		if err != nil {
 			release()
 			return nil, err
@@ -541,15 +607,16 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	if err != nil {
 		return &ComposeResponse{Success: false, Error: fmt.Sprintf("resolving project dir: %v", err)}, nil
 	}
-	projectName, err := cm.projectNameFor(ctx, effectiveStackDir(req), projectDir)
-	if err != nil {
-		return &ComposeResponse{Success: false, Error: err.Error()}, nil
+	// The project name is worked out from the compose files the guard validates,
+	// so nothing outside that list is read for it.
+	nameFor := func(files []string) (string, error) {
+		return cm.projectNameForFiles(ctx, effectiveStackDir(req), projectDir, files)
 	}
 
 	// Refuse stack file references outside the stack directory before any
 	// Compose (or docker login) process starts. Every operation loads the
 	// project, so every operation is checked, after the files are written.
-	plan, err := cm.guardComposeInputs(ctx, req, env, projectName)
+	plan, err := cm.guardComposeInputs(ctx, req, env, nameFor)
 	if err != nil {
 		var refused *composeInputError
 		if errors.As(err, &refused) {
@@ -578,7 +645,7 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
 
-	cmd.Env = env
+	cmd.Env = plan.childEnv(env)
 
 	// stdout and stderr share one limiter so the combined capture is bounded,
 	// not each stream up to the cap independently.
@@ -681,6 +748,11 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 	if _, err := cm.resolveStackRoot(stackDir); err != nil {
 		return "", fmt.Errorf("invalid stack path: %w", err)
 	}
+	// The stacks directory itself is not a stack: it is no one's ancestor lock,
+	// so an operation on it would share no lock with the stacks below it.
+	if filepath.Clean(stackDir) == "." {
+		return "", errStackIsStacksDir
+	}
 	targets := make(map[string]string, len(req.Files)+1)
 	cleaned := make([]string, 0, len(req.Files)+1)
 	for relPath := range req.Files {
@@ -722,8 +794,14 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("stack path is not accessible within stacks directory")
 	}
+	// A symlink inside the stacks directory can point back at it.
+	if lockKey == physicalBase {
+		return "", errStackIsStacksDir
+	}
 	return lockKey, nil
 }
+
+var errStackIsStacksDir = fmt.Errorf("invalid stack path: the stack directory is the stacks directory itself")
 
 func rootedStackLockPath(root *os.Root, base, relative string) (string, error) {
 	current, suffix := relative, ""

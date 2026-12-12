@@ -172,7 +172,7 @@ func TestRemoveEnvFileErrorPaths(t *testing.T) {
 			wantErr: "opening stacks directory",
 		},
 		{
-			name: "non-empty .env.drydock directory fails to remove",
+			name: "non-empty .env.drydock directory is refused",
 			setup: func(t *testing.T) string {
 				dir := t.TempDir()
 				env := filepath.Join(dir, "app", ".env.drydock")
@@ -185,7 +185,19 @@ func TestRemoveEnvFileErrorPaths(t *testing.T) {
 				return dir
 			},
 			req:     ComposeRequest{StackName: "app"},
-			wantErr: "directory not empty",
+			wantErr: "is a directory",
+		},
+		{
+			name: "empty .env.drydock directory is refused, not deleted",
+			setup: func(t *testing.T) string {
+				dir := t.TempDir()
+				if err := os.MkdirAll(filepath.Join(dir, "app", ".env.drydock"), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				return dir
+			},
+			req:     ComposeRequest{StackName: "app"},
+			wantErr: "is a directory",
 		},
 	}
 	for _, tt := range tests {
