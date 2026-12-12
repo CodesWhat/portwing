@@ -107,7 +107,7 @@ const expectedFloors = new Map([
   ["./internal/metrics", [90, 83.04]],
   ["./internal/pool", [50, 80]],
   ["./internal/protocol", [100, 100]],
-  ["./internal/sandbox", [0, 0]],
+  ["./internal/sandbox", [90, 82]],
 ]);
 
 function productionPackagePaths() {

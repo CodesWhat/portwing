@@ -14,12 +14,19 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// landlockVersionSyscall asks the kernel for its Landlock ABI version. It is a
+// var so a test can feed Probe the results a kernel without Landlock returns.
+var landlockVersionSyscall = func() (uintptr, unix.Errno) {
+	r, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION)
+	return r, errno
+}
+
 // Probe returns the Landlock ABI version the running kernel supports. ok is
 // false when Landlock can't be used: the syscall is missing (ENOSYS, a kernel
 // before 5.13), the kernel was built without it or it is absent from the LSM
 // list (EOPNOTSUPP), or it reports a nonsense version.
 func Probe() (abi int, ok bool) {
-	r, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION)
+	r, errno := landlockVersionSyscall()
 	if errno != 0 || int(r) < 1 {
 		return 0, false
 	}
@@ -52,9 +59,7 @@ func RestrictAndExecReport(p Policy, argv0 string, argv, env []string, onSkipped
 	if err != nil {
 		return err
 	}
-	if onSkipped != nil && len(skipped) > 0 {
-		onSkipped(skipped)
-	}
+	reportSkipped(onSkipped, skipped)
 	for _, fds := range [][]int{p.ReadExecFDs, p.ReadFDs, p.ReadWriteFDs} {
 		for _, fd := range fds {
 			_ = unix.Close(fd)
@@ -66,12 +71,23 @@ func RestrictAndExecReport(p Policy, argv0 string, argv, env []string, onSkipped
 	return syscall.Exec(argv0, argv, env)
 }
 
+// reportSkipped hands the skipped policy paths to onSkipped, when there is a
+// callback and at least one path.
+func reportSkipped(onSkipped func(skipped []string), skipped []string) {
+	if onSkipped != nil && len(skipped) > 0 {
+		onSkipped(skipped)
+	}
+}
+
+// closeRange is unix.CloseRange behind a var so a test can fail it.
+var closeRange = unix.CloseRange
+
 // closeInheritedFDs marks every descriptor from 3 up close-on-exec, so nothing
 // the launcher inherited reaches the program it execs. Compose would otherwise
 // keep, say, a readable credential file or a connected socket the launcher was
 // started with, and the ruleset can't take that back. It fails closed.
 func closeInheritedFDs() error {
-	if err := unix.CloseRange(3, ^uint(0), unix.CLOSE_RANGE_CLOEXEC); err != nil {
+	if err := closeRange(3, ^uint(0), unix.CLOSE_RANGE_CLOEXEC); err != nil {
 		return fmt.Errorf("sandbox: marking inherited descriptors close-on-exec: %w", err)
 	}
 	return nil

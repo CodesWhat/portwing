@@ -276,18 +276,24 @@ jobs:
             mcover: 100
           - name: sandbox
             package: ./internal/sandbox
-            # MUT-SANDBOX: measure first; ratchet after MUT-SANDBOX's first
-            # run. The floors are the most the gate accepts (0 and 0) until a
-            # real run says what they should be, so this leg gates nothing yet.
-            # Landlock only exists on Linux and the enforcement tests re-exec
-            # the test binary, so it can only be measured here, never on the
-            # Mac. Dispatch it alone with packages=internal/sandbox. The
-            # coefficient matches the other packages whose coverage gather is
-            # around a second (mcp, metrics) and is a first guess: a leg that
-            # reports mostly TIMED OUT mutants wants a larger one.
+            # MUT-SANDBOX: first measured in run 48957729154 (Linux, Landlock
+            # ABI 8): efficacy 87.50% (28 killed, 4 lived), mutator coverage
+            # 84.21%. The tests added after it kill the three Probe survivors
+            # and cover the skipped-path report and close_range error path.
+            # What's left is one equivalent mutant (rights.go `abi >
+            # maxKnownABI` clamp) and two error paths that only run in the
+            # post-restrict child, so efficacy is floored at 90 and mcover at
+            # the measured value minus 2. docs/quality/mutation-equivalents.md
+            # has the per-mutant reasons. Landlock only exists on Linux and
+            # the enforcement tests re-exec the test binary, so it can only be
+            # measured here, never on the Mac. Dispatch it alone with
+            # packages=internal/sandbox. The coefficient matches the other
+            # packages whose coverage gather is around a second (mcp,
+            # metrics). A leg that reports mostly TIMED OUT mutants wants a
+            # larger one.
             timeout_coefficient: 10
-            efficacy: 0
-            mcover: 0
+            efficacy: 90.00
+            mcover: 82.00
           # internal/banner/gen is generator-only and has no mutation target.
           # internal/integration is integration-test-only and has no production package.
 
@@ -965,11 +971,13 @@ jobs:
               ./internal/pool|pool|50.00|40
               ./internal/protocol|protocol|100|40
           - group: sandbox
-            # MUT-SANDBOX: unmeasured. A floor of 0 never warns; set it from
-            # the first run, as the gating row's floor is.
+            # MUT-SANDBOX: the 6 extra mutators are unmeasured. Run
+            # 48957729154 was a scoped dispatch, which skips them, so the
+            # group floor stays 0 (it never warns) until a full run measures
+            # them. The row's package floor is the gating leg's efficacy.
             floor: 0
             packages: |
-              ./internal/sandbox|sandbox|0
+              ./internal/sandbox|sandbox|90.00
 
     steps:
       - name: Harden Runner
