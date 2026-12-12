@@ -37,7 +37,7 @@ func (g *groupGuard) cancelTime() (time.Time, bool) {
 	return g.cancelledAt, g.cancelled
 }
 
-// runInProcessGroup runs cmd in its own process group and returns only after
+// runInProcessGroupWith runs cmd in its own process group and returns only after
 // the leader has exited and no live member of the group is left. "docker
 // compose" (v2) runs Compose as a child of the Docker CLI, so signalling or
 // killing only the process we started would leave Compose running while the
@@ -53,7 +53,7 @@ func (g *groupGuard) cancelTime() (time.Time, bool) {
 // measured from the cancellation, whether or not the leader has exited by
 // then, and the group gets SIGKILL when it has passed. With no cancellation
 // the same bound applies after the leader exits.
-func runInProcessGroup(cmd *exec.Cmd) error {
+func runInProcessGroupWith(cmd *exec.Cmd, onStart func(pid int)) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	grace := composeStopGrace
@@ -66,6 +66,9 @@ func runInProcessGroup(cmd *exec.Cmd) error {
 
 	if err := cmd.Start(); err != nil {
 		return err
+	}
+	if onStart != nil {
+		onStart(cmd.Process.Pid)
 	}
 	pgid := cmd.Process.Pid
 

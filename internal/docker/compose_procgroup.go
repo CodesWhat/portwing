@@ -5,6 +5,7 @@ package docker
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"sync"
 	"syscall"
 	"time"
@@ -13,6 +14,10 @@ import (
 // Portwing builds for linux and darwin only (see .goreleaser.yml). The
 // platform-specific runInProcessGroup lives in compose_procgroup_linux.go and
 // compose_procgroup_other.go.
+
+// runInProcessGroup runs cmd in its own process group, as runInProcessGroupWith
+// with no start hook.
+func runInProcessGroup(cmd *exec.Cmd) error { return runInProcessGroupWith(cmd, nil) }
 
 var (
 	// composeWaitDelaySlack keeps os/exec's WaitDelay behind the group SIGKILL:

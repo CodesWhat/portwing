@@ -307,5 +307,7 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 	cmd.ExtraFiles = []*os.File{r, l.stack}
 	cmd.Args = append([]string{cm.sandbox.self, "compose-exec", "--", execs.program()}, cmd.Args[1:]...)
 	cmd.Path = cm.sandbox.self
-	return runInProcessGroup(cmd)
+	// Record the group so a restarted agent's sweep keeps this scratch while
+	// Compose is still building.
+	return runInProcessGroupWith(cmd, l.op.recordOwner)
 }

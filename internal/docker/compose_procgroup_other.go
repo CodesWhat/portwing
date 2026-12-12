@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// runInProcessGroup runs cmd in its own process group. This is the non-Linux
+// runInProcessGroupWith runs cmd in its own process group. This is the non-Linux
 // (darwin, dev-only) variant with a weaker guarantee than Linux: there is no
 // /proc to find group members and no way to keep the leader's PGID reserved
 // after it is reaped. So on cancellation the group gets SIGTERM and then
@@ -26,7 +26,7 @@ import (
 // few instructions between the two calls, needs a cancellation whose grace
 // expires at that instant, and the PGID must be reused by then. Darwin is a
 // dev-only build target, so this is left as is.
-func runInProcessGroup(cmd *exec.Cmd) error {
+func runInProcessGroupWith(cmd *exec.Cmd, onStart func(pid int)) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	grace := composeStopGrace
@@ -43,6 +43,9 @@ func runInProcessGroup(cmd *exec.Cmd) error {
 
 	if err := cmd.Start(); err != nil {
 		return err
+	}
+	if onStart != nil {
+		onStart(cmd.Process.Pid)
 	}
 	err := cmd.Wait()
 	g.finish()

@@ -746,7 +746,8 @@ func ensureScratchRoot() (string, error) {
 // between the checks and the removal. Everything after that goes through a
 // rooted handle on the verified directory. An entry is removed only when it is
 // a real directory owned by this uid on the same device as the root, is older
-// than composeTmpMaxAge and nobody holds its lock. The removal never crosses
+// than composeTmpMaxAge, nobody holds its lock and the process group recorded
+// in its owner.json (see composeOwnerAlive) is gone. The removal never crosses
 // onto another device, so a volume mounted inside it is left alone. It returns
 // the number removed.
 func sweepComposeTmpDirs(now time.Time) int {
@@ -819,6 +820,13 @@ func sweepComposeTmpDirs(now time.Time) int {
 		}
 		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 			// Held by a live operation (or unreadable): not ours to remove.
+			_ = lock.Close()
+			continue
+		}
+		if pgid, alive := composeOwnerAlive(root, name); alive {
+			// The agent that held the lock is gone, but its Compose child (or a
+			// Buildx worker in its group) is still using this scratch.
+			slog.Info("compose temp sweep: keeping the scratch of a live build", "dir", filepath.Join(rootPath, name), "pgid", pgid)
 			_ = lock.Close()
 			continue
 		}
