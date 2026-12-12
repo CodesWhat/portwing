@@ -308,6 +308,14 @@ type ComposeManager struct {
 	// SSH_AUTH_SOCK.
 	sandbox       composeSandbox
 	allowSSHAgent bool
+	// txnDir holds the journals and backups of open stack file transactions
+	// (see WithTxnDir). Empty keeps them in a temporary directory.
+	txnDir string
+	// txnPending maps a stack's directory, below the stacks directory, to the
+	// operation directory of a transaction that could not be rolled back. The
+	// stack takes no operation until it has been (see checkTxnPending).
+	txnMu      sync.Mutex
+	txnPending map[string]string
 }
 
 // stackLockEntry is a reader/writer lock that waiters can abandon on context
@@ -626,6 +634,9 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	if err := ctx.Err(); err != nil {
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
+	if err := cm.checkTxnPending(stackDirKey); err != nil {
+		return &ComposeResponse{Success: false, Error: err.Error()}, nil
+	}
 
 	// One Compose executable decides the version check and the launch: its
 	// identity is taken here, after the wait for the lock (an upgrade during the
@@ -747,8 +758,6 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		}
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
-	txn.commit()
-
 	if login != nil {
 		if err := cm.registryLogin(ctx, login, env); err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
@@ -787,6 +796,12 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		projectDir:   plan.projectDir,
 		dockerConfig: configDir,
 		compose:      composeID,
+		// The new files become the stack's revision only once the process is
+		// about to start, and the backups go once it has. A login, an identity
+		// check, the policy or the start itself failing leaves the previous
+		// files in place.
+		beforeStart: txn.mark,
+		started:     txn.discard,
 	})
 	cancelled := err != nil && ctx.Err() != nil
 
@@ -1187,14 +1202,17 @@ func (cm *ComposeManager) writeStackFiles(req ComposeRequest) error {
 		txn.rollback()
 		return err
 	}
-	txn.commit()
+	if err := txn.commit(); err != nil {
+		txn.rollback()
+		return err
+	}
 	return nil
 }
 
 // writeStackFilesTxn is writeStackFiles with the replaced files recorded in
 // txn, so the caller can still undo the whole update with txn.rollback. On an
-// error it has staged nothing the caller needs to clean up, but may leave
-// applied changes in txn for the caller to roll back.
+// error it may leave journaled temp files and applied changes in txn, which
+// the caller's rollback removes.
 func (cm *ComposeManager) writeStackFilesTxn(req ComposeRequest, txn *stackTxn) error {
 	writes, err := cm.prepareStackWrites(req)
 	if err != nil {
@@ -1203,7 +1221,7 @@ func (cm *ComposeManager) writeStackFilesTxn(req ComposeRequest, txn *stackTxn) 
 	if err := os.MkdirAll(cm.stacksDir, 0o750); err != nil {
 		return fmt.Errorf("creating stacks directory: %w", err)
 	}
-	root, err := txn.open(cm.stacksDir)
+	root, err := txn.open(cm)
 	if err != nil {
 		return fmt.Errorf("opening stacks directory: %w", err)
 	}
@@ -1213,35 +1231,38 @@ func (cm *ComposeManager) writeStackFilesTxn(req ComposeRequest, txn *stackTxn) 
 			return fmt.Errorf("writing %q: %w", w.rel, err)
 		}
 	}
-	own, err := cm.rootedPath(effectiveStackDir(req), ".")
+	lexical, err := cm.rootedPath(effectiveStackDir(req), ".")
 	if err != nil {
 		return fmt.Errorf("resolving stack directory: %w", err)
 	}
-	txn.own = own
-	for _, w := range writes {
-		txn.noteMissingDirs(root, filepath.Dir(w.rel))
+	if err := txn.setOwn(effectiveStackDir(req)); err != nil {
+		return fmt.Errorf("resolving stack directory: %w", err)
+	}
+	if lexical != txn.own {
+		return fmt.Errorf("resolving stack directory: %q is an alias for %q", lexical, txn.own)
 	}
 
-	staged := make([]string, 0, len(writes))
-	cleanup := func() {
-		for _, tmp := range staged {
-			_ = root.Remove(tmp)
-		}
-	}
-	for _, w := range writes {
-		tmp, err := stageRootedFile(root, w.rel, w.data, w.mode)
+	files := make([]txnFile, len(writes))
+	for i, w := range writes {
+		rel, err := filepath.Rel(txn.own, w.rel)
 		if err != nil {
-			cleanup()
 			return fmt.Errorf("writing %q: %w", w.rel, err)
 		}
-		staged = append(staged, tmp)
+		files[i] = txnFile{rel: rel, staged: true}
+	}
+	first, err := txn.begin(files)
+	if err != nil {
+		return fmt.Errorf("preparing the update: %w", err)
 	}
 	for i, w := range writes {
-		if err := txn.replace(root, staged[i], w.rel); err != nil {
-			cleanup()
+		if err := txn.stageFile(txn.changes[first+i], w.data, w.mode); err != nil {
 			return fmt.Errorf("writing %q: %w", w.rel, err)
 		}
-		staged[i] = ""
+	}
+	for i, w := range writes {
+		if err := txn.replace(txn.changes[first+i]); err != nil {
+			return fmt.Errorf("writing %q: %w", w.rel, err)
+		}
 	}
 	return nil
 }
@@ -1301,21 +1322,30 @@ func stageRootedFile(root *os.Root, name string, data []byte, mode os.FileMode) 
 	}
 	for range 8 {
 		tmp := filepath.Join(filepath.Dir(name), "."+filepath.Base(name)+".portwing-"+stagingSuffix())
-		f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		err := stageNamedFile(root, tmp, data, mode)
 		if os.IsExist(err) {
 			continue
 		}
 		if err != nil {
 			return "", err
 		}
-		err = writeStaged(f, data, mode)
-		if err != nil {
-			_ = root.Remove(tmp)
-			return "", err
-		}
 		return tmp, nil
 	}
 	return "", fmt.Errorf("could not create a unique temp file for %q", name)
+}
+
+// stageNamedFile creates the temp file tmp, which must not exist, with the
+// given mode and content. A file it fails to write is removed again.
+func stageNamedFile(root *os.Root, tmp string, data []byte, mode os.FileMode) error {
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := writeStaged(f, data, mode); err != nil {
+		_ = root.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func writeAndClose(f *os.File, data []byte, mode os.FileMode) error {
@@ -1324,6 +1354,12 @@ func writeAndClose(f *os.File, data []byte, mode os.FileMode) error {
 		return fmt.Errorf("setting permissions: %w", err)
 	}
 	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	// The staged bytes have to be on disk before the rename that publishes
+	// them, or a crash can leave the new name on empty or partial content.
+	if err := txnFsync(f); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -1400,25 +1436,41 @@ func (cm *ComposeManager) removeEnvFile(req ComposeRequest) error {
 		txn.rollback()
 		return err
 	}
-	txn.commit()
+	if err := txn.commit(); err != nil {
+		txn.rollback()
+		return err
+	}
 	return nil
 }
 
 // removeEnvFileTxn is removeEnvFile with the removal recorded in txn, so the
 // caller can put the file back with txn.rollback.
 func (cm *ComposeManager) removeEnvFileTxn(req ComposeRequest, txn *stackTxn) error {
-	rel, err := cm.rootedPath(effectiveStackDir(req), ".env.drydock")
-	if err != nil {
+	if _, err := cm.rootedPath(effectiveStackDir(req), ".env.drydock"); err != nil {
 		return err
 	}
-	root, err := txn.open(cm.stacksDir)
+	root, err := txn.open(cm)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return fmt.Errorf("opening stacks directory: %w", err)
 	}
-	return txn.remove(root, rel)
+	if err := txn.setOwn(effectiveStackDir(req)); err != nil {
+		return err
+	}
+	// A stack reached through an alias is rolled back where its files are.
+	info, err := root.Lstat(filepath.Join(txn.own, ".env.drydock"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return fmt.Errorf("%q is a directory, not a file", ".env.drydock")
+	}
+	return txn.removeFile(".env.drydock")
 }
 
 // statRootedEnvFile reports the absolute path of the stack's .env.drydock file

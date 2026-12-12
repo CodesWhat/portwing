@@ -234,6 +234,35 @@ type composeLaunch struct {
 	dockerConfig string
 	// compose is the Compose identity the operation's version check approved.
 	compose composeBinaryID
+	// beforeStart runs after every check that can refuse the launch, right
+	// before the process starts, and refuses the launch with its error. started
+	// runs once the process has started.
+	beforeStart func() error
+	started     func()
+}
+
+// beforeLaunch runs beforeStart.
+func (l composeLaunch) beforeLaunch() error {
+	if l.beforeStart == nil {
+		return nil
+	}
+	return l.beforeStart()
+}
+
+// onStart is the start hook of the process group: record, when set, then
+// started.
+func (l composeLaunch) onStart(record func(int)) func(int) {
+	if record == nil && l.started == nil {
+		return nil
+	}
+	return func(pid int) {
+		if record != nil {
+			record(pid)
+		}
+		if l.started != nil {
+			l.started()
+		}
+	}
 }
 
 // runCompose runs cmd in its own process group. Without a scratch dir the
@@ -255,7 +284,10 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 		if err := cm.verifyComposeIdentity(l.compose); err != nil {
 			return err
 		}
-		return runInProcessGroup(cmd)
+		if err := l.beforeLaunch(); err != nil {
+			return err
+		}
+		return runInProcessGroupWith(cmd, l.onStart(nil))
 	}
 	if l.stack == nil {
 		return errors.New("the Compose sandbox needs the pinned stack directory")
@@ -307,7 +339,10 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 	cmd.ExtraFiles = []*os.File{r, l.stack}
 	cmd.Args = append([]string{cm.sandbox.self, "compose-exec", "--", execs.program()}, cmd.Args[1:]...)
 	cmd.Path = cm.sandbox.self
+	if err := l.beforeLaunch(); err != nil {
+		return err
+	}
 	// Record the group so a restarted agent's sweep keeps this scratch while
 	// Compose is still building.
-	return runInProcessGroupWith(cmd, l.op.recordOwner)
+	return runInProcessGroupWith(cmd, l.onStart(l.op.recordOwner))
 }
