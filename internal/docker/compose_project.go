@@ -3,9 +3,11 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -161,16 +163,25 @@ func readRootedFile(root *os.Root, name string) ([]byte, error) {
 }
 
 // composeFileName returns the top-level "name" of a compose file: the value of
-// the root mapping's name key when it is a non-empty string, otherwise "". An
-// empty document has no name. Invalid YAML, or a root that isn't a mapping, is
-// an error.
+// the root mapping's name key when it is a non-empty string, otherwise "". A
+// file can hold several YAML documents, and like compose-go's loader this reads
+// every one: the last non-empty name wins. An empty document has no name.
+// Invalid YAML, or a root that isn't a mapping, is an error.
 func composeFileName(data []byte) (string, error) {
-	var doc map[string]any
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return "", err
+	var found string
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	for {
+		var doc map[string]any
+		if err := decoder.Decode(&doc); err != nil {
+			if errors.Is(err, io.EOF) {
+				return found, nil
+			}
+			return "", err
+		}
+		if name, _ := doc["name"].(string); strings.TrimSpace(name) != "" {
+			found = strings.TrimSpace(name)
+		}
 	}
-	name, _ := doc["name"].(string)
-	return strings.TrimSpace(name), nil
 }
 
 // hasLegacyDeployment reports whether containers already exist from a stack

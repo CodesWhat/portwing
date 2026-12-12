@@ -20,7 +20,13 @@ import (
 // The zero value is ready to use. commit and rollback are no-ops once either
 // has run, which lets a caller defer rollback and commit on the success path.
 type stackTxn struct {
-	root    *os.Root
+	root *os.Root
+	// own is the stack's own directory, relative to the stacks directory. Only
+	// directories at or below it are rolled back: the request holds that
+	// directory's lock exclusively, but only shares the locks of the
+	// directories above it, where a sibling stack may be deploying into the
+	// same parent right now. Those parents are left in place, empty.
+	own     string
 	changes []stackChange
 	dirs    []string
 	seen    map[string]bool
@@ -46,9 +52,10 @@ func (t *stackTxn) open(dir string) (*os.Root, error) {
 }
 
 // noteMissingDirs records the directories of dir that don't exist yet, so a
-// rollback removes them again.
+// rollback removes them again. Directories above the stack's own are never
+// recorded, since a sibling may be using them (see stackTxn.own).
 func (t *stackTxn) noteMissingDirs(root *os.Root, dir string) {
-	if dir == "." || dir == "" {
+	if dir == "." || dir == "" || t.own == "" {
 		return
 	}
 	cur := ""
@@ -57,6 +64,9 @@ func (t *stackTxn) noteMissingDirs(root *os.Root, dir string) {
 			continue
 		}
 		cur = filepath.Join(cur, component)
+		if !pathWithin(t.own, cur) {
+			continue
+		}
 		if _, err := root.Lstat(cur); err == nil || t.seen[cur] {
 			continue
 		}

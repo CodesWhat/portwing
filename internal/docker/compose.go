@@ -285,27 +285,62 @@ type ComposeManager struct {
 // stackLockEntry is a reader/writer lock that waiters can abandon on context
 // cancellation. A request takes the lock exclusively for its own stack
 // directory and shared for each ancestor, so a parent excludes its descendants
-// while siblings under one parent run together. A waiting exclusive request
-// holds back new shared ones, so a busy parent can't starve a parent operation.
+// while siblings under one parent run together.
+//
+// Grants are in arrival order. A request is granted only when every request
+// queued before it has been, so a steady stream of parent requests can't hold
+// back a child that arrived earlier, nor the reverse. Consecutive shared
+// requests at the head of the queue are granted together.
 type stackLockEntry struct {
-	refs           int // holders and waiters; the entry is dropped at zero
-	readers        int
-	writer         bool
-	writersWaiting int
-	// changed is closed and replaced whenever the entry's state changes.
-	changed chan struct{}
+	refs    int // holders and waiters; the entry is dropped at zero
+	readers int
+	writer  bool
+	queue   []*stackLockWaiter
 }
 
-func (e *stackLockEntry) available(shared bool) bool {
-	if shared {
-		return !e.writer && e.writersWaiting == 0
+type stackLockWaiter struct {
+	shared bool
+	// granted is set under stackLocksMu, and ready is closed, once the waiter
+	// holds the lock.
+	granted bool
+	ready   chan struct{}
+}
+
+// grant hands the lock to the waiters at the head of the queue that can have
+// it: a run of shared requests when no writer holds it, or a single exclusive
+// request when nothing holds it. It stops at the first waiter that can't be
+// granted, which keeps arrival order.
+func (e *stackLockEntry) grant() {
+	for len(e.queue) > 0 {
+		w := e.queue[0]
+		if w.shared {
+			if e.writer {
+				return
+			}
+			e.readers++
+		} else {
+			if e.writer || e.readers > 0 {
+				return
+			}
+			e.writer = true
+		}
+		w.granted = true
+		close(w.ready)
+		e.queue[0] = nil
+		e.queue = e.queue[1:]
 	}
-	return !e.writer && e.readers == 0
 }
 
-func (e *stackLockEntry) broadcast() {
-	close(e.changed)
-	e.changed = make(chan struct{})
+// abandon removes a waiter that gave up, then grants whatever its departure
+// let through.
+func (e *stackLockEntry) abandon(w *stackLockWaiter) {
+	for i, q := range e.queue {
+		if q == w {
+			e.queue = append(e.queue[:i], e.queue[i+1:]...)
+			break
+		}
+	}
+	e.grant()
 }
 
 // NewComposeManager creates a ComposeManager. It auto-detects whether the
@@ -396,13 +431,10 @@ func (cm *ComposeManager) acquireStack(ctx context.Context, key string, shared b
 	}
 	entry := cm.stackLocks[key]
 	if entry == nil {
-		entry = &stackLockEntry{changed: make(chan struct{})}
+		entry = &stackLockEntry{}
 		cm.stackLocks[key] = entry
 	}
 	entry.refs++
-	if !shared {
-		entry.writersWaiting++
-	}
 	// dropReference runs with stackLocksMu held.
 	dropReference := func() {
 		entry.refs--
@@ -410,31 +442,6 @@ func (cm *ComposeManager) acquireStack(ctx context.Context, key string, shared b
 			delete(cm.stackLocks, key)
 		}
 	}
-	for !entry.available(shared) {
-		changed := entry.changed
-		cm.stackLocksMu.Unlock()
-		select {
-		case <-changed:
-			cm.stackLocksMu.Lock()
-		case <-ctx.Done():
-			cm.stackLocksMu.Lock()
-			if !shared {
-				entry.writersWaiting--
-			}
-			entry.broadcast()
-			dropReference()
-			cm.stackLocksMu.Unlock()
-			return nil, ctx.Err()
-		}
-	}
-	if shared {
-		entry.readers++
-	} else {
-		entry.writersWaiting--
-		entry.writer = true
-	}
-	cm.stackLocksMu.Unlock()
-
 	unlock := func() {
 		cm.stackLocksMu.Lock()
 		if shared {
@@ -442,9 +449,30 @@ func (cm *ComposeManager) acquireStack(ctx context.Context, key string, shared b
 		} else {
 			entry.writer = false
 		}
-		entry.broadcast()
+		entry.grant()
 		dropReference()
 		cm.stackLocksMu.Unlock()
+	}
+
+	w := &stackLockWaiter{shared: shared, ready: make(chan struct{})}
+	entry.queue = append(entry.queue, w)
+	entry.grant()
+	cm.stackLocksMu.Unlock()
+
+	select {
+	case <-w.ready:
+	case <-ctx.Done():
+		cm.stackLocksMu.Lock()
+		if w.granted {
+			// The grant won the race with the cancellation: release it.
+			cm.stackLocksMu.Unlock()
+			unlock()
+			return nil, ctx.Err()
+		}
+		entry.abandon(w)
+		dropReference()
+		cm.stackLocksMu.Unlock()
+		return nil, ctx.Err()
 	}
 	// Cancellation and a free lock can become ready together.
 	if err := ctx.Err(); err != nil {
@@ -1084,6 +1112,11 @@ func (cm *ComposeManager) writeStackFilesTxn(req ComposeRequest, txn *stackTxn) 
 			return fmt.Errorf("writing %q: %w", w.rel, err)
 		}
 	}
+	own, err := cm.rootedPath(effectiveStackDir(req), ".")
+	if err != nil {
+		return fmt.Errorf("resolving stack directory: %w", err)
+	}
+	txn.own = own
 	for _, w := range writes {
 		txn.noteMissingDirs(root, filepath.Dir(w.rel))
 	}
@@ -1245,6 +1278,13 @@ func mkdirRootedNoSymlinks(root *os.Root, dir string) error {
 			return fmt.Errorf("checking directory %q: %w", current, err)
 		}
 		if err := root.Mkdir(current, 0o750); err != nil {
+			// A sibling stack deploying into the same parent can create it
+			// first. That's fine when what's there is a real directory.
+			if os.IsExist(err) {
+				if info, statErr := root.Lstat(current); statErr == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+					continue
+				}
+			}
 			return fmt.Errorf("creating directory %q: %w", current, err)
 		}
 	}

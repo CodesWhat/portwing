@@ -29,6 +29,10 @@ const (
 	// guardMaxBases bounds the include and extends directories the guard tracks
 	// while it works out which files the loader opened.
 	guardMaxBases = 256
+
+	// guardMaxLstatPath is the length at which a path can no longer be Lstat'd
+	// on any supported OS (Linux PATH_MAX is 4096 with the NUL).
+	guardMaxLstatPath = 4096
 )
 
 // composeInputError is the refusal the compose input guard returns. Execute
@@ -152,6 +156,13 @@ func (cm *ComposeManager) guardComposeInputs(ctx context.Context, req ComposeReq
 	envFiles, err := g.selectEnvFiles(cm, req, envMap)
 	if err != nil {
 		return nil, err
+	}
+
+	// A plan with no env files tells the child not to discover one (childEnv),
+	// so the guard loads the project with that same setting: an interpolation
+	// of COMPOSE_DISABLE_ENV_FILE then resolves identically in both.
+	if len(envFiles) == 0 {
+		envMap[consts.ComposeDisableDefaultEnvFile] = "true"
 	}
 
 	po, err := cli.NewProjectOptions(nil, cli.WithEnv(envSliceOf(envMap)), cli.WithWorkingDirectory(g.projectDir))
@@ -599,27 +610,57 @@ func dotDotAfterSymlink(p string) bool {
 		return false
 	}
 	vol := filepath.VolumeName(p)
-	root := vol + string(filepath.Separator)
-	// prefixes holds the path of each component kept so far, spelled as given.
-	var prefixes []string
-	for _, elem := range strings.Split(strings.TrimPrefix(p, vol), string(filepath.Separator)) {
+	rest := strings.TrimPrefix(p, vol)
+	if !hasDotDotComponent(rest) {
+		return false
+	}
+	sep := string(filepath.Separator)
+	// kept is the text of the path kept so far, spelled as given, and ends
+	// holds where each kept component stops in it. One buffer and one offset
+	// per component keep the memory linear in the path's length.
+	kept := make([]byte, 0, len(p))
+	kept = append(kept, vol...)
+	ends := make([]int, 0, 16)
+	for rest != "" {
+		var elem string
+		elem, rest, _ = strings.Cut(rest, sep)
 		switch elem {
 		case "", ".":
 		case "..":
-			if len(prefixes) == 0 {
+			if len(ends) == 0 {
 				continue
 			}
-			top := prefixes[len(prefixes)-1]
-			prefixes = prefixes[:len(prefixes)-1]
-			if info, err := os.Lstat(top); err == nil && info.Mode()&os.ModeSymlink != 0 {
-				return true
+			top := kept[:ends[len(ends)-1]]
+			ends = ends[:len(ends)-1]
+			// A path past the OS limit can't be a symlink: Lstat fails on it.
+			if len(top) < guardMaxLstatPath {
+				if info, err := os.Lstat(string(top)); err == nil && info.Mode()&os.ModeSymlink != 0 {
+					return true
+				}
+			}
+			if len(ends) == 0 {
+				kept = kept[:len(vol)]
+			} else {
+				kept = kept[:ends[len(ends)-1]]
 			}
 		default:
-			parent := root
-			if len(prefixes) > 0 {
-				parent = prefixes[len(prefixes)-1]
-			}
-			prefixes = append(prefixes, filepath.Join(parent, elem))
+			kept = append(kept, sep...)
+			kept = append(kept, elem...)
+			ends = append(ends, len(kept))
+		}
+	}
+	return false
+}
+
+// hasDotDotComponent reports whether any component of p is "..". It doesn't
+// allocate.
+func hasDotDotComponent(p string) bool {
+	sep := string(filepath.Separator)
+	for p != "" {
+		var elem string
+		elem, p, _ = strings.Cut(p, sep)
+		if elem == ".." {
+			return true
 		}
 	}
 	return false
