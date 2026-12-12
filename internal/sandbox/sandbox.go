@@ -49,6 +49,14 @@ type Policy struct {
 	// same way ReadFDs are built from the descriptor itself: no execute, no
 	// device nodes. Each is closed before exec.
 	ReadWriteFDs []int `json:"read_write_fds,omitempty"`
+	// StatusFD is an inherited descriptor, the write end of a pipe the caller
+	// reads, on which the launcher reports a failure to set up or exec instead
+	// of only exiting non-zero: it writes the error's errno and a short message,
+	// and nothing when the exec goes through. The launcher marks it
+	// close-on-exec, so a successful exec closes it and the caller reads end of
+	// file. Zero is none. It is not closed before the exec and is not granted
+	// any access.
+	StatusFD int `json:"status_fd,omitempty"`
 	// Debug makes the launcher report the policy paths it skipped for not
 	// existing. The caller sets it here, out of band, instead of through the
 	// environment: an environment variable would also reach the program the
@@ -86,7 +94,13 @@ func (p Policy) validate() error {
 			if fd < 3 {
 				return fmt.Errorf("sandbox: %s descriptor %d is not an inherited descriptor", group.name, fd)
 			}
+			if p.StatusFD != 0 && fd == p.StatusFD {
+				return fmt.Errorf("sandbox: %s descriptor %d is the status descriptor", group.name, fd)
+			}
 		}
+	}
+	if p.StatusFD != 0 && p.StatusFD < 3 {
+		return fmt.Errorf("sandbox: status_fd descriptor %d is not an inherited descriptor", p.StatusFD)
 	}
 	return nil
 }

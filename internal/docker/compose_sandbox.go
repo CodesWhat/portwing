@@ -569,10 +569,17 @@ func uniquePaths(paths []string) []string {
 // must match composeExecStackDirFD in cmd/portwing.
 const composeSandboxStackFD = 4
 
+// composeSandboxStatusFD is the descriptor the launcher's status pipe is passed
+// as (the third extra file). The policy names it, and the launcher marks it
+// close-on-exec and reports a failure on it. It is fixed, ahead of the verified
+// executables, because the launcher has to know it before it decodes the
+// policy.
+const composeSandboxStatusFD = 5
+
 // composeSandboxExecFDBase is the descriptor the first verified executable is
-// passed as to the launcher: the extra files after the policy (3) and the stack
-// directory (4), in the order of sandboxExecs.all.
-const composeSandboxExecFDBase = 5
+// passed as to the launcher: the extra files after the policy (3), the stack
+// directory (4) and the status pipe (5), in the order of sandboxExecs.all.
+const composeSandboxExecFDBase = 6
 
 // pinStackDir opens the validated stack directory and returns the descriptor.
 // stackDirKey is the physical stack path validateRequest returned. It is opened

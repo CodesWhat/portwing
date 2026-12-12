@@ -5,10 +5,15 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
+	"os"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/codeswhat/portwing/internal/sandbox"
 )
@@ -343,4 +348,113 @@ func TestWithoutEnv(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("withoutEnv = %q, want %q", got, want)
 	}
+}
+
+// statusPipe returns a descriptor for the launcher's status pipe, a duplicate of
+// the write end so the launcher can close its own, and the read end.
+func statusPipe(t *testing.T) (fd int, read *os.File) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dup, err := unix.FcntlInt(w.Fd(), unix.F_DUPFD, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	t.Cleanup(func() { _ = r.Close() })
+	return dup, r
+}
+
+func readStatus(t *testing.T, r *os.File) string {
+	t.Helper()
+	data, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestComposeExecReportsAFailureOnTheStatusDescriptor(t *testing.T) {
+	fd, r := statusPipe(t)
+	stubComposeExecRestrict(t, fmt.Errorf("add rule: %w", syscall.ENOSYS))
+	var stderr bytes.Buffer
+	code := runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), &stderr)
+	if code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	want := fmt.Sprintf("%d add rule: %v\n", int(syscall.ENOSYS), syscall.ENOSYS)
+	if got := readStatus(t, r); got != want {
+		t.Fatalf("status = %q, want %q", got, want)
+	}
+}
+
+func TestComposeExecMarksTheStatusDescriptorCloseOnExec(t *testing.T) {
+	fd, r := statusPipe(t)
+	var flags int
+	old := composeExecRestrict
+	composeExecRestrict = func(sandbox.Policy, string, []string, []string, func([]string)) error {
+		var err error
+		flags, err = unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
+		if err != nil {
+			t.Error(err)
+		}
+		return errors.New("stub exec")
+	}
+	t.Cleanup(func() { composeExecRestrict = old })
+	var stderr bytes.Buffer
+	runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), &stderr)
+	if flags&unix.FD_CLOEXEC == 0 {
+		t.Fatal("the status descriptor was still inheritable when the launcher reached its exec")
+	}
+	if got := readStatus(t, r); !strings.HasSuffix(got, " stub exec\n") {
+		t.Fatalf("status = %q", got)
+	}
+}
+
+func TestComposeExecReportsAPolicyThatCantBeDecoded(t *testing.T) {
+	fd, r := statusPipe(t)
+	call := stubComposeExecRestrict(t, nil)
+	var stderr bytes.Buffer
+	code := runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d,"nonsense":true}`, fd)), &stderr)
+	if code != 1 || *call != nil {
+		t.Fatalf("exit %d, sandbox called %v", code, *call != nil)
+	}
+	if got := readStatus(t, r); !strings.Contains(got, "invalid policy") {
+		t.Fatalf("status = %q, want the decoding failure", got)
+	}
+}
+
+func TestComposeExecReportsALauncherSetupFailureBeforeTheSandbox(t *testing.T) {
+	fd, r := statusPipe(t)
+	call := stubComposeExecRestrict(t, nil)
+	var stderr bytes.Buffer
+	code := runComposeExec([]string{"--", "/nonexistent/portwing-compose-exec-test"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), &stderr)
+	if code != 1 || *call != nil {
+		t.Fatalf("exit %d, sandbox called %v", code, *call != nil)
+	}
+	if got := readStatus(t, r); !strings.Contains(got, "portwing-compose-exec-test") {
+		t.Fatalf("status = %q, want the lookup failure", got)
+	}
+}
+
+func TestComposeExecReportsAnUnavailableSandbox(t *testing.T) {
+	fd, r := statusPipe(t)
+	stubComposeExecRestrict(t, sandbox.ErrUnavailable)
+	var stderr bytes.Buffer
+	runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), &stderr)
+	if got := readStatus(t, r); !strings.Contains(got, "landlock is unavailable") {
+		t.Fatalf("status = %q", got)
+	}
+}
+
+func TestComposeExecIgnoresAStatusDescriptorItCantUse(t *testing.T) {
+	for _, fd := range []int{0, 1, 2, composeExecPolicyFD, 9999, -1} {
+		if s := openComposeExecStatus(fd); s.f != nil {
+			t.Errorf("fd %d was taken as a status descriptor", fd)
+		}
+	}
+	// Reporting on none writes nothing and doesn't panic.
+	composeExecStatus{}.report(errors.New("nobody to tell"))
 }

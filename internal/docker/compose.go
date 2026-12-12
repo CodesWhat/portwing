@@ -310,6 +310,17 @@ type ComposeManager struct {
 	// SSH_AUTH_SOCK.
 	sandbox       composeSandbox
 	allowSSHAgent bool
+	// txnDir holds the journals and backups of open stack file transactions
+	// (see WithTxnDir). Empty keeps them in a temporary directory.
+	txnDir string
+	// txnPending maps the operation directory of a transaction that could not
+	// be finished to its stack's directory, below the stacks directory. The
+	// stacks it overlaps take no operation until it has been (see
+	// lockStackAdmitted). txnUnknown holds the ones whose journal could not be
+	// read, so their stack isn't known: no stack takes one until they are read.
+	txnMu      sync.Mutex
+	txnPending map[string]string
+	txnUnknown map[string]bool
 }
 
 // stackLockEntry is a reader/writer lock that waiters can abandon on context
@@ -632,7 +643,13 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	// root-first. Compose files in a parent stack can include or extend files in
 	// a child stack's directory, so a parent's validation and a child's rewrite
 	// must not interleave.
-	unlock, err := cm.lockStackChain(ctx, stackDirKey)
+	//
+	// A stack whose or whose neighbors' earlier update could not be rolled back
+	// is refused here, after that rollback has been retried under its own locks.
+	unlock, err := cm.lockStackAdmitted(ctx, stackDirKey)
+	if errors.Is(err, errTxnUnresolved) {
+		return &ComposeResponse{Success: false, Error: err.Error()}, nil
+	}
 	if err != nil {
 		return &ComposeResponse{Success: false, Error: fmt.Sprintf("waiting for stack: %v", err)}, nil
 	}
@@ -666,15 +683,17 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	// update leaves the previous stack on disk.
 	var txn stackTxn
 	defer txn.rollback() // no-op once committed
-	if req.Files != nil || len(req.EnvVars) > 0 {
-		if err := cm.writeStackFilesTxn(req, &txn); err != nil {
-			return &ComposeResponse{Success: false, Error: fmt.Sprintf("writing stack files: %v", err)}, nil
-		}
-	}
-
-	if req.ClearEnvFile {
-		if err := cm.removeEnvFileTxn(req, &txn); err != nil {
-			return &ComposeResponse{Success: false, Error: fmt.Sprintf("clearing env file: %v", err)}, nil
+	// An empty files object with no env vars writes nothing, so it takes no
+	// part in the update. Uploads and the env file's removal are one plan, so
+	// the whole request is checked, and every backup it needs is made, before
+	// the first file changes.
+	if len(req.Files) > 0 || len(req.EnvVars) > 0 || req.ClearEnvFile {
+		if err := cm.updateStackTxn(req, &txn); err != nil {
+			prefix := "writing stack files"
+			if len(req.Files) == 0 && len(req.EnvVars) == 0 {
+				prefix = "clearing env file"
+			}
+			return &ComposeResponse{Success: false, Error: fmt.Sprintf("%s: %v", prefix, err)}, nil
 		}
 	}
 
@@ -784,7 +803,6 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	if err := pinnedDirIs(stack, projectDir); err != nil {
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
-	txn.commit()
 
 	if login != nil {
 		if err := cm.registryLoginAs(ctx, login, env, dockerID); err != nil {
@@ -817,7 +835,9 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 
 	// The run returns only once the subprocess and its whole process group are
 	// gone, so the per-stack lock stays held until then even when the request
-	// is cancelled.
+	// is cancelled. launchErr is set from the start hook, which runCompose has
+	// finished with by then.
+	var launchErr error
 	err = cm.runCompose(cmd, composeLaunch{
 		op:           op,
 		stack:        stack,
@@ -825,6 +845,18 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		dockerConfig: configDir,
 		compose:      composeID,
 		docker:       dockerID,
+		ctx:          ctx,
+		// The new files become the stack's revision once the process is known
+		// to be running, and the backups go then. Until then the journal says
+		// applying: a login, an identity check, the policy, the start or the
+		// launcher's own setup failing, and a crash anywhere before the
+		// journal is promoted, leave the previous files to be put back.
+		beforeStart: txn.prepare,
+		started: func() {
+			if err := txn.launched(); err != nil {
+				launchErr = err
+			}
+		},
 	})
 	cancelled := err != nil && ctx.Err() != nil
 
@@ -846,6 +878,17 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 			Error:   err.Error(),
 
 			Cancelled: cancelled,
+		}, nil
+	}
+
+	if launchErr != nil {
+		// Compose ran on the new files but the update couldn't be recorded as
+		// committed. The files stay and the stack is held until recovery has
+		// read the journal.
+		return &ComposeResponse{
+			Success: false,
+			Output:  output,
+			Error:   fmt.Sprintf("the update started but could not be recorded as committed: %v", launchErr),
 		}, nil
 	}
 
@@ -1225,24 +1268,50 @@ func (cm *ComposeManager) writeStackFiles(req ComposeRequest) error {
 		txn.rollback()
 		return err
 	}
-	txn.commit()
+	if err := txn.commit(); err != nil {
+		txn.rollback()
+		return err
+	}
 	return nil
 }
 
 // writeStackFilesTxn is writeStackFiles with the replaced files recorded in
 // txn, so the caller can still undo the whole update with txn.rollback. On an
-// error it has staged nothing the caller needs to clean up, but may leave
-// applied changes in txn for the caller to roll back.
+// error it may leave journaled temp files and applied changes in txn, which
+// the caller's rollback removes.
 func (cm *ComposeManager) writeStackFilesTxn(req ComposeRequest, txn *stackTxn) error {
-	writes, err := cm.prepareStackWrites(req)
-	if err != nil {
+	return cm.applyStackTxn(req, txn, true, false)
+}
+
+// updateStackTxn applies everything a request changes in its stack, the
+// uploaded files and the removal of the env file, as one plan.
+func (cm *ComposeManager) updateStackTxn(req ComposeRequest, txn *stackTxn) error {
+	return cm.applyStackTxn(req, txn, len(req.Files) > 0 || len(req.EnvVars) > 0, req.ClearEnvFile)
+}
+
+// applyStackTxn journals and applies the request's uploads when upload is set,
+// and the removal of its .env.drydock when clearEnv is, in one plan: the whole
+// plan is checked against the limits and every backup it needs is made before
+// the first file is staged, so a request that is too large for one transaction
+// changes nothing.
+func (cm *ComposeManager) applyStackTxn(req ComposeRequest, txn *stackTxn, upload, clearEnv bool) error {
+	var writes []stackWrite
+	if upload {
+		var err error
+		if writes, err = cm.prepareStackWrites(req); err != nil {
+			return err
+		}
+		if err := mkdirAllDurable(cm.stacksDir, 0o750); err != nil {
+			return fmt.Errorf("creating stacks directory: %w", err)
+		}
+	} else if _, err := cm.rootedPath(effectiveStackDir(req), ".env.drydock"); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(cm.stacksDir, 0o750); err != nil {
-		return fmt.Errorf("creating stacks directory: %w", err)
-	}
-	root, err := txn.open(cm.stacksDir)
+	root, err := txn.open(cm)
 	if err != nil {
+		if !upload && os.IsNotExist(err) {
+			return nil
+		}
 		return fmt.Errorf("opening stacks directory: %w", err)
 	}
 
@@ -1251,35 +1320,62 @@ func (cm *ComposeManager) writeStackFilesTxn(req ComposeRequest, txn *stackTxn) 
 			return fmt.Errorf("writing %q: %w", w.rel, err)
 		}
 	}
-	own, err := cm.rootedPath(effectiveStackDir(req), ".")
-	if err != nil {
-		return fmt.Errorf("resolving stack directory: %w", err)
-	}
-	txn.own = own
-	for _, w := range writes {
-		txn.noteMissingDirs(root, filepath.Dir(w.rel))
+	if upload {
+		lexical, err := cm.rootedPath(effectiveStackDir(req), ".")
+		if err != nil {
+			return fmt.Errorf("resolving stack directory: %w", err)
+		}
+		if err := txn.setOwn(effectiveStackDir(req)); err != nil {
+			return fmt.Errorf("resolving stack directory: %w", err)
+		}
+		if lexical != txn.own {
+			return fmt.Errorf("resolving stack directory: %q is an alias for %q", lexical, txn.own)
+		}
+	} else if err := txn.setOwn(effectiveStackDir(req)); err != nil {
+		return err
 	}
 
-	staged := make([]string, 0, len(writes))
-	cleanup := func() {
-		for _, tmp := range staged {
-			_ = root.Remove(tmp)
-		}
-	}
-	for _, w := range writes {
-		tmp, err := stageRootedFile(root, w.rel, w.data, w.mode)
+	files := make([]txnFile, len(writes), len(writes)+1)
+	for i, w := range writes {
+		rel, err := filepath.Rel(txn.own, w.rel)
 		if err != nil {
-			cleanup()
 			return fmt.Errorf("writing %q: %w", w.rel, err)
 		}
-		staged = append(staged, tmp)
+		files[i] = txnFile{rel: rel, staged: true}
+	}
+	if clearEnv {
+		// A stack reached through an alias is rolled back where its files are.
+		info, err := root.Lstat(filepath.Join(txn.own, ".env.drydock"))
+		switch {
+		case err == nil && info.IsDir():
+			return fmt.Errorf("%q is a directory, not a file", ".env.drydock")
+		case err == nil:
+			files = append(files, txnFile{rel: ".env.drydock"})
+		case !os.IsNotExist(err):
+			return err
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	first, err := txn.begin(files)
+	if err != nil {
+		return fmt.Errorf("preparing the update: %w", err)
 	}
 	for i, w := range writes {
-		if err := txn.replace(root, staged[i], w.rel); err != nil {
-			cleanup()
+		if err := txn.stageFile(txn.changes[first+i], w.data, w.mode); err != nil {
 			return fmt.Errorf("writing %q: %w", w.rel, err)
 		}
-		staged[i] = ""
+	}
+	for i, w := range writes {
+		if err := txn.replace(txn.changes[first+i]); err != nil {
+			return fmt.Errorf("writing %q: %w", w.rel, err)
+		}
+	}
+	if len(txn.changes) > first+len(writes) {
+		if err := txn.unlink(txn.changes[first+len(writes)]); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1339,21 +1435,30 @@ func stageRootedFile(root *os.Root, name string, data []byte, mode os.FileMode) 
 	}
 	for range 8 {
 		tmp := filepath.Join(filepath.Dir(name), "."+filepath.Base(name)+".portwing-"+stagingSuffix())
-		f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		err := stageNamedFile(root, tmp, data, mode)
 		if os.IsExist(err) {
 			continue
 		}
 		if err != nil {
 			return "", err
 		}
-		err = writeStaged(f, data, mode)
-		if err != nil {
-			_ = root.Remove(tmp)
-			return "", err
-		}
 		return tmp, nil
 	}
 	return "", fmt.Errorf("could not create a unique temp file for %q", name)
+}
+
+// stageNamedFile creates the temp file tmp, which must not exist, with the
+// given mode and content. A file it fails to write is removed again.
+func stageNamedFile(root *os.Root, tmp string, data []byte, mode os.FileMode) error {
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := writeStaged(f, data, mode); err != nil {
+		_ = root.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func writeAndClose(f *os.File, data []byte, mode os.FileMode) error {
@@ -1362,6 +1467,12 @@ func writeAndClose(f *os.File, data []byte, mode os.FileMode) error {
 		return fmt.Errorf("setting permissions: %w", err)
 	}
 	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	// The staged bytes have to be on disk before the rename that publishes
+	// them, or a crash can leave the new name on empty or partial content.
+	if err := txnFsync(f); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -1438,25 +1549,17 @@ func (cm *ComposeManager) removeEnvFile(req ComposeRequest) error {
 		txn.rollback()
 		return err
 	}
-	txn.commit()
+	if err := txn.commit(); err != nil {
+		txn.rollback()
+		return err
+	}
 	return nil
 }
 
 // removeEnvFileTxn is removeEnvFile with the removal recorded in txn, so the
 // caller can put the file back with txn.rollback.
 func (cm *ComposeManager) removeEnvFileTxn(req ComposeRequest, txn *stackTxn) error {
-	rel, err := cm.rootedPath(effectiveStackDir(req), ".env.drydock")
-	if err != nil {
-		return err
-	}
-	root, err := txn.open(cm.stacksDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("opening stacks directory: %w", err)
-	}
-	return txn.remove(root, rel)
+	return cm.applyStackTxn(req, txn, false, true)
 }
 
 // statRootedEnvFile reports the absolute path of the stack's .env.drydock file

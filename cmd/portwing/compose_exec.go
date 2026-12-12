@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,9 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/codeswhat/portwing/internal/sandbox"
 )
@@ -37,10 +41,16 @@ var composeExecRestrict = sandbox.RestrictAndExecReport
 //	portwing compose-exec -- <program> [args...]
 //
 // It reads a JSON sandbox.Policy from descriptor 3, confines itself to that
-// policy and execs the program. A descriptor the policy lists in read_exec_fds,
+// policy and execs the program. When the policy names a status descriptor
+// (status_fd, the caller passes it as descriptor 5), the launcher marks it
+// close-on-exec before anything else and, on any failure from there on, writes
+// one line to it, the errno and the message, before it exits: a successful exec
+// closes it with nothing written, which is how the caller learns the program
+// started. A policy that can't be read still reports, when the status
+// descriptor can be found in it. A descriptor the policy lists in read_exec_fds,
 // read_fds or read_write_fds (the caller passes the stack directory as
-// descriptor 4, in read_write_fds, and each approved executable after it, in
-// read_exec_fds) becomes a ReadExec, Read or ReadWrite rule and is closed, and every other inherited descriptor is marked close-on-exec, so
+// descriptor 4, in read_write_fds, and each approved executable from descriptor
+// 6 on, in read_exec_fds) becomes a ReadExec, Read or ReadWrite rule and is closed, and every other inherited descriptor is marked close-on-exec, so
 // nothing the launcher was started with reaches the program. It never runs the
 // program unsandboxed: any
 // setup failure exits non-zero with a short message, and the caller decides
@@ -62,15 +72,22 @@ func runComposeExec(args []string, openPolicy func() io.Reader, stderr io.Writer
 	}
 
 	policy := openPolicy()
-	p, err := readComposeExecPolicy(policy)
+	p, statusFD, err := readComposeExecPolicy(policy)
 	// Close the policy descriptor before exec so it doesn't leak into the
 	// program being launched.
 	if closer, ok := policy.(io.Closer); ok {
 		closer.Close()
 	}
-	if err != nil {
+	status := openComposeExecStatus(statusFD)
+	// fail reports the failure on the status descriptor as well as stderr, and
+	// is the only way out of here but the exec.
+	fail := func(err error) int {
 		fmt.Fprintf(stderr, "portwing compose-exec: %v\n", err)
+		status.report(err)
 		return 1
+	}
+	if err != nil {
+		return fail(err)
 	}
 
 	for _, group := range []struct {
@@ -79,16 +96,14 @@ func runComposeExec(args []string, openPolicy func() io.Reader, stderr io.Writer
 	}{{"read_exec_fds", p.ReadExecFDs}, {"read_fds", p.ReadFDs}, {"read_write_fds", p.ReadWriteFDs}} {
 		for _, fd := range group.fds {
 			if fd == composeExecPolicyFD {
-				fmt.Fprintf(stderr, "portwing compose-exec: invalid policy: %s names the policy descriptor %d\n", group.name, fd)
-				return 1
+				return fail(fmt.Errorf("invalid policy: %s names the policy descriptor %d", group.name, fd))
 			}
 		}
 	}
 
 	path, err := exec.LookPath(argv[0])
 	if err != nil {
-		fmt.Fprintf(stderr, "portwing compose-exec: %v\n", err)
-		return 1
+		return fail(err)
 	}
 
 	// The policy's debug field decides whether skipped paths are printed. The
@@ -105,27 +120,79 @@ func runComposeExec(args []string, openPolicy func() io.Reader, stderr io.Writer
 	err = composeExecRestrict(p, path, argv, env, onSkipped)
 	if errors.Is(err, sandbox.ErrUnavailable) {
 		fmt.Fprintln(stderr, "portwing compose-exec: landlock is unavailable on this host")
+		status.report(errors.New("landlock is unavailable on this host"))
 	} else {
-		fmt.Fprintf(stderr, "portwing compose-exec: %v\n", err)
+		fail(err)
 	}
 	return 1
 }
 
-// readComposeExecPolicy decodes exactly one JSON policy object from r.
-func readComposeExecPolicy(r io.Reader) (sandbox.Policy, error) {
+// readComposeExecPolicy decodes exactly one JSON policy object from r. It also
+// returns the policy's status descriptor, found leniently, so a policy that
+// doesn't decode can still be reported on it.
+func readComposeExecPolicy(r io.Reader) (sandbox.Policy, int, error) {
 	var p sandbox.Policy
 	if r == nil {
-		return p, errors.New("no policy descriptor")
+		return p, 0, errors.New("no policy descriptor")
 	}
-	dec := json.NewDecoder(io.LimitReader(r, maxComposeExecPolicy))
+	data, err := io.ReadAll(io.LimitReader(r, maxComposeExecPolicy))
+	var lenient struct {
+		StatusFD int `json:"status_fd"`
+	}
+	_ = json.Unmarshal(data, &lenient)
+	if err != nil {
+		return p, lenient.StatusFD, fmt.Errorf("invalid policy: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
-		return p, fmt.Errorf("invalid policy: %w", err)
+		return sandbox.Policy{}, lenient.StatusFD, fmt.Errorf("invalid policy: %w", err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return p, errors.New("invalid policy: unexpected data after the JSON object")
+		return sandbox.Policy{}, lenient.StatusFD, errors.New("invalid policy: unexpected data after the JSON object")
 	}
-	return p, nil
+	return p, p.StatusFD, nil
+}
+
+// composeExecStatus is the descriptor a launcher failure is reported on. The
+// zero value reports nothing.
+type composeExecStatus struct{ f *os.File }
+
+// openComposeExecStatus takes the inherited status descriptor and marks it
+// close-on-exec, so the program the launcher execs doesn't inherit it and the
+// caller sees end of file when that exec succeeds. A descriptor that isn't an
+// inherited one (stdio, the policy's own, one that isn't open) is none.
+func openComposeExecStatus(fd int) composeExecStatus {
+	if fd < 3 || fd == composeExecPolicyFD {
+		return composeExecStatus{}
+	}
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil { // #nosec G115 -- fd is at least 3.
+		return composeExecStatus{}
+	}
+	return composeExecStatus{f: os.NewFile(uintptr(fd), "compose-exec-status")} // #nosec G115 -- fd is at least 3.
+}
+
+// maxComposeExecStatus bounds the line written, well under a pipe's atomic
+// write size, so the caller reads it whole.
+const maxComposeExecStatus = 512
+
+// report writes the failure as one line, "<errno> <message>", where errno is 0
+// when the error carries none.
+func (s composeExecStatus) report(err error) {
+	if s.f == nil {
+		return
+	}
+	var errno syscall.Errno
+	code := 0
+	if errors.As(err, &errno) {
+		code = int(errno)
+	}
+	msg := strings.ReplaceAll(err.Error(), "\n", " ")
+	if len(msg) > maxComposeExecStatus-16 {
+		msg = msg[:maxComposeExecStatus-16]
+	}
+	_, _ = fmt.Fprintf(s.f, "%d %s\n", code, msg)
+	_ = s.f.Close()
 }
 
 // composeExecPolicyFile wraps the inherited policy descriptor. A descriptor
