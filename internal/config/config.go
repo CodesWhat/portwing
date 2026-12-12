@@ -60,6 +60,9 @@ type Config struct {
 	// StateDir holds Portwing's own persistent state: the generated agent ID
 	// and the per-key signature version locks (STATE_DIR).
 	StateDir string
+	// StateDirExplicit is true when STATE_DIR or KEY_ROTATION_DIR chose
+	// StateDir, false when it is the DefaultStateDir fallback.
+	StateDirExplicit bool
 	// SignatureV3Unavailable is empty when signature version 3 is offered, or
 	// the reason it is refused: agent-id-not-v3-compatible (AGENT_ID outside
 	// ^[a-z0-9-]{1,64}$) or agent-id-not-persistent (no AGENT_ID and no usable
@@ -386,9 +389,10 @@ func Load() (*Config, error) {
 		DockerSocket: dockerSocket,
 		StacksDir:    getEnv("STACKS_DIR", "/data/stacks"),
 
-		AgentID:   agentID,
-		AgentName: agentName,
-		StateDir:  stateDir,
+		AgentID:          agentID,
+		AgentName:        agentName,
+		StateDir:         stateDir,
+		StateDirExplicit: stateDirExplicit,
 
 		SignatureV3Unavailable: v3Reason,
 
