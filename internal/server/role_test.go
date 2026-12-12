@@ -620,6 +620,52 @@ func TestRedactEnvSizeHintAndLimit(t *testing.T) {
 	}
 }
 
+// readRedactBody sizes its buffer from the hint plus one spare byte, so a body
+// that matches its hint is read without a regrow. These pin the sizing.
+func TestReadRedactBodyBufferSizing(t *testing.T) {
+	t.Parallel()
+	doc := `{"Config":{"Env":["S=1"],"Image":"x"}}`
+	tests := []struct {
+		name    string
+		hint    int64
+		wantCap int
+	}{
+		{"no hint", -1, 512},
+		{"zero hint", 0, 512},
+		{"exact hint", int64(len(doc)), len(doc) + 1},
+		{"huge hint clamps to the limit", 1 << 62, maxRedactedBody + 1},
+	}
+	for _, tt := range tests {
+		raw, err := readRedactBody(strings.NewReader(doc), tt.hint)
+		if err != nil || string(raw) != doc {
+			t.Fatalf("%s: %q, %v", tt.name, raw, err)
+		}
+		if cap(raw) != tt.wantCap {
+			t.Errorf("%s: cap %d, want %d", tt.name, cap(raw), tt.wantCap)
+		}
+	}
+}
+
+// A body that reports no length must start from the default buffer, not a
+// one-byte one that regrows its way up. Not parallel: AllocsPerRun counts
+// every goroutine's allocations.
+func TestRedactEnvNoLengthUsesDefaultBuffer(t *testing.T) {
+	doc := `{"Config":{"Env":["S=1"],"Image":"` + strings.Repeat("a", 400) + `"}}`
+	withLen := testing.AllocsPerRun(20, func() {
+		if _, err := redactEnv(strings.NewReader(doc)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	noLen := testing.AllocsPerRun(20, func() {
+		if _, err := redactEnv(io.MultiReader(strings.NewReader(doc))); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if noLen > withLen+3 {
+		t.Errorf("a body without a length allocated %v times, one with a length %v", noLen, withLen)
+	}
+}
+
 // Every verified request records a nonce, including ones the role gate then
 // refuses, so a stolen readonly key can fill its share of the nonce cache with
 // requests that do nothing. That must refuse the readonly key alone.
