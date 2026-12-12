@@ -68,6 +68,8 @@ The `msg` field is always an empty string; all semantic content lives in the nam
 | `role` | string | That key's role, `full` or `readonly`, on `api_request`, `compose_op` and `exec_start` records from a signed request; omitted for token authentication, and not carried by `key_rotation`, `signature_lock` or `enrollment`. A request a `readonly` key isn't allowed to make is a `denied` `api_request` with status 403 and reason `role_forbidden` |
 | `reason` | string | Why an Edge request or compose operation was cancelled, as the controller gave it in `dd:cancel` (at most 32 bytes, for example `timeout`); present only on `cancelled` records that carry one |
 
+Caller-supplied strings are bounded before a record is built, so the `AUDIT_LOG` sink, the in-memory buffer and the export carry the same value. Free-form fields (`path`, `container`, `stack`, `stack_dir` and `reason`) are cut to 4096 bytes, `actor`, `operation`, `key_id` and `exec_id` to 256, `method` to 64 and `role` to 32. A cut field ends in `[truncated]`, which counts toward its limit, and is never split inside a UTF-8 character.
+
 ### Event types
 
 | `event` value | Triggered when |
