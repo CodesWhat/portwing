@@ -3,6 +3,7 @@
 package docker
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -124,7 +125,8 @@ func TestGuardRefusesOutOfStackReferences(t *testing.T) {
 			if err == nil {
 				t.Fatal("guard allowed the reference")
 			}
-			if !isComposeInputError(err) {
+			var inputErr *composeInputError
+			if !errors.As(err, &inputErr) {
 				t.Fatalf("not a composeInputError: %T", err)
 			}
 			if !strings.Contains(err.Error(), tc.want) {
@@ -265,5 +267,127 @@ func TestExecuteRefusalStartsNoProcess(t *testing.T) {
 		if _, err := os.Stat(marker); err != nil {
 			t.Fatal("fake compose never ran for the clean stack")
 		}
+	}
+}
+
+// TestGuardExtendsPathBases pins which directory each extends-related path
+// resolves against, as compose-go v2.17.0 does it: extends.file against the
+// working directory of the load that reads the declaring file (loader/extends.go
+// getExtendsBaseFromFile via localResourceLoader.abs, loader/loader.go), and
+// the paths inside an extended service against the extended file's own
+// directory (loadExtendsBase -> paths.ResolveRelativePaths with the file's
+// directory). The layout is chosen so the two readings give different verdicts.
+func TestGuardExtendsPathBases(t *testing.T) {
+	const base = "services:\n  base:\n    image: x\n"
+	cases := []struct {
+		name    string
+		compose string
+		extra   map[string]string
+		want    string // "" means the guard must allow it
+	}{
+		{
+			"root extends.file resolves from the project directory",
+			"services:\n  web:\n    extends:\n      file: sub/base.yaml\n      service: base\n",
+			map[string]string{"sub/base.yaml": base},
+			"",
+		},
+		{
+			"extended file env_file resolves from the extended file directory",
+			"services:\n  web:\n    extends:\n      file: sub/base.yaml\n      service: base\n",
+			map[string]string{"sub/base.yaml": base + "    env_file: ../.env.web\n", ".env.web": "A=1\n"},
+			"", // ../.env.web is the stack root's from sub/, but the stacks dir's from the project directory
+		},
+		{
+			"extended file env_file refused when it leaves the stack from the extended file directory",
+			"services:\n  web:\n    extends:\n      file: sub/base.yaml\n      service: base\n",
+			map[string]string{"sub/base.yaml": base + "    env_file: ../../.env.web\n"},
+			`env_file of service "base"`,
+		},
+		{
+			"extended file build.context resolves from the extended file directory",
+			"services:\n  web:\n    extends:\n      file: sub/base.yaml\n      service: base\n",
+			map[string]string{"sub/base.yaml": base + "    build:\n      context: ..\n"},
+			"",
+		},
+		{
+			"extended file build.context refused when it leaves the stack from the extended file directory",
+			"services:\n  web:\n    extends:\n      file: sub/base.yaml\n      service: base\n",
+			map[string]string{"sub/base.yaml": base + "    build:\n      context: ../..\n"},
+			`build.context of service "base"`,
+		},
+		{
+			"nested extends.file resolves from the extended file directory",
+			"services:\n  web:\n    extends:\n      file: sub/base.yaml\n      service: base\n",
+			map[string]string{
+				"sub/base.yaml":  "services:\n  base:\n    extends:\n      file: other.yaml\n      service: o\n",
+				"sub/other.yaml": "services:\n  o:\n    image: x\n    env_file: ../.env.web\n",
+				".env.web":       "A=1\n",
+			},
+			"", // other.yaml is sub/other.yaml, not the project directory's
+		},
+		{
+			"nested extends.file refused when it leaves the stack from the extended file directory",
+			"services:\n  web:\n    extends:\n      file: sub/base.yaml\n      service: base\n",
+			map[string]string{"sub/base.yaml": "services:\n  base:\n    extends:\n      file: ../../other.yaml\n      service: o\n"},
+			`extends.file of service "base"`,
+		},
+		{
+			"nested extended file references are checked from its own directory",
+			"services:\n  web:\n    extends:\n      file: sub/base.yaml\n      service: base\n",
+			map[string]string{
+				"sub/base.yaml":       "services:\n  base:\n    extends:\n      file: deep/other.yaml\n      service: o\n",
+				"sub/deep/other.yaml": "services:\n  o:\n    image: x\n    env_file: ../../.env.web\n",
+				".env.web":            "A=1\n",
+			},
+			"", // sub/deep/../../ is the stack root
+		},
+		{
+			"nested extended file references refused when they leave the stack from its own directory",
+			"services:\n  web:\n    extends:\n      file: sub/base.yaml\n      service: base\n",
+			map[string]string{
+				"sub/base.yaml":       "services:\n  base:\n    extends:\n      file: deep/other.yaml\n      service: o\n",
+				"sub/deep/other.yaml": "services:\n  o:\n    image: x\n    env_file: ../../../.env.web\n",
+			},
+			`env_file of service "o"`,
+		},
+		{
+			"included file extends.file resolves from the include project directory",
+			"include:\n  - path: sub/inc.yaml\n    project_directory: .\n",
+			map[string]string{"sub/inc.yaml": "services:\n  web:\n    extends:\n      file: ../base.yaml\n      service: base\n"},
+			`extends.file of service "web"`, // ../base.yaml is the stacks dir's from the project directory
+		},
+		{
+			"included file extends.file defaults to the included file directory",
+			"include:\n  - sub/inc.yaml\n",
+			map[string]string{"sub/inc.yaml": "services:\n  web:\n    extends:\n      file: ../base.yaml\n      service: base\n", "base.yaml": base},
+			"",
+		},
+		{
+			"COMPOSE_FILE in a subdirectory still resolves extends.file from the project directory",
+			"services: {}\n",
+			map[string]string{
+				".env.drydock": "COMPOSE_FILE=sub/a.yaml\n",
+				"sub/a.yaml":   "services:\n  web:\n    extends:\n      file: ../base.yaml\n      service: base\n",
+			},
+			`extends.file of service "web"`, // --project-directory is the stack, so ../base.yaml leaves it
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cm, _, _ := guardFixture(t, tc.compose, tc.extra)
+			err := cm.guardComposeInputs(guardReq())
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("guard refused a stack-local reference: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("guard allowed the reference")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q lacks %q", err, tc.want)
+			}
+		})
 	}
 }

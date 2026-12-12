@@ -3,7 +3,6 @@
 package docker
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,11 +27,6 @@ const (
 type composeInputError struct{ msg string }
 
 func (e *composeInputError) Error() string { return e.msg }
-
-func isComposeInputError(err error) bool {
-	var ie *composeInputError
-	return errors.As(err, &ie)
-}
 
 // guardComposeInputs refuses a stack whose Compose files reference anything
 // outside the stack directory, before any Compose process starts.
@@ -374,6 +368,14 @@ func (g *composeGuard) walkService(name string, svc map[string]any, bases []stri
 		return &composeInputError{msg: fmt.Sprintf("refusing compose input: service %q uses a provider", name)}
 	}
 
+	// Compose resolves a relative extends.file against the working directory of
+	// the load that reads the declaring file, which is bases: the project
+	// directory for a root file, the include's project directory for an
+	// included one, and for a file that was itself extended, that file's own
+	// directory (the loader rewrites its extends.file onto it). Everything
+	// declared in the extended service (env_file, build.context and the
+	// rest) resolves against the extended file's directory, so that file is
+	// walked with its own directory as the base.
 	switch ext := svc["extends"].(type) {
 	case map[string]any:
 		if f, ok := ext["file"].(string); ok {
