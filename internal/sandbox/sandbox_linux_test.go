@@ -530,6 +530,43 @@ func TestRestrictAndExecReadWriteFDs(t *testing.T) {
 	wantErrno(t, results[5], syscall.EACCES)
 }
 
+// ReadExecFDs grant execute on exactly the file the descriptor names. The rule
+// follows the inode, not the path: a different file that took over the path
+// after the descriptor was verified gets no rule, so the exec fails closed.
+func TestRestrictAndExecReadExecFDs(t *testing.T) {
+	requireLandlock(t)
+	root := t.TempDir()
+	approved, sibling := filepath.Join(root, "tools", "approved"), filepath.Join(root, "tools", "sibling")
+	copyTestBinary(t, approved)
+	copyTestBinary(t, sibling)
+	fileFD, err := os.Open(approved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fileFD.Close()
+
+	policy := basePolicy(t)
+	policy.ReadExecFDs = []int{3}
+	ops := []probeOp{
+		{"readfd", "3"},
+		{"exec", approved},
+		{"exec", sibling},
+	}
+	results, _ := launchWithFiles(t, policy, ops, []*os.File{fileFD})
+	wantErrno(t, results[0], syscall.EBADF)
+	if results[1].Errno != 0 {
+		t.Errorf("exec of the descriptor's file: errno %d, want success", results[1].Errno)
+	}
+	wantErrno(t, results[2], syscall.EACCES)
+
+	// The path is taken over by another file after the descriptor was opened.
+	if err := os.Rename(sibling, approved); err != nil {
+		t.Fatal(err)
+	}
+	results, _ = launchWithFiles(t, policy, []probeOp{{"exec", approved}}, []*os.File{fileFD})
+	wantErrno(t, results[0], syscall.EACCES)
+}
+
 // A listed descriptor that isn't open fails the launch before any exec.
 func TestRestrictAndExecReadFDNotOpenFails(t *testing.T) {
 	requireLandlock(t)

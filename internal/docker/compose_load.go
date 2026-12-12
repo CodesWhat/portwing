@@ -115,7 +115,7 @@ func RunComposeLoad(ctx context.Context, in io.Reader, env []string) (ComposeLoa
 		}
 		return req.ProjectName, nil
 	}
-	plan, err := cm.guardLoad(ctx, req.StackDir, req.EnvFile, env, nameFor)
+	plan, err := cm.guardLoad(ctx, req.StackDir, req.EnvFile, env, nil, nameFor)
 	if err != nil {
 		return ComposeLoadResponse{Refusal: err.Error()}, nil
 	}
@@ -130,12 +130,12 @@ func RunComposeLoad(ctx context.Context, in io.Reader, env []string) (ComposeLoa
 // guardPlan is the guard Execute runs: the load happens in the confined child
 // when the Compose sandbox is active for this operation, and in process
 // otherwise (the sandbox is off, unavailable under auto, or not configured).
-// stack is the pinned stack directory Execute opened (see pinStackDir), which
-// the confined child inherits; it is nil, and unused, when the sandbox is not
-// active.
+// stack is the pinned stack directory Execute opened (see pinStackDir): the
+// confined child inherits it, and the in-process guard reads through it where
+// the OS can open a directory by descriptor.
 func (cm *ComposeManager) guardPlan(ctx context.Context, req ComposeRequest, env []string, stack *os.File, nameFor func(files []string) (string, error)) (*composePlan, error) {
 	if !cm.sandbox.info.Active {
-		return cm.guardComposeInputs(ctx, req, env, nameFor)
+		return cm.guardComposeInputsPinned(ctx, req, env, stack, nameFor)
 	}
 	return confinedGuard(cm, ctx, req, env, stack, nameFor)
 }

@@ -170,7 +170,7 @@ func TestPolicyValidate(t *testing.T) {
 	if err := (Policy{ReadExec: []string{"/bin/sh"}, Read: []string{"/etc"}, ReadWrite: []string{"/tmp"}}).validate(); err != nil {
 		t.Errorf("valid policy rejected: %v", err)
 	}
-	if err := (Policy{UnixSockets: []string{"/run/docker.sock"}, ReadFDs: []int{4}, ReadWriteFDs: []int{5}}).validate(); err != nil {
+	if err := (Policy{UnixSockets: []string{"/run/docker.sock"}, ReadFDs: []int{4}, ReadWriteFDs: []int{5}, ReadExecFDs: []int{6}}).validate(); err != nil {
 		t.Errorf("valid socket and fd policy rejected: %v", err)
 	}
 	if err := (Policy{}).validate(); err != nil {
@@ -184,6 +184,8 @@ func TestPolicyValidate(t *testing.T) {
 		"relative socket":     {UnixSockets: []string{"run/docker.sock"}},
 		"stdio read fd":       {ReadFDs: []int{2}},
 		"negative read fd":    {ReadFDs: []int{-1}},
+		"stdio exec fd":       {ReadExecFDs: []int{2}},
+		"negative exec fd":    {ReadExecFDs: []int{-1}},
 		"stdio rw fd":         {ReadWriteFDs: []int{1}},
 		"negative rw fd":      {ReadWriteFDs: []int{-1}},
 	} {

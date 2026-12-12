@@ -253,6 +253,27 @@ func TestComposeExecPassesReadFDs(t *testing.T) {
 	}
 }
 
+func TestComposeExecPassesReadExecFDs(t *testing.T) {
+	call := stubComposeExecRestrict(t, errors.New("stub exec"))
+	var stderr bytes.Buffer
+	code := runComposeExec([]string{"--", "/bin/sh"}, reader(`{"read_exec_fds":[5,6]}`), &stderr)
+	if code != 1 || *call == nil {
+		t.Fatalf("code %d, sandbox called %v; stderr %q", code, *call != nil, stderr.String())
+	}
+	if !reflect.DeepEqual((*call).policy.ReadExecFDs, []int{5, 6}) {
+		t.Errorf("policy = %+v, want read_exec_fds [5 6]", (*call).policy)
+	}
+}
+
+func TestComposeExecRejectsPolicyDescriptorInReadExecFDs(t *testing.T) {
+	call := stubComposeExecRestrict(t, nil)
+	var stderr bytes.Buffer
+	code := runComposeExec([]string{"--", "/bin/sh"}, reader(`{"read_exec_fds":[3]}`), &stderr)
+	if code != 1 || *call != nil || !strings.Contains(stderr.String(), "policy descriptor") {
+		t.Errorf("code %d, sandbox called %v, stderr %q; want a refusal before the sandbox", code, *call != nil, stderr.String())
+	}
+}
+
 func TestComposeExecPassesReadWriteFDs(t *testing.T) {
 	call := stubComposeExecRestrict(t, errors.New("stub exec"))
 	var stderr bytes.Buffer

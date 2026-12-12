@@ -143,6 +143,14 @@ var guardInputs = (*ComposeManager).guardPlan
 // Every operation loads the project, so every operation is guarded. Any load
 // error, size cap or loader panic is a refusal with a generic reason.
 func (cm *ComposeManager) guardComposeInputs(ctx context.Context, req ComposeRequest, env []string, nameFor func(files []string) (string, error)) (*composePlan, error) {
+	return cm.guardComposeInputsPinned(ctx, req, env, nil, nameFor)
+}
+
+// guardComposeInputsPinned is guardComposeInputs reading the stack through the
+// pinned stack directory descriptor Execute opened, where the OS can name a
+// directory by descriptor (see pinnedLoadDir). With a nil stack, or on another
+// OS, it reads by path.
+func (cm *ComposeManager) guardComposeInputsPinned(ctx context.Context, req ComposeRequest, env []string, stack *os.File, nameFor func(files []string) (string, error)) (*composePlan, error) {
 	// The stack's .env.drydock is looked up through the rooted stacks dir here,
 	// so guardLoad itself needs nothing beyond the stack directory.
 	drydock := ""
@@ -151,19 +159,34 @@ func (cm *ComposeManager) guardComposeInputs(ctx context.Context, req ComposeReq
 			drydock = p
 		}
 	}
-	return cm.guardLoad(ctx, effectiveStackDir(req), drydock, env, nameFor)
+	return cm.guardLoad(ctx, effectiveStackDir(req), drydock, env, stack, nameFor)
 }
 
 // guardLoad is guardComposeInputs for a stack directory (relative to
 // STACKS_DIR) and the path of its validated .env.drydock ("" for none). It
 // reads nothing but the stack's own files, which is what lets the confined
 // loader run it under the Landlock sandbox (see compose_load.go).
-func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock string, env []string, nameFor func(files []string) (string, error)) (plan *composePlan, err error) {
+//
+// pinned is the stack directory Execute opened before anything was read, or nil.
+// When the OS can open a directory through its descriptor, every path the guard
+// reads goes through it (projectDir is /proc/self/fd/N), so the directory that
+// is validated is the one that was pinned however the stack's pathname changes
+// while the guard runs. The plan it returns names the stack by its own path.
+func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock string, env []string, pinned *os.File, nameFor func(files []string) (string, error)) (plan *composePlan, err error) {
 	stackAbs, err := cm.resolveStackRoot(stackDir)
 	if err != nil {
 		return nil, refuse("the stack directory is not valid")
 	}
-	g := &composeGuard{projectDir: stackAbs, root: evalSymlinksOrSelf(stackAbs)}
+	loadDir := stackAbs
+	if pinned != nil {
+		if d := pinnedLoadDir(pinned); d != "" {
+			loadDir = d
+		}
+	}
+	g := &composeGuard{projectDir: loadDir, root: evalSymlinksOrSelf(loadDir), real: stackAbs}
+	if guardLoadHook != nil {
+		guardLoadHook()
+	}
 	if info, err := os.Stat(g.root); err != nil || !info.IsDir() {
 		return nil, refuse("the stack directory does not exist")
 	}
@@ -177,7 +200,7 @@ func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock strin
 	}()
 
 	envMap := envMapOf(env)
-	envFiles, err := g.selectEnvFiles(drydock, envMap)
+	envFiles, err := g.selectEnvFiles(g.load(drydock), envMap)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +228,8 @@ func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock strin
 	po.ConfigPaths = files
 
 	// The project name comes from the files just validated, so a file the
-	// guard didn't select is never read for it.
+	// guard didn't select is never read for it. They are named as the guard
+	// read them, through the pinned directory where there is a path for it.
 	projectName, err := nameFor(files)
 	if err != nil {
 		return nil, err
@@ -244,17 +268,27 @@ func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock strin
 		return nil, err
 	}
 	return &composePlan{
-		projectDir:  g.projectDir,
+		projectDir:  stackAbs,
 		projectName: projectName,
-		files:       files,
-		envFiles:    envFiles,
+		files:       g.reportAll(files),
+		envFiles:    g.reportAll(envFiles),
 		explicit:    true,
 	}, nil
 }
 
+// guardLoadHook, when set, runs in guardLoad once the guard has chosen where it
+// reads from and before it reads anything. Tests use it to change the stack's
+// pathname while the guard runs. Nothing outside tests assigns it.
+var guardLoadHook func()
+
 type composeGuard struct {
-	// projectDir is the lexical stack directory, as --project-directory gets it.
+	// projectDir is the stack directory the guard reads through: the lexical
+	// stack directory, as --project-directory gets it, or the pinned descriptor's
+	// /proc path.
 	projectDir string
+	// real is the stack's own path when projectDir is a descriptor path ("" or
+	// equal to projectDir otherwise). The plan reports paths under it.
+	real string
 	// root is projectDir with symlinks resolved: the containment boundary.
 	root string
 
@@ -292,12 +326,62 @@ type guardRef struct {
 	value string
 }
 
+// boundary is the containment boundary: the stack directory with symlinks
+// resolved. Reading through the pinned descriptor it is resolved again at each
+// check, so the boundary is the pinned directory wherever the stack's pathname
+// has moved it, never a stale path from before.
+func (g *composeGuard) boundary() string {
+	if g.real != "" && g.real != g.projectDir {
+		return evalSymlinksOrSelf(g.projectDir)
+	}
+	return g.root
+}
+
+// load maps a path under the stack's own path to the same location under the
+// directory the guard reads through. Other paths are returned as they are.
+func (g *composeGuard) load(p string) string {
+	return rebase(p, g.real, g.projectDir)
+}
+
+// report maps a path under the directory the guard read through back to the
+// stack's own path, for the plan Compose is run with.
+func (g *composeGuard) report(p string) string {
+	return rebase(p, g.projectDir, g.real)
+}
+
+func (g *composeGuard) reportAll(paths []string) []string {
+	if len(paths) == 0 || g.real == "" || g.real == g.projectDir {
+		return paths
+	}
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = g.report(p)
+	}
+	return out
+}
+
+// rebase returns p moved from under from to under to, or p unchanged when it
+// isn't under from or either root is empty.
+func rebase(p, from, to string) string {
+	if p == "" || from == "" || to == "" || from == to || !filepath.IsAbs(p) {
+		return p
+	}
+	if !pathWithin(from, p) {
+		return p
+	}
+	rel, err := filepath.Rel(from, p)
+	if err != nil {
+		return p
+	}
+	return filepath.Join(to, rel)
+}
+
 // within reports whether p, cleaned, resolves inside the stack directory once
 // the symlinks of its existing part are followed. A path that can't be
 // resolved (a dangling link, a loop) is not within.
 func (g *composeGuard) within(p string) bool {
 	resolved, ok := resolveThroughSymlinks(filepath.Clean(p))
-	return ok && pathWithin(g.root, resolved)
+	return ok && pathWithin(g.boundary(), resolved)
 }
 
 // regularFileWithinCap reports whether p resolves to a regular file within the
@@ -330,7 +414,7 @@ func (g *composeGuard) selectEnvFiles(drydock string, env map[string]string) ([]
 		if !filepath.IsAbs(f) {
 			f = filepath.Join(g.projectDir, f)
 		}
-		listed = append(listed, f)
+		listed = append(listed, g.load(f))
 	}
 	switch {
 	case drydock != "":
@@ -387,7 +471,7 @@ func (g *composeGuard) selectComposeFiles(env types.Mapping) ([]string, error) {
 			case !filepath.IsAbs(f):
 				f = filepath.Join(g.projectDir, f)
 			}
-			files = append(files, filepath.Clean(f))
+			files = append(files, g.load(filepath.Clean(f)))
 		}
 	} else {
 		for _, group := range [][]string{composeBaseFiles, composeOverrideFiles} {

@@ -24,6 +24,20 @@ func DisableComposeGuardForTest() (restore func()) {
 	return func() { guardInputs = old }
 }
 
+// UnpinnedGuardForTest makes the in-process guard read the stack by path, as it
+// does where no descriptor path exists, instead of through the pinned stack
+// directory (/proc/self/fd/N on Linux). A relative include that leaves the stack
+// then resolves against the stack's real parent, so the agent opens the file
+// before the guard refuses it: the control that shows the sandbox's own refusal
+// is the kernel's. The returned func restores the default.
+func UnpinnedGuardForTest() (restore func()) {
+	old := guardInputs
+	guardInputs = func(cm *ComposeManager, ctx context.Context, req ComposeRequest, env []string, _ *os.File, nameFor func([]string) (string, error)) (*composePlan, error) {
+		return cm.guardComposeInputs(ctx, req, env, nameFor)
+	}
+	return func() { guardInputs = old }
+}
+
 // unguardedPlan is the plan Compose gets when the guard is off: the project
 // directory and the project name, with file discovery left to Compose.
 func unguardedPlan(cm *ComposeManager, ctx context.Context, req ComposeRequest, _ []string, _ *os.File, _ func([]string) (string, error)) (*composePlan, error) {

@@ -109,7 +109,7 @@ func (cm *ComposeManager) WithSandbox(mode string) *ComposeManager {
 			info.Reason = fmt.Sprintf("the agent executable can't be resolved: %v", err)
 		} else if !filepath.IsAbs(exe) {
 			info.Reason = fmt.Sprintf("the agent executable path %q is not absolute", exe)
-		} else if _, _, err := cm.sandboxPolicy(sandboxPolicyArgs{}); err != nil {
+		} else if err := cm.probeSandboxPolicy(); err != nil {
 			switch {
 			case errors.Is(err, errStackControlled):
 				// Not a reason to run without the sandbox: refuse in every mode.
@@ -144,6 +144,15 @@ func (cm *ComposeManager) WithSandbox(mode string) *ComposeManager {
 	}
 	cm.sandbox = composeSandbox{configured: true, info: info, self: self}
 	return cm
+}
+
+// probeSandboxPolicy builds the sandbox policy once, with no operation behind
+// it, to learn whether it can be built at all. The executables it opened are
+// closed again.
+func (cm *ComposeManager) probeSandboxPolicy() error {
+	_, execs, err := cm.sandboxPolicy(sandboxPolicyArgs{})
+	execs.close()
+	return err
 }
 
 // SandboxInfo returns the Compose sandbox state, and false when the sandbox was
@@ -234,6 +243,9 @@ type composeLaunch struct {
 	dockerConfig string
 	// compose is the Compose identity the operation's version check approved.
 	compose composeBinaryID
+	// docker is the docker CLI identity the operation decided to trust, nil when
+	// the manager never pinned docker. The launch refuses if the file changed.
+	docker *composeBinaryID
 }
 
 // runCompose runs cmd in its own process group. Without a scratch dir the
@@ -251,17 +263,39 @@ type composeLaunch struct {
 // version check approved, and under the sandbox when the stack path no longer
 // reaches the pinned directory or the Docker config comes from STACKS_DIR.
 func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
+	if l.stack != nil {
+		// The path the guard validated and Compose is given still reaches the
+		// directory that was pinned before the guard ran.
+		if err := pinnedDirIs(l.stack, l.projectDir); err != nil {
+			return err
+		}
+	}
 	if l.op == nil {
 		if err := cm.verifyComposeIdentity(l.compose); err != nil {
 			return err
+		}
+		// The docker CLI runs as the file pinned at startup, checked now.
+		if cm.composeBin == "docker" {
+			docker, pinned := "", false
+			if l.docker != nil {
+				if err := verifyDockerID(*l.docker); err != nil {
+					return err
+				}
+				docker, pinned = l.docker.path, true
+			} else {
+				var err error
+				if docker, pinned, err = cm.dockerLaunchPath(); err != nil {
+					return err
+				}
+			}
+			if pinned {
+				cmd.Path, cmd.Err = docker, nil
+			}
 		}
 		return runInProcessGroup(cmd)
 	}
 	if l.stack == nil {
 		return errors.New("the Compose sandbox needs the pinned stack directory")
-	}
-	if err := pinnedDirIs(l.stack, l.projectDir); err != nil {
-		return err
 	}
 
 	pol, execs, err := cm.sandboxPolicy(sandboxPolicyArgs{
@@ -269,17 +303,26 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 		stackFD: composeSandboxStackFD,
 		sockets: cm.sandboxSockets(cmd.Env),
 		compose: &l.compose,
+		docker:  l.docker,
+
+		execFDBase: composeSandboxExecFDBase,
 	})
 	if err != nil {
 		return fmt.Errorf("building the Compose sandbox policy: %w", err)
 	}
+	// The verified executables stay open until the child is gone: the launcher
+	// builds their execute rules from the descriptors it inherits.
+	defer execs.close()
 	pol.Debug = os.Getenv(sandbox.DebugEnv) != ""
 	dockerConfig := l.dockerConfig
 	if dockerConfig == "" {
-		dockerConfig = operatorDockerConfigDir()
+		dockerConfig = cm.dockerConfigDir()
 	}
 	if cm.stackControlled(dockerConfig) {
 		return refuse("the Docker config dir is under STACKS_DIR")
+	}
+	if hop := cm.stackTouchedChain(filepath.Join(dockerConfig, "config.json")); hop != "" {
+		return refuse(fmt.Sprintf("the Docker config.json resolves through %s, which a stack can write", hop))
 	}
 	if err := l.op.writeDockerConfig(dockerConfig, execs); err != nil {
 		return fmt.Errorf("preparing the Compose docker config: %w", err)
@@ -303,8 +346,9 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 		_ = w.Close()
 	}()
 	// The first extra file lands on descriptor 3, where the launcher reads its
-	// policy, and the second on descriptor 4, the stack directory.
-	cmd.ExtraFiles = []*os.File{r, l.stack}
+	// policy, the second on descriptor 4, the stack directory, and the verified
+	// executables follow from composeSandboxExecFDBase.
+	cmd.ExtraFiles = append([]*os.File{r, l.stack}, execs.files...)
 	cmd.Args = append([]string{cm.sandbox.self, "compose-exec", "--", execs.program()}, cmd.Args[1:]...)
 	cmd.Path = cm.sandbox.self
 	// Record the group so a restarted agent's sweep keeps this scratch while

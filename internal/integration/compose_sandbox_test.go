@@ -1039,10 +1039,14 @@ func TestComposeSandbox(t *testing.T) {
 					t.Errorf("confined: the agent side opened or read %s (%d IN_OPEN, %d IN_ACCESS): the kernel must deny it first", outside, got.opens, got.accesses)
 				}
 
-				// Control: no sandbox, so the guard loads the project in the agent.
+				// Control: no sandbox, so the guard loads the project in the agent,
+				// by path (the pinned-directory read would resolve a root-level
+				// "../x" under /proc/self/fd and never open the outside file).
 				// It is refused too, but only after compose-go has opened the file.
 				control := c.h.manager(c.stacks)
+				restoreGuard := docker.UnpinnedGuardForTest()
 				cresp, err := control.Execute(context.Background(), docker.ComposeRequest{Operation: "up", StackName: rel, StackDir: rel})
+				restoreGuard()
 				if err != nil {
 					t.Fatalf("control Execute: %v", err)
 				}

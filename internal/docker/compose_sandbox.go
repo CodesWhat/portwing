@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -136,6 +135,19 @@ type sandboxExecs struct {
 	compose string
 	docker  string
 	buildx  string
+	// files are the executables opened and verified while resolving them, in
+	// the order of all(). The launcher builds the execute rule from these
+	// descriptors, so the rule lands on the verified file and not on whatever
+	// the path names by then. They stay open until close is called.
+	files []*os.File
+}
+
+// close closes the verified executable descriptors. It is safe to call twice.
+func (e *sandboxExecs) close() {
+	for _, f := range e.files {
+		_ = f.Close()
+	}
+	e.files = nil
 }
 
 // program is what the launcher execs: the docker CLI in plugin mode, the
@@ -171,33 +183,56 @@ var errStackControlled = errors.New("an executable Compose would run is under ST
 // STACKS_DIR, as written or after its links are followed. When want is set the
 // Compose it resolves must be that file (see composeBinaryID), or the operation
 // is refused: the version decision and the launch policy are about one binary.
-func (cm *ComposeManager) resolveSandboxExecs(want *composeBinaryID) (sandboxExecs, error) {
+// dockerWant does the same for the docker CLI (nil refreshes the pin).
+func (cm *ComposeManager) resolveSandboxExecs(want, dockerWant *composeBinaryID) (execs sandboxExecs, err error) {
 	var e sandboxExecs
-	if cfg := operatorDockerConfigDir(); cfg != "" && cm.stackControlled(cfg) {
+	// Whatever is opened below is closed again when resolution fails.
+	defer func() {
+		if err != nil {
+			e.close()
+			execs = sandboxExecs{}
+		}
+	}()
+	if cfg := cm.dockerConfigDir(); cfg != "" && cm.stackControlled(cfg) {
 		return e, fmt.Errorf("%w: the Docker config dir %s", errStackControlled, cfg)
 	}
 	bin := cm.selectComposeBinary()
 	if bin == nil {
 		return e, fmt.Errorf("%w: the compose binary can't be resolved", sandbox.ErrUnavailable)
 	}
-	defer func() { _ = bin.file.Close() }()
 	if want != nil && bin.id != *want {
+		_ = bin.file.Close()
 		return e, refuse("the Compose executable changed while the operation was waiting; retry it")
 	}
 	e.compose = bin.id.path
+	composeFile := bin.file
+	var dockerFile, buildxFile *os.File
 	if cm.composeBin == "docker" {
-		p, err := exec.LookPath("docker")
+		dbin, err := cm.openTrustedDocker(dockerWant)
 		if err != nil {
-			return e, fmt.Errorf("%w: the docker CLI can't be resolved", sandbox.ErrUnavailable)
-		}
-		if cm.stackControlled(p) {
-			return e, fmt.Errorf("%w: docker at %s", errStackControlled, p)
-		}
-		if e.docker, err = filepath.EvalSymlinks(p); err != nil {
-			return e, fmt.Errorf("%w: the docker CLI can't be resolved", sandbox.ErrUnavailable)
-		}
-		if e.buildx, err = cm.hostBuildxPlugin(); err != nil {
+			_ = composeFile.Close()
 			return e, err
+		}
+		if cm.stackControlled(dbin.id.path) {
+			_ = composeFile.Close()
+			_ = dbin.file.Close()
+			return e, fmt.Errorf("%w: docker at %s", errStackControlled, dbin.id.path)
+		}
+		e.docker, dockerFile = dbin.id.path, dbin.file
+		xbin, err := cm.openHostBuildx()
+		if err != nil {
+			_ = composeFile.Close()
+			_ = dockerFile.Close()
+			return e, err
+		}
+		if xbin != nil {
+			e.buildx, buildxFile = xbin.id.path, xbin.file
+		}
+	}
+	// The order matches all(): compose, docker, buildx.
+	for _, f := range []*os.File{composeFile, dockerFile, buildxFile} {
+		if f != nil {
+			e.files = append(e.files, f)
 		}
 	}
 	for _, p := range e.all() {
@@ -210,39 +245,52 @@ func (cm *ComposeManager) resolveSandboxExecs(want *composeBinaryID) (sandboxExe
 
 // hostBuildxPlugin returns the resolved docker-buildx plugin docker's own
 // search would pick, or "" when there is none or the search order is unknown.
-// Each candidate path is checked against STACKS_DIR as written, before any link
-// in it is followed, and again resolved. What docker would run has to be a
-// regular executable, opened and checked as a descriptor: a data file or a
-// FIFO in a plugin dir is ambiguous, not a plugin to grant. A candidate that
-// is absent is skipped, as docker does.
+// See openHostBuildx.
 func (cm *ComposeManager) hostBuildxPlugin() (string, error) {
-	dirs, ok := composePluginDirs("")
+	bin, err := cm.openHostBuildx()
+	if err != nil || bin == nil {
+		return "", err
+	}
+	_ = bin.file.Close()
+	return bin.id.path, nil
+}
+
+// openHostBuildx returns the opened, verified docker-buildx plugin docker's
+// own search would pick, or nil when there is none or the search order is
+// unknown. Each candidate path is checked against STACKS_DIR as written, before
+// any link in it is followed, and again resolved. What docker would run has to
+// be a regular executable, opened and checked as a descriptor: a data file or a
+// FIFO in a plugin dir is ambiguous, not a plugin to grant. Only a candidate
+// that is absent is skipped, as docker does (os.IsNotExist): a path through a
+// file or a denied directory leaves it unknown what docker would pick. The
+// caller closes the result.
+func (cm *ComposeManager) openHostBuildx() (*composeBinary, error) {
+	dirs, ok := composePluginDirs(cm.dockerConfigDir())
 	if !ok {
-		return "", nil
+		return nil, nil
 	}
 	for _, d := range dirs {
 		candidate := filepath.Join(d, "docker-buildx")
 		if cm.stackControlled(candidate) {
-			return "", fmt.Errorf("%w: the buildx plugin %s", errStackControlled, candidate)
+			return nil, fmt.Errorf("%w: the buildx plugin %s", errStackControlled, candidate)
 		}
 		resolved, err := filepath.EvalSymlinks(candidate)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			if os.IsNotExist(err) {
 				continue
 			}
-			return "", fmt.Errorf("%w: the buildx plugin %s can't be resolved: %w", sandbox.ErrUnavailable, candidate, err)
+			return nil, fmt.Errorf("%w: the buildx plugin %s can't be resolved: %w", sandbox.ErrUnavailable, candidate, err)
 		}
 		bin, err := openComposeBinary(resolved)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
+			if os.IsNotExist(err) {
 				continue
 			}
-			return "", fmt.Errorf("%w: the buildx plugin %s: %w", sandbox.ErrUnavailable, candidate, err)
+			return nil, fmt.Errorf("%w: the buildx plugin %s: %w", sandbox.ErrUnavailable, candidate, err)
 		}
-		_ = bin.file.Close()
-		return bin.id.path, nil
+		return bin, nil
 	}
-	return "", nil
+	return nil, nil
 }
 
 // sandboxPolicyArgs are the per-operation inputs of the Compose policy.
@@ -258,6 +306,14 @@ type sandboxPolicyArgs struct {
 	// compose, when set, is the identity of the Compose binary the operation's
 	// version check approved; the policy refuses to resolve a different one.
 	compose *composeBinaryID
+	// execFDBase, when set, is the descriptor number the first verified
+	// executable is passed to the launcher as (the rest follow): the policy
+	// grants execute on those descriptors, so the rule lands on the files that
+	// were verified. Zero lists the executables by path.
+	execFDBase int
+	// docker, when set, is the identity of the docker CLI the operation decided
+	// to trust; the policy opens that file or refuses.
+	docker *composeBinaryID
 }
 
 // sandboxPolicy builds the Landlock policy for one compose operation: the
@@ -266,18 +322,27 @@ type sandboxPolicyArgs struct {
 // it may write and the sockets it may connect to. It returns sandbox.ErrUnavailable
 // when there is nothing safe to allow, such as an unresolvable Compose binary.
 // The returned execs say which files the launcher execs and which plugins the
-// scratch Docker config links.
+// scratch Docker config links, and hold the verified executable descriptors
+// the caller passes on and then closes (execs.close). On an error they are
+// already closed.
 func (cm *ComposeManager) sandboxPolicy(a sandboxPolicyArgs) (sandbox.Policy, sandboxExecs, error) {
-	execs, err := cm.resolveSandboxExecs(a.compose)
+	execs, err := cm.resolveSandboxExecs(a.compose, a.docker)
 	if err != nil {
 		return sandbox.Policy{}, execs, err
 	}
 
 	var pol sandbox.Policy
-	pol.ReadExec = append(pol.ReadExec, execs.all()...)
+	if a.execFDBase > 0 {
+		for i := range execs.files {
+			pol.ReadExecFDs = append(pol.ReadExecFDs, a.execFDBase+i)
+		}
+	} else {
+		pol.ReadExec = append(pol.ReadExec, execs.all()...)
+	}
 	loaderExec, loaderRead, err := loaderFiles(execs.all())
 	if err != nil {
-		return sandbox.Policy{}, execs, fmt.Errorf("%w: %w", sandbox.ErrUnavailable, err)
+		execs.close()
+		return sandbox.Policy{}, sandboxExecs{}, fmt.Errorf("%w: %w", sandbox.ErrUnavailable, err)
 	}
 	pol.ReadExec = append(pol.ReadExec, loaderExec...)
 
@@ -504,6 +569,11 @@ func uniquePaths(paths []string) []string {
 // must match composeExecStackDirFD in cmd/portwing.
 const composeSandboxStackFD = 4
 
+// composeSandboxExecFDBase is the descriptor the first verified executable is
+// passed as to the launcher: the extra files after the policy (3) and the stack
+// directory (4), in the order of sandboxExecs.all.
+const composeSandboxExecFDBase = 5
+
 // pinStackDir opens the validated stack directory and returns the descriptor.
 // stackDirKey is the physical stack path validateRequest returned. It is opened
 // component by component from the physical STACKS_DIR, each step a
@@ -563,15 +633,24 @@ type composeOp struct {
 	lock *os.File
 }
 
+// verifiedScratchRoot returns the private scratch root under the system temp
+// dir, created 0700 when absent, after refusing a root that overlaps stacksDir
+// (see scratchOverlapsStacks). Everything the agent writes for an operation
+// outside the stack goes under it: the operation's scratch dir and a request's
+// registry config, in every sandbox mode.
+func verifiedScratchRoot(stacksDir string) (string, error) {
+	if err := scratchOverlapsStacks(stacksDir); err != nil {
+		return "", err
+	}
+	return ensureScratchRoot()
+}
+
 // newComposeOp creates the operation's scratch dir (0700) inside the private
 // scratch root and locks it. The dir exists before the compose inputs are
 // guarded so the guard and the child share one environment. It refuses when
 // the scratch root overlaps stacksDir.
 func newComposeOp(stacksDir string) (*composeOp, error) {
-	if err := scratchOverlapsStacks(stacksDir); err != nil {
-		return nil, err
-	}
-	root, err := ensureScratchRoot()
+	root, err := verifiedScratchRoot(stacksDir)
 	if err != nil {
 		return nil, err
 	}
@@ -608,17 +687,25 @@ func (op *composeOp) Close() {
 // is inside the other.
 var errScratchOverlap = errors.New("the Compose scratch root and STACKS_DIR overlap")
 
-// scratchOverlapsStacks returns errScratchOverlap when the physical scratch
-// root (under the temp dir) and the physical stacks dir are the same or one is
-// inside the other. A stack's recursive read grant would otherwise include the
-// other operations' scratch Docker configs, and the startup sweep would treat a
-// stack's directory as agent scratch. The paths are resolved through links and
-// the check also fails closed when either can't be resolved.
+// scratchOverlapsStacks returns errScratchOverlap when the scratch root (under
+// the temp dir) and the stacks dir are the same directory or one is inside the
+// other. A stack's recursive read grant would otherwise include the other
+// operations' scratch Docker configs, and the startup sweep would treat a
+// stack's directory as agent scratch.
+//
+// It compares three ways. The resolved paths, so a symlink alias is seen. The
+// backing directories, by (device, inode), walking each side's ancestors, so a
+// bind mount of one tree at a path in the other is seen even though the paths
+// differ. And the scratch root's own path as written: a component of it that
+// lies under STACKS_DIR (a link a stack can replace, a directory it can write)
+// is refused even when the resolved root is elsewhere. Anything that can't be
+// resolved or checked fails closed.
 func scratchOverlapsStacks(stacksDir string) error {
 	if stacksDir == "" {
 		return nil
 	}
-	scratch, err := canonicalStackLockPath(filepath.Join(composeTmpBase(), composeScratchDir))
+	scratchPath := filepath.Join(composeTmpBase(), composeScratchDir)
+	scratch, err := canonicalStackLockPath(scratchPath)
 	if err != nil {
 		return fmt.Errorf("resolving the Compose scratch root: %w", err)
 	}
@@ -629,7 +716,74 @@ func scratchOverlapsStacks(stacksDir string) error {
 	if pathWithin(stacks, scratch) || pathWithin(scratch, stacks) {
 		return fmt.Errorf("%w: set TMPDIR to a directory outside %s", errScratchOverlap, stacks)
 	}
+	if hop := stackTouchedChain(stacksDir, scratchPath); hop != "" {
+		return fmt.Errorf("%w: the scratch root path %s passes through %s, which a stack can write; set TMPDIR to a directory outside %s", errScratchOverlap, scratchPath, hop, stacks)
+	}
+	overlap, err := backingDirsOverlap(scratch, stacks)
+	if err != nil {
+		return fmt.Errorf("checking the Compose scratch root against the stacks directory: %w", err)
+	}
+	if overlap {
+		return fmt.Errorf("%w: they share a backing directory; set TMPDIR to a directory outside %s", errScratchOverlap, stacks)
+	}
 	return nil
+}
+
+// dirIdentity names a directory by its device and inode, whatever path reaches
+// it.
+type dirIdentity struct{ dev, ino uint64 }
+
+// existingChain returns the identity of the deepest existing directory on path
+// (path itself when it exists) and of every ancestor of it, and whether path
+// itself exists. path is absolute and already resolved.
+func existingChain(path string) (self *dirIdentity, chain []dirIdentity, err error) {
+	cur := filepath.Clean(path)
+	exists := true
+	for {
+		st, serr := os.Stat(cur)
+		if serr == nil {
+			sys, ok := st.Sys().(*syscall.Stat_t)
+			if !ok {
+				return nil, nil, fmt.Errorf("no device and inode for %s", cur)
+			}
+			id := dirIdentity{dev: uint64(sys.Dev), ino: uint64(sys.Ino)} // #nosec G115 -- identity only; widths differ by platform.
+			if len(chain) == 0 && exists {
+				self = &id
+			}
+			chain = append(chain, id)
+		} else if os.IsNotExist(serr) && len(chain) == 0 {
+			exists = false
+		} else {
+			return nil, nil, serr
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return self, chain, nil
+		}
+		cur = parent
+	}
+}
+
+// backingDirsOverlap reports whether the directory a is the same directory as
+// b or one of b's ancestors, or the reverse, by device and inode. A path that
+// doesn't exist can't be anyone's ancestor, so only its existing ancestors are
+// compared.
+func backingDirsOverlap(a, b string) (bool, error) {
+	aSelf, aChain, err := existingChain(a)
+	if err != nil {
+		return false, err
+	}
+	bSelf, bChain, err := existingChain(b)
+	if err != nil {
+		return false, err
+	}
+	contains := func(chain []dirIdentity, id *dirIdentity) bool {
+		if id == nil {
+			return false
+		}
+		return slices.Contains(chain, *id)
+	}
+	return contains(aChain, bSelf) || contains(bChain, aSelf), nil
 }
 
 // dockerConfigDir is where the operation's minimal Docker config goes.

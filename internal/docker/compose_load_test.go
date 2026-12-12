@@ -406,7 +406,7 @@ func TestGuardPlanInactiveRunsInProcess(t *testing.T) {
 				t.Fatalf("guard: %v", err)
 			}
 			stack := filepath.Join(r.stacks, "app")
-			if plan.projectDir != stack || plan.projectName != "p" || !plan.explicit || !slices.Equal(plan.files, []string{filepath.Join(stack, "compose.yaml")}) || !slices.Equal(named, plan.files) {
+			if plan.projectDir != stack || plan.projectName != "p" || !plan.explicit || !slices.Equal(plan.files, []string{filepath.Join(stack, "compose.yaml")}) || !sameBaseNames(named, plan.files) {
 				t.Errorf("plan = %+v, named %v", plan, named)
 			}
 			if _, ok := r.read(t, "load-ran"); ok {
@@ -530,4 +530,20 @@ func TestRunComposeLoad(t *testing.T) {
 			}
 		})
 	}
+}
+
+// sameBaseNames reports whether a and b name the same files in order, ignoring
+// the directory: the project name pre-scan reads the compose files through the
+// pinned stack directory where the OS has a path for it, so it is handed those
+// paths and the plan names the stack's own.
+func sameBaseNames(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if filepath.Base(a[i]) != filepath.Base(b[i]) {
+			return false
+		}
+	}
+	return true
 }

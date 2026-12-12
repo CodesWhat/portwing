@@ -383,13 +383,19 @@ func operatorDockerConfigDir() string {
 	return ""
 }
 
+// Seams for tests.
+var (
+	userHomeDir = os.UserHomeDir
+	currentUser = user.Current
+)
+
 // accountHomeDir returns $HOME, or the home directory the user database lists
 // for the agent's uid when HOME is unset.
 func accountHomeDir() string {
-	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
+	if home, err := userHomeDir(); err == nil && filepath.IsAbs(home) {
 		return home
 	}
-	if u, err := user.Current(); err == nil && filepath.IsAbs(u.HomeDir) {
+	if u, err := currentUser(); err == nil && filepath.IsAbs(u.HomeDir) {
 		return u.HomeDir
 	}
 	return ""
@@ -412,11 +418,15 @@ func accountHomeDir() string {
 // key still names the one registry. The operator's own config is only read,
 // never written.
 //
-// The caller must call the returned cleanup on every exit path.
-func newRegistryConfigDir(operatorDir, rawServer string, hostSpellings ...string) (dir string, cleanup func(), err error) {
+// scratchRoot is the verified private scratch root the directory is created in
+// (see verifiedScratchRoot). The caller must call the returned cleanup on every
+// exit path.
+func newRegistryConfigDir(scratchRoot, operatorDir, rawServer string, hostSpellings ...string) (dir string, cleanup func(), err error) {
 	op := newOperatorConfig()
 	if operatorDir != "" {
-		raw, readErr := os.ReadFile(filepath.Join(operatorDir, "config.json")) // #nosec G304 -- operator-controlled Docker config path.
+		// The bounded, nonblocking reader: a FIFO at the path can't hang the
+		// read and a huge file can't exhaust memory.
+		raw, readErr := readDockerConfigFile(operatorDir)
 		if readErr == nil {
 			parsed, parseErr := parseOperatorConfig(raw)
 			if parseErr != nil {
@@ -472,8 +482,8 @@ func newRegistryConfigDir(operatorDir, rawServer string, hostSpellings ...string
 	op.credHelpers, op.auths = helpers, auths
 	body := op.marshal()
 
-	// MkdirTemp creates the directory 0700.
-	dir, err = os.MkdirTemp("", "portwing-docker-config-")
+	// MkdirTemp creates the directory 0700, inside the verified scratch root.
+	dir, err = os.MkdirTemp(scratchRoot, "portwing-docker-config-")
 	if err != nil {
 		return "", nil, fmt.Errorf("creating request docker config: %w", err)
 	}

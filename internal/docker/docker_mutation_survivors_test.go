@@ -189,7 +189,7 @@ func TestNewRegistryConfigDirReadsOperatorConfig(t *testing.T) {
 
 	read := func(t *testing.T, operatorDir string) (string, error) {
 		t.Helper()
-		dir, cleanup, err := newRegistryConfigDir(operatorDir, "registry.example.com")
+		dir, cleanup, err := newRegistryConfigDir(t.TempDir(), operatorDir, "registry.example.com")
 		if err != nil {
 			return "", err
 		}

@@ -301,6 +301,8 @@ type ComposeManager struct {
 	// location it would use is under STACKS_DIR. Set before the first
 	// subprocess, in NewComposeManager.
 	distrust string
+	// trust is the docker CLI and the Docker config dir pinned at startup.
+	trust dockerTrust
 
 	// sandbox is the COMPOSE_SANDBOX state, resolved once at startup by
 	// WithSandbox. The zero value runs Compose unsandboxed. allowSSHAgent is
@@ -380,12 +382,20 @@ func NewComposeManager(stacksDir, apiVersion, dockerSocket string) *ComposeManag
 		dockerSocket: dockerSocket,
 	}
 	// The trust check runs before detectCompose, whose `docker compose version`
-	// is the first subprocess: an executable a stack can replace never runs.
-	if cm.distrust = cm.execTrustProblem(); cm.distrust != "" {
-		slog.Error("compose refused: an executable or plugin location is under STACKS_DIR", "reason", applog.Sanitize(cm.distrust))
+	// is the first subprocess: an executable a stack can replace never runs. The
+	// Docker config dir is resolved first (one absolute dir every child gets as
+	// DOCKER_CONFIG), and an unresolvable one refuses Compose like a
+	// stack-controlled location does.
+	cm.initTrust()
+	if cm.distrust == "" {
+		cm.distrust = cm.execTrustProblem()
+	}
+	if cm.distrust != "" {
+		slog.Error("compose refused: an executable, plugin or config location can't be trusted", "reason", applog.Sanitize(cm.distrust))
 		cm.composeBin, cm.isV2 = "docker", true
 		return cm
 	}
+	cm.pinDocker()
 	cm.detectCompose()
 	return cm
 }
@@ -422,17 +432,21 @@ func composePluginMajor(out string) (int, bool) {
 }
 
 // detectCompose checks for a Compose v2 or later plugin first, then falls back to v1.
+// The plugin probe runs the docker file pinned for this manager, in the child
+// environment with the one trusted DOCKER_CONFIG.
 func (cm *ComposeManager) detectCompose() {
-	if out, err := exec.Command("docker", "compose", "version").CombinedOutput(); err == nil {
-		if major, ok := composePluginMajor(string(out)); ok && major >= 2 {
-			cm.composeBin = "docker"
-			cm.isV2 = true
-			cm.composeVersion = parseComposeVersion(string(out))
-			if bin := cm.selectComposeBinary(); bin != nil {
-				cm.versionID, cm.versionIDSet = bin.id, true
-				_ = bin.file.Close()
+	if docker, _, err := cm.dockerLaunchPath(); err == nil {
+		if out, err := composeVersionProbe(context.Background(), docker, cm.probeEnv()); err == nil {
+			if major, ok := composePluginMajor(out); ok && major >= 2 {
+				cm.composeBin = "docker"
+				cm.isV2 = true
+				cm.composeVersion = parseComposeVersion(out)
+				if bin := cm.selectComposeBinary(); bin != nil {
+					cm.versionID, cm.versionIDSet = bin.id, true
+					_ = bin.file.Close()
+				}
+				return
 			}
-			return
 		}
 	}
 
@@ -635,6 +649,18 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
 
+	// The docker CLI this operation runs is settled here too: a docker replaced
+	// since startup is re-resolved and, if it passes the trust check, re-pinned.
+	// The identity decided here is the one every launch below must match.
+	var dockerID *composeBinaryID
+	if cm.trust.init && (cm.composeBin == "docker" || req.RegistryAuth != nil) {
+		id, err := cm.refreshDocker()
+		if err != nil {
+			return &ComposeResponse{Success: false, Error: refuse("Compose is refused: " + err.Error()).Error()}, nil
+		}
+		dockerID = &id
+	}
+
 	// The request's file changes land first so the guard validates the stack as
 	// it will run, and are undone if the guard refuses the result: a refused
 	// update leaves the previous stack on disk.
@@ -682,8 +708,13 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		texts := append([][]byte{[]byte(rawServer)}, cm.stackRegistryTexts(req)...)
 		spellings = registryHostSpellings(login.Server, texts...)
 		var cleanupConfig func()
-		var err error
-		configDir, cleanupConfig, err = newRegistryConfigDir(operatorDockerConfigDir(), login.Server, spellings...)
+		// The request's config lives under the verified scratch root (never
+		// under STACKS_DIR or a path through it), in every sandbox mode.
+		scratchRoot, err := verifiedScratchRoot(cm.stacksDir)
+		if err != nil {
+			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
+		}
+		configDir, cleanupConfig, err = newRegistryConfigDir(scratchRoot, cm.dockerConfigDir(), login.Server, spellings...)
 		if err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 		}
@@ -701,33 +732,33 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		return cm.projectNameForFiles(ctx, effectiveStackDir(req), projectDir, files)
 	}
 
+	// The stack directory is pinned first, before the guard loads anything, in
+	// every sandbox mode: the descriptor names the directory that was validated.
+	// The guard reads the project through it (the Compose sandbox's loader
+	// inherits it, and the in-process guard opens it as /proc/self/fd/N where
+	// the OS has that), and the launch refuses if the stack path reaches a
+	// different directory.
+	stack, err := cm.pinStackDir(stackDirKey)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			err = refuse("the stack directory does not exist")
+		}
+		return &ComposeResponse{Success: false, Error: err.Error()}, nil
+	}
+	defer func() { _ = stack.Close() }()
+	if err := pinnedDirIs(stack, projectDir); err != nil {
+		return &ComposeResponse{Success: false, Error: err.Error()}, nil
+	}
+
 	// Under the sandbox the operation's scratch dir exists before the guard, and
 	// the environment the guard loads the project with is the one the child
 	// runs with (TMPDIR, BUILDX_CONFIG and DOCKER_CONFIG in the scratch dir,
 	// no SSH agent unless allowed), so an interpolation such as ${TMPDIR:-.}
 	// resolves the same way in both. The registry login keeps env: it runs
 	// unsandboxed against the request's own config dir.
-	//
-	// The stack directory is pinned first, before the guard loads anything: the
-	// descriptor names the directory that was validated, and the guard and the
-	// launch both refuse if the stack path reaches a different one.
-	var (
-		op    *composeOp
-		stack *os.File
-	)
+	var op *composeOp
 	childEnv := env
 	if cm.sandbox.info.Active {
-		stack, err = cm.pinStackDir(stackDirKey)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				err = refuse("the stack directory does not exist")
-			}
-			return &ComposeResponse{Success: false, Error: err.Error()}, nil
-		}
-		defer func() { _ = stack.Close() }()
-		if err := pinnedDirIs(stack, projectDir); err != nil {
-			return &ComposeResponse{Success: false, Error: err.Error()}, nil
-		}
 		op, err = newComposeOp(cm.stacksDir)
 		if err != nil {
 			return &ComposeResponse{Success: false, Error: err.Error()}, nil
@@ -747,10 +778,16 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		}
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
+	// The path still reaches the pinned directory once the guard is done, so a
+	// stack swapped in and out while it ran is caught where the OS gives no
+	// descriptor path to read through.
+	if err := pinnedDirIs(stack, projectDir); err != nil {
+		return &ComposeResponse{Success: false, Error: err.Error()}, nil
+	}
 	txn.commit()
 
 	if login != nil {
-		if err := cm.registryLogin(ctx, login, env); err != nil {
+		if err := cm.registryLoginAs(ctx, login, env, dockerID); err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 		}
 		// Compose looks Hub credentials up under the image's literal domain,
@@ -787,6 +824,7 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		projectDir:   plan.projectDir,
 		dockerConfig: configDir,
 		compose:      composeID,
+		docker:       dockerID,
 	})
 	cancelled := err != nil && ctx.Err() != nil
 
@@ -1578,10 +1616,33 @@ func (cm *ComposeManager) commandFor(ctx context.Context, req ComposeRequest, pl
 	return cmd, nil
 }
 
-// registryLogin performs a docker login using --password-stdin, in env.
+// registryLogin performs a docker login using --password-stdin, in env. It runs
+// the docker file pinned at startup, checked right before the launch.
 func (cm *ComposeManager) registryLogin(ctx context.Context, auth *RegistryAuth, env []string) error {
+	return cm.registryLoginAs(ctx, auth, env, nil)
+}
+
+// registryLoginAs is registryLogin for an operation that settled which docker
+// file to trust (want): the login runs that file or refuses. With none the
+// docker pin is refreshed first.
+func (cm *ComposeManager) registryLoginAs(ctx context.Context, auth *RegistryAuth, env []string, want *composeBinaryID) error {
+	var docker string
+	if want != nil {
+		if err := verifyDockerID(*want); err != nil {
+			return err
+		}
+		docker = want.path
+	} else {
+		var err error
+		if docker, _, err = cm.dockerLaunchPath(); err != nil {
+			return err
+		}
+	}
+	if docker == "" {
+		docker = "docker"
+	}
 	// #nosec G204 -- arguments are passed directly to docker without a shell; password is sent on stdin.
-	cmd := exec.CommandContext(ctx, "docker", "login", "--username", auth.Username, "--password-stdin", "--", auth.Server)
+	cmd := exec.CommandContext(ctx, docker, "login", "--username", auth.Username, "--password-stdin", "--", auth.Server)
 	cmd.Stdin = strings.NewReader(auth.Password)
 	cmd.Env = env
 
@@ -1674,14 +1735,12 @@ func (cm *ComposeManager) buildEnv() []string {
 
 	env = append(env, "DOCKER_API_VERSION="+strings.TrimPrefix(cm.apiVersion, "v"))
 
-	// The config dir the agent inspects (operatorDockerConfigDir) is the one the
-	// child reads: a relative DOCKER_CONFIG would otherwise resolve against the
-	// stack directory in the child. With HOME unset the child falls back to the
-	// account home as the agent does.
-	if dir := os.Getenv("DOCKER_CONFIG"); dir != "" && !filepath.IsAbs(dir) {
-		if abs := operatorDockerConfigDir(); abs != "" {
-			env = withDockerConfig(env, abs)
-		}
+	// The config dir the agent inspects is the one the child reads, passed
+	// explicitly: a relative DOCKER_CONFIG would otherwise resolve against the
+	// stack directory in the child, and with HOME unset or relative the child
+	// would pick a home the agent never checked.
+	if dir := cm.dockerConfigDir(); dir != "" {
+		env = withDockerConfig(env, dir)
 	}
 
 	if cm.dockerSocket != "" {

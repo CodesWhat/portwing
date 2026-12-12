@@ -230,7 +230,7 @@ func TestHostVersionUnknownBinaries(t *testing.T) {
 
 func TestComposePluginPathsOrder(t *testing.T) {
 	t.Setenv("DOCKER_CONFIG", "/custom")
-	paths := composePluginPaths()
+	paths := composePluginPaths("")
 	if paths[0] != "/custom/cli-plugins/docker-compose" || paths[len(paths)-1] != "/usr/libexec/docker/cli-plugins/docker-compose" {
 		t.Fatalf("paths = %v", paths)
 	}
@@ -487,9 +487,9 @@ func TestOperatorDockerConfigDirIsAbsolute(t *testing.T) {
 	})
 }
 
-// The child gets the absolute config dir the agent inspected: a relative one
-// would resolve against the stack directory there, and with HOME unset the
-// child would depend on its own fallback.
+// The child gets the absolute config dir the agent inspected, always passed
+// explicitly: a relative one would resolve against the stack directory there,
+// and with HOME unset or relative the child would depend on its own fallback.
 func TestBuildEnvPassesTheInspectedDockerConfig(t *testing.T) {
 	dockerConfigOf := func(env []string) (string, int) {
 		var val string
@@ -516,9 +516,10 @@ func TestBuildEnvPassesTheInspectedDockerConfig(t *testing.T) {
 
 	t.Setenv("DOCKER_CONFIG", "")
 	_ = os.Unsetenv("DOCKER_CONFIG") // restored by the Setenv cleanup
-	t.Setenv("HOME", t.TempDir())
-	if got, n := dockerConfigOf(cm.buildEnv()); n != 0 {
-		t.Fatalf("default config: child DOCKER_CONFIG = %q, want none so Docker uses $HOME/.docker", got)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if got, n := dockerConfigOf(cm.buildEnv()); n != 1 || got != filepath.Join(home, ".docker") {
+		t.Fatalf("default config: child DOCKER_CONFIG = %q (%d entries), want the absolute $HOME/.docker passed explicitly", got, n)
 	}
 }
 
@@ -825,7 +826,7 @@ func TestHostInfoRefreshesComposeVersionWhenTheExecutableChanges(t *testing.T) {
 	probes := 0
 	probeOut, probeErr := "Docker Compose version v5.9.0", error(nil)
 	origProbe := composeVersionProbe
-	composeVersionProbe = func(context.Context) (string, error) { probes++; return probeOut, probeErr }
+	composeVersionProbe = func(context.Context, string, []string) (string, error) { probes++; return probeOut, probeErr }
 	t.Cleanup(func() { composeVersionProbe = origProbe })
 
 	cm := hostFixture(t, []byte("one"))
@@ -869,7 +870,7 @@ func TestHostInfoDoesNotProbeWithoutADetectedVersion(t *testing.T) {
 	readBuildInfo = fakeBuildInfo("v2.17.0")
 	t.Cleanup(func() { readBuildInfo = orig })
 	origProbe := composeVersionProbe
-	composeVersionProbe = func(context.Context) (string, error) {
+	composeVersionProbe = func(context.Context, string, []string) (string, error) {
 		t.Error("the version probe ran")
 		return "", nil
 	}

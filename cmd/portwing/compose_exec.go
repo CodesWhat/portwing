@@ -37,9 +37,10 @@ var composeExecRestrict = sandbox.RestrictAndExecReport
 //	portwing compose-exec -- <program> [args...]
 //
 // It reads a JSON sandbox.Policy from descriptor 3, confines itself to that
-// policy and execs the program. A descriptor the policy lists in read_fds or
-// read_write_fds (the caller passes the stack directory as descriptor 4, in
-// read_write_fds) becomes a Read or ReadWrite rule and is closed, and every other inherited descriptor is marked close-on-exec, so
+// policy and execs the program. A descriptor the policy lists in read_exec_fds,
+// read_fds or read_write_fds (the caller passes the stack directory as
+// descriptor 4, in read_write_fds, and each approved executable after it, in
+// read_exec_fds) becomes a ReadExec, Read or ReadWrite rule and is closed, and every other inherited descriptor is marked close-on-exec, so
 // nothing the launcher was started with reaches the program. It never runs the
 // program unsandboxed: any
 // setup failure exits non-zero with a short message, and the caller decides
@@ -75,7 +76,7 @@ func runComposeExec(args []string, openPolicy func() io.Reader, stderr io.Writer
 	for _, group := range []struct {
 		name string
 		fds  []int
-	}{{"read_fds", p.ReadFDs}, {"read_write_fds", p.ReadWriteFDs}} {
+	}{{"read_exec_fds", p.ReadExecFDs}, {"read_fds", p.ReadFDs}, {"read_write_fds", p.ReadWriteFDs}} {
 		for _, fd := range group.fds {
 			if fd == composeExecPolicyFD {
 				fmt.Fprintf(stderr, "portwing compose-exec: invalid policy: %s names the policy descriptor %d\n", group.name, fd)

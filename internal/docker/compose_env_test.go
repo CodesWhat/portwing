@@ -59,9 +59,9 @@ func TestBuildEnvWithEmptyProcessEnvironment(t *testing.T) {
 	})
 	os.Clearenv()
 
-	env := (&ComposeManager{dockerSocket: "/x.sock", apiVersion: "v1.45"}).buildEnv()
-	want := []string{"DOCKER_API_VERSION=1.45", "DOCKER_HOST=unix:///x.sock"}
-	if len(env) != len(want) || env[0] != want[0] || env[1] != want[1] {
+	env := (&ComposeManager{dockerSocket: "/x.sock", apiVersion: "v1.45", trust: dockerTrust{configDir: "/cfg"}}).buildEnv()
+	want := []string{"DOCKER_API_VERSION=1.45", "DOCKER_CONFIG=/cfg", "DOCKER_HOST=unix:///x.sock"}
+	if len(env) != len(want) || env[0] != want[0] || env[1] != want[1] || env[2] != want[2] {
 		t.Fatalf("env = %q, want %q", env, want)
 	}
 }

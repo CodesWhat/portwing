@@ -64,7 +64,7 @@ func TestNewRegistryConfigDir_OperatorConfigNotReadable(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 
-	dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com")
+	dir, cleanup, err := newRegistryConfigDir(t.TempDir(), opDir, "reg.example.com")
 	if err == nil || !strings.Contains(err.Error(), "reading docker config") {
 		t.Fatalf("err = %v, want a reading error", err)
 	}
@@ -80,9 +80,7 @@ func TestNewRegistryConfigDir_TempDirUnavailable(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("TMPDIR is not the temp dir on windows")
 	}
-	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
-
-	_, cleanup, err := newRegistryConfigDir("", "reg.example.com")
+	_, cleanup, err := newRegistryConfigDir(filepath.Join(t.TempDir(), "missing"), "", "reg.example.com")
 	if err == nil || !strings.Contains(err.Error(), "creating request docker config") {
 		t.Fatalf("err = %v, want a creating error", err)
 	}

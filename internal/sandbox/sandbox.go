@@ -33,6 +33,13 @@ type Policy struct {
 	// kernel enforces this from Landlock ABI 9; on older kernels any socket the
 	// user can reach stays reachable, and the grant is a no-op.
 	UnixSockets []string `json:"unix_sockets,omitempty"`
+	// ReadExecFDs are inherited descriptors granted the ReadExec rights, built
+	// from the descriptor itself like ReadFDs. A caller that verified an
+	// executable (its identity, its type) and holds it open passes it here, so
+	// the execute right lands on that very file: if the path is swapped before
+	// the exec, the new file has no rule and the kernel refuses it. Each is
+	// closed before exec.
+	ReadExecFDs []int `json:"read_exec_fds,omitempty"`
 	// ReadFDs are descriptors the launcher inherited that already name a
 	// directory (or file) to grant Read on. The rule is built from the
 	// descriptor itself, so what is granted is what the opener validated, with
@@ -73,7 +80,7 @@ func (p Policy) validate() error {
 	for _, group := range []struct {
 		name string
 		fds  []int
-	}{{"read_fds", p.ReadFDs}, {"read_write_fds", p.ReadWriteFDs}} {
+	}{{"read_exec_fds", p.ReadExecFDs}, {"read_fds", p.ReadFDs}, {"read_write_fds", p.ReadWriteFDs}} {
 		for _, fd := range group.fds {
 			// 0 to 2 are stdio. The launcher rejects its own policy descriptor.
 			if fd < 3 {
