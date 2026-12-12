@@ -70,7 +70,9 @@ func TestStackTxnRollbackRestoresThePreviousStack(t *testing.T) {
 	}
 	// Both finishers are no-ops once one has run.
 	txn.rollback()
-	txn.commit()
+	if err := txn.commit(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestStackTxnCommitDropsTheBackups(t *testing.T) {
@@ -82,7 +84,9 @@ func TestStackTxnCommitDropsTheBackups(t *testing.T) {
 	if err := cm.writeStackFilesTxn(ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "new\n"}}, &txn); err != nil {
 		t.Fatal(err)
 	}
-	txn.commit()
+	if err := txn.commit(); err != nil {
+		t.Fatal(err)
+	}
 	txn.rollback() // nothing left to undo
 	if got := readText(t, filepath.Join(dir, "compose.yaml")); got != "new\n" {
 		t.Fatalf("compose.yaml = %q", got)
@@ -114,45 +118,19 @@ func TestStackTxnRemoveHandlesMissingAndDirectory(t *testing.T) {
 	}
 }
 
-func TestCopyRootedKeepsContentAndMode(t *testing.T) {
-	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = root.Close() }()
-	if err := os.WriteFile(filepath.Join(dir, "src"), []byte("data"), 0o640); err != nil {
-		t.Fatal(err)
-	}
-	if err := copyRooted(root, "src", "dst"); err != nil {
-		t.Fatal(err)
-	}
-	if got := readText(t, filepath.Join(dir, "dst")); got != "data" {
-		t.Fatalf("dst = %q", got)
-	}
-	if info, err := os.Stat(filepath.Join(dir, "dst")); err != nil || info.Mode().Perm() != 0o640 {
-		t.Fatalf("mode = %v, %v", info, err)
-	}
-	if err := copyRooted(root, "src", "dst"); err == nil {
-		t.Fatal("copy over an existing backup succeeded")
-	}
-	if err := copyRooted(root, "missing", "dst2"); err == nil {
-		t.Fatal("copy of a missing file succeeded")
-	}
-}
-
 func TestStackTxnReplaceReportsBackupFailure(t *testing.T) {
 	cm, dir := txnFixture(t)
 	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("old\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Every backup name collides, so neither a link nor a copy can be made.
-	if err := os.WriteFile(filepath.Join(dir, ".compose.yaml.portwing-bak-fixed"), nil, 0o600); err != nil {
-		t.Fatal(err)
+	// The backup's temp name is taken by a directory, so the copy can't be made.
+	orig := txnStep
+	txnStep = func(step, opDir string) {
+		if step == "journal" {
+			_ = os.Mkdir(filepath.Join(opDir, backupName(0)+".tmp"), 0o700)
+		}
 	}
-	orig := stagingSuffix
-	stagingSuffix = func() string { return "fixed" }
-	t.Cleanup(func() { stagingSuffix = orig })
+	t.Cleanup(func() { txnStep = orig })
 
 	var txn stackTxn
 	err := cm.writeStackFilesTxn(ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "new\n"}}, &txn)

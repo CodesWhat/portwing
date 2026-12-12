@@ -176,6 +176,19 @@ func TestPolicyValidate(t *testing.T) {
 	if err := (Policy{}).validate(); err != nil {
 		t.Errorf("empty policy rejected: %v", err)
 	}
+	if err := (Policy{ReadFDs: []int{4}, ReadWriteFDs: []int{5}, StatusFD: 6}).validate(); err != nil {
+		t.Errorf("valid status descriptor rejected: %v", err)
+	}
+	for name, p := range map[string]Policy{
+		"stdio status fd":      {StatusFD: 2},
+		"negative status fd":   {StatusFD: -1},
+		"status fd read fd":    {ReadFDs: []int{5}, StatusFD: 5},
+		"status fd read_write": {ReadWriteFDs: []int{5}, StatusFD: 5},
+	} {
+		if err := p.validate(); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
 	for name, p := range map[string]Policy{
 		"empty read_exec":     {ReadExec: []string{""}},
 		"relative read":       {Read: []string{"etc/hosts"}},

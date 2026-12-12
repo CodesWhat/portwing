@@ -504,6 +504,11 @@ func uniquePaths(paths []string) []string {
 // must match composeExecStackDirFD in cmd/portwing.
 const composeSandboxStackFD = 4
 
+// composeSandboxStatusFD is the descriptor the launcher's status pipe is passed
+// as (the third extra file). The policy names it, and the launcher marks it
+// close-on-exec and reports a failure on it.
+const composeSandboxStatusFD = 5
+
 // pinStackDir opens the validated stack directory and returns the descriptor.
 // stackDirKey is the physical stack path validateRequest returned. It is opened
 // component by component from the physical STACKS_DIR, each step a
