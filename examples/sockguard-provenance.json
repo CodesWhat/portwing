@@ -1,15 +1,15 @@
 {
   "repository": "https://github.com/CodesWhat/sockguard",
-  "tag": "v3.0.0",
+  "tag": "v3.5.3",
   "files": {
     "sockguard.yaml": {
       "source": "app/configs/portwing.yaml",
-      "sha256": "c5fadc8d29ee65a83546666d57d7b0e900d55efcd185b99a0d2a94bf0624f4d7"
+      "sha256": "1a6e13828da578993510c6d028a4c3218bed1321369579688897243a3e7e0b10"
     },
     "sockguard-with-exec.yaml": {
       "source": "app/configs/portwing-with-exec.yaml",
-      "sha256": "c847356c4dad7ec262d31b76dc8c2a96fa6cda119c0fe7bfa8421842fa92a436"
+      "sha256": "a5cec4db4322e7ae024a276472ee4f6690259738bf3f6fd9233c5b160f8f0a31"
     }
   },
-  "imageTag": "v3.0.0"
+  "imageTag": "v3.5.3"
 }
