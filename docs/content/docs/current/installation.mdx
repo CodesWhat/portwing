@@ -230,6 +230,19 @@ socket, add a systemd drop-in with `User=`, `Group=`, and `DOCKER_SOCKET`
 appropriate for that host. Do not assume that membership in the `docker` group
 is a meaningful privilege boundary.
 
+### Compose on native installs
+
+At startup, and again for each compose operation, the agent finds the host's
+`docker compose` plugin or a standalone `docker-compose` and resolves it, along
+with the docker CLI and Buildx, to a real path. It runs that path under the
+[Compose sandbox](/security-model#compose-sandbox) (`COMPOSE_SANDBOX`). A binary
+it can't resolve makes the sandbox unavailable: `auto` falls back to running
+unsandboxed with a startup warning, and `required` refuses compose operations.
+A docker, Compose or Buildx binary, or a plugin directory, under `STACKS_DIR` is
+refused in every mode instead.
+The agent also logs the host Compose's compose-go version (see
+`COMPOSE_VERSION_CHECK` in [Configuration](/configuration)).
+
 ## Upgrade
 
 Verify the new package before installing it, the same as a first install. Set
