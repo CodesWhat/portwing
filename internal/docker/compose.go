@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"os/exec"
@@ -20,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	applog "github.com/codeswhat/portwing/internal/log"
 )
 
 // composeStopGrace is how long a cancelled compose subprocess gets to wind down
@@ -450,6 +453,14 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		if err := cm.removeEnvFile(req); err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("clearing env file: %v", err)}, nil
 		}
+	}
+
+	// Refuse stack file references outside the stack directory before any
+	// Compose (or docker login) process starts. Every operation loads the
+	// project, so every operation is checked, after the files are written.
+	if err := cm.guardComposeInputs(req); err != nil {
+		slog.Warn("compose input refused", "stack", applog.Sanitize(req.StackName), "operation", applog.Sanitize(req.Operation), "reason", applog.Sanitize(err.Error()))
+		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
 
 	env := cm.buildEnv()

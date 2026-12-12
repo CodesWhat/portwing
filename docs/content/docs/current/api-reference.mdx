@@ -451,6 +451,8 @@ curl -sN -H "@$AUTH_HEADER_FILE" \
 
 Execute Docker Compose sub-commands within the managed stacks directory (`STACKS_DIR`, default `/data/stacks`).
 
+A stack's files can only reference paths inside its own stack directory. Before any Compose process starts, the agent refuses the request with `success: false` and an error naming the key and service when `env_file`, `label_file`, `build.context`, a local `build.dockerfile` or `additional_contexts`, `extends.file`, an `include` path, project directory or env file, or a secrets or configs `file` resolves outside it (absolute, `..` or a symlink). The check runs after variable interpolation. Bind mount sources and remote build contexts are not checked. See [Security model](/security-model).
+
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `POST` | `/_portwing/compose` | Required | Run a Compose operation against a named stack. |
