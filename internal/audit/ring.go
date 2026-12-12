@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	applog "github.com/codeswhat/portwing/internal/log"
 )
 
 // Record holds a single structured audit event captured in the ring buffer.
@@ -342,19 +344,57 @@ const (
 // can be told apart from one that was that long. It counts toward the limit.
 const truncationMarker = "[truncated]"
 
-// boundField returns value unchanged when it is within limit bytes. Otherwise
-// it returns a prefix cut on a UTF-8 boundary, so no multi-byte sequence is
-// split, followed by truncationMarker, for at most limit bytes in total. It
-// never copies a value that fits. limit must exceed len(truncationMarker).
+// boundField returns the value the ring stores and the sink writes for a
+// caller-supplied field: line breaks escaped the way applog.Sanitize writes
+// them (LF as \n, CR as \r), then capped at limit bytes with the escape bytes
+// counted. A value that fits is returned unchanged apart from the escaping.
+// Otherwise it is cut on a UTF-8 boundary and never inside an escape pair,
+// followed by truncationMarker, for at most limit bytes in total. The result
+// holds no raw LF or CR, so the sink's own Sanitize is a no-op on it and the
+// ring and the sink agree. A second pass over its own output changes nothing.
+// limit must exceed len(truncationMarker).
 func boundField(value string, limit int) string {
 	if len(value) <= limit {
-		return value
+		if !strings.ContainsAny(value, "\n\r") {
+			return value
+		}
+		escaped := applog.Sanitize(value)
+		if len(escaped) <= limit {
+			return escaped
+		}
 	}
-	end := limit - len(truncationMarker)
-	for end > 0 && !utf8.RuneStart(value[end]) {
-		end--
+	budget := limit - len(truncationMarker)
+	out := make([]byte, 0, limit)
+	lastStart := 0 // out length before the most recent item that began on a rune start
+	i := 0
+	for i < len(value) {
+		r, size := utf8.DecodeRuneInString(value[i:])
+		cost := size
+		if r == '\n' || r == '\r' {
+			cost = 2
+		}
+		if len(out)+cost > budget {
+			break
+		}
+		if utf8.RuneStart(value[i]) {
+			lastStart = len(out)
+		}
+		switch r {
+		case '\n':
+			out = append(out, `\n`...)
+		case '\r':
+			out = append(out, `\r`...)
+		default:
+			out = append(out, value[i:i+size]...)
+		}
+		i += size
 	}
-	return value[:end] + truncationMarker
+	// A cut that lands on a stray continuation byte backs up to the rune start
+	// before it, so a malformed tail never survives next to the marker.
+	if i < len(value) && !utf8.RuneStart(value[i]) {
+		out = out[:lastStart]
+	}
+	return string(out) + truncationMarker
 }
 
 // retainedDisplay owns its storage so even a short request-line substring cannot

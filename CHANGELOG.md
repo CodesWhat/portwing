@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The audit ring, the export and the file sink now hold the same value for a capped field. The sink escaped line breaks after the cap, so a field with an LF or CR came out a byte or more over its cap there while the ring and export kept the raw break. Fields are now escaped first and then capped, with the escape bytes counted, so no value goes over its cap. The cut never splits a `\n` or `\r` pair or a UTF-8 rune, and `[truncated]` stays inside the cap. A ring or export field that held a raw line break now shows `\n` or `\r` instead.
 - A Docker daemon that accepted an exec or attach upgrade and then never answered no longer holds the connection open. Standard mode now gives the dial and the wait for Docker's response 30 seconds, then answers the client `502` and frees the exec session slot instead of keeping it until the controller gives up.
 - Stop, restart and wait deadlines now apply to containers whose names contain a slash, such as a link alias `webapp/db`, or an encoded slash. A `POST /containers/webapp/db/stop?t=120` used to get the plain default timeout and could be cut off before the daemon finished.
 - In Edge mode, a compose request whose body can't be decoded is now written to the audit log as a `compose_op` record with outcome `error`. It used to get an error frame and no audit record.

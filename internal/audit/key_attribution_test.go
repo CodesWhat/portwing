@@ -116,7 +116,7 @@ func TestReasonReachesSinkAndRing(t *testing.T) {
 	if !strings.Contains(string(data), `"reason":"client\\nabort"`) {
 		t.Fatalf("sink record lacks the sanitized reason: %s", data)
 	}
-	if recs := l.Records(1); len(recs) != 1 || recs[0].Reason != "client\nabort" {
+	if recs := l.Records(1); len(recs) != 1 || recs[0].Reason != `client\nabort` {
 		t.Fatalf("ring record = %+v", recs)
 	}
 }
