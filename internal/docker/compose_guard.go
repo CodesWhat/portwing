@@ -90,6 +90,14 @@ func (p *composePlan) childEnv(env []string) []string {
 	return append(out, prefix+"true")
 }
 
+// guardInputs is the guard Execute runs. It is a variable only so the
+// integration build can swap it for a plan that skips the guard, which lets the
+// Landlock sandbox's integration test prove the kernel refuses what the guard
+// would have stopped first. Nothing outside compose_integration_hooks.go (built
+// only with the integration tag) assigns it, so a release binary always runs
+// the guard.
+var guardInputs = (*ComposeManager).guardComposeInputs
+
 // guardComposeInputs loads the project the way the Compose subprocess will and
 // refuses it when anything it would read or build from lies outside the stack
 // directory, before any Compose process starts. On success it returns the

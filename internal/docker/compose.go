@@ -739,7 +739,7 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	// Refuse stack file references outside the stack directory before any
 	// Compose (or docker login) process starts. Every operation loads the
 	// project, so every operation is checked, after the files are written.
-	plan, err := cm.guardComposeInputs(ctx, req, childEnv, nameFor)
+	plan, err := guardInputs(cm, ctx, req, childEnv, nameFor)
 	if err != nil {
 		var refused *composeInputError
 		if errors.As(err, &refused) {
