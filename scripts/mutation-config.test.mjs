@@ -14,7 +14,15 @@ const workflow = fs.readFileSync(
 );
 const GATE = path.join(ROOT, "scripts/ci/mutation-gate.sh");
 
-const excludedProductionDirs = new Set(["internal/banner/gen", "internal/integration"]);
+// internal/sandbox joins the generator and the integration tree: its launcher
+// only proves anything on a Landlock kernel and the enforcement tests re-exec
+// the test binary, so Gremlins can't give it a floor yet. COMPOSE-LANDLOCK-2
+// measures it and moves it into the matrix.
+const excludedProductionDirs = new Set([
+  "internal/banner/gen",
+  "internal/integration",
+  "internal/sandbox",
+]);
 // PW-6.8: the 6 mutator types Gremlins disables by default. They are measured
 // by the advisory job and must stay out of the gating matrix, whose floors were
 // all measured without them.
