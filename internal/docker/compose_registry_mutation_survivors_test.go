@@ -155,3 +155,24 @@ func TestExecute_NoSpellingsLeavesTheLoginConfigAlone(t *testing.T) {
 		t.Fatalf("Execute = %+v, %v; want success without a copy step", resp, err)
 	}
 }
+
+// A spelling that starts the text is found: bytes.Index reports it at offset
+// 0, which is a match, not a miss.
+func TestRegistryHostSpellings_MatchAtOffsetZero(t *testing.T) {
+	got := registryHostSpellings("reg.example.com", []byte("REG.example.com/app"))
+	if len(got) != 1 || got[0] != "REG.example.com" {
+		t.Fatalf("registryHostSpellings = %q, want [REG.example.com]", got)
+	}
+}
+
+// The Docker Hub key list is sized once: three hostnames in three spellings
+// plus the legacy v1 key, with no spare capacity and no regrowth.
+func TestRegistryConfigKeys_DockerHubSizedOnce(t *testing.T) {
+	keys := registryConfigKeys("docker.io")
+	if len(keys) != 10 {
+		t.Fatalf("len(keys) = %d, want 10: %q", len(keys), keys)
+	}
+	if cap(keys) != len(keys) {
+		t.Fatalf("cap(keys) = %d, want %d", cap(keys), len(keys))
+	}
+}
