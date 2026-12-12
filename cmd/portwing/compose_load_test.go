@@ -131,3 +131,19 @@ func TestComposeLoadDispatchedFromRunButHiddenFromUsage(t *testing.T) {
 		t.Errorf("usage text mentions compose-load:\n%s", help.String())
 	}
 }
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, os.ErrClosed }
+
+// A response that can't be written is a failed load: exit 1, not a silent
+// success the caller would read as an empty plan.
+func TestComposeLoadUnwritableOutputExitsOne(t *testing.T) {
+	stacks := loadStacks(t)
+	var stderr bytes.Buffer
+	req := docker.ComposeLoadRequest{StacksDir: stacks, StackDir: "app", ProjectName: "app-0123456789"}
+	code := runComposeLoad(nil, loadRequest(t, req), failingWriter{}, &stderr, []string{"PATH=/usr/bin"})
+	if code != 1 || !strings.Contains(stderr.String(), "compose-load") {
+		t.Errorf("code %d stderr %q", code, stderr.String())
+	}
+}
