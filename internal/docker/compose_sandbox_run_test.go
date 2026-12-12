@@ -719,6 +719,149 @@ func TestRunComposeRefusesAChangedComposeExecutable(t *testing.T) {
 	})
 }
 
+// replaceComposeBinary swaps the rig's Compose for a different file, the way an
+// upgrade or an attacker would.
+func (r *sandboxRig) replaceComposeBinary(t *testing.T) {
+	t.Helper()
+	next := r.compose + ".new"
+	mkfile(t, next, []byte("#!/bin/sh\n# swapped during the journal sync\n"), 0o755)
+	if err := os.Rename(next, r.compose); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The journal prepare (beforeStart) runs before the executable identity
+// checks, so a binary swapped during its sync is refused rather than launched.
+// The swap happens inside the hook, which is where the slow sync sits: with the
+// old order the check had already passed and the swapped file would have run.
+func TestRunComposeRunsBeforeStartBeforeTheIdentityChecks(t *testing.T) {
+	t.Run("direct", func(t *testing.T) {
+		r := newSandboxRig(t)
+		id, err := r.cm.verifyHostCompose()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var order []string
+		started := false
+		cmd := exec.Command(r.compose)
+		err = r.cm.runCompose(cmd, composeLaunch{
+			compose: id,
+			beforeStart: func() error {
+				order = append(order, "prepare")
+				r.replaceComposeBinary(t)
+				return nil
+			},
+			started: func() { started = true },
+		})
+		if err == nil || !strings.Contains(err.Error(), "executable changed") {
+			t.Fatalf("err = %v, want the swapped executable refused", err)
+		}
+		if !slices.Equal(order, []string{"prepare"}) || started || cmd.Process != nil {
+			t.Fatalf("order = %v, started = %v, process started = %v", order, started, cmd.Process != nil)
+		}
+	})
+	t.Run("sandboxed", func(t *testing.T) {
+		r := newSandboxRig(t)
+		stubSandbox(t, true, 4, r.self, nil)
+		captureSlog(t)
+		r.cm.WithSandbox("auto")
+		l, done := r.launchFor(t)
+		defer done()
+		var order []string
+		started := false
+		l.beforeStart = func() error {
+			order = append(order, "prepare")
+			r.replaceComposeBinary(t)
+			return nil
+		}
+		l.started = func() { started = true }
+		cmd := exec.Command(r.compose)
+		err := r.cm.runCompose(cmd, l)
+		if err == nil || !strings.Contains(err.Error(), "executable changed") {
+			t.Fatalf("err = %v, want the swapped executable refused", err)
+		}
+		if !slices.Equal(order, []string{"prepare"}) || started || cmd.Process != nil {
+			t.Fatalf("order = %v, started = %v, process started = %v", order, started, cmd.Process != nil)
+		}
+		if _, ran := r.read(t, "self-args"); ran {
+			t.Error("the launcher ran after the executable changed")
+		}
+	})
+}
+
+// A refusal after the prepare leaves the journal applying, and the operation
+// rolls back like any refused launch: the files come back, the operation
+// directory is retired, and Compose never runs.
+func TestExecuteRollsBackWhenAnExecutableChangesDuringThePrepare(t *testing.T) {
+	files := map[string]string{"compose.yaml": "services:\n  b:\n    image: new\n", "conf/keep.txt": "new keep\n"}
+	t.Run("direct", func(t *testing.T) {
+		cm, stack, _ := guardFixture(t, "services:\n  a:\n    image: old\n", map[string]string{"conf/keep.txt": "old keep\n"})
+		state := t.TempDir()
+		cm.WithTxnDir(state)
+		recordingCompose(t, cm)
+		before := txnTreeSnapshot(t, stack)
+
+		synced := false
+		setTxnStep(t, func(step, _ string) {
+			if step == "synced" && !synced {
+				synced = true
+				if err := os.WriteFile(cm.composeBin, []byte("#!/bin/sh\necho swapped during the sync, longer than before\n"), 0o755); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		resp, err := cm.Execute(t.Context(), ComposeRequest{StackName: "app", Operation: "up", Files: files})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !synced {
+			t.Fatal("the prepare never synced")
+		}
+		if resp.Success || resp.Output != "" || !strings.Contains(resp.Error, "changed") {
+			t.Fatalf("resp = %+v, want the executable change refused before anything ran", resp)
+		}
+		requireSameTxnTree(t, txnTreeSnapshot(t, stack), before)
+		if left := opDirs(t, state); len(left) != 0 {
+			t.Fatalf("op dirs after the refused launch = %v", left)
+		}
+	})
+	t.Run("sandboxed", func(t *testing.T) {
+		r := newSandboxRig(t)
+		stubSandbox(t, true, 4, r.self, nil)
+		captureSlog(t)
+		r.cm.WithSandbox("auto")
+		state := t.TempDir()
+		r.cm.WithTxnDir(state)
+		stack := filepath.Join(r.stacks, "app")
+		before := txnTreeSnapshot(t, stack)
+
+		synced := false
+		setTxnStep(t, func(step, _ string) {
+			if step == "synced" && !synced {
+				synced = true
+				r.replaceComposeBinary(t)
+			}
+		})
+		resp, err := r.cm.Execute(t.Context(), ComposeRequest{StackName: "app", Operation: "up", Files: files})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !synced {
+			t.Fatal("the prepare never synced")
+		}
+		if resp.Success || !strings.Contains(resp.Error, "changed") {
+			t.Fatalf("resp = %+v, want the executable change refused", resp)
+		}
+		if _, ran := r.read(t, "self-args"); ran {
+			t.Error("the launcher ran after the executable changed")
+		}
+		requireSameTxnTree(t, txnTreeSnapshot(t, stack), before)
+		if left := opDirs(t, state); len(left) != 0 {
+			t.Fatalf("op dirs after the refused launch = %v", left)
+		}
+	})
+}
+
 // An upgrade that lands while a request waits for the stack lock is judged by
 // the version check: the check runs after the lock, on the binary that will
 // launch.

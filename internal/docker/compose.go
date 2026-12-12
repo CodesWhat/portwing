@@ -852,9 +852,10 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		ctx:          ctx,
 		// The new files become the stack's revision once the process is known
 		// to be running, and the backups go then. Until then the journal says
-		// applying: a login, an identity check, the policy, the start or the
-		// launcher's own setup failing, and a crash anywhere before the
-		// journal is promoted, leave the previous files to be put back.
+		// applying: the prepare (which runs ahead of the identity checks), an
+		// identity check, the policy, the start or the launcher's own setup
+		// failing, and a crash anywhere before the journal is promoted, leave
+		// the previous files to be put back.
 		beforeStart: txn.prepare,
 		started: func() {
 			if err := txn.launched(); err != nil {
