@@ -68,7 +68,8 @@ func newSandboxRig(t *testing.T) *sandboxRig {
 		"printf '%s' \"${PORTWING_COMPOSE_EXEC_DEBUG-unset}\" > '"+r.rec+"/self-debug'\n"+
 		"printf '%s' \"$DOCKER_HOST\" > '"+r.rec+"/self-dockerhost'\n"+
 		"test -d /dev/fd/4 && echo yes > '"+r.rec+"/fd4-isdir'\n"+
-		"test -f /dev/fd/5 && echo yes > '"+r.rec+"/fd5-isfile'\n"+
+		"test -p /dev/fd/5 && echo yes > '"+r.rec+"/fd5-ispipe'\n"+
+		"test -f /dev/fd/6 && echo yes > '"+r.rec+"/fd6-isfile'\n"+
 		"test -d \"$TMPDIR\" && echo yes > '"+r.rec+"/tmpdir-existed'\n"), 0o755)
 	r.cm = &ComposeManager{stacksDir: r.stacks, composeBin: r.compose}
 	return r
@@ -343,8 +344,11 @@ func TestExecuteSandboxActiveRunsLauncher(t *testing.T) {
 	if isDir, _ := r.read(t, "fd4-isdir"); !strings.Contains(isDir, "yes") {
 		t.Error("descriptor 4 wasn't an open directory in the launcher")
 	}
-	if isFile, _ := r.read(t, "fd5-isfile"); !strings.Contains(isFile, "yes") {
-		t.Error("descriptor 5 wasn't the approved executable in the launcher")
+	if isPipe, _ := r.read(t, "fd5-ispipe"); !strings.Contains(isPipe, "yes") {
+		t.Error("descriptor 5 wasn't the status pipe in the launcher")
+	}
+	if isFile, _ := r.read(t, "fd6-isfile"); !strings.Contains(isFile, "yes") {
+		t.Error("descriptor 6 wasn't the approved executable in the launcher")
 	}
 	// The approved executables travel as descriptors the launcher builds its
 	// execute rules from, not as paths it opens again.
@@ -1002,5 +1006,67 @@ func TestSandboxSockets(t *testing.T) {
 	}
 	if got := cm.sandboxSockets([]string{"DOCKER_HOST=tcp://h:2375", "SSH_AUTH_SOCK=relative"}); len(got) != 0 {
 		t.Errorf("tcp host and a relative agent path = %v, want none", got)
+	}
+}
+
+// The launcher child's extra files land on descriptors 3, 4, 5, 6 and up, and
+// the policy names the same numbers: the stack at 4, the status pipe at 5 (the
+// descriptor the launcher opens before it reads the policy) and the verified
+// executables from 6, with nothing shared between them.
+func TestComposeLauncherFilesMatchPolicyNumbering(t *testing.T) {
+	e := newPolicyEnv(t)
+	cm, _, _ := e.pluginManager(t)
+	pol, execs, err := cm.sandboxPolicy(sandboxPolicyArgs{stackFD: composeSandboxStackFD, execFDBase: composeSandboxExecFDBase})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer execs.close()
+	pol.StatusFD = composeSandboxStatusFD
+	if len(execs.files) < 2 {
+		t.Fatalf("%d verified executables, want the layout exercised with several", len(execs.files))
+	}
+
+	dir := t.TempDir()
+	open := func(name string) *os.File {
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		return f
+	}
+	policy, stack, status := open("policy"), open("stack"), open("status")
+	files := composeLauncherFiles(policy, stack, status, execs.files)
+
+	// ExtraFiles[i] is descriptor 3+i in the child.
+	fdMap := map[int]*os.File{}
+	for i, f := range files {
+		fdMap[3+i] = f
+	}
+	if len(fdMap) != 3+len(execs.files) {
+		t.Fatalf("%d extra files, want %d", len(fdMap), 3+len(execs.files))
+	}
+	if fdMap[3] != policy {
+		t.Error("descriptor 3 isn't the policy")
+	}
+	if fdMap[composeSandboxStackFD] != stack || !slices.Equal(pol.ReadWriteFDs, []int{composeSandboxStackFD}) {
+		t.Errorf("descriptor %d isn't the stack, or the policy's read_write_fds %v doesn't name it", composeSandboxStackFD, pol.ReadWriteFDs)
+	}
+	if fdMap[composeSandboxStatusFD] != status || pol.StatusFD != composeSandboxStatusFD {
+		t.Errorf("descriptor %d isn't the status pipe, or the policy's status_fd is %d", composeSandboxStatusFD, pol.StatusFD)
+	}
+	if len(pol.ReadExecFDs) != len(execs.files) {
+		t.Fatalf("read_exec_fds %v for %d executables", pol.ReadExecFDs, len(execs.files))
+	}
+	for i, fd := range pol.ReadExecFDs {
+		if fd != composeSandboxExecFDBase+i || fdMap[fd] != execs.files[i] {
+			t.Errorf("read_exec_fds[%d] = %d, which isn't the verified executable %d (fd %d)", i, fd, i, composeSandboxExecFDBase+i)
+		}
+	}
+	if composeSandboxExecFDBase != composeSandboxStatusFD+1 || composeSandboxStatusFD != composeSandboxStackFD+1 {
+		t.Errorf("layout is stack %d, status %d, executables from %d, want consecutive descriptors", composeSandboxStackFD, composeSandboxStatusFD, composeSandboxExecFDBase)
+	}
+	if err := pol.Validate(); err != nil {
+		t.Errorf("the policy the agent builds is rejected by its own validation: %v", err)
 	}
 }

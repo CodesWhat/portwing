@@ -395,11 +395,7 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 			_ = sw.Close()
 		}
 	}()
-	// The first extra file lands on descriptor 3, where the launcher reads its
-	// policy, the second on descriptor 4, the stack directory, the third on
-	// descriptor 5, the status pipe, and the verified executables follow from
-	// composeSandboxExecFDBase.
-	cmd.ExtraFiles = append([]*os.File{r, l.stack, sw}, execs.files...)
+	cmd.ExtraFiles = composeLauncherFiles(r, l.stack, sw, execs.files)
 	cmd.Args = append([]string{cm.sandbox.self, "compose-exec", "--", execs.program()}, cmd.Args[1:]...)
 	cmd.Path = cm.sandbox.self
 	if err := l.beforeLaunch(); err != nil {
@@ -443,6 +439,15 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 		return errors.New("the Compose sandbox launcher did not confirm that Compose started: its status pipe did not close")
 	}
 	return nil
+}
+
+// composeLauncherFiles is the launcher child's extra files. The first lands on
+// descriptor 3, where the launcher reads its policy, the second on descriptor 4
+// (composeSandboxStackFD), the stack directory, the third on descriptor 5
+// (composeSandboxStatusFD), the status pipe, and the verified executables
+// follow from composeSandboxExecFDBase.
+func composeLauncherFiles(policy, stack, status *os.File, execs []*os.File) []*os.File {
+	return append([]*os.File{policy, stack, status}, execs...)
 }
 
 // composeStatusDrain bounds how long the read of the launcher's status pipe

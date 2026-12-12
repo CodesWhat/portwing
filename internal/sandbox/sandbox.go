@@ -70,13 +70,15 @@ type Policy struct {
 const DebugEnv = "PORTWING_COMPOSE_EXEC_DEBUG"
 
 // Validate reports whether the policy is well formed: no empty or relative
-// path, and no descriptor below 3. RestrictAndExecReport runs it first, and the
+// path, no descriptor below 3, and no descriptor named twice across status_fd,
+// read_exec_fds, read_fds and read_write_fds. RestrictAndExecReport runs it first, and the
 // launcher runs it on the policy it decodes, so a bad policy never reaches the
 // kernel.
 func (p Policy) Validate() error { return p.validate() }
 
-// validate rejects empty and relative paths. A relative path would resolve
-// against whatever the launcher's working directory happens to be.
+// validate rejects empty and relative paths, a descriptor below 3 and a
+// descriptor named twice. A relative path would resolve against whatever the
+// launcher's working directory happens to be.
 func (p Policy) validate() error {
 	for _, group := range []struct {
 		name  string
@@ -91,6 +93,16 @@ func (p Policy) validate() error {
 			}
 		}
 	}
+	// Each descriptor names one thing: closing one that is also another group's
+	// would take that group's rule away, and a status descriptor that is also a
+	// rule's would be closed before the exec.
+	owner := map[int]string{}
+	if p.StatusFD != 0 {
+		if p.StatusFD < 3 {
+			return fmt.Errorf("sandbox: status_fd descriptor %d is not an inherited descriptor", p.StatusFD)
+		}
+		owner[p.StatusFD] = "status_fd"
+	}
 	for _, group := range []struct {
 		name string
 		fds  []int
@@ -100,13 +112,17 @@ func (p Policy) validate() error {
 			if fd < 3 {
 				return fmt.Errorf("sandbox: %s descriptor %d is not an inherited descriptor", group.name, fd)
 			}
-			if p.StatusFD != 0 && fd == p.StatusFD {
-				return fmt.Errorf("sandbox: %s descriptor %d is the status descriptor", group.name, fd)
+			if prev, ok := owner[fd]; ok {
+				if prev == "status_fd" {
+					return fmt.Errorf("sandbox: %s descriptor %d is the status descriptor", group.name, fd)
+				}
+				if prev == group.name {
+					return fmt.Errorf("sandbox: %s names descriptor %d twice", group.name, fd)
+				}
+				return fmt.Errorf("sandbox: descriptor %d is in both %s and %s", fd, prev, group.name)
 			}
+			owner[fd] = group.name
 		}
-	}
-	if p.StatusFD != 0 && p.StatusFD < 3 {
-		return fmt.Errorf("sandbox: status_fd descriptor %d is not an inherited descriptor", p.StatusFD)
 	}
 	return nil
 }
