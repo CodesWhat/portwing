@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -830,12 +831,17 @@ func TestExecuteRefusedUpdateKeepsThePreviousStack(t *testing.T) {
 	snapshot := func(dir string) map[string]string {
 		t.Helper()
 		out := map[string]string{}
-		err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = root.Close() }()
+		err = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return err
 			}
-			data, err := os.ReadFile(p)
-			out[strings.TrimPrefix(p, dir)] = string(data)
+			data, err := fs.ReadFile(root.FS(), p)
+			out["/"+p] = string(data)
 			return err
 		})
 		if err != nil {

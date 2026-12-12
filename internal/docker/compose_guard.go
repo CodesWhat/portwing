@@ -422,8 +422,7 @@ func (g *composeGuard) checkOpenedFiles() error {
 			bases = append(bases, dir)
 		}
 	}
-	for changed := true; changed; {
-		changed = false
+	for {
 		before := len(bases)
 		for _, ref := range g.refs {
 			for _, base := range bases[:before] {
@@ -450,9 +449,10 @@ func (g *composeGuard) checkOpenedFiles() error {
 		if len(bases) > guardMaxBases {
 			return refuse("the include and extends graph is too large")
 		}
-		changed = len(bases) > before
+		if len(bases) == before {
+			return nil
+		}
 	}
-	return nil
 }
 
 // checkProject walks the resolved project model.
