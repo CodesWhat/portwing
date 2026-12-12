@@ -280,6 +280,27 @@ type ComposeManager struct {
 	// adoptionLogged records project directories already announced as adopted
 	// so the info log fires once per stack, not per operation.
 	adoptionLogged sync.Map
+
+	// composeVersion is the host Compose version parsed from the output of the
+	// detection run. versionCheck is COMPOSE_VERSION_CHECK ("" means warn).
+	// host is read from the selected Compose binary and cached by that file's
+	// identity (hostSeen), so a replaced executable is re-read.
+	composeVersion string
+	versionCheck   string
+	hostMu         sync.Mutex
+	hostSeen       composeBinaryID
+	hostSet        bool
+	host           ComposeHost
+	logOnce        sync.Once
+	// versionID is the identity of the Compose binary composeVersion was read
+	// for, valid when versionIDSet. A different identity means the executable
+	// was replaced and the version is read again.
+	versionID    composeBinaryID
+	versionIDSet bool
+	// distrust is why Compose is refused in every mode: an executable or plugin
+	// location it would use is under STACKS_DIR. Set before the first
+	// subprocess, in NewComposeManager.
+	distrust string
 }
 
 // stackLockEntry is a reader/writer lock that waiters can abandon on context
@@ -351,6 +372,13 @@ func NewComposeManager(stacksDir, apiVersion, dockerSocket string) *ComposeManag
 		apiVersion:   apiVersion,
 		dockerSocket: dockerSocket,
 	}
+	// The trust check runs before detectCompose, whose `docker compose version`
+	// is the first subprocess: an executable a stack can replace never runs.
+	if cm.distrust = cm.execTrustProblem(); cm.distrust != "" {
+		slog.Error("compose refused: an executable or plugin location is under STACKS_DIR", "reason", applog.Sanitize(cm.distrust))
+		cm.composeBin, cm.isV2 = "docker", true
+		return cm
+	}
 	cm.detectCompose()
 	return cm
 }
@@ -392,6 +420,11 @@ func (cm *ComposeManager) detectCompose() {
 		if major, ok := composePluginMajor(string(out)); ok && major >= 2 {
 			cm.composeBin = "docker"
 			cm.isV2 = true
+			cm.composeVersion = parseComposeVersion(string(out))
+			if bin := cm.selectComposeBinary(); bin != nil {
+				cm.versionID, cm.versionIDSet = bin.id, true
+				_ = bin.file.Close()
+			}
 			return
 		}
 	}
@@ -546,6 +579,9 @@ func (r ComposeRequest) EffectiveStackDir() string {
 
 // Execute dispatches a compose operation and returns the result.
 func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*ComposeResponse, error) {
+	if err := cm.checkHostVersion(); err != nil {
+		return &ComposeResponse{Success: false, Error: err.Error()}, nil
+	}
 	if err := validateComposeOperation(req.Operation); err != nil {
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
@@ -1572,6 +1608,16 @@ func (cm *ComposeManager) buildEnv() []string {
 	}
 
 	env = append(env, "DOCKER_API_VERSION="+strings.TrimPrefix(cm.apiVersion, "v"))
+
+	// The config dir the agent inspects (operatorDockerConfigDir) is the one the
+	// child reads: a relative DOCKER_CONFIG would otherwise resolve against the
+	// stack directory in the child. With HOME unset the child falls back to the
+	// account home as the agent does.
+	if dir := os.Getenv("DOCKER_CONFIG"); dir != "" && !filepath.IsAbs(dir) {
+		if abs := operatorDockerConfigDir(); abs != "" {
+			env = withDockerConfig(env, abs)
+		}
+	}
 
 	if cm.dockerSocket != "" {
 		env = append(env, "DOCKER_HOST=unix://"+cm.dockerSocket)

@@ -400,7 +400,7 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		cfg:          cfg,
 		dockerClient: dockerClient,
 		adapter:      a,
-		compose:      docker.NewComposeManagerWithLister(cfg.StacksDir, dockerClient.GetAPIVersion(), cfg.DockerSocket, dockerClient),
+		compose:      docker.NewComposeManagerWithLister(cfg.StacksDir, dockerClient.GetAPIVersion(), cfg.DockerSocket, dockerClient).WithVersionCheck(cfg.ComposeVersionCheck),
 		collector:    metrics.NewDaemonCollector(dockerClient, cfg.SkipDFCollection),
 		metrics:      metrics.NewRegistry(),
 		rateLimiter:  NewRateLimiter(),
@@ -744,6 +744,9 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"agentName":     s.cfg.AgentName,
 		"capabilities":  capabilities,
 		"v3":            s.cfg.SignatureV3Unavailable == "",
+	}
+	if hr, ok := s.compose.(interface{ HostInfo() docker.ComposeHost }); ok && !s.cfg.DisableCompose {
+		info["compose"] = hr.HostInfo()
 	}
 	if s.cfg.SignatureV3Unavailable != "" {
 		info["v3Reason"] = s.cfg.SignatureV3Unavailable
