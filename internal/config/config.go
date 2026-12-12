@@ -91,6 +91,14 @@ type Config struct {
 	// which also refuses compose operations when that version is outside the
 	// tested range or unknown.
 	ComposeVersionCheck string
+	// ComposeSandbox (COMPOSE_SANDBOX) is "auto" (default), which runs Compose
+	// under a Landlock filesystem sandbox when the host supports it, "required",
+	// which refuses compose operations when it can't, or "off".
+	ComposeSandbox string
+	// ComposeSSHAgent (COMPOSE_SSH_AGENT) is "deny" (default), which removes
+	// SSH_AUTH_SOCK from the sandboxed Compose environment so a stack's build
+	// SSH forwarding can't reach the agent's SSH agent, or "allow".
+	ComposeSSHAgent string
 	// PreAuthBodyBudget (PREAUTH_BODY_BUDGET_BYTES) is the agent-wide pool of
 	// bytes unauthenticated signed requests may reserve for buffering their
 	// bodies before verification; one source may hold at most 1/4 of it. Zero
@@ -346,6 +354,16 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	composeSandbox, err := parseComposeSandbox(os.Getenv("COMPOSE_SANDBOX"))
+	if err != nil {
+		return nil, err
+	}
+
+	composeSSHAgent, err := parseComposeSSHAgent(os.Getenv("COMPOSE_SSH_AGENT"))
+	if err != nil {
+		return nil, err
+	}
+
 	cfg := &Config{
 		DrydockURL:                 drydockURL,
 		Token:                      token,
@@ -381,6 +399,8 @@ func Load() (*Config, error) {
 		DisableExec:         disableExec,
 		DisableCompose:      disableCompose,
 		ComposeVersionCheck: composeVersionCheck,
+		ComposeSandbox:      composeSandbox,
+		ComposeSSHAgent:     composeSSHAgent,
 		PreAuthBodyBudget:   getEnvInt64("PREAUTH_BODY_BUDGET_BYTES", 128<<20),
 
 		Adapter: getEnv("ADAPTER", "drydock"),
@@ -677,6 +697,30 @@ func parseComposeVersionCheck(val string) (string, error) {
 		return v, nil
 	default:
 		return "", fmt.Errorf("COMPOSE_VERSION_CHECK: invalid value %q (use warn or require)", strings.TrimSpace(val))
+	}
+}
+
+// parseComposeSandbox validates COMPOSE_SANDBOX. Empty means auto.
+func parseComposeSandbox(val string) (string, error) {
+	switch v := strings.ToLower(strings.TrimSpace(val)); v {
+	case "":
+		return "auto", nil
+	case "auto", "required", "off":
+		return v, nil
+	default:
+		return "", fmt.Errorf("COMPOSE_SANDBOX: invalid value %q (use auto, required or off)", strings.TrimSpace(val))
+	}
+}
+
+// parseComposeSSHAgent validates COMPOSE_SSH_AGENT. Empty means deny.
+func parseComposeSSHAgent(val string) (string, error) {
+	switch v := strings.ToLower(strings.TrimSpace(val)); v {
+	case "":
+		return "deny", nil
+	case "allow", "deny":
+		return v, nil
+	default:
+		return "", fmt.Errorf("COMPOSE_SSH_AGENT: invalid value %q (use allow or deny)", strings.TrimSpace(val))
 	}
 }
 

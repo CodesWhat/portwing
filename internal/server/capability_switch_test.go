@@ -286,3 +286,76 @@ func TestInfoReportsComposeHostVersions(t *testing.T) {
 		t.Fatalf("info reports compose versions with compose disabled: %s", rec.Body)
 	}
 }
+
+type sandboxInfoCompose struct{ composeExecutor }
+
+func (sandboxInfoCompose) HostInfo() docker.ComposeHost {
+	return docker.ComposeHost{
+		Version:   "5.8.1",
+		ComposeGo: "v2.17.0",
+		Sandbox:   &docker.ComposeSandboxInfo{Mode: "auto", Active: false, ABI: 3, Reason: "the compose binary can't be resolved"},
+	}
+}
+
+func TestInfoReportsComposeSandbox(t *testing.T) {
+	t.Parallel()
+	s := newCapabilityServer(t, func(*config.Config) {})
+	s.compose = sandboxInfoCompose{s.compose}
+	rec := serve(s, http.MethodGet, "/_portwing/info", "", nil)
+	var body struct {
+		Compose struct {
+			Version   string `json:"version"`
+			ComposeGo string `json:"composeGo"`
+			Sandbox   struct {
+				Mode   string `json:"mode"`
+				Active bool   `json:"active"`
+				ABI    int    `json:"abi"`
+				Reason string `json:"reason"`
+			} `json:"sandbox"`
+		} `json:"compose"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	sb := body.Compose.Sandbox
+	if body.Compose.Version != "5.8.1" || sb.Mode != "auto" || sb.Active || sb.ABI != 3 || sb.Reason != "the compose binary can't be resolved" {
+		t.Fatalf("compose = %+v", body.Compose)
+	}
+
+	off := newCapabilityServer(t, func(c *config.Config) { c.DisableCompose = true })
+	off.compose = sandboxInfoCompose{off.compose}
+	rec = serve(off, http.MethodGet, "/_portwing/info", "", nil)
+	if strings.Contains(rec.Body.String(), `"sandbox"`) {
+		t.Fatalf("info reports the sandbox with compose disabled: %s", rec.Body)
+	}
+}
+
+type partialSandboxCompose struct{ composeExecutor }
+
+func (partialSandboxCompose) HostInfo() docker.ComposeHost {
+	return docker.ComposeHost{Sandbox: &docker.ComposeSandboxInfo{Mode: "auto", Active: true, Partial: true, ABI: 2, Reason: "partial: Landlock ABI 2 confines reads and writes but not truncate"}}
+}
+
+func TestInfoReportsPartialComposeSandbox(t *testing.T) {
+	t.Parallel()
+	s := newCapabilityServer(t, func(*config.Config) {})
+	s.compose = partialSandboxCompose{s.compose}
+	rec := serve(s, http.MethodGet, "/_portwing/info", "", nil)
+	var body struct {
+		Compose struct {
+			Sandbox struct {
+				Active  bool   `json:"active"`
+				Partial bool   `json:"partial"`
+				ABI     int    `json:"abi"`
+				Reason  string `json:"reason"`
+			} `json:"sandbox"`
+		} `json:"compose"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	sb := body.Compose.Sandbox
+	if !sb.Active || !sb.Partial || sb.ABI != 2 || !strings.Contains(sb.Reason, "truncate") {
+		t.Fatalf("sandbox = %+v", sb)
+	}
+}

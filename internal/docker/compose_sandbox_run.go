@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: MIT
+
+package docker
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	applog "github.com/codeswhat/portwing/internal/log"
+	"github.com/codeswhat/portwing/internal/sandbox"
+)
+
+// Values of COMPOSE_SANDBOX.
+const (
+	ComposeSandboxAuto     = "auto"
+	ComposeSandboxRequired = "required"
+	ComposeSandboxOff      = "off"
+)
+
+// Seams for tests.
+var (
+	sandboxProbe      = sandbox.Probe
+	sandboxExecutable = os.Executable
+)
+
+// ComposeSandboxInfo is the Compose sandbox state reported in capabilities.
+// Active is whether compose operations run under the Landlock launcher. ABI is
+// the kernel's Landlock ABI when the probe succeeded. Partial is set when the
+// sandbox is active but the kernel's ABI is below sandbox.FullConfinementABI:
+// reads are confined but truncating an existing file outside the policy isn't.
+// Reason says why the sandbox isn't active, why it is partial, or that it was
+// switched off.
+type ComposeSandboxInfo struct {
+	Mode    string `json:"mode"`
+	Active  bool   `json:"active"`
+	Partial bool   `json:"partial,omitempty"`
+	ABI     int    `json:"abi,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// composeSandbox is the resolved sandbox state of a manager. The zero value
+// (never configured, as in tests that build a manager directly) runs compose
+// unsandboxed and refuses nothing.
+type composeSandbox struct {
+	configured bool
+	info       ComposeSandboxInfo
+	self       string
+	// refusal is why compose operations are refused whatever the mode, such as a
+	// scratch root that overlaps STACKS_DIR. Empty means none.
+	refusal string
+}
+
+// WithSandbox sets COMPOSE_SANDBOX ("auto", "required" or "off"; empty leaves
+// the sandbox unconfigured), resolves whether Landlock can be used, logs one
+// startup line and removes stale compose temp dirs left by an earlier run. It
+// returns cm for chaining and is meant to be called once, before serving.
+//
+// The sandbox is available when the Landlock probe succeeds, the agent's own
+// executable path resolves (the launcher is `<self> compose-exec`) and the
+// policy can be built for the detected Compose binary. Landlock ABI 1 and 2
+// confine reads but not truncate, so below ABI 3 (kernel 6.2) "auto" runs the
+// sandbox and reports it partial, and "required" treats it as unavailable.
+func (cm *ComposeManager) WithSandbox(mode string) *ComposeManager {
+	if mode == "" {
+		return cm
+	}
+
+	info := ComposeSandboxInfo{Mode: mode}
+	var self string
+	// A scratch root that overlaps STACKS_DIR is a configuration the operator
+	// has to fix: it is checked before the sweep touches anything or an
+	// operation creates a scratch dir. With the sandbox off no scratch is used,
+	// so it only skips the sweep.
+	if err := scratchOverlapsStacks(cm.stacksDir); err != nil {
+		if mode == ComposeSandboxOff {
+			info.Reason = "COMPOSE_SANDBOX=off"
+			slog.Warn("compose sandbox disabled by COMPOSE_SANDBOX=off; Compose can read any file the agent can")
+			cm.sandbox = composeSandbox{configured: true, info: info}
+			return cm
+		}
+		info.Reason = err.Error()
+		slog.Error("compose refused: the scratch root overlaps STACKS_DIR", "reason", applog.Sanitize(info.Reason))
+		cm.sandbox = composeSandbox{configured: true, info: info, refusal: info.Reason}
+		return cm
+	}
+	sweepComposeTmpDirs(time.Now())
+	if mode == ComposeSandboxOff {
+		info.Reason = "COMPOSE_SANDBOX=off"
+		slog.Warn("compose sandbox disabled by COMPOSE_SANDBOX=off; Compose can read any file the agent can")
+		cm.sandbox = composeSandbox{configured: true, info: info}
+		return cm
+	}
+
+	abi, ok := sandboxProbe()
+	switch {
+	case !ok:
+		info.Reason = "Landlock is unavailable: the kernel is older than 5.13 or Landlock is disabled in the LSM list"
+	default:
+		info.ABI = abi
+		exe, err := sandboxExecutable()
+		if err != nil {
+			info.Reason = fmt.Sprintf("the agent executable can't be resolved: %v", err)
+		} else if !filepath.IsAbs(exe) {
+			info.Reason = fmt.Sprintf("the agent executable path %q is not absolute", exe)
+		} else if _, _, err := cm.sandboxPolicy(sandboxPolicyArgs{}); err != nil {
+			switch {
+			case errors.Is(err, errStackControlled):
+				// Not a reason to run without the sandbox: refuse in every mode.
+				info.Reason = err.Error()
+				cm.distrust = err.Error()
+			case errors.Is(err, sandbox.ErrUnavailable):
+				info.Reason = strings.TrimPrefix(err.Error(), sandbox.ErrUnavailable.Error()+": ")
+			default:
+				info.Reason = err.Error()
+			}
+		} else if abi < sandbox.FullConfinementABI && mode == ComposeSandboxRequired {
+			info.Reason = fmt.Sprintf("Landlock ABI %d can't confine truncate; COMPOSE_SANDBOX=required needs ABI %d (kernel 6.2)", abi, sandbox.FullConfinementABI)
+		} else {
+			self = exe
+			info.Active = true
+			if abi < sandbox.FullConfinementABI {
+				info.Partial = true
+				info.Reason = fmt.Sprintf("partial: Landlock ABI %d confines reads and writes but not truncate, so an existing file outside the stack can still be truncated (full confinement needs ABI %d, kernel 6.2)", abi, sandbox.FullConfinementABI)
+			}
+		}
+	}
+
+	switch {
+	case info.Active && info.Partial:
+		slog.Warn("compose sandbox active but partial: reads are confined, truncate is not", "mode", mode, "landlock_abi", info.ABI, "full_abi", sandbox.FullConfinementABI)
+	case info.Active:
+		slog.Info("compose sandbox active: Compose runs under a Landlock filesystem sandbox", "mode", mode, "landlock_abi", info.ABI)
+	case mode == ComposeSandboxRequired:
+		slog.Error("compose sandbox required but unavailable; compose operations are refused", "mode", mode, "reason", info.Reason)
+	default:
+		slog.Warn("compose sandbox unavailable: the Compose file boundary is best effort", "mode", mode, "reason", info.Reason)
+	}
+	cm.sandbox = composeSandbox{configured: true, info: info, self: self}
+	return cm
+}
+
+// SandboxInfo returns the Compose sandbox state, and false when the sandbox was
+// never configured.
+func (cm *ComposeManager) SandboxInfo() (ComposeSandboxInfo, bool) {
+	return cm.sandbox.info, cm.sandbox.configured
+}
+
+// checkSandbox returns the refusal for a compose operation under
+// COMPOSE_SANDBOX=required when the sandbox is unavailable, and in any mode when
+// the sandbox's own configuration is refused (see composeSandbox.refusal).
+func (cm *ComposeManager) checkSandbox() error {
+	if cm.sandbox.refusal != "" {
+		return refuse("Compose is refused: " + cm.sandbox.refusal)
+	}
+	if cm.sandbox.configured && cm.sandbox.info.Mode == ComposeSandboxRequired && !cm.sandbox.info.Active {
+		return refuse("the Compose sandbox is required but unavailable")
+	}
+	return nil
+}
+
+// WithSSHAgent sets COMPOSE_SSH_AGENT ("allow" or "deny"; anything else is
+// deny). SSH_AUTH_SOCK is removed from the environment the input guard and
+// Compose run with unless it is "allow", whatever the sandbox state: a stack
+// asking for build SSH forwarding can't reach the agent's own SSH agent when
+// the sandbox is off or unavailable either. It returns cm for chaining.
+func (cm *ComposeManager) WithSSHAgent(mode string) *ComposeManager {
+	cm.allowSSHAgent = mode == ComposeSSHAgentAllow
+	return cm
+}
+
+// Values of COMPOSE_SSH_AGENT.
+const (
+	ComposeSSHAgentAllow = "allow"
+	ComposeSSHAgentDeny  = "deny"
+)
+
+// sandboxSockets lists the pathname Unix sockets Compose may connect to, from
+// the environment it will run with: the Docker daemon socket DOCKER_HOST names
+// (the default socket when it is unset) and, only when COMPOSE_SSH_AGENT=allow,
+// the SSH agent socket. Kernels with Landlock ABI 9 or newer enforce the list.
+func (cm *ComposeManager) sandboxSockets(env []string) []string {
+	var dockerHost, sshSock string
+	for _, entry := range env {
+		if v, ok := strings.CutPrefix(entry, "DOCKER_HOST="); ok {
+			dockerHost = v
+		}
+		if v, ok := strings.CutPrefix(entry, "SSH_AUTH_SOCK="); ok {
+			sshSock = v
+		}
+	}
+	var socks []string
+	switch {
+	case dockerHost == "":
+		socks = append(socks, "/var/run/docker.sock")
+	case strings.HasPrefix(dockerHost, "unix://"):
+		socks = append(socks, strings.TrimPrefix(dockerHost, "unix://"))
+	}
+	if cm.allowSSHAgent && filepath.IsAbs(sshSock) {
+		socks = append(socks, sshSock)
+	}
+	return socks
+}
+
+// withoutSSHAgent returns env without SSH_AUTH_SOCK.
+func withoutSSHAgent(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, "SSH_AUTH_SOCK=") {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// composeLaunch is what runCompose needs besides the command.
+type composeLaunch struct {
+	// op is the operation's scratch dir; nil when the sandbox is off for this
+	// operation.
+	op *composeOp
+	// stack is the pinned stack directory (see pinStackDir) and projectDir the
+	// path the guard validated and Compose is given. Both are used under the
+	// sandbox.
+	stack      *os.File
+	projectDir string
+	// dockerConfig is the request's own Docker config dir ("" for the
+	// operator's); the child gets a minimal copy of it.
+	dockerConfig string
+	// compose is the Compose identity the operation's version check approved.
+	compose composeBinaryID
+}
+
+// runCompose runs cmd in its own process group. Without a scratch dir the
+// sandbox is off for this operation. Otherwise it goes through the launcher
+// (`<self> compose-exec -- <docker or compose> <argv>`), which execs the
+// executable resolved for the policy rather than a PATH lookup of its own.
+// Descriptor 3 is the operation's policy and descriptor 4 the pinned stack
+// directory, which was opened before the guard ran, so the grant is the
+// directory that was validated. The launcher execs in place, so the pid the
+// process-group supervision tracks is the Compose process's own. The caller
+// closes the scratch dir once this returns, which is after the child and its
+// group are gone.
+//
+// Both ways, it refuses when the Compose executable is no longer the one the
+// version check approved, and under the sandbox when the stack path no longer
+// reaches the pinned directory or the Docker config comes from STACKS_DIR.
+func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
+	if l.op == nil {
+		if err := cm.verifyComposeIdentity(l.compose); err != nil {
+			return err
+		}
+		return runInProcessGroup(cmd)
+	}
+	if l.stack == nil {
+		return errors.New("the Compose sandbox needs the pinned stack directory")
+	}
+	if err := pinnedDirIs(l.stack, l.projectDir); err != nil {
+		return err
+	}
+
+	pol, execs, err := cm.sandboxPolicy(sandboxPolicyArgs{
+		scratch: l.op.dir,
+		stackFD: composeSandboxStackFD,
+		sockets: cm.sandboxSockets(cmd.Env),
+		compose: &l.compose,
+	})
+	if err != nil {
+		return fmt.Errorf("building the Compose sandbox policy: %w", err)
+	}
+	pol.Debug = os.Getenv(sandbox.DebugEnv) != ""
+	dockerConfig := l.dockerConfig
+	if dockerConfig == "" {
+		dockerConfig = operatorDockerConfigDir()
+	}
+	if cm.stackControlled(dockerConfig) {
+		return refuse("the Docker config dir is under STACKS_DIR")
+	}
+	if err := l.op.writeDockerConfig(dockerConfig, execs); err != nil {
+		return fmt.Errorf("preparing the Compose docker config: %w", err)
+	}
+	data, err := json.Marshal(pol)
+	if err != nil {
+		return fmt.Errorf("encoding the Compose sandbox policy: %w", err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		return fmt.Errorf("opening the Compose sandbox policy pipe: %w", err)
+	}
+	defer func() { _ = r.Close() }()
+	// The write runs apart from the child so a policy larger than the pipe
+	// buffer can't block before the launcher starts reading. It ends when the
+	// data is written or the read end closes.
+	go func() {
+		if _, werr := w.Write(data); werr != nil {
+			slog.Debug("compose sandbox policy write failed", "error", applog.Sanitize(werr.Error()))
+		}
+		_ = w.Close()
+	}()
+	// The first extra file lands on descriptor 3, where the launcher reads its
+	// policy, and the second on descriptor 4, the stack directory.
+	cmd.ExtraFiles = []*os.File{r, l.stack}
+	cmd.Args = append([]string{cm.sandbox.self, "compose-exec", "--", execs.program()}, cmd.Args[1:]...)
+	cmd.Path = cm.sandbox.self
+	return runInProcessGroup(cmd)
+}
