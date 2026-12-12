@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -26,6 +27,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/codeswhat/portwing/internal/docker"
 	"github.com/codeswhat/portwing/internal/sandbox"
@@ -1009,6 +1012,50 @@ func TestComposeSandbox(t *testing.T) {
 		})
 	})
 
+	t.Run("confined_load", func(t *testing.T) {
+		// The guard stays ON. Its own project loading runs in a child under the
+		// sandbox, so a relative include or extends that points outside the
+		// stack is refused by the kernel before the file is opened: an inotify
+		// watch on it sees no open. The control runs the same stack through the
+		// in-process guard, where the agent opens the file before refusing it.
+		routes := []struct{ name, yaml string }{
+			{"include", "include:\n  - ../{{FILE}}\n" + sandboxService},
+			{"extends", "services:\n  app:\n    extends:\n      file: ../{{FILE}}\n      service: x\n"},
+		}
+		for _, r := range routes {
+			t.Run(r.name, func(t *testing.T) {
+				c := w.newCase(t)
+				file := c.h.prefix + "-outside-" + r.name + ".yaml"
+				outside := filepath.Join(c.stacks, file)
+				writeTestFile(t, outside, "services:\n  x:\n    image: "+testImage+"\n"+sandboxStackYAMLTail)
+				rel, _ := c.stack("confined_"+r.name, strings.ReplaceAll(r.yaml, "{{FILE}}", file), nil, nil, "")
+				watch := watchOpens(t, outside)
+
+				resp := c.execute("up", rel, false, false)
+				if resp.Success || !strings.Contains(resp.Error, "refusing compose input") || !strings.Contains(resp.Error, "outside the stack directory") {
+					t.Fatalf("confined: want a refusal for a stack that reaches outside, got success=%v error=%q\n%s", resp.Success, resp.Error, resp.Output)
+				}
+				if got := watch.drain(); got.opens != 0 || got.accesses != 0 {
+					t.Errorf("confined: the agent side opened or read %s (%d IN_OPEN, %d IN_ACCESS): the kernel must deny it first", outside, got.opens, got.accesses)
+				}
+
+				// Control: no sandbox, so the guard loads the project in the agent.
+				// It is refused too, but only after compose-go has opened the file.
+				control := c.h.manager(c.stacks)
+				cresp, err := control.Execute(context.Background(), docker.ComposeRequest{Operation: "up", StackName: rel, StackDir: rel})
+				if err != nil {
+					t.Fatalf("control Execute: %v", err)
+				}
+				if cresp.Success || !strings.Contains(cresp.Error, "refusing compose input") {
+					t.Fatalf("control: want a refusal, got success=%v error=%q", cresp.Success, cresp.Error)
+				}
+				if got := watch.drain(); got.opens == 0 {
+					t.Errorf("control: the unconfined guard never opened %s, so the inotify watch proves nothing", outside)
+				}
+			})
+		}
+	})
+
 	t.Run("proc_environ", func(t *testing.T) {
 		// The agent's environment holds its secrets. The unsandboxed test
 		// process can read it, the sandboxed Compose can't.
@@ -1051,6 +1098,62 @@ func TestComposeSandbox(t *testing.T) {
 		}
 		t.Cleanup(func() { h.dockerQuiet("rmi", "-f", sandboxPullImage) })
 	})
+}
+
+// openWatch is an inotify watch on one file that counts how often it was opened
+// or read.
+type openWatch struct {
+	t  *testing.T
+	fd int
+}
+
+type openCounts struct{ opens, accesses int }
+
+// watchOpens watches path for IN_OPEN and IN_ACCESS. The descriptor is
+// non-blocking, so drain reads whatever is queued now: the kernel queues an
+// event before open returns, so after Execute returns there is nothing left to
+// wait for.
+func watchOpens(t *testing.T, path string) *openWatch {
+	t.Helper()
+	fd, err := unix.InotifyInit1(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
+	if err != nil {
+		t.Fatalf("inotify_init1: %v", err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	if _, err := unix.InotifyAddWatch(fd, path, unix.IN_OPEN|unix.IN_ACCESS); err != nil {
+		t.Fatalf("inotify_add_watch %s: %v", path, err)
+	}
+	return &openWatch{t: t, fd: fd}
+}
+
+func (w *openWatch) drain() openCounts {
+	w.t.Helper()
+	var c openCounts
+	buf := make([]byte, 4096)
+	for {
+		n, err := unix.Read(w.fd, buf)
+		if err != nil {
+			if errors.Is(err, unix.EAGAIN) {
+				return c
+			}
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			w.t.Fatalf("reading the inotify descriptor: %v", err)
+		}
+		// Each event is a 16-byte header (wd, mask, cookie, len) and len bytes of name.
+		for off := 0; off+unix.SizeofInotifyEvent <= n; {
+			mask := binary.NativeEndian.Uint32(buf[off+4:])
+			nameLen := int(binary.NativeEndian.Uint32(buf[off+12:]))
+			if mask&unix.IN_OPEN != 0 {
+				c.opens++
+			}
+			if mask&unix.IN_ACCESS != 0 {
+				c.accesses++
+			}
+			off += unix.SizeofInotifyEvent + nameLen
+		}
+	}
 }
 
 // runFakeCompose runs the fake Compose at bin as the manager's Compose, through

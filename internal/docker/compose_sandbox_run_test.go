@@ -48,6 +48,10 @@ type sandboxRig struct {
 
 func newSandboxRig(t *testing.T) *sandboxRig {
 	t.Helper()
+	// The fake launcher below stands in for the Compose run only: it can't load
+	// a project, so the guard runs in process here. compose_load_test.go fakes
+	// the loader itself.
+	useInProcessGuard(t)
 	r := &sandboxRig{stacks: t.TempDir(), rec: t.TempDir(), tmpBase: useTmpBase(t)}
 	mkStack(t, filepath.Join(r.stacks, "app"))
 	r.compose = filepath.Join(r.rec, "fake-compose")

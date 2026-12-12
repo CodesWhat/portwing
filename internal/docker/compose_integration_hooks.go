@@ -4,7 +4,10 @@
 
 package docker
 
-import "context"
+import (
+	"context"
+	"os"
+)
 
 // This file exists only in builds with the integration tag, so a release binary
 // has no way to reach these hooks. They let internal/integration prove the
@@ -23,7 +26,7 @@ func DisableComposeGuardForTest() (restore func()) {
 
 // unguardedPlan is the plan Compose gets when the guard is off: the project
 // directory and the project name, with file discovery left to Compose.
-func unguardedPlan(cm *ComposeManager, ctx context.Context, req ComposeRequest, _ []string, _ func([]string) (string, error)) (*composePlan, error) {
+func unguardedPlan(cm *ComposeManager, ctx context.Context, req ComposeRequest, _ []string, _ *os.File, _ func([]string) (string, error)) (*composePlan, error) {
 	stackDir := effectiveStackDir(req)
 	projectDir, err := cm.resolvePath(stackDir, ".")
 	if err != nil {

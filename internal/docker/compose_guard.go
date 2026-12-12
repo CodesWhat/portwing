@@ -96,7 +96,7 @@ func (p *composePlan) childEnv(env []string) []string {
 // would have stopped first. Nothing outside compose_integration_hooks.go (built
 // only with the integration tag) assigns it, so a release binary always runs
 // the guard.
-var guardInputs = (*ComposeManager).guardComposeInputs
+var guardInputs = (*ComposeManager).guardPlan
 
 // guardComposeInputs loads the project the way the Compose subprocess will and
 // refuses it when anything it would read or build from lies outside the stack
@@ -142,8 +142,24 @@ var guardInputs = (*ComposeManager).guardComposeInputs
 //
 // Every operation loads the project, so every operation is guarded. Any load
 // error, size cap or loader panic is a refusal with a generic reason.
-func (cm *ComposeManager) guardComposeInputs(ctx context.Context, req ComposeRequest, env []string, nameFor func(files []string) (string, error)) (plan *composePlan, err error) {
-	stackAbs, err := cm.resolveStackRoot(effectiveStackDir(req))
+func (cm *ComposeManager) guardComposeInputs(ctx context.Context, req ComposeRequest, env []string, nameFor func(files []string) (string, error)) (*composePlan, error) {
+	// The stack's .env.drydock is looked up through the rooted stacks dir here,
+	// so guardLoad itself needs nothing beyond the stack directory.
+	drydock := ""
+	if !req.ClearEnvFile {
+		if p, err := cm.statRootedEnvFile(effectiveStackDir(req)); err == nil {
+			drydock = p
+		}
+	}
+	return cm.guardLoad(ctx, effectiveStackDir(req), drydock, env, nameFor)
+}
+
+// guardLoad is guardComposeInputs for a stack directory (relative to
+// STACKS_DIR) and the path of its validated .env.drydock ("" for none). It
+// reads nothing but the stack's own files, which is what lets the confined
+// loader run it under the Landlock sandbox (see compose_load.go).
+func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock string, env []string, nameFor func(files []string) (string, error)) (plan *composePlan, err error) {
+	stackAbs, err := cm.resolveStackRoot(stackDir)
 	if err != nil {
 		return nil, refuse("the stack directory is not valid")
 	}
@@ -161,7 +177,7 @@ func (cm *ComposeManager) guardComposeInputs(ctx context.Context, req ComposeReq
 	}()
 
 	envMap := envMapOf(env)
-	envFiles, err := g.selectEnvFiles(cm, req, envMap)
+	envFiles, err := g.selectEnvFiles(drydock, envMap)
 	if err != nil {
 		return nil, err
 	}
@@ -298,17 +314,11 @@ func regularFileWithinCap(p string) bool {
 // project directory's .env. The returned paths are absolute and are passed to
 // the subprocess as --env-file. When the list is empty the subprocess is told
 // not to look for a default env file itself (see composePlan.envFiles).
-func (g *composeGuard) selectEnvFiles(cm *ComposeManager, req ComposeRequest, env map[string]string) ([]string, error) {
+func (g *composeGuard) selectEnvFiles(drydock string, env map[string]string) ([]string, error) {
 	var (
 		files []string
 		key   = "env file"
 	)
-	drydock := ""
-	if !req.ClearEnvFile {
-		if p, err := cm.statRootedEnvFile(effectiveStackDir(req)); err == nil {
-			drydock = p
-		}
-	}
 	// The CLI splits COMPOSE_ENV_FILES on commas and drops empty entries, so
 	// "," is an empty list, and an empty list means the default rules below,
 	// the same as an unset variable.
