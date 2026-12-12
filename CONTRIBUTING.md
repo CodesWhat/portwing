@@ -91,6 +91,7 @@ go test -run=^$ -fuzz=^FuzzLoadReplayMarks$ -fuzztime=5s ./internal/auth/
 go test -run=^$ -fuzz=^FuzzLoadRotationState$ -fuzztime=5s ./internal/auth/
 go test -run=^$ -fuzz=^FuzzServerKeyRotation$ -fuzztime=5s ./internal/server/
 go test -run=^$ -fuzz=^FuzzEdgeKeyRotationRequest$ -fuzztime=5s ./internal/edge/
+go test -run=^$ -fuzz=^FuzzDecodeContainerLogTail$ -fuzztime=5s ./internal/mcp/
 ```
 
 Every target ships a committed seed corpus under

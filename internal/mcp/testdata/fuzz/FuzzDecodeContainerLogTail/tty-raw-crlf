@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("tty line one\x0d\x0atty line two\x0a")
