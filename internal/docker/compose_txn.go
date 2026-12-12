@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -67,8 +68,9 @@ type stackTxn struct {
 	// directories above it, where a sibling stack may be deploying into the
 	// same parent right now. Those parents are left in place, empty.
 	own string
-	// ownCreated is set when the stack's directory didn't exist and this
-	// transaction creates it.
+	// ownCreated is set when this transaction made the stack's own directory,
+	// the leaf of its path: it didn't exist, and the mkdir that made it was this
+	// transaction's (see createStack).
 	ownCreated bool
 	ownID      *dirID
 	// pin and stack are the stack's own directory: pin names it without
@@ -358,20 +360,22 @@ func checkTempInsideStacks(stacksDir string) error {
 }
 
 // ensureOpDir creates the operation directory. Under a configured state
-// directory it is <state>/compose-txn/<id>; when that can't be created, or
-// none is configured, it is a temporary directory, so the backups still stay
-// out of the stack.
+// directory it is <state>/compose-txn/<id>, and when that can't be made, or
+// made durable, the update is refused: a temporary directory would quietly give
+// up the crash recovery the operator configured the state directory for. Only
+// with no state directory is it a temporary directory, so the backups still
+// stay out of the stack.
 func (t *stackTxn) ensureOpDir() error {
 	if t.opDir != "" {
 		return nil
 	}
 	if t.base != "" {
 		dir, lock, err := makeOpDir(t.base, t.stacksDir)
-		if err == nil {
-			t.opDir, t.lock = dir, lock
-			return nil
+		if err != nil {
+			return fmt.Errorf("the compose transaction directory %s is not usable: %w", t.base, err)
 		}
-		slog.Warn("compose transaction directory is not usable, keeping this one's backups in a temporary directory without crash recovery", "dir", applog.Sanitize(t.base), "error", applog.Sanitize(err.Error()))
+		t.opDir, t.lock = dir, lock
+		return nil
 	}
 	// The temporary directory is checked before anything is made in it, so a
 	// crash can't leave an empty directory inside the stacks directory.
@@ -390,12 +394,59 @@ func (t *stackTxn) ensureOpDir() error {
 	return nil
 }
 
+// txnUnsynced holds directories this agent made whose entry in their parent it
+// could not sync. A failed setup leaves them visible, so the next attempt finds
+// them in place and would otherwise rely on a directory entry nothing has
+// flushed: before a commit decision rests on them, each is synced again.
+var txnUnsynced = struct {
+	sync.Mutex
+	dirs map[string]bool
+}{dirs: map[string]bool{}}
+
+func noteUnsynced(dirs ...string) {
+	txnUnsynced.Lock()
+	defer txnUnsynced.Unlock()
+	for _, d := range dirs {
+		txnUnsynced.dirs[d] = true
+	}
+}
+
+func clearUnsynced(dir string) {
+	txnUnsynced.Lock()
+	defer txnUnsynced.Unlock()
+	delete(txnUnsynced.dirs, dir)
+}
+
+// unsyncedWithin lists the unsynced directories that are path or above it,
+// shallowest first.
+func unsyncedWithin(path string) []string {
+	txnUnsynced.Lock()
+	defer txnUnsynced.Unlock()
+	var out []string
+	for d := range txnUnsynced.dirs {
+		if pathWithin(d, path) {
+			out = append(out, d)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // mkdirAllDurable is os.MkdirAll that also syncs the parent of every directory
 // it created, so a directory made for a journal or a first deployment is still
-// there, with its entry, after a power loss. An existing path is left alone.
+// there, with its entry, after a power loss. A directory an earlier attempt
+// made and could not sync is synced again here, even though it exists now. An
+// existing path is otherwise left alone.
 func mkdirAllDurable(path string, perm os.FileMode) error {
+	path = filepath.Clean(path)
+	for _, dir := range unsyncedWithin(path) {
+		if err := syncDirPath(filepath.Dir(dir)); err != nil {
+			return err
+		}
+		clearUnsynced(dir)
+	}
 	var created []string
-	for cur := filepath.Clean(path); ; cur = filepath.Dir(cur) {
+	for cur := path; ; cur = filepath.Dir(cur) {
 		if _, err := os.Lstat(cur); err == nil {
 			break
 		}
@@ -407,8 +458,9 @@ func mkdirAllDurable(path string, perm os.FileMode) error {
 	if err := os.MkdirAll(path, perm); err != nil {
 		return err
 	}
-	for _, dir := range created {
+	for i, dir := range created {
 		if err := syncDirPath(filepath.Dir(dir)); err != nil {
+			noteUnsynced(created[i:]...)
 			return err
 		}
 	}
@@ -502,8 +554,11 @@ func syncDirFile(f *os.File) error {
 	return txnFsync(f)
 }
 
+// syncDirPath opens the directory as a directory without blocking, so a FIFO or
+// a device in its place is an error and not a hang. The final component may be
+// a link: the state directory is the operator's path and can be one.
 func syncDirPath(dir string) error {
-	d, err := os.Open(dir) // #nosec G304 -- a transaction or state directory.
+	d, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0) // #nosec G304 -- a transaction or state directory.
 	if err != nil {
 		return err
 	}
@@ -516,7 +571,7 @@ func syncDirPath(dir string) error {
 
 // syncRootDir syncs dir below r. A directory that is gone has nothing to sync.
 func syncRootDir(r *os.Root, dir string) error {
-	d, err := r.Open(dir)
+	d, err := r.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -561,8 +616,10 @@ func affectedDirs(j *txnJournal, ancestors bool) []string {
 // syncAffected flushes every directory the transaction changed, and the stack's
 // own entry when the transaction created it. pin is the pinned stack
 // directory, nil when nothing was backed up. The directories above a stack the
-// transaction created were synced when they were made (see createStack).
-func syncAffected(root *os.Root, pin *os.File, j *txnJournal, ancestors bool) error {
+// transaction created were synced when they were made (see createStack). The
+// own entry is reached through the verified stack descriptor or the pinned
+// parent, never through a path (see syncOwnEntry).
+func syncAffected(stacksDir string, pin *os.File, j *txnJournal, ancestors bool) error {
 	if pin != nil {
 		for _, d := range affectedDirs(j, ancestors) {
 			if err := syncPinnedDir(pin, d); err != nil {
@@ -571,11 +628,7 @@ func syncAffected(root *os.Root, pin *os.File, j *txnJournal, ancestors bool) er
 		}
 	}
 	if j.OwnCreated {
-		for _, d := range []string{j.Own, filepath.Dir(j.Own)} {
-			if err := syncRootDir(root, d); err != nil {
-				return err
-			}
-		}
+		return syncOwnEntry(stacksDir, j.Own, pin)
 	}
 	return nil
 }
@@ -616,18 +669,28 @@ func (t *stackTxn) writeJournalState(state string) (renamed bool, err error) {
 	if err := t.ensureOpDir(); err != nil {
 		return false, err
 	}
-	data, err := json.Marshal(t.journal(state))
+	data, err := t.encodeJournal(state)
 	if err != nil {
 		return false, err
-	}
-	if int64(len(data)) > txnMaxJournal {
-		return false, fmt.Errorf("the update changes too many files for one transaction (%d changes, %d directories)", len(t.changes), len(t.dirs))
 	}
 	renamed, err = writeFileDurably(filepath.Join(t.opDir, txnJournalName), data, 0o600)
 	if err != nil {
 		return renamed, fmt.Errorf("writing the transaction journal: %w", err)
 	}
 	return true, nil
+}
+
+// encodeJournal encodes the journal in the given state and refuses one larger
+// than a transaction may write, which recovery would refuse to read back.
+func (t *stackTxn) encodeJournal(state string) ([]byte, error) {
+	data, err := json.Marshal(t.journal(state))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > txnMaxJournal {
+		return nil, fmt.Errorf("the update changes too many files for one transaction (%d changes, %d directories)", len(t.changes), len(t.dirs))
+	}
+	return data, nil
 }
 
 // writeFileDurably writes data to path through a temp file in the same
@@ -817,6 +880,14 @@ func (t *stackTxn) arm(first int) error {
 	}
 	prev := t.backed
 	t.backed = len(t.changes)
+	// The record that will decide the update, committed with every backup's
+	// metadata in it, has to fit as well: it is written after Compose has
+	// started, when a refusal could no longer undo anything. Checking it here
+	// refuses the update before the first file is staged.
+	if _, err := t.encodeJournal(txnCommitted); err != nil {
+		t.backed = prev
+		return err
+	}
 	if err := t.writeJournal(txnApplying); err != nil {
 		t.backed = prev
 		return err
@@ -830,6 +901,9 @@ func (t *stackTxn) arm(first int) error {
 func (t *stackTxn) pinStack() error {
 	if t.stack != nil {
 		return nil
+	}
+	if err := t.resyncCreated(); err != nil {
+		return err
 	}
 	if t.ownCreated {
 		if err := t.createStack(); err != nil {
@@ -865,24 +939,45 @@ func (t *stackTxn) pinStack() error {
 	return nil
 }
 
+// resyncCreated syncs, again, the entry of every directory on the way to the
+// stack that an earlier attempt of this agent made and could not sync: it
+// exists now, so nothing else would flush it before the commit decision rests
+// on it.
+func (t *stackTxn) resyncCreated() error {
+	abs := filepath.Join(t.stacksDir, t.own)
+	for _, dir := range unsyncedWithin(abs) {
+		rel, err := filepath.Rel(t.stacksDir, dir)
+		if err != nil || !validRel(rel) {
+			continue
+		}
+		if err := syncRootDir(t.root, filepath.Dir(rel)); err != nil {
+			return err
+		}
+		clearUnsynced(dir)
+	}
+	return nil
+}
+
 // createStack makes the stack's directory and any of its ancestors that don't
 // exist, and syncs the parent of each one it made, up to the first directory
 // that was already there. The journal's commit marker must not be able to
-// outlive the path to the deployed stack.
+// outlive the path to the deployed stack. Whether the transaction made the
+// stack's own directory is what the mkdir says, not what an earlier look did: a
+// directory that appeared in between is not the transaction's to remove.
 func (t *stackTxn) createStack() error {
-	var created []string
-	cur := ""
-	for _, component := range strings.Split(t.own, string(filepath.Separator)) {
-		cur = filepath.Join(cur, component)
-		if _, err := t.root.Lstat(cur); err != nil {
-			created = append(created, cur)
-		}
+	created, err := mkdirRootedTracked(t.root, t.own)
+	abs := make([]string, len(created))
+	for i, dir := range created {
+		abs[i] = filepath.Join(t.stacksDir, dir)
 	}
-	if err := mkdirRootedNoSymlinks(t.root, t.own); err != nil {
+	t.ownCreated = slices.Contains(created, t.own)
+	if err != nil {
+		noteUnsynced(abs...)
 		return err
 	}
-	for _, dir := range created {
+	for i, dir := range created {
 		if err := syncRootDir(t.root, filepath.Dir(dir)); err != nil {
+			noteUnsynced(abs[i:]...)
 			return err
 		}
 	}
@@ -1018,7 +1113,7 @@ func (t *stackTxn) prepare() error {
 	if t.root == nil || t.opDir == "" || t.marked {
 		return nil
 	}
-	if err := syncAffected(t.root, t.pin, t.journal(txnApplying), false); err != nil {
+	if err := syncAffected(t.stacksDir, t.pin, t.journal(txnApplying), false); err != nil {
 		return fmt.Errorf("syncing the stack: %w", err)
 	}
 	txnStep("synced", t.opDir)
@@ -1168,7 +1263,7 @@ func (t *stackTxn) rollback() {
 		}
 		t.marked, t.uncertain = false, false
 	}
-	ok := undoTxn(t.root, t.pin, t.opDir, t.journal(txnApplying))
+	ok := undoTxn(t.pin, t.opDir, t.journal(txnApplying))
 	if ok {
 		txnStep("restored", t.opDir)
 		if err := retireOpDir(t.opDir); err != nil {
@@ -1210,7 +1305,7 @@ func (t *stackTxn) finish() {
 // file operation goes through a parent opened below it without following a
 // link, so a component a workload has redirected, within the stack or out of
 // it, stops the undo and leaves the journal in place.
-func undoTxn(root *os.Root, pin *os.File, opDir string, j *txnJournal) bool {
+func undoTxn(pin *os.File, opDir string, j *txnJournal) bool {
 	ok := true
 	gone := func(err error) bool { return err == nil || errors.Is(err, fs.ErrNotExist) }
 	if pin != nil {
@@ -1255,7 +1350,7 @@ func undoTxn(root *os.Root, pin *os.File, opDir string, j *txnJournal) bool {
 			slog.Warn("a compose stack directory the transaction created was left in place", "dir", applog.Sanitize(j.Own), "error", applog.Sanitize(err.Error()))
 		}
 	}
-	if err := syncAffected(root, pin, j, true); err != nil {
+	if err := syncAffected(j.StacksDir, pin, j, true); err != nil {
 		slog.Error("syncing a rolled back compose stack failed", "error", applog.Sanitize(err.Error()))
 		return false
 	}
@@ -1381,6 +1476,8 @@ func (cm *ComposeManager) clearTxn(opDir string) {
 	delete(cm.txnUnknown, opDir)
 }
 
+var errTxnScanIncomplete = errors.New("the compose transaction directory could not be scanned for interrupted updates yet, so which stacks they hold is not known; the stack takes no operation until it has been")
+
 var errTxnUnresolved = errors.New("an earlier update was interrupted and its previous files could not be restored yet; the stack takes no operation until they are. If its journal under STATE_DIR/compose-txn can't be finished, remove that operation directory to give up its backups")
 
 // unresolvedFor lists the unresolved transactions an operation on the stack at
@@ -1423,6 +1520,9 @@ func (cm *ComposeManager) ownOf(stackDirKey string) (string, bool) {
 // Left alone, a later update's commit would be followed by a restart replaying
 // the old journal over it.
 func (cm *ComposeManager) checkTxnPending(stackDirKey string) error {
+	if cm.scanIncomplete() {
+		return errTxnScanIncomplete
+	}
 	own, ok := cm.ownOf(stackDirKey)
 	if !ok {
 		return nil
@@ -1460,6 +1560,9 @@ func (cm *ComposeManager) lockStackAdmitted(ctx context.Context, stackDirKey str
 // retryTxns tries to finish the unresolved transactions that overlap the
 // stack, and the ones whose stack is not known yet.
 func (cm *ComposeManager) retryTxns(ctx context.Context, stackDirKey string) error {
+	if err := cm.finishScan(); err != nil {
+		return err
+	}
 	own, ok := cm.ownOf(stackDirKey)
 	if !ok {
 		return nil
@@ -1491,6 +1594,15 @@ func (cm *ComposeManager) retryTxns(ctx context.Context, stackDirKey string) err
 func (cm *ComposeManager) recoverOwned(ctx context.Context, opDir, own string) error {
 	if own == "" {
 		j, err := cm.readOwnedJournal(opDir)
+		if errors.Is(err, fs.ErrNotExist) {
+			// No journal to read yet: a live holder that hasn't written its first
+			// one, or an abandoned directory that never did. The flock tells
+			// which, and with no journal there's nothing to restore.
+			if cm.settleJournalless(opDir) {
+				return nil
+			}
+			j, err = cm.readOwnedJournal(opDir)
+		}
 		if err != nil {
 			return nil
 		}
@@ -1516,14 +1628,12 @@ func (cm *ComposeManager) recoverOwned(ctx context.Context, opDir, own string) e
 
 // readOwnedJournal reads the journal of opDir without its lock and returns it
 // when it is one of this stacks directory's. nil with no error is a journal
-// that can never be this agent's to finish: none yet, one it can't read, or
-// another stacks directory's. A read error is returned, and the transaction
-// stays unknown.
+// that can never be this agent's to finish: one it can't parse, or another
+// stacks directory's. A read error is returned, and the transaction stays
+// unknown; fs.ErrNotExist among them, since a directory that has no journal
+// yet may be a live holder's that is about to write one.
 func (cm *ComposeManager) readOwnedJournal(opDir string) (*txnJournal, error) {
 	data, err := txnReadJournal(opDir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -1542,25 +1652,72 @@ func (cm *ComposeManager) readOwnedJournal(opDir string) (*txnJournal, error) {
 // stack revision, one already committed is removed. A transaction for another
 // stacks directory is left alone. One a running agent holds, or that can't be
 // read, is kept as unresolved and retried before an operation on a stack it can
-// overlap. It logs one line per transaction.
+// overlap. It logs one line per transaction. A scan that could not list the
+// directory is not complete: until one is, which is retried before each
+// operation, no stack takes an operation, since an interrupted update nobody
+// has seen yet could belong to any of them.
 func (cm *ComposeManager) RecoverComposeTxns() {
 	if cm.txnDir == "" {
 		return
 	}
+	cm.scanMu.Lock()
+	defer cm.scanMu.Unlock()
+	cm.setScanIncomplete(!cm.scanTxns())
+}
+
+// finishScan runs the scan again while the last one was incomplete, and
+// refuses with errTxnScanIncomplete while it still is.
+func (cm *ComposeManager) finishScan() error {
+	if !cm.scanIncomplete() {
+		return nil
+	}
+	cm.scanMu.Lock()
+	defer cm.scanMu.Unlock()
+	if cm.scanIncomplete() {
+		cm.setScanIncomplete(!cm.scanTxns())
+	}
+	if cm.scanIncomplete() {
+		return errTxnScanIncomplete
+	}
+	return nil
+}
+
+func (cm *ComposeManager) scanIncomplete() bool {
+	cm.txnMu.Lock()
+	defer cm.txnMu.Unlock()
+	return cm.txnScanIncomplete
+}
+
+func (cm *ComposeManager) setScanIncomplete(v bool) {
+	cm.txnMu.Lock()
+	defer cm.txnMu.Unlock()
+	cm.txnScanIncomplete = v
+}
+
+// txnReadDirBatch lists up to n entries of the transaction directory, a
+// variable so tests can fail a listing.
+var txnReadDirBatch = func(d *os.File, n int) ([]os.DirEntry, error) { return d.ReadDir(n) }
+
+// scanTxns recovers every operation directory in the transaction directory and
+// reports whether it listed all of them. A directory that is not scanned
+// because it overlaps the stacks directory counts as complete: nothing is ever
+// journaled there (see makeOpDir), so there is nothing to find.
+func (cm *ComposeManager) scanTxns() bool {
 	if err := checkTxnOverlap(cm.txnDir, cm.stacksDir); err != nil {
 		slog.Error("compose transaction directory is not scanned", "dir", applog.Sanitize(cm.txnDir), "error", applog.Sanitize(err.Error()))
-		return
+		return true
 	}
 	d, err := os.Open(cm.txnDir) // #nosec G304 -- the configured transaction directory.
 	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			slog.Error("reading the compose transaction directory", "dir", applog.Sanitize(cm.txnDir), "error", applog.Sanitize(err.Error()))
+		if errors.Is(err, fs.ErrNotExist) {
+			return true
 		}
-		return
+		slog.Error("reading the compose transaction directory", "dir", applog.Sanitize(cm.txnDir), "error", applog.Sanitize(err.Error()))
+		return false
 	}
 	defer func() { _ = d.Close() }()
 	for {
-		entries, err := d.ReadDir(txnReadBatch)
+		entries, err := txnReadDirBatch(d, txnReadBatch)
 		for _, e := range entries {
 			name := e.Name()
 			if e.IsDir() && (txnOpNameRe.MatchString(name) || txnTmpNameRe.MatchString(name)) {
@@ -1568,10 +1725,11 @@ func (cm *ComposeManager) RecoverComposeTxns() {
 			}
 		}
 		if err != nil {
-			if !errors.Is(err, io.EOF) {
-				slog.Error("reading the compose transaction directory", "dir", applog.Sanitize(cm.txnDir), "error", applog.Sanitize(err.Error()))
+			if errors.Is(err, io.EOF) {
+				return true
 			}
-			return
+			slog.Error("reading the compose transaction directory", "dir", applog.Sanitize(cm.txnDir), "error", applog.Sanitize(err.Error()))
+			return false
 		}
 	}
 }
@@ -1607,6 +1765,11 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		cm.clearTxn(opDir)
+		// A temporary name that is gone may have been published under its
+		// final one, by a holder that is still using it.
+		if published, ok := publishedOpDir(opDir); ok {
+			return cm.recoverTxn(published)
+		}
 		return true
 	case errors.Is(err, errTxnBusy):
 		slog.Info("compose transaction belongs to a running update, left alone", "op", op)
@@ -1694,6 +1857,71 @@ func (cm *ComposeManager) noteUnlocked(opDir string) {
 	}
 }
 
+// publishedOpDir is the name a temporary operation directory is published
+// under (see makeOpDir).
+func publishedOpDir(opDir string) (string, bool) {
+	name, ok := strings.CutPrefix(filepath.Base(opDir), "tmp-")
+	if !ok || !txnTmpNameRe.MatchString(filepath.Base(opDir)) {
+		return "", false
+	}
+	return filepath.Join(filepath.Dir(opDir), name), true
+}
+
+// settleJournalless deals with an unknown operation directory whose journal
+// could not be read because there is none, and reports whether it is dealt
+// with. It decides under the directory's lock: one a live holder has stays
+// unknown, since the journal it is about to write names a stack; one nobody
+// holds has nothing to restore and is removed; and a temporary name that has
+// been published is followed to the name it has now. false means a journal
+// turned up, and the caller reads it.
+func (cm *ComposeManager) settleJournalless(opDir string) bool {
+	lock, err := lockOpDir(opDir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		cm.clearTxn(opDir)
+		if published, ok := publishedOpDir(opDir); ok {
+			cm.markTxnUnknown(published)
+			return cm.settleJournalless(published)
+		}
+		return true
+	case err != nil:
+		return true
+	}
+	defer func() { _ = lock.Close() }()
+	if _, err := txnReadJournal(opDir); err == nil {
+		return false
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	op := applog.Sanitize(filepath.Base(opDir))
+	if err := retireOpDir(opDir); err != nil {
+		slog.Error("compose transaction had no journal and could not be discarded", "op", op, "error", applog.Sanitize(err.Error()))
+		return true
+	}
+	slog.Info("compose transaction had no journal, discarded", "op", op)
+	cm.clearTxn(opDir)
+	return true
+}
+
+// persistApplying writes the journal as applying again, durably: a temp file,
+// fsync, rename and the directory's sync, under the operation directory's lock.
+// A journal that reads applying may be the visible half of a decision that
+// isn't durable yet, a commit marker that was taken back whose demotion hasn't
+// reached the disk, and a power loss part-way through a recovery would then
+// bring the committed marker back over a half-restored stack.
+func persistApplying(opDir string, j *txnJournal) error {
+	applying := *j
+	applying.State = txnApplying
+	data, err := json.Marshal(&applying)
+	if err != nil {
+		return err
+	}
+	if _, err := writeFileDurably(filepath.Join(opDir, txnJournalName), data, 0o600); err != nil {
+		return fmt.Errorf("making the applying journal durable: %w", err)
+	}
+	return nil
+}
+
 // rollbackInterrupted undoes an applying journal and removes its directory. It
 // works through the stack directory the journal recorded, found without
 // following a link and checked against the recorded device and inode; one that
@@ -1712,7 +1940,7 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 	if j.Backed > 0 {
 		p, sub, err := cm.openPinnedStack(root, j.Own)
 		if errors.Is(err, fs.ErrNotExist) {
-			if j.OwnCreated {
+			if j.OwnCreated && !hasArmedBackup(j) {
 				// The transaction made this directory and it has been removed
 				// since: nothing it replaced was ever in it.
 				slog.Warn("compose transaction's stack directory no longer exists, discarding it", "op", op)
@@ -1738,7 +1966,13 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 		}
 		pin = p
 	}
-	if !undoTxn(root, pin, opDir, j) {
+	// The first write of the recovery is about to happen: the decision to undo
+	// is made durable first, and the transaction stays unresolved if it can't be.
+	if err := persistApplying(opDir, j); err != nil {
+		slog.Error("compose transaction can't be rolled back yet, left for the next attempt", "op", op, "error", applog.Sanitize(err.Error()))
+		return false
+	}
+	if !undoTxn(pin, opDir, j) {
 		slog.Error("compose transaction was only partly rolled back, left for the next attempt", "op", op)
 		return false
 	}
@@ -1748,6 +1982,18 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 	}
 	slog.Warn("compose transaction was interrupted, previous stack files restored", "op", op, "changes", len(j.Changes))
 	return true
+}
+
+// hasArmedBackup reports whether any change that can have been applied has a
+// backup: the copy of a file that existed before the transaction, which a
+// stack directory it created never held.
+func hasArmedBackup(j *txnJournal) bool {
+	for _, c := range j.Changes[:j.Backed] {
+		if c.Backup != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (cm *ComposeManager) retire(opDir, op string) bool {

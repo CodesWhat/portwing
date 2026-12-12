@@ -432,6 +432,16 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 	if err != nil {
 		return err
 	}
+	if !res.confirmed {
+		// Nothing says Compose started: the run was cancelled before the exec was
+		// confirmed, or the status pipe never closed within the drain. A process
+		// that returned success doesn't make it one, and the update was never
+		// promoted, so reporting success would only be followed by its rollback.
+		if cerr := l.ctxErr(); cerr != nil {
+			return fmt.Errorf("the run was cancelled before the Compose sandbox launcher confirmed that Compose started: %w", cerr)
+		}
+		return errors.New("the Compose sandbox launcher did not confirm that Compose started: its status pipe did not close")
+	}
 	return nil
 }
 
@@ -440,22 +450,42 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 var composeStatusDrain = 2 * time.Second
 
 // launcherStatus is what came over the launcher's status pipe: a failure
-// message, or end of file with nothing before it.
+// message, or end of file with nothing before it. confirmed is the explicit
+// confirmation that Compose started: a clean end of file, read before the
+// run was cancelled, with the launch's started hook run. A read that hit its
+// deadline, or ended after cancellation, has no message and isn't confirmed.
 type launcherStatus struct {
-	message string
+	message   string
+	confirmed bool
 }
 
-// readLauncherStatus reads the status pipe to its end, and runs the launch's
-// started hook on a clean end of file: nothing written, the exec went through.
-// runCompose waits for the result before it returns, so what the hook changes
-// is the caller's again by then.
+// statusConfirmHook runs after the status pipe has been read to its end and
+// before the confirmation is decided, a variable so tests can land a
+// cancellation in that window.
+var statusConfirmHook = func() {}
+
+// ctxErr is the launch's context error, nil when there is no context.
+func (l composeLaunch) ctxErr() error {
+	if l.ctx == nil {
+		return nil
+	}
+	return l.ctx.Err()
+}
+
+// readLauncherStatus reads the status pipe to its end, and confirms the launch
+// on a clean end of file: nothing written, the exec went through, and the run
+// not cancelled meanwhile. It runs the launch's started hook then. runCompose
+// waits for the result before it returns, so what the hook changes is the
+// caller's again by then.
 func readLauncherStatus(sr *os.File, l composeLaunch, out chan<- launcherStatus) {
 	data, err := io.ReadAll(io.LimitReader(sr, 4<<10))
+	statusConfirmHook()
 	msg := launcherMessage(data, err)
-	if msg == "" && err == nil && l.started != nil && (l.ctx == nil || l.ctx.Err() == nil) {
+	confirmed := msg == "" && err == nil && l.ctxErr() == nil
+	if confirmed && l.started != nil {
 		l.started()
 	}
-	out <- launcherStatus{message: msg}
+	out <- launcherStatus{message: msg, confirmed: confirmed}
 }
 
 // launcherMessage turns what the status pipe held into a failure message, "" for

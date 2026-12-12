@@ -277,16 +277,6 @@ func TestStackTxnBackupsStayOutOfTheStack(t *testing.T) {
 		"no state directory": func(stacks, _ string) *ComposeManager {
 			return &ComposeManager{stacksDir: stacks}
 		},
-		"unusable state directory": func(stacks, state string) *ComposeManager {
-			if err := os.MkdirAll(state, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			blocker := filepath.Join(state, "file")
-			if err := os.WriteFile(blocker, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			return &ComposeManager{stacksDir: stacks, txnDir: filepath.Join(blocker, composeTxnDirName)}
-		},
 	}
 	for name, build := range cases {
 		t.Run(name, func(t *testing.T) {

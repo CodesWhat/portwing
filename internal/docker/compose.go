@@ -321,6 +321,10 @@ type ComposeManager struct {
 	txnMu      sync.Mutex
 	txnPending map[string]string
 	txnUnknown map[string]bool
+	// txnScanIncomplete is set while the startup scan of the transaction
+	// directory could not list all of it. scanMu serialises the scans.
+	txnScanIncomplete bool
+	scanMu            sync.Mutex
 }
 
 // stackLockEntry is a reader/writer lock that waiters can abandon on context
@@ -1234,6 +1238,18 @@ func (cm *ComposeManager) prepareStackWrites(req ComposeRequest) ([]stackWrite, 
 	for _, w := range writes {
 		rels = append(rels, w.rel)
 	}
+	// The env file the request clears is a file target as well, whether or not
+	// it exists yet to be removed: an upload that needs it to be a directory
+	// can't be part of the same request.
+	if req.ClearEnvFile {
+		envPath, err := cm.rootedPath(stackDir, ".env.drydock")
+		if err != nil {
+			return nil, fmt.Errorf("resolving .env.drydock path: %w", err)
+		}
+		if _, dup := seen[envPath]; !dup {
+			seen[envPath] = "clearEnvFile"
+		}
+	}
 	if err := checkStackPathConflicts(seen, rels); err != nil {
 		return nil, err
 	}
@@ -1505,8 +1521,17 @@ func (cm *ComposeManager) rootedPathAndRoot(stackDir, path string) (rel, absRoot
 }
 
 func mkdirRootedNoSymlinks(root *os.Root, dir string) error {
+	_, err := mkdirRootedTracked(root, dir)
+	return err
+}
+
+// mkdirRootedTracked is mkdirRootedNoSymlinks that also returns the
+// directories its own mkdir calls made, shallowest first, including those made
+// before an error. A directory that was already there, or that a sibling stack
+// made first, isn't in the list.
+func mkdirRootedTracked(root *os.Root, dir string) (created []string, err error) {
 	if dir == "." || dir == "" {
-		return nil
+		return nil, nil
 	}
 	current := ""
 	for _, component := range strings.Split(filepath.Clean(dir), string(filepath.Separator)) {
@@ -1517,15 +1542,15 @@ func mkdirRootedNoSymlinks(root *os.Root, dir string) error {
 		info, err := root.Lstat(current)
 		if err == nil {
 			if info.Mode()&os.ModeSymlink != 0 {
-				return fmt.Errorf("refusing symlink directory %q", current)
+				return created, fmt.Errorf("refusing symlink directory %q", current)
 			}
 			if !info.IsDir() {
-				return fmt.Errorf("path component %q is not a directory", current)
+				return created, fmt.Errorf("path component %q is not a directory", current)
 			}
 			continue
 		}
 		if !os.IsNotExist(err) {
-			return fmt.Errorf("checking directory %q: %w", current, err)
+			return created, fmt.Errorf("checking directory %q: %w", current, err)
 		}
 		if err := root.Mkdir(current, 0o750); err != nil {
 			// A sibling stack deploying into the same parent can create it
@@ -1535,10 +1560,11 @@ func mkdirRootedNoSymlinks(root *os.Root, dir string) error {
 					continue
 				}
 			}
-			return fmt.Errorf("creating directory %q: %w", current, err)
+			return created, fmt.Errorf("creating directory %q: %w", current, err)
 		}
+		created = append(created, current)
 	}
-	return nil
+	return created, nil
 }
 
 // removeEnvFile deletes the stack's .env.drydock through os.Root. A missing

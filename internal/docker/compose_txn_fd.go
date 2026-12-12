@@ -92,14 +92,58 @@ func syncPinnedDir(pin *os.File, dir string) error {
 	defer ref.close()
 	// The walk opens bare references, which can't be synced. Reopen the
 	// directory for reading through the descriptor.
-	fd, err := unix.Openat(ref.fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	return syncDirAt(ref.fd, ".", filepath.Join(pin.Name(), dir))
+}
+
+// syncDirAt flushes the directory name below the descriptor dirfd. It opens it
+// as a directory, without following a link and without blocking, so a FIFO, a
+// device or a link put there since is an error and never a hang. label names it
+// in errors.
+func syncDirAt(dirfd int, name, label string) error {
+	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return fmt.Errorf("syncing %s: %w", dir, err)
+		return fmt.Errorf("syncing %s: %w", label, err)
 	}
-	d := os.NewFile(uintptr(fd), filepath.Join(pin.Name(), dir)) // #nosec G115 -- a descriptor is not negative here.
+	d := os.NewFile(uintptr(fd), label) // #nosec G115 -- a descriptor is not negative here.
 	defer func() { _ = d.Close() }()
 	if err := txnFsync(d); err != nil {
-		return fmt.Errorf("syncing %s: %w", dir, err)
+		return fmt.Errorf("syncing %s: %w", label, err)
+	}
+	return nil
+}
+
+// notOurs reports an error that says the path is not the directory the
+// transaction created: it is gone, or something that isn't a directory (or is a
+// link) has taken its place.
+func notOurs(err error) bool {
+	return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP)
+}
+
+// syncOwnEntry flushes the stack's own directory and the directory holding its
+// entry, for a stack the transaction created. Both are reached without
+// following a link: through the verified stack descriptor when the transaction
+// got that far (pin), and through the pinned parent when it did not, where a
+// FIFO or a link at the path is not a directory to sync and costs the recovery
+// neither a hang nor a failure.
+func syncOwnEntry(stacksDir, own string, pin *os.File) error {
+	parent, err := pinBelow(stacksDir, filepath.Dir(own))
+	if notOurs(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parent.Close() }()
+	pfd := int(parent.Fd()) // #nosec G115 -- a descriptor fits an int.
+	if err := syncDirAt(pfd, ".", filepath.Join(stacksDir, filepath.Dir(own))); err != nil {
+		return err
+	}
+	label := filepath.Join(stacksDir, own)
+	if pin != nil {
+		return syncDirAt(int(pin.Fd()), ".", label) // #nosec G115 -- a descriptor fits an int.
+	}
+	if err := syncDirAt(pfd, filepath.Base(own), label); err != nil && !notOurs(err) {
+		return err
 	}
 	return nil
 }
@@ -125,8 +169,12 @@ func pinBelow(stacksDir, rel string) (*os.File, error) {
 			fd = next
 		}
 	}
-	return os.NewFile(uintptr(fd), rel), nil // #nosec G115 -- a descriptor is not negative here.
+	return os.NewFile(uintptr(fd), filepath.Join(base, rel)), nil // #nosec G115 -- a descriptor is not negative here.
 }
+
+// ownedDirBeforeRemove runs between the last identity check of removeOwnedDir
+// and the removal, a variable so tests can swap the directory in that window.
+var ownedDirBeforeRemove = func() {}
 
 // removeOwnedDir removes the stack directory a transaction created, only when
 // the directory at that path is the one whose identity the journal recorded,
@@ -134,6 +182,12 @@ func pinBelow(stacksDir, rel string) (*os.File, error) {
 // directories only, so a file or another directory placed at the path since is
 // never touched. A directory whose identity was never recorded (the crash came
 // before it was) is left in place.
+//
+// The directory is held open through the removal, and the entry that
+// unlinkat is about to remove is checked against the recorded identity once
+// more right before it: unlinkat names the entry, not the descriptor, so a
+// directory swapped in after that check can't be told from ours. When the
+// identity can't be held through the removal the empty directory stays.
 func removeOwnedDir(stacksDir, own string, id *dirID) error {
 	if id == nil {
 		return nil
@@ -155,14 +209,25 @@ func removeOwnedDir(stacksDir, own string, id *dirID) error {
 	if err != nil {
 		return fmt.Errorf("opening %q: %w", own, err)
 	}
-	f := os.NewFile(uintptr(fd), own) // #nosec G115 -- a descriptor is not negative here.
-	info, err := f.Stat()
-	_ = f.Close()
+	held := os.NewFile(uintptr(fd), own) // #nosec G115 -- a descriptor is not negative here.
+	defer func() { _ = held.Close() }()
+	info, err := held.Stat()
 	if err != nil {
 		return err
 	}
 	if got, ok := dirIDOf(info); !ok || got != *id {
 		return fmt.Errorf("%q is not the directory the transaction created", own)
+	}
+	ownedDirBeforeRemove()
+	var st unix.Stat_t
+	if err := unix.Fstatat(pfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return err
+	}
+	if now := (dirID{Dev: uint64(st.Dev), Ino: uint64(st.Ino)}); now != *id { // #nosec G115 -- identities are only compared.
+		return fmt.Errorf("%q was replaced while it was being removed, left in place", own)
 	}
 	if err := unix.Unlinkat(pfd, name, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ENOTEMPTY) && !errors.Is(err, unix.EEXIST) {
 		return err
