@@ -54,6 +54,12 @@ type Policy struct {
 // the program it execs.
 const DebugEnv = "PORTWING_COMPOSE_EXEC_DEBUG"
 
+// Validate reports whether the policy is well formed: no empty or relative
+// path, and no descriptor below 3. RestrictAndExecReport runs it first, and the
+// launcher runs it on the policy it decodes, so a bad policy never reaches the
+// kernel.
+func (p Policy) Validate() error { return p.validate() }
+
 // validate rejects empty and relative paths. A relative path would resolve
 // against whatever the launcher's working directory happens to be.
 func (p Policy) validate() error {

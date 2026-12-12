@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -110,7 +111,16 @@ func runComposeExec(args []string, openPolicy func() io.Reader, stderr io.Writer
 	return 1
 }
 
-// readComposeExecPolicy decodes exactly one JSON policy object from r.
+// decodePolicy decodes and validates a policy held in memory. It is
+// readComposeExecPolicy without the reader, and the fuzz target's entry point.
+func decodePolicy(b []byte) (sandbox.Policy, error) {
+	return readComposeExecPolicy(bytes.NewReader(b))
+}
+
+// readComposeExecPolicy decodes exactly one JSON policy object from r and
+// rejects one the sandbox would refuse (an empty or relative path, a
+// descriptor below 3), so a bad policy fails here with the launcher's own
+// message.
 func readComposeExecPolicy(r io.Reader) (sandbox.Policy, error) {
 	var p sandbox.Policy
 	if r == nil {
@@ -123,6 +133,9 @@ func readComposeExecPolicy(r io.Reader) (sandbox.Policy, error) {
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return p, errors.New("invalid policy: unexpected data after the JSON object")
+	}
+	if err := p.Validate(); err != nil {
+		return sandbox.Policy{}, fmt.Errorf("invalid policy: %w", err)
 	}
 	return p, nil
 }

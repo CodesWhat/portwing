@@ -32,5 +32,12 @@
   { "name": "FuzzLoadReplayMarks", "pkg": "./internal/auth/" },
   { "name": "FuzzLoadRotationState", "pkg": "./internal/auth/" },
   { "name": "FuzzServerKeyRotation", "pkg": "./internal/server/" },
-  { "name": "FuzzEdgeKeyRotationRequest", "pkg": "./internal/edge/" }
+  { "name": "FuzzEdgeKeyRotationRequest", "pkg": "./internal/edge/" },
+  { "name": "FuzzDecodeComposeExecPolicy", "pkg": "./cmd/portwing/" },
+  { "name": "FuzzComposeLoadRequest", "pkg": "./internal/docker/" },
+  { "name": "FuzzComposeLoadResponse", "pkg": "./internal/docker/" },
+  { "name": "FuzzRecoverComposeTxn", "pkg": "./internal/docker/" },
+  { "name": "FuzzReadComposeOwner", "pkg": "./internal/docker/" },
+  { "name": "FuzzParseProcStartTime", "pkg": "./internal/docker/" },
+  { "name": "FuzzParseComposeVersion", "pkg": "./internal/docker/" }
 ]

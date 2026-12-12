@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"read_exec\":[\"/usr/bin/docker\",\"/usr/libexec/docker/cli-plugins/docker-compose\"],\"read\":[\"/etc/ssl\",\"/dev/null\"],\"read_write\":[\"/tmp/portwing-op\"],\"unix_sockets\":[\"/var/run/docker.sock\"],\"read_write_fds\":[4]}")

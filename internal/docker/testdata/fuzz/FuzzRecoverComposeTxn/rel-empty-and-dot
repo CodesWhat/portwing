@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"version\":2,\"stacksDir\":\"@STACKS@\",\"own\":\"app\",\"ownId\":{\"dev\":@DEV@,\"ino\":@INO@},\"state\":\"applying\",\"backed\":3,\"changes\":[{\"rel\":\"\",\"backup\":\"\",\"staged\":\".new-\"},{\"rel\":\".\",\"backup\":\"0001.bak\",\"mode\":416,\"restore\":\".restore-.\",\"staged\":\".new-.\"},{\"rel\":\"conf/..\",\"backup\":\"0002.bak\",\"mode\":416,\"restore\":\".restore-conf_..\",\"staged\":\".new-conf_..\"}],\"dirs\":[]}")

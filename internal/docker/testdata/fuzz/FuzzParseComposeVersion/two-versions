@@ -1,0 +1,2 @@
+go test fuzz v1
+string("5.8.1\n2.0.0")

@@ -1,0 +1,2 @@
+go test fuzz v1
+string("version 99999999999999999999.1.1")
