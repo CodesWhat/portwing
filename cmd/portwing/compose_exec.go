@@ -22,6 +22,12 @@ import (
 // policy from. The caller passes it as the first extra file of the child.
 const composeExecPolicyFD = 3
 
+// composeExecStatusFD is the inherited descriptor the launcher reports a
+// failure on, the third extra file of the child. It is fixed, not read from the
+// policy, so a policy that can't be read or decoded can still be reported. It
+// must match composeSandboxStatusFD in internal/docker.
+const composeExecStatusFD = 5
+
 // composeExecDebugEnv names the agent variable that asks for the policy paths
 // the launcher skipped for not existing. The agent turns it into the policy's
 // debug field, so the launcher itself never reads it; it is stripped from the
@@ -41,13 +47,14 @@ var composeExecRestrict = sandbox.RestrictAndExecReport
 //	portwing compose-exec -- <program> [args...]
 //
 // It reads a JSON sandbox.Policy from descriptor 3, confines itself to that
-// policy and execs the program. When the policy names a status descriptor
-// (status_fd, the caller passes it as descriptor 5), the launcher marks it
-// close-on-exec before anything else and, on any failure from there on, writes
-// one line to it, the errno and the message, before it exits: a successful exec
-// closes it with nothing written, which is how the caller learns the program
-// started. A policy that can't be read still reports, when the status
-// descriptor can be found in it. A descriptor the policy lists in read_fds or
+// policy and execs the program. Before it reads the policy, the launcher marks
+// the status descriptor (the fixed descriptor 5, the caller's status pipe)
+// close-on-exec and, on any failure from there on, writes one line to it, the
+// errno and the message, before it exits: a successful exec closes it with
+// nothing written, which is how the caller learns the program started. A
+// policy that can't be read or decoded, truncated JSON included, reports on it
+// like any other failure. The policy's status_fd, when it names one, has to be
+// that descriptor. A descriptor the policy lists in read_fds or
 // read_write_fds (the caller passes the stack directory as descriptor 4, in
 // read_write_fds) becomes a Read or ReadWrite rule and is closed, and every other inherited descriptor is marked close-on-exec, so
 // nothing the launcher was started with reaches the program. It never runs the
@@ -58,8 +65,9 @@ var composeExecRestrict = sandbox.RestrictAndExecReport
 //
 // openPolicy is only called once the arguments have checked out, so a usage
 // error never touches descriptor 3, which is not ours to close when the
-// subcommand was run by hand.
-func runComposeExec(args []string, openPolicy func() io.Reader, stderr io.Writer) int {
+// subcommand was run by hand. statusFD is the status descriptor, 0 for none;
+// main passes composeExecStatusFD.
+func runComposeExec(args []string, openPolicy func() io.Reader, statusFD int, stderr io.Writer) int {
 	if len(args) == 0 || args[0] != "--" {
 		fmt.Fprintln(stderr, "portwing compose-exec: expected -- before the command")
 		return 2
@@ -70,14 +78,16 @@ func runComposeExec(args []string, openPolicy func() io.Reader, stderr io.Writer
 		return 2
 	}
 
+	// The status descriptor is taken before the policy is read, so every failure
+	// from here on, an unreadable policy included, can be reported on it.
+	status := openComposeExecStatus(statusFD)
 	policy := openPolicy()
-	p, statusFD, err := readComposeExecPolicy(policy)
+	p, err := readComposeExecPolicy(policy)
 	// Close the policy descriptor before exec so it doesn't leak into the
 	// program being launched.
 	if closer, ok := policy.(io.Closer); ok {
 		closer.Close()
 	}
-	status := openComposeExecStatus(statusFD)
 	// fail reports the failure on the status descriptor as well as stderr, and
 	// is the only way out of here but the exec.
 	fail := func(err error) int {
@@ -89,6 +99,9 @@ func runComposeExec(args []string, openPolicy func() io.Reader, stderr io.Writer
 		return fail(err)
 	}
 
+	if p.StatusFD != 0 && p.StatusFD != statusFD {
+		return fail(fmt.Errorf("invalid policy: status_fd %d is not the status descriptor %d", p.StatusFD, statusFD))
+	}
 	for _, group := range []struct {
 		name string
 		fds  []int
@@ -96,6 +109,9 @@ func runComposeExec(args []string, openPolicy func() io.Reader, stderr io.Writer
 		for _, fd := range group.fds {
 			if fd == composeExecPolicyFD {
 				return fail(fmt.Errorf("invalid policy: %s names the policy descriptor %d", group.name, fd))
+			}
+			if statusFD != 0 && fd == statusFD {
+				return fail(fmt.Errorf("invalid policy: %s names the status descriptor %d", group.name, fd))
 			}
 		}
 	}
@@ -126,31 +142,25 @@ func runComposeExec(args []string, openPolicy func() io.Reader, stderr io.Writer
 	return 1
 }
 
-// readComposeExecPolicy decodes exactly one JSON policy object from r. It also
-// returns the policy's status descriptor, found leniently, so a policy that
-// doesn't decode can still be reported on it.
-func readComposeExecPolicy(r io.Reader) (sandbox.Policy, int, error) {
+// readComposeExecPolicy decodes exactly one JSON policy object from r.
+func readComposeExecPolicy(r io.Reader) (sandbox.Policy, error) {
 	var p sandbox.Policy
 	if r == nil {
-		return p, 0, errors.New("no policy descriptor")
+		return p, errors.New("no policy descriptor")
 	}
 	data, err := io.ReadAll(io.LimitReader(r, maxComposeExecPolicy))
-	var lenient struct {
-		StatusFD int `json:"status_fd"`
-	}
-	_ = json.Unmarshal(data, &lenient)
 	if err != nil {
-		return p, lenient.StatusFD, fmt.Errorf("invalid policy: %w", err)
+		return p, fmt.Errorf("invalid policy: %w", err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
-		return sandbox.Policy{}, lenient.StatusFD, fmt.Errorf("invalid policy: %w", err)
+		return sandbox.Policy{}, fmt.Errorf("invalid policy: %w", err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return sandbox.Policy{}, lenient.StatusFD, errors.New("invalid policy: unexpected data after the JSON object")
+		return sandbox.Policy{}, errors.New("invalid policy: unexpected data after the JSON object")
 	}
-	return p, p.StatusFD, nil
+	return p, nil
 }
 
 // composeExecStatus is the descriptor a launcher failure is reported on. The

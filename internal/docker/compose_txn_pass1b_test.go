@@ -329,16 +329,21 @@ func TestTxnDirInsideTheStacksDirectoryIsRefused(t *testing.T) {
 				t.Fatalf("the directory under the stacks directory was scanned and removed: %v", err)
 			}
 
+			// The configured directory is unusable, so the update is refused: its
+			// backups don't go to a temporary directory, and none go into the stack.
 			var opDir string
 			setTxnStep(t, func(_, dir string) { opDir = dir })
+			before := txnTreeSnapshot(t, stacks)
 			var txn stackTxn
-			if err := applyJournalRequest(cm, &txn); err != nil {
-				t.Fatal(err)
-			}
-			if pathWithin(stacks, opDir) {
-				t.Fatalf("backups went to %s, inside the stacks directory", opDir)
+			err := applyJournalRequest(cm, &txn)
+			if err == nil || !strings.Contains(err.Error(), "overlap") {
+				t.Fatalf("err = %v, want the overlap refused", err)
 			}
 			txn.rollback()
+			if opDir != "" {
+				t.Fatalf("a transaction directory %s was made for a refused update", opDir)
+			}
+			requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
 		})
 	}
 }

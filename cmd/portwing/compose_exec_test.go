@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"reflect"
 	"strings"
 	"syscall"
@@ -50,7 +51,7 @@ func TestComposeExecPassesPolicyAndArgv(t *testing.T) {
 	var stderr bytes.Buffer
 	policy := `{"read_exec":["/usr/bin/docker"],"read":["/etc/ssl"],"read_write":["/dev/null"]}`
 
-	code := runComposeExec([]string{"--", "/bin/sh", "-c", "true"}, reader(policy), &stderr)
+	code := runComposeExec([]string{"--", "/bin/sh", "-c", "true"}, reader(policy), 0, &stderr)
 
 	if code != 1 || !strings.Contains(stderr.String(), "stub exec") {
 		t.Fatalf("code %d stderr %q, want exit 1 carrying the sandbox error", code, stderr.String())
@@ -79,7 +80,7 @@ func TestComposeExecRejectsMissingSeparator(t *testing.T) {
 		"flag instead of --": {"-x", "/bin/sh"},
 	} {
 		var stderr bytes.Buffer
-		if code := runComposeExec(args, reader(`{}`), &stderr); code != 2 {
+		if code := runComposeExec(args, reader(`{}`), 0, &stderr); code != 2 {
 			t.Errorf("%s: exit %d, want 2", name, code)
 		}
 		if !strings.Contains(stderr.String(), "expected --") {
@@ -95,7 +96,7 @@ func TestComposeExecRejectsEmptyCommand(t *testing.T) {
 	call := stubComposeExecRestrict(t, nil)
 	for _, args := range [][]string{{"--"}, {"--", ""}} {
 		var stderr bytes.Buffer
-		if code := runComposeExec(args, reader(`{}`), &stderr); code != 2 {
+		if code := runComposeExec(args, reader(`{}`), 0, &stderr); code != 2 {
 			t.Errorf("args %q: exit %d, want 2", args, code)
 		}
 		if !strings.Contains(stderr.String(), "no command after --") {
@@ -120,7 +121,7 @@ func TestComposeExecRejectsBadPolicy(t *testing.T) {
 	for name, policy := range cases {
 		call := stubComposeExecRestrict(t, nil)
 		var stderr bytes.Buffer
-		code := runComposeExec([]string{"--", "/bin/sh"}, reader(policy), &stderr)
+		code := runComposeExec([]string{"--", "/bin/sh"}, reader(policy), 0, &stderr)
 		if code != 1 {
 			t.Errorf("%s: exit %d, want 1", name, code)
 		}
@@ -136,7 +137,7 @@ func TestComposeExecRejectsBadPolicy(t *testing.T) {
 func TestComposeExecMissingPolicyDescriptor(t *testing.T) {
 	call := stubComposeExecRestrict(t, nil)
 	var stderr bytes.Buffer
-	if code := runComposeExec([]string{"--", "/bin/sh"}, func() io.Reader { return nil }, &stderr); code != 1 {
+	if code := runComposeExec([]string{"--", "/bin/sh"}, func() io.Reader { return nil }, 0, &stderr); code != 1 {
 		t.Errorf("exit %d, want 1", code)
 	}
 	if !strings.Contains(stderr.String(), "no policy descriptor") {
@@ -154,7 +155,7 @@ func (errReader) Read([]byte) (int, error) { return 0, errors.New("bad descripto
 func TestComposeExecUnreadablePolicy(t *testing.T) {
 	call := stubComposeExecRestrict(t, nil)
 	var stderr bytes.Buffer
-	if code := runComposeExec([]string{"--", "/bin/sh"}, func() io.Reader { return errReader{} }, &stderr); code != 1 {
+	if code := runComposeExec([]string{"--", "/bin/sh"}, func() io.Reader { return errReader{} }, 0, &stderr); code != 1 {
 		t.Errorf("exit %d, want 1", code)
 	}
 	if !strings.Contains(stderr.String(), "bad descriptor") || *call != nil {
@@ -165,7 +166,7 @@ func TestComposeExecUnreadablePolicy(t *testing.T) {
 func TestComposeExecUnknownCommand(t *testing.T) {
 	call := stubComposeExecRestrict(t, nil)
 	var stderr bytes.Buffer
-	code := runComposeExec([]string{"--", "/nonexistent/portwing-compose-exec-test"}, reader(`{}`), &stderr)
+	code := runComposeExec([]string{"--", "/nonexistent/portwing-compose-exec-test"}, reader(`{}`), 0, &stderr)
 	if code != 1 || *call != nil {
 		t.Errorf("exit %d, sandbox called: %v; want exit 1 and no sandbox", code, *call != nil)
 	}
@@ -174,7 +175,7 @@ func TestComposeExecUnknownCommand(t *testing.T) {
 func TestComposeExecUnavailableNeverRunsUnsandboxed(t *testing.T) {
 	stubComposeExecRestrict(t, sandbox.ErrUnavailable)
 	var stderr bytes.Buffer
-	code := runComposeExec([]string{"--", "/bin/sh"}, reader(`{}`), &stderr)
+	code := runComposeExec([]string{"--", "/bin/sh"}, reader(`{}`), 0, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "unavailable") {
 		t.Errorf("code %d stderr %q, want exit 1 and an unavailable message", code, stderr.String())
 	}
@@ -184,7 +185,7 @@ func TestComposeExecDebugReportsSkippedPaths(t *testing.T) {
 	t.Setenv(composeExecDebugEnv, "1")
 	call := stubComposeExecRestrict(t, errors.New("stub exec"))
 	var stderr bytes.Buffer
-	runComposeExec([]string{"--", "/bin/sh"}, reader(`{"debug":true}`), &stderr)
+	runComposeExec([]string{"--", "/bin/sh"}, reader(`{"debug":true}`), 0, &stderr)
 
 	if *call == nil || (*call).onSkipped == nil {
 		t.Fatal("onSkipped not set with debug in the policy")
@@ -210,7 +211,7 @@ func TestComposeExecDebugVariableAloneDoesNotEnableDebug(t *testing.T) {
 	t.Setenv(composeExecDebugEnv, "1")
 	call := stubComposeExecRestrict(t, errors.New("stub exec"))
 	var stderr bytes.Buffer
-	runComposeExec([]string{"--", "/bin/sh"}, reader(`{}`), &stderr)
+	runComposeExec([]string{"--", "/bin/sh"}, reader(`{}`), 0, &stderr)
 
 	if *call == nil {
 		t.Fatal("the sandbox was never invoked")
@@ -231,7 +232,7 @@ func TestComposeExecStripsEmptyDebugVariable(t *testing.T) {
 	t.Setenv(composeExecDebugEnv, "")
 	call := stubComposeExecRestrict(t, errors.New("stub exec"))
 	var stderr bytes.Buffer
-	runComposeExec([]string{"--", "/bin/sh"}, reader(`{}`), &stderr)
+	runComposeExec([]string{"--", "/bin/sh"}, reader(`{}`), 0, &stderr)
 
 	if *call == nil {
 		t.Fatal("the sandbox was never invoked")
@@ -249,7 +250,7 @@ func TestComposeExecStripsEmptyDebugVariable(t *testing.T) {
 func TestComposeExecPassesReadFDs(t *testing.T) {
 	call := stubComposeExecRestrict(t, errors.New("stub exec"))
 	var stderr bytes.Buffer
-	code := runComposeExec([]string{"--", "/bin/sh"}, reader(`{"read_fds":[4],"unix_sockets":["/run/docker.sock"]}`), &stderr)
+	code := runComposeExec([]string{"--", "/bin/sh"}, reader(`{"read_fds":[4],"unix_sockets":["/run/docker.sock"]}`), 0, &stderr)
 	if code != 1 || *call == nil {
 		t.Fatalf("code %d, sandbox called %v; stderr %q", code, *call != nil, stderr.String())
 	}
@@ -261,7 +262,7 @@ func TestComposeExecPassesReadFDs(t *testing.T) {
 func TestComposeExecPassesReadWriteFDs(t *testing.T) {
 	call := stubComposeExecRestrict(t, errors.New("stub exec"))
 	var stderr bytes.Buffer
-	code := runComposeExec([]string{"--", "/bin/sh"}, reader(`{"read_write_fds":[4]}`), &stderr)
+	code := runComposeExec([]string{"--", "/bin/sh"}, reader(`{"read_write_fds":[4]}`), 0, &stderr)
 	if code != 1 || *call == nil {
 		t.Fatalf("code %d, sandbox called %v; stderr %q", code, *call != nil, stderr.String())
 	}
@@ -273,7 +274,7 @@ func TestComposeExecPassesReadWriteFDs(t *testing.T) {
 func TestComposeExecRejectsPolicyDescriptorInReadWriteFDs(t *testing.T) {
 	call := stubComposeExecRestrict(t, nil)
 	var stderr bytes.Buffer
-	code := runComposeExec([]string{"--", "/bin/sh"}, reader(`{"read_write_fds":[3]}`), &stderr)
+	code := runComposeExec([]string{"--", "/bin/sh"}, reader(`{"read_write_fds":[3]}`), 0, &stderr)
 	if code != 1 || *call != nil || !strings.Contains(stderr.String(), "policy descriptor") {
 		t.Errorf("code %d, sandbox called %v, stderr %q; want a refusal before the sandbox", code, *call != nil, stderr.String())
 	}
@@ -282,7 +283,7 @@ func TestComposeExecRejectsPolicyDescriptorInReadWriteFDs(t *testing.T) {
 func TestComposeExecRejectsPolicyDescriptorInReadFDs(t *testing.T) {
 	call := stubComposeExecRestrict(t, nil)
 	var stderr bytes.Buffer
-	code := runComposeExec([]string{"--", "/bin/sh"}, reader(`{"read_fds":[3]}`), &stderr)
+	code := runComposeExec([]string{"--", "/bin/sh"}, reader(`{"read_fds":[3]}`), 0, &stderr)
 	if code != 1 || *call != nil || !strings.Contains(stderr.String(), "policy descriptor") {
 		t.Errorf("code %d, sandbox called %v, stderr %q; want a refusal before the sandbox", code, *call != nil, stderr.String())
 	}
@@ -299,7 +300,7 @@ func TestComposeExecClosesPolicyDescriptorBeforeExec(t *testing.T) {
 	call := stubComposeExecRestrict(t, errors.New("stub exec"))
 	closed := false
 	var stderr bytes.Buffer
-	runComposeExec([]string{"--", "/bin/sh"}, func() io.Reader { return &closeTracker{Reader: strings.NewReader(`{}`), closed: &closed} }, &stderr)
+	runComposeExec([]string{"--", "/bin/sh"}, func() io.Reader { return &closeTracker{Reader: strings.NewReader(`{}`), closed: &closed} }, 0, &stderr)
 	if *call == nil || !closed {
 		t.Errorf("sandbox called: %v, policy closed: %v; want both so fd 3 can't leak into the child", *call != nil, closed)
 	}
@@ -359,7 +360,7 @@ func TestComposeExecReportsAFailureOnTheStatusDescriptor(t *testing.T) {
 	fd, r := statusPipe(t)
 	stubComposeExecRestrict(t, fmt.Errorf("add rule: %w", syscall.ENOSYS))
 	var stderr bytes.Buffer
-	code := runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), &stderr)
+	code := runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), fd, &stderr)
 	if code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
@@ -383,7 +384,7 @@ func TestComposeExecMarksTheStatusDescriptorCloseOnExec(t *testing.T) {
 	}
 	t.Cleanup(func() { composeExecRestrict = old })
 	var stderr bytes.Buffer
-	runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), &stderr)
+	runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), fd, &stderr)
 	if flags&unix.FD_CLOEXEC == 0 {
 		t.Fatal("the status descriptor was still inheritable when the launcher reached its exec")
 	}
@@ -396,7 +397,7 @@ func TestComposeExecReportsAPolicyThatCantBeDecoded(t *testing.T) {
 	fd, r := statusPipe(t)
 	call := stubComposeExecRestrict(t, nil)
 	var stderr bytes.Buffer
-	code := runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d,"nonsense":true}`, fd)), &stderr)
+	code := runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d,"nonsense":true}`, fd)), fd, &stderr)
 	if code != 1 || *call != nil {
 		t.Fatalf("exit %d, sandbox called %v", code, *call != nil)
 	}
@@ -409,7 +410,7 @@ func TestComposeExecReportsALauncherSetupFailureBeforeTheSandbox(t *testing.T) {
 	fd, r := statusPipe(t)
 	call := stubComposeExecRestrict(t, nil)
 	var stderr bytes.Buffer
-	code := runComposeExec([]string{"--", "/nonexistent/portwing-compose-exec-test"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), &stderr)
+	code := runComposeExec([]string{"--", "/nonexistent/portwing-compose-exec-test"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), fd, &stderr)
 	if code != 1 || *call != nil {
 		t.Fatalf("exit %d, sandbox called %v", code, *call != nil)
 	}
@@ -422,7 +423,7 @@ func TestComposeExecReportsAnUnavailableSandbox(t *testing.T) {
 	fd, r := statusPipe(t)
 	stubComposeExecRestrict(t, sandbox.ErrUnavailable)
 	var stderr bytes.Buffer
-	runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), &stderr)
+	runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), fd, &stderr)
 	if got := readStatus(t, r); !strings.Contains(got, "landlock is unavailable") {
 		t.Fatalf("status = %q", got)
 	}
@@ -436,4 +437,114 @@ func TestComposeExecIgnoresAStatusDescriptorItCantUse(t *testing.T) {
 	}
 	// Reporting on none writes nothing and doesn't panic.
 	composeExecStatus{}.report(errors.New("nobody to tell"))
+}
+
+func TestComposeExecRejectsAPolicyThatNamesAnotherStatusDescriptor(t *testing.T) {
+	fd, r := statusPipe(t)
+	call := stubComposeExecRestrict(t, nil)
+	var stderr bytes.Buffer
+	code := runComposeExec([]string{"--", "/bin/sh"}, reader(`{"status_fd":7}`), fd, &stderr)
+	if code != 1 || *call != nil {
+		t.Fatalf("exit %d, sandbox called %v", code, *call != nil)
+	}
+	if got := readStatus(t, r); !strings.Contains(got, "status_fd 7 is not the status descriptor") {
+		t.Fatalf("status = %q", got)
+	}
+}
+
+func TestComposeExecRejectsAReadDescriptorThatIsTheStatusDescriptor(t *testing.T) {
+	fd, r := statusPipe(t)
+	call := stubComposeExecRestrict(t, nil)
+	var stderr bytes.Buffer
+	code := runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"read_write_fds":[%d]}`, fd)), fd, &stderr)
+	if code != 1 || *call != nil {
+		t.Fatalf("exit %d, sandbox called %v", code, *call != nil)
+	}
+	if got := readStatus(t, r); !strings.Contains(got, "names the status descriptor") {
+		t.Fatalf("status = %q", got)
+	}
+}
+
+// helperEnv makes TestComposeExecHelperProcess run the launcher as this test
+// binary's own process, with the descriptors the caller passed it.
+const helperEnv = "PORTWING_TEST_COMPOSE_EXEC_HELPER"
+
+func TestComposeExecHelperProcess(t *testing.T) {
+	if os.Getenv(helperEnv) != "1" {
+		t.Skip("runs only as the launcher, in a child process")
+	}
+	os.Exit(run([]string{"portwing", "compose-exec", "--", "/bin/sh", "-c", "true"}, nil, os.Stdout, os.Stderr))
+}
+
+// runLauncherProcess runs the launcher in a child process the way the agent
+// does: the policy on descriptor 3 and the status pipe on descriptor 5, both
+// real pipes. It writes policy to the policy pipe, closes it, and returns what
+// the launcher wrote to the status pipe and its exit code.
+func runLauncherProcess(t *testing.T, policy string) (status string, code int) {
+	t.Helper()
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr, sw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stack, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stack.Close(); _ = sr.Close() })
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestComposeExecHelperProcess$") // #nosec G204,G702 -- the test binary re-run as the launcher.
+	cmd.Env = append(os.Environ(), helperEnv+"=1")
+	// Descriptor 3 is the policy, 4 the stack directory and 5 the status pipe.
+	cmd.ExtraFiles = []*os.File{pr, stack, sw}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// The launcher's copies are the only ones left open, so the status pipe
+	// reads end of file when it exits.
+	_ = pr.Close()
+	_ = sw.Close()
+	if _, err := pw.WriteString(policy); err != nil {
+		t.Fatal(err)
+	}
+	_ = pw.Close()
+	data, err := io.ReadAll(sr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = cmd.Wait()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.As(err, &exit):
+		code = exit.ExitCode()
+	default:
+		t.Fatal(err)
+	}
+	t.Logf("launcher stderr: %s", stderr.String())
+	return string(data), code
+}
+
+func TestComposeExecReportsAPolicyReadFailureOnTheFixedStatusDescriptor(t *testing.T) {
+	for name, policy := range map[string]string{
+		"truncated JSON":      `{"read":["/etc","/usr/li`,
+		"an unknown field":    `{"nonsense":true}`,
+		"a stray second JSON": `{} {}`,
+		"an empty policy":     ``,
+	} {
+		t.Run(name, func(t *testing.T) {
+			status, code := runLauncherProcess(t, policy)
+			if code != 1 {
+				t.Fatalf("exit %d, want 1", code)
+			}
+			if !strings.Contains(status, "invalid policy") || !strings.HasSuffix(status, "\n") {
+				t.Fatalf("status = %q, want the policy failure as one line", status)
+			}
+		})
+	}
 }
