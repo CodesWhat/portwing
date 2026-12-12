@@ -20,6 +20,17 @@ run-name: >-
 # configured floor. Do not put those flags back; see the script header.
 on:
   workflow_dispatch:
+    inputs:
+      packages:
+        description: >-
+          Scoped run: measure only these package directories (comma or space
+          separated, for example "internal/sandbox"). A scoped run measures
+          and gates them but writes no quality history, runs no ratchet
+          proposal and skips the advisory mutators. Leave empty for the full
+          run.
+        type: string
+        required: false
+        default: ''
   schedule:
     - cron: '30 6 1 * *'  # Monthly on day 1 at 06:30 UTC
 
@@ -34,10 +45,100 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Scoped dispatch. `packages` narrows the gremlins matrix below to the listed
+  # directories so a new package can be measured on a branch without a full run
+  # and without touching the quality history. The matrix itself stays a static
+  # list (scripts/mutation-config.test.mjs parses it as one), so this job only
+  # validates the input and the gremlins legs skip themselves when they are not
+  # selected. Anything the input does not name is rejected here, before any
+  # runner spends time on Go.
+  #
+  # `selected` is `all` for an empty input, which is every schedule run and
+  # every dispatch that leaves `packages` blank, or a `|`-delimited list of
+  # ./-prefixed directories such as `|./internal/sandbox|`.
+  scope:
+    name: "Quality: Mutation scope"
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+
+    outputs:
+      selected: ${{ steps.scope.outputs.selected }}
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+
+      # One name|package per line, equal to the gating matrix below
+      # (scripts/mutation-config.test.mjs cross-checks it, as it does the
+      # history job's MUTATION_PACKAGES). This job runs before the matrix and
+      # has no access to its context.
+      - name: Resolve the packages to measure
+        id: scope
+        env:
+          REQUESTED_PACKAGES: ${{ inputs.packages }}
+          MUTATION_PACKAGES: |
+            portwing|./cmd/portwing
+            server|./internal/server
+            adapter|./internal/adapter
+            adapter-drydock|./internal/adapter/drydock
+            audit|./internal/audit
+            auth|./internal/auth
+            banner|./internal/banner
+            config|./internal/config
+            docker|./internal/docker
+            edge|./internal/edge
+            generic|./internal/generic
+            log|./internal/log
+            mcp|./internal/mcp
+            metrics|./internal/metrics
+            pool|./internal/pool
+            protocol|./internal/protocol
+            sandbox|./internal/sandbox
+        run: |
+          set -euo pipefail
+          set -f
+          requested="${REQUESTED_PACKAGES//,/ }"
+          read -r -a items <<<"${requested}"
+          if [ "${#items[@]}" -eq 0 ]; then
+            echo "selected=all" >>"${GITHUB_OUTPUT}"
+            echo "Full run: every package in the matrix."
+            exit 0
+          fi
+          known="$(cut -d'|' -f2 <<<"${MUTATION_PACKAGES}")"
+          selected="|"
+          for item in "${items[@]}"; do
+            package="./${item#./}"
+            if ! grep -Fxq -- "${package}" <<<"${known}"; then
+              echo "::error::Unknown package '${item}'. Use one of the matrix directories, without the leading ./ if you like:"
+              printf '%s\n' "${known}" >&2
+              exit 1
+            fi
+            case "${selected}" in
+              *"|${package}|"*) ;;
+              *) selected="${selected}${package}|" ;;
+            esac
+          done
+          echo "selected=${selected}" >>"${GITHUB_OUTPUT}"
+          echo "Scoped run: ${selected}"
+          echo "### Scoped mutation run: ${selected}" >>"${GITHUB_STEP_SUMMARY}"
+          echo "No quality history, ratchet proposal or advisory mutators for a scoped run." >>"${GITHUB_STEP_SUMMARY}"
+
   gremlins:
     name: "Quality: Gremlins (${{ matrix.name }})"
+    needs: scope
     runs-on: ubuntu-26.04
     timeout-minutes: 120
+
+    # A leg that the scoped dispatch did not select still starts, because a
+    # job-level `if` cannot read the matrix. Every step below checks this
+    # instead and skips, so an unselected leg costs a runner for seconds.
+    env:
+      IN_SCOPE: ${{ needs.scope.outputs.selected == 'all' || contains(needs.scope.outputs.selected, format('|{0}|', matrix.package)) }}
 
     strategy:
       fail-fast: false
@@ -173,11 +274,26 @@ jobs:
             timeout_coefficient: 40
             efficacy: 100
             mcover: 100
+          - name: sandbox
+            package: ./internal/sandbox
+            # MUT-SANDBOX: measure first; ratchet after MUT-SANDBOX's first
+            # run. The floors are the most the gate accepts (0 and 0) until a
+            # real run says what they should be, so this leg gates nothing yet.
+            # Landlock only exists on Linux and the enforcement tests re-exec
+            # the test binary, so it can only be measured here, never on the
+            # Mac. Dispatch it alone with packages=internal/sandbox. The
+            # coefficient matches the other packages whose coverage gather is
+            # around a second (mcp, metrics) and is a first guess: a leg that
+            # reports mostly TIMED OUT mutants wants a larger one.
+            timeout_coefficient: 10
+            efficacy: 0
+            mcover: 0
           # internal/banner/gen is generator-only and has no mutation target.
           # internal/integration is integration-test-only and has no production package.
 
     steps:
       - name: Harden Runner
+        if: env.IN_SCOPE == 'true'
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
@@ -191,20 +307,24 @@ jobs:
             sum.golang.org:443
 
       - name: Checkout
+        if: env.IN_SCOPE == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
       - name: Setup Go
+        if: env.IN_SCOPE == 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
 
       - name: Install Gremlins
+        if: env.IN_SCOPE == 'true'
         run: go install github.com/go-gremlins/gremlins/cmd/gremlins@"${GREMLINS_VERSION}"
 
       - name: Run Gremlins mutation testing
         id: gremlins
+        if: env.IN_SCOPE == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -241,7 +361,7 @@ jobs:
           GOFLAGS: ""
 
       - name: Summarize
-        if: always()
+        if: always() && env.IN_SCOPE == 'true'
         run: |
           {
             echo "### Mutation Testing: ${{ matrix.name }}"
@@ -264,7 +384,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload mutation report
-        if: always()
+        if: always() && env.IN_SCOPE == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: mutation-report-${{ matrix.name }}-${{ github.run_id }}
@@ -290,7 +410,7 @@ jobs:
       # always(), because the run that fell below its floor is precisely the
       # one worth having in the history.
       - name: Record this package for the quality history
-        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && inputs.packages == ''
         env:
           PACKAGE_NAME: ${{ matrix.name }}
           PACKAGE_PATH: ${{ matrix.package }}
@@ -398,7 +518,7 @@ jobs:
           fi
 
       - name: Upload the quality history record
-        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && inputs.packages == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: mutation-history-${{ matrix.name }}-${{ github.run_id }}
@@ -434,7 +554,7 @@ jobs:
     # tolerates a killed advisory leg; the cost is waiting on a matrix
     # capped at timeout-minutes: 20 (35 for the edge and server legs).
     needs: [gremlins, mutation-advisory]
-    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && inputs.packages == ''
     runs-on: ubuntu-26.04
     timeout-minutes: 15
 
@@ -507,6 +627,7 @@ jobs:
             metrics|./internal/metrics
             pool|./internal/pool
             protocol|./internal/protocol
+            sandbox|./internal/sandbox
         run: |
           set -euo pipefail
           printf '%s\n' "${MUTATION_PACKAGES}" >mutation-packages.txt
@@ -568,7 +689,7 @@ jobs:
   ratchet:
     name: "Quality: Mutation floor ratchet proposal"
     needs: [gremlins, history]
-    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && inputs.packages == ''
     runs-on: ubuntu-26.04
     timeout-minutes: 15
 
@@ -748,6 +869,8 @@ jobs:
   # shape this job used to write directly.
   mutation-advisory:
     name: "Quality: Gremlins advisory mutators (${{ matrix.group }})"
+    # A scoped dispatch (`packages` set) measures the gating matrix only.
+    if: inputs.packages == ''
     runs-on: ubuntu-26.04
     # edge and server set their own budgets: edge runs at a capped worker
     # count (below), and server has outgrown the 20 minutes the other groups
@@ -841,6 +964,12 @@ jobs:
               ./internal/log|log|100
               ./internal/pool|pool|50.00|40
               ./internal/protocol|protocol|100|40
+          - group: sandbox
+            # MUT-SANDBOX: unmeasured. A floor of 0 never warns; set it from
+            # the first run, as the gating row's floor is.
+            floor: 0
+            packages: |
+              ./internal/sandbox|sandbox|0
 
     steps:
       - name: Harden Runner
@@ -1136,7 +1265,7 @@ jobs:
   mutation-advisory-summary:
     name: "Quality: Gremlins advisory mutators summary"
     needs: mutation-advisory
-    if: always()
+    if: always() && inputs.packages == ''
     runs-on: ubuntu-26.04
     timeout-minutes: 15
 
@@ -1188,6 +1317,7 @@ jobs:
             misc-c|./internal/log
             misc-c|./internal/pool
             misc-c|./internal/protocol
+            sandbox|./internal/sandbox
           # PW-6.8: one line per advisory leg, group|floor, mirroring the
           # matrix.include `floor:` field above. Duplicated for the same
           # reason ADVISORY_GROUP_PACKAGES is: this job runs after the
@@ -1201,6 +1331,7 @@ jobs:
             misc-a|92
             misc-b|92
             misc-c|90
+            sandbox|0
         run: |
           set -euo pipefail
 
