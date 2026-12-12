@@ -400,7 +400,7 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		cfg:          cfg,
 		dockerClient: dockerClient,
 		adapter:      a,
-		compose:      docker.NewComposeManagerWithLister(cfg.StacksDir, dockerClient.GetAPIVersion(), cfg.DockerSocket, dockerClient).WithVersionCheck(cfg.ComposeVersionCheck).WithSandbox(cfg.ComposeSandbox).WithSSHAgent(cfg.ComposeSSHAgent).WithTxnDir(cfg.StateDir),
+		compose:      docker.NewComposeManagerWithLister(cfg.StacksDir, dockerClient.GetAPIVersion(), cfg.DockerSocket, dockerClient).WithVersionCheck(cfg.ComposeVersionCheck).WithSandbox(cfg.ComposeSandbox).WithSSHAgent(cfg.ComposeSSHAgent).WithTxnDir(docker.TxnStateDir(cfg.StateDir, cfg.StateDirExplicit)),
 		collector:    metrics.NewDaemonCollector(dockerClient, cfg.SkipDFCollection),
 		metrics:      metrics.NewRegistry(),
 		rateLimiter:  NewRateLimiter(),

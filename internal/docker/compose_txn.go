@@ -1443,6 +1443,47 @@ func (cm *ComposeManager) WithTxnDir(stateDir string) *ComposeManager {
 	return cm
 }
 
+// ProbeTxnDir checks, without taking a lock or leaving an operation directory
+// behind, that <stateDir>/compose-txn can be created and made durable and that
+// an operation directory can be made in it. The compose-txn directory itself
+// stays.
+func ProbeTxnDir(stateDir string) error {
+	base := filepath.Join(stateDir, composeTxnDirName)
+	if err := mkdirAllDurable(base, 0o700); err != nil {
+		return err
+	}
+	if err := syncDirPath(filepath.Dir(base)); err != nil {
+		return err
+	}
+	if err := syncDirPath(base); err != nil {
+		return err
+	}
+	probe, err := os.MkdirTemp(base, "tmp-probe-")
+	if err != nil {
+		return err
+	}
+	return os.Remove(probe)
+}
+
+// TxnStateDir picks the state directory a ComposeManager journals under (see
+// WithTxnDir). A directory the operator set (STATE_DIR or KEY_ROTATION_DIR) is
+// used as is, so an update is refused when it can't hold the journal, which is
+// the recovery they asked for. The default is probed once: when it can't hold
+// the journal, as on a bare binary install with no /data volume, it logs one
+// warning and returns "", which keeps the backups in a temporary directory so
+// Compose updates still work.
+func TxnStateDir(stateDir string, explicit bool) string {
+	if stateDir == "" || explicit {
+		return stateDir
+	}
+	if err := ProbeTxnDir(stateDir); err != nil {
+		slog.Warn("the state directory is not writable, so Compose updates keep their backups in a temporary directory and an interrupted update can't be recovered after a restart; mount a writable volume at /data/credentials or set STATE_DIR",
+			"state_dir", stateDir, "error", err)
+		return ""
+	}
+	return stateDir
+}
+
 // markTxnPending records that the transaction in opDir, for the stack at own,
 // could not be finished, so the stacks it overlaps take no operation until it
 // has been (see lockStackAdmitted).
