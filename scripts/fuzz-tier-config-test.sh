@@ -48,6 +48,13 @@ fuzzers=(
 	"FuzzLoadRotationState|./internal/auth/"
 	"FuzzServerKeyRotation|./internal/server/"
 	"FuzzEdgeKeyRotationRequest|./internal/edge/"
+	"FuzzDecodeComposeExecPolicy|./cmd/portwing/"
+	"FuzzComposeLoadRequest|./internal/docker/"
+	"FuzzComposeLoadResponse|./internal/docker/"
+	"FuzzRecoverComposeTxn|./internal/docker/"
+	"FuzzReadComposeOwner|./internal/docker/"
+	"FuzzParseProcStartTime|./internal/docker/"
+	"FuzzParseComposeVersion|./internal/docker/"
 )
 
 # --- seed-replay tier (PW-7.37) ----------------------------------------------

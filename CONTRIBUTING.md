@@ -91,6 +91,13 @@ go test -run=^$ -fuzz=^FuzzLoadReplayMarks$ -fuzztime=5s ./internal/auth/
 go test -run=^$ -fuzz=^FuzzLoadRotationState$ -fuzztime=5s ./internal/auth/
 go test -run=^$ -fuzz=^FuzzServerKeyRotation$ -fuzztime=5s ./internal/server/
 go test -run=^$ -fuzz=^FuzzEdgeKeyRotationRequest$ -fuzztime=5s ./internal/edge/
+go test -run=^$ -fuzz=^FuzzDecodeComposeExecPolicy$ -fuzztime=5s ./cmd/portwing/
+go test -run=^$ -fuzz=^FuzzComposeLoadRequest$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzComposeLoadResponse$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzRecoverComposeTxn$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzReadComposeOwner$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzParseProcStartTime$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzParseComposeVersion$ -fuzztime=5s ./internal/docker/
 ```
 
 Every target ships a committed seed corpus under

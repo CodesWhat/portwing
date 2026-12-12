@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"version\":2,\"stacksDir\":\"@STACKS@\",\"own\":\"app\",\"ownId\":{\"dev\":@DEV@,\"ino\":@INO@},\"state\":\"applying\",\"backed\":1,\"changes\":[{\"rel\":\"../outside/sentinel.txt\",\"backup\":\"\",\"staged\":\".new-.._outside_sentinel.txt\"}],\"dirs\":[]}")

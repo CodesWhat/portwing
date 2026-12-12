@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"read_exec\":[\"/usr/local/bin/portwing\"],\"read\":[\"/dev/null\"],\"read_fds\":[4],\"debug\":true}")

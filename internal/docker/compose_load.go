@@ -88,17 +88,9 @@ type ComposeLoadResponse struct {
 // environment, and reports the plan or the refusal. A request it can't decode
 // is an error, and the caller treats it as a failed load.
 func RunComposeLoad(ctx context.Context, in io.Reader, env []string) (ComposeLoadResponse, error) {
-	var req ComposeLoadRequest
-	dec := json.NewDecoder(io.LimitReader(in, composeLoadMaxRequest))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		return ComposeLoadResponse{}, fmt.Errorf("invalid request: %w", err)
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return ComposeLoadResponse{}, errors.New("invalid request: unexpected data after the JSON object")
-	}
-	if !filepath.IsAbs(req.StacksDir) || req.StackDir == "" {
-		return ComposeLoadResponse{}, errors.New("invalid request: stacksDir must be absolute and stackDir set")
+	req, err := decodeComposeLoadRequest(in)
+	if err != nil {
+		return ComposeLoadResponse{}, err
 	}
 
 	cm := &ComposeManager{stacksDir: req.StacksDir}
@@ -125,6 +117,24 @@ func RunComposeLoad(ctx context.Context, in io.Reader, env []string) (ComposeLoa
 		Files:       plan.files,
 		EnvFiles:    plan.envFiles,
 	}}, nil
+}
+
+// decodeComposeLoadRequest reads exactly one request object from in and checks
+// the two fields every later path is built from.
+func decodeComposeLoadRequest(in io.Reader) (ComposeLoadRequest, error) {
+	var req ComposeLoadRequest
+	dec := json.NewDecoder(io.LimitReader(in, composeLoadMaxRequest))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return ComposeLoadRequest{}, fmt.Errorf("invalid request: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return ComposeLoadRequest{}, errors.New("invalid request: unexpected data after the JSON object")
+	}
+	if !filepath.IsAbs(req.StacksDir) || req.StackDir == "" {
+		return ComposeLoadRequest{}, errors.New("invalid request: stacksDir must be absolute and stackDir set")
+	}
+	return req, nil
 }
 
 // guardPlan is the guard Execute runs: the load happens in the confined child

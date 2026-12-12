@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"version\":2,\"stacksDir\":\"@STACKS@\",\"own\":\"app\",\"ownId\":{\"dev\":@DEV@,\"ino\":@INO@},\"state\":\"rolling\",\"backed\":3,\"changes\":[{\"rel\":\"compose.yaml\",\"backup\":\"0001.bak\",\"mode\":416,\"restore\":\".restore-compose.yaml\",\"staged\":\".new-compose.yaml\"},{\"rel\":\".env.drydock\",\"backup\":\"0002.bak\",\"mode\":384,\"restore\":\".restore-.env.drydock\",\"staged\":\".new-.env.drydock\"},{\"rel\":\"conf/new.txt\",\"backup\":\"\",\"staged\":\".new-conf_new.txt\"}],\"dirs\":[]}")
