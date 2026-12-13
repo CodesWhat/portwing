@@ -225,9 +225,9 @@ jobs:
             package: ./internal/docker
             # MUT-COMPOSE-STACK-DOCKER: compose.go and the files that decide
             # what a request may do (guard, host, load, project, registry
-            # config, trust, integration hooks). Measure first, ratchet after
-            # the first run: floor 0 until a full run measures it, the same
-            # pattern MUT-SANDBOX used. Dispatch it with
+            # config, trust, integration hooks). Run 49140069713 measured
+            # 94.74% efficacy and 95.28% mutator coverage; the floors are those
+            # less 1.0 point, floored to two places. Dispatch it with
             # packages=internal/docker.
             # Gathering takes 25-40 s, so the default coefficient of 3 gives a
             # mutant 75-120 s, less than run 48967838968's 121 s once the
@@ -235,20 +235,21 @@ jobs:
             # that, and the package's TestMain watchdog still fails a hang.
             timeout_minutes: 120
             timeout_coefficient: 5
-            efficacy: 0
-            mcover: 0
+            efficacy: 93.74
+            mcover: 94.28
           - name: docker-compose-runtime
             package: ./internal/docker
             # MUT-COMPOSE-STACK-DOCKER: the files that run it: the transaction
             # journal (compose_txn*), the sandbox, the process group and the
-            # pinned stack directory. Measure first, ratchet after the first
-            # run. Several of these are Linux-only (Landlock, pidfd), so this
-            # leg can only be measured on the runner. Same coefficient reason
-            # as docker-compose.
+            # pinned stack directory. Run 49140069713 measured 95.73% efficacy
+            # and 96.59% mutator coverage; the floors are those less 1.0 point,
+            # floored to two places. Several of these are Linux-only (Landlock,
+            # pidfd), so this leg can only be measured on the runner. Same
+            # coefficient reason as docker-compose.
             timeout_minutes: 120
             timeout_coefficient: 5
-            efficacy: 0
-            mcover: 0
+            efficacy: 94.73
+            mcover: 95.59
           - name: edge
             package: ./internal/edge
             efficacy: 85.54
@@ -1018,13 +1019,13 @@ jobs:
             floor: 0
             timeout_minutes: 90
             packages: |
-              ./internal/docker|docker-compose|0|5
+              ./internal/docker|docker-compose|93.74|5
           - group: docker-compose-runtime
             # MUT-COMPOSE-STACK-DOCKER: see docker-compose above.
             floor: 0
             timeout_minutes: 90
             packages: |
-              ./internal/docker|docker-compose-runtime|0|5
+              ./internal/docker|docker-compose-runtime|94.73|5
           - group: misc-c
             # Measured 92.86% in run 33901506579 (2026-09-04): killed 39,
             # lived 3 summed across portwing, banner, config, log, pool and
