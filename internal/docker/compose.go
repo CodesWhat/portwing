@@ -903,6 +903,20 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	}, nil
 }
 
+// maxNameBytes is NAME_MAX: the longest single path component the filesystem
+// accepts. A longer one fails at write time with ENAMETOOLONG.
+const maxNameBytes = 255
+
+// checkNameMax rejects a path with a "/"-separated component over maxNameBytes.
+func checkNameMax(p string) error {
+	for _, part := range strings.Split(p, "/") {
+		if len(part) > maxNameBytes {
+			return fmt.Errorf("a path component is longer than %d bytes", maxNameBytes)
+		}
+	}
+	return nil
+}
+
 // validateRequest checks the request for invalid or dangerous inputs. On
 // success it also returns the physical stack lock identity. File operations
 // retain their original paths and the existing os.Root checks.
@@ -960,6 +974,9 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolving physical stacks directory: %w", err)
 	}
+	if err := checkNameMax(stackDir); err != nil {
+		return "", fmt.Errorf("invalid stack path %q: %w", stackDir, err)
+	}
 	if _, err := cm.resolveStackRoot(stackDir); err != nil {
 		return "", fmt.Errorf("invalid stack path: %w", err)
 	}
@@ -974,6 +991,9 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 		// An empty or "." key names the stack directory itself, never a file.
 		if relPath == "" || filepath.Clean(relPath) == "." {
 			return "", fmt.Errorf("invalid stack file path %q: names the stack directory, not a file", relPath)
+		}
+		if err := checkNameMax(relPath); err != nil {
+			return "", fmt.Errorf("invalid stack file path %q: %w", relPath, err)
 		}
 		if _, err := cm.resolvePath(stackDir, relPath); err != nil {
 			return "", fmt.Errorf("invalid stack file path %q: %w", relPath, err)

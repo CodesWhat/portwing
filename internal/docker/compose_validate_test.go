@@ -3,6 +3,7 @@
 package docker
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -324,6 +325,35 @@ func TestValidateRequestRegistryServerForms(t *testing.T) {
 			}
 			if !tt.wantErr && err != nil {
 				t.Fatalf("validateRequest rejected a valid registry server: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateRequestRejectsComponentsOverNameMax(t *testing.T) {
+	cm := newTestComposeManager(t)
+	ok := strings.Repeat("a", 255)
+	long := strings.Repeat("a", 256)
+	for _, tc := range []struct {
+		name string
+		req  ComposeRequest
+		want bool
+	}{
+		{"file at 255", ComposeRequest{StackName: "a", Files: map[string]string{ok: "x"}}, true},
+		{"file at 256", ComposeRequest{StackName: "a", Files: map[string]string{long: "x"}}, false},
+		{"nested component at 256", ComposeRequest{StackName: "a", Files: map[string]string{"d/" + long + "/f": "x"}}, false},
+		{"multibyte over 255 bytes", ComposeRequest{StackName: "a", Files: map[string]string{strings.Repeat("é", 128): "x"}}, false},
+		{"stack name at 255", ComposeRequest{StackName: ok}, true},
+		{"stack name at 256", ComposeRequest{StackName: long}, false},
+		{"stack dir at 256", ComposeRequest{StackName: "a", StackDir: long}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := cm.validateRequest(tc.req)
+			if tc.want && err != nil {
+				t.Fatalf("validateRequest() = %v, want nil", err)
+			}
+			if !tc.want && (err == nil || !strings.Contains(err.Error(), "longer than 255 bytes")) {
+				t.Fatalf("validateRequest() = %v, want a 255-byte component rejection", err)
 			}
 		})
 	}
