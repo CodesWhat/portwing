@@ -215,6 +215,9 @@ jobs:
           # files in the Go caches and the workspace). The CLI side of the tests
           # still uses sudo for the rootful store. This is a throwaway runner.
           sudo chown "$(id -u):$(id -g)" /run/podman/podman.sock
+          # /run/podman is root-only (0700), so the runner user can't reach the
+          # socket inside it without search permission on the directory.
+          sudo chmod o+x /run/podman
           if ! curl --silent --show-error --fail --retry 5 --retry-connrefused --retry-delay 1 \
             --unix-socket /run/podman/podman.sock http://d/version; then
             sudo cat "${RUNNER_TEMP}/podman-service.log" || true
