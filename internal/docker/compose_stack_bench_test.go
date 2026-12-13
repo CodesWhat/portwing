@@ -29,14 +29,14 @@ func benchQuietLog(b testing.TB) {
 }
 
 // benchSyncModes are the durability settings a benchmark runs under. "real"
-// leaves fsync alone. "off" turns the tree's fsyncs into no-ops where it has
+// puts the production fsync back (the tests default it to a no-op). "off" turns the tree's fsyncs into no-ops where it has
 // the hook (benchFsyncOff, per tree), so what is left is the CPU, allocation
 // and syscall cost around them. A tree with no fsync runs both the same.
 var benchSyncModes = []struct {
 	name string
 	set  func(testing.TB)
 }{
-	{"real", func(testing.TB) {}},
+	{"real", useRealFsync},
 	{"off", benchFsyncOff},
 }
 
