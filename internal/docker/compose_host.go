@@ -92,8 +92,10 @@ func composeGoInRange(v string) bool {
 }
 
 // composeVersionFullRe pulls the full version out of `docker compose version`
-// or `docker-compose version` output.
-var composeVersionFullRe = regexp.MustCompile(`(?i)\bv?(\d+\.\d+\.\d+[0-9A-Za-z.+_-]*)`)
+// or `docker-compose version` output. It is case-sensitive on purpose: under
+// (?i) Go folds U+017F and U+212A into s and k, so non-ASCII runes would match
+// the [A-Za-z] suffix class.
+var composeVersionFullRe = regexp.MustCompile(`\b[vV]?(\d+\.\d+\.\d+[0-9A-Za-z.+_-]*)`)
 
 func parseComposeVersion(out string) string {
 	if m := composeVersionFullRe.FindStringSubmatch(out); m != nil {

@@ -80,6 +80,12 @@ func TestParseComposeVersion(t *testing.T) {
 		"Docker Compose version 2.40.3":    "2.40.3",
 		"docker-compose version 1.29.2, b": "1.29.2",
 		"nothing":                          "",
+		"Docker Compose version v2.29.1":   "2.29.1",
+		"Docker Compose version V2.29.1":   "2.29.1",
+		"2.29.1\u017f":                     "2.29.1",
+		"2.29.1\u212a":                     "2.29.1",
+		"0.0.0\u017f":                      "0.0.0",
+		"2.29.1-rc\u212a1":                 "2.29.1-rc",
 	} {
 		if got := parseComposeVersion(in); got != want {
 			t.Errorf("parseComposeVersion(%q) = %q, want %q", in, got, want)
