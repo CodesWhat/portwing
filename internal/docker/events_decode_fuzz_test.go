@@ -139,7 +139,7 @@ func FuzzEventStreamDecode(f *testing.F) {
 			if ev.Type != "" && ev.Type != "container" {
 				continue
 			}
-			if !(allowedActions[ev.Action] || strings.HasPrefix(ev.Action, "health_status: ")) {
+			if !allowedActions[ev.Action] && !strings.HasPrefix(ev.Action, "health_status: ") {
 				continue
 			}
 			if ev.TimeNano != 0 {
