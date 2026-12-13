@@ -251,3 +251,32 @@ now). The one new survivor was `unix.WEXITED|unix.WNOWAIT` in `waitLeaderExit`,
 killed by `TestWaitLeaderExitBlocksWhileTheLeaderRuns`: the mutant passes no
 `WEXITED`, so `Waitid` fails with `EINVAL` and the leader looks gone while it
 runs.
+
+## Run 49140069713 (test/mut-compose-docker at 1fb573c6)
+
+Source: the first run of the three `./internal/docker` legs (`docker`,
+`docker-compose`, `docker-compose-runtime`). 119 mutants listed: 63 LIVED and
+56 NOT COVERED. Every LIVED mutant but the rows below is killed by a
+`*_mutation_test.go` file in `internal/docker`, and a few of those files are
+Linux-only. Line numbers are from that run; match by code.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| pool/buffer.go:13 | ARITHMETIC_BASE | `StreamBufferSize` initializer (the pool package, in the same list) |
+| client.go:146, 151, 366; compose.go:31, 192; compose_host.go:54, 66; compose_procgroup.go:25; compose_procgroup_linux.go:24, 26; compose_project.go:35; compose_sandbox_run.go:473; deadline.go:21, 25 | ARITHMETIC_BASE | const/var initializers (`defaultDialTimeout`, `idleConnTimeout`, `maxDockerErrorBodyBytes`, `composeStopGrace`, `maxComposeOutputBytes`, `testedComposeGoRange`, `composeVersionProbeTimeout`, `composeWaitDelaySlack`, `composeGroupReapTimeout`, `composeGroupProbeInterval`, `maxComposeFileBytes`, `composeStatusDrain`, `MaxRequestTimeout`, `stopTimeoutMargin`) (NC) |
+| compose_procgroup_other.go:37, 42, 44, 47 | NEGATION, ARITHMETIC_BASE | non-Linux build of the process group wrapper, not compiled into the Linux test binary the run measures |
+| compose_integration_hooks.go:46, 50 | CONDITIONALS_NEGATION | `unguardedPlan` exists only in builds with the `integration` tag, so the measured test binary never contains it |
+| compose_guard.go:420, 422, 467, 469, 594, 595, 597, 815, 840 | CONDITIONALS_NEGATION, CONDITIONALS_BOUNDARY | `case` expressions in `selectEnvFiles`, `selectComposeFiles`, `checkOpenedFiles` and `checkBuild` (NC). The tests in `compose_guard_*_test.go` pin each branch |
+| compose_host.go:277, 280; compose_load.go:105, 250, 252; compose_sandbox_run.go:142, 211; compose_sandbox.go:841; compose_txn.go:784, 1823, 1893, 1895, 1929; compose.go:1367, 1369 | CONDITIONALS_NEGATION, CONDITIONALS_BOUNDARY | `case` expressions (NC) |
+| compose_sandbox.go:814 | ARITHMETIC_BASE | The `sandbox.DebugEnv+"="` operand of a `case` expression (NC) |
+| compose_sandbox_run.go:525 | ARITHMETIC_BASE | `"its status pipe could not be read: " + err.Error()` is string concatenation. `-` does not compile on strings, so there is no mutant to run |
+| compose_sandbox.go:673 | CONDITIONALS_NEGATION | `lock != nil` after a failed `Flock` on a directory the process created a line earlier. The open succeeded for the flock to run at all, and a flock on a fresh directory has no way to fail here |
+| compose_guard.go:738 | CONDITIONALS_BOUNDARY | `len(top) < guardMaxLstatPath` against `<=`. A path of 4096 bytes is past PATH_MAX, so the `Lstat` the mutant adds fails and the result is the same |
+| compose.go:1191 | ARITHMETIC_BASE | `make(map, len(relPaths)+1)` capacity hint |
+| compose.go:694 | CONDITIONALS_BOUNDARY | `len(req.Files) > 0` and `len(req.EnvVars) > 0` against `>= 0` in `Execute`. With nothing to upload or clear, `updateStackTxn` repeats `rootedPath` and `setOwn` on a stack the lock step already resolved and writes nothing |
+| compose_txn.go:1637 | CONDITIONALS_NEGATION | `own == ""` in `recoverOwned`. With the other branch taken, `recoverTxn` reads the same journal under the lock and settles the directory the same way |
+| compose_registry_config.go:151; events.go:181, 235; health_probe.go:48 | CONDITIONALS_BOUNDARY | Already recorded in the docker table and the run 48475118635 table above (`registryHostSpellings` `from < len(lower)`, `time.Since(connectedAt) > 30s`, `n > es.cursor`, `time.Since(p.at) < ttl`) |
+
+Left open: compose_sandbox_run.go:441 (`err != nil` choosing whether the launcher
+failure message wraps the run error). It needs a sandbox launch that fails
+before the exec of Compose, which the unit tests have no fixture for.
