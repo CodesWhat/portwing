@@ -54,8 +54,8 @@ next CI Gremlins run.
 | compose_procgroup.go:20; compose_procgroup_linux.go:24, 26 | ARITHMETIC_BASE | `composeWaitDelaySlack`, `composeGroupReapTimeout`, `composeGroupProbeInterval` initializers |
 | deadline.go:22, 26 | ARITHMETIC_BASE | `MaxRequestTimeout`, `stopTimeoutMargin` initializers |
 | compose_procgroup_other.go:37, 42, 44 | NEGATION, ARITHMETIC_BASE | non-Linux build of the process group wrapper. It is not compiled into the Linux test binary the run measures |
-| compose.go:574, 788; compose_registry_config.go:92, 338 | ARITHMETIC_BASE | `make` map capacity hints. A negative map hint is treated as zero. The slice hint in `buildEnv` (compose.go:1299) is not here: a negative slice capacity panics, and `TestBuildEnvWithEmptyProcessEnvironment` kills it |
-| compose_registry_config.go:150 | CONDITIONALS_BOUNDARY | `from < len(lower)` against `<=` in `registryHostSpellings`. At `from == len(lower)` `bytes.Index` of the non-empty needle returns -1 and the loop breaks, so the same spellings are found |
+| compose.go:574, 788, 988; compose_registry_config.go:92, 339 | ARITHMETIC_BASE | `make` map capacity hints. A negative map hint is treated as zero. The slice hint in `buildEnv` (compose.go:1299) is not here: a negative slice capacity panics, and `TestBuildEnvWithEmptyProcessEnvironment` kills it |
+| compose_registry_config.go:151 | CONDITIONALS_BOUNDARY | `from < len(lower)` against `<=` in `registryHostSpellings`. At `from == len(lower)` `bytes.Index` of the non-empty needle returns -1 and the loop breaks, so the same spellings are found |
 | events.go:181 | CONDITIONALS_BOUNDARY | `time.Since(connectedAt) > 30s`, exact clock equality |
 | health_probe.go:48 | CONDITIONALS_BOUNDARY | `time.Since(p.at) < ttl`, exact clock equality |
 
@@ -272,11 +272,13 @@ Linux-only. Line numbers are from that run; match by code.
 | compose_sandbox_run.go:525 | ARITHMETIC_BASE | `"its status pipe could not be read: " + err.Error()` is string concatenation. `-` does not compile on strings, so there is no mutant to run |
 | compose_sandbox.go:673 | CONDITIONALS_NEGATION | `lock != nil` after a failed `Flock` on a directory the process created a line earlier. The open succeeded for the flock to run at all, and a flock on a fresh directory has no way to fail here |
 | compose_guard.go:738 | CONDITIONALS_BOUNDARY | `len(top) < guardMaxLstatPath` against `<=`. A path of 4096 bytes is past PATH_MAX, so the `Lstat` the mutant adds fails and the result is the same |
-| compose.go:1191 | ARITHMETIC_BASE | `make(map, len(relPaths)+1)` capacity hint |
+| compose.go:1211 | ARITHMETIC_BASE | `make(map, len(relPaths)+1)` capacity hint |
 | compose.go:694 | CONDITIONALS_BOUNDARY | `len(req.Files) > 0` and `len(req.EnvVars) > 0` against `>= 0` in `Execute`. With nothing to upload or clear, `updateStackTxn` repeats `rootedPath` and `setOwn` on a stack the lock step already resolved and writes nothing |
 | compose_txn.go:1637 | CONDITIONALS_NEGATION | `own == ""` in `recoverOwned`. With the other branch taken, `recoverTxn` reads the same journal under the lock and settles the directory the same way |
 | compose_registry_config.go:151; events.go:181, 235; health_probe.go:48 | CONDITIONALS_BOUNDARY | Already recorded in the docker table and the run 48475118635 table above (`registryHostSpellings` `from < len(lower)`, `time.Since(connectedAt) > 30s`, `n > es.cursor`, `time.Since(p.at) < ttl`) |
 
-Left open: compose_sandbox_run.go:441 (`err != nil` choosing whether the launcher
-failure message wraps the run error). It needs a sandbox launch that fails
-before the exec of Compose, which the unit tests have no fixture for.
+Run 49159242871 also listed compose_sandbox_run.go:441, 517, compose_sandbox.go:113,
+808, 975, compose_load.go:334, compose_txn.go:1012, 1417, compose.go:1413, 1599 and
+compose_guard.go:605. None is an equivalent: `compose_survivors_mutation_test.go`
+kills each one, and the map capacity hints at compose.go:988 and
+compose_registry_config.go:339 are recorded in the docker table above.
