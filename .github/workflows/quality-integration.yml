@@ -200,14 +200,26 @@ jobs:
       - name: Start the rootful Podman API socket
         run: |
           set -euo pipefail
-          sudo systemctl start podman.socket
-          sudo test -S /run/podman/podman.sock
+          # Run the API service directly. On the runner image, systemd's
+          # podman.socket accepted the start but refused connections (run
+          # 49177232562), so the activation path isn't usable here.
+          sudo mkdir -p /run/podman
+          sudo --preserve-env=RUNNER_TEMP sh -c 'nohup podman system service --time=0 \
+            unix:///run/podman/podman.sock > "${RUNNER_TEMP}/podman-service.log" 2>&1 &'
+          for _ in $(seq 1 30); do
+            if sudo test -S /run/podman/podman.sock; then break; fi
+            sleep 1
+          done
           # The tests run as the runner user, so hand it the socket instead of
           # running the whole Go toolchain under sudo (that would leave root-owned
           # files in the Go caches and the workspace). The CLI side of the tests
           # still uses sudo for the rootful store. This is a throwaway runner.
           sudo chown "$(id -u):$(id -g)" /run/podman/podman.sock
-          curl --silent --show-error --fail --unix-socket /run/podman/podman.sock http://d/version
+          if ! curl --silent --show-error --fail --retry 5 --retry-connrefused --retry-delay 1 \
+            --unix-socket /run/podman/podman.sock http://d/version; then
+            sudo cat "${RUNNER_TEMP}/podman-service.log" || true
+            exit 1
+          fi
 
       - name: Pre-pull alpine sentinel image
         run: sudo podman pull docker.io/library/alpine:3.20
