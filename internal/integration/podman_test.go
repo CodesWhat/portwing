@@ -24,6 +24,16 @@ import (
 // unqualified-search registries configured.
 const podmanImage = "docker.io/library/alpine:3.20"
 
+const (
+	// podmanCmdTimeout bounds each podman subprocess so a stalled one can't hang the test.
+	podmanCmdTimeout  = 60 * time.Second
+	podmanPullTimeout = 3 * time.Minute
+	// podmanReadyTimeout is the budget for the event subscription to go live.
+	podmanReadyTimeout = 30 * time.Second
+	// podmanSSETimeout covers readiness plus every event assertion.
+	podmanSSETimeout = 120 * time.Second
+)
+
 // requirePodman skips unless the Podman job opted in. The job points
 // PORTWING_TEST_DOCKER_SOCKET at the rootful Podman socket, so every server
 // these tests start talks to Podman, not the runner's dockerd.
@@ -40,7 +50,9 @@ func requirePodman(t *testing.T) {
 func podmanRun(t *testing.T, args ...string) (id string, cleanup func()) {
 	t.Helper()
 	full := append([]string{"podman", "run", "-d"}, args...)
-	out, err := exec.Command("sudo", full...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), podmanCmdTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "sudo", full...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("podman run: %v\n%s", err, out)
 	}
@@ -48,7 +60,20 @@ func podmanRun(t *testing.T, args ...string) (id string, cleanup func()) {
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	id = strings.TrimSpace(lines[len(lines)-1])
 	return id, func() {
-		exec.Command("sudo", "podman", "rm", "-f", id).Run() //nolint:errcheck
+		rmCtx, rmCancel := context.WithTimeout(context.Background(), podmanCmdTimeout)
+		defer rmCancel()
+		exec.CommandContext(rmCtx, "sudo", "podman", "rm", "-f", id).Run() //nolint:errcheck
+	}
+}
+
+// prePullPodmanImage pulls the test image up front, so a slow first pull
+// doesn't eat the event-readiness or SSE budgets.
+func prePullPodmanImage(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), podmanPullTimeout)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "sudo", "podman", "pull", podmanImage).CombinedOutput(); err != nil {
+		t.Fatalf("podman pull: %v\n%s", err, out)
 	}
 }
 
@@ -66,7 +91,7 @@ type podmanSSEEvent struct {
 // ready for the first one still gets a later one. It fails after a deadline.
 func waitForPodmanEvents(t *testing.T, events <-chan podmanSSEEvent) {
 	t.Helper()
-	deadline := time.After(60 * time.Second)
+	deadline := time.After(podmanReadyTimeout)
 	for {
 		_, cleanup := podmanRun(t, podmanImage, "true")
 		attempt := time.After(5 * time.Second)
@@ -99,8 +124,10 @@ func TestPodmanInventoryEventsExecProxy(t *testing.T) {
 	base, stopServer := startServer(t)
 	defer stopServer()
 
+	prePullPodmanImage(t)
+
 	// Subscribe before any container starts so start and die can't be missed.
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), podmanSSETimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/events", nil)
 	if err != nil {

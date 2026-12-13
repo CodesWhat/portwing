@@ -190,6 +190,9 @@ func get(t *testing.T, base, path string) *http.Response {
 // TestMain runs integration tests only when docker is available.
 func TestMain(m *testing.M) {
 	// The Podman job drives containers with `sudo podman`, so it needs no docker CLI.
+	// The opt-in bypasses the docker CLI check for the whole package, and the
+	// Docker-only tests shell out to docker in many places, so run the Podman
+	// job with -run '^TestPodman' as CI does.
 	if _, err := exec.LookPath("docker"); err != nil && os.Getenv("PORTWING_PODMAN_INTEGRATION") != "1" {
 		fmt.Fprintln(os.Stderr, "docker not found in PATH; skipping integration tests")
 		os.Exit(0)
