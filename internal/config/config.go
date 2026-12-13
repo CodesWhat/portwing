@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -576,15 +577,59 @@ func dockerSocketCandidates(home string) []string {
 	return append(candidates, "/run/docker.sock")
 }
 
-func detectDockerSocket() string {
-	for _, path := range dockerSocketCandidates(os.Getenv("HOME")) {
-		// #nosec G703 -- candidates are fixed well-known Docker socket paths plus HOME-derived local Docker paths.
-		if _, err := os.Stat(path); err == nil {
-			return path
-		}
+// podmanSocketCandidates lists the well-known Podman API socket paths. The
+// rootless paths are skipped when XDG_RUNTIME_DIR is unset or not absolute.
+// uid is the process's user id, used for the /run/user/<uid> fallback that
+// systemd's podman.socket also creates.
+func podmanSocketCandidates(xdgRuntimeDir string, uid int) []string {
+	candidates := []string{"/run/podman/podman.sock"}
+
+	if xdgRuntimeDir != "" && filepath.IsAbs(xdgRuntimeDir) {
+		candidates = append(candidates, filepath.Join(xdgRuntimeDir, "podman", "podman.sock"))
 	}
 
-	return "/var/run/docker.sock"
+	// os.Getuid is -1 on Windows, where there is no such path.
+	if uid >= 0 {
+		candidates = append(candidates, "/run/user/"+strconv.Itoa(uid)+"/podman/podman.sock")
+	}
+
+	return candidates
+}
+
+// pickDockerSocket returns the first Docker candidate that exists, then the
+// first Podman one, so a host running both keeps Docker. isPodman reports
+// whether the Podman list matched. With no match it returns the default
+// Docker path.
+func pickDockerSocket(docker, podman []string, exists func(string) bool) (path string, isPodman bool) {
+	for _, p := range docker {
+		if exists(p) {
+			return p, false
+		}
+	}
+	for _, p := range podman {
+		if exists(p) {
+			return p, true
+		}
+	}
+	return "/var/run/docker.sock", false
+}
+
+func detectDockerSocket() string {
+	exists := func(path string) bool {
+		// #nosec G703 -- candidates are fixed well-known Docker and Podman socket paths plus HOME and XDG_RUNTIME_DIR-derived local paths.
+		_, err := os.Stat(path)
+		return err == nil
+	}
+
+	path, isPodman := pickDockerSocket(
+		dockerSocketCandidates(os.Getenv("HOME")),
+		podmanSocketCandidates(os.Getenv("XDG_RUNTIME_DIR"), os.Getuid()),
+		exists,
+	)
+	if isPodman {
+		slog.Info("no Docker socket found, using the Podman socket", "socket", path)
+	}
+	return path
 }
 
 func getEnv(key, fallback string) string {
