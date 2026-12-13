@@ -42,6 +42,9 @@ func normalizeRegistryServer(server string) string {
 	if host, _, ok := strings.Cut(k, "/"); ok {
 		k = host
 	}
+	// Whitespace between the scheme and the host, or before the first slash,
+	// is edge whitespace once the scheme and path are gone.
+	k = strings.TrimSpace(k)
 	if dockerHubAliases[k] {
 		return "docker.io"
 	}

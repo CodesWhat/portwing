@@ -61,6 +61,10 @@ const FUZZERS = [
   ["FuzzLoadRotationState", "./internal/auth/"],
   ["FuzzServerKeyRotation", "./internal/server/"],
   ["FuzzEdgeKeyRotationRequest", "./internal/edge/"],
+  ["FuzzProxyConnectExchange", "./internal/edge/"],
+  ["FuzzEventStreamDecode", "./internal/docker/"],
+  ["FuzzRegistryServer", "./internal/docker/"],
+  ["FuzzLoadOrCreateAgentID", "./internal/auth/"],
 ];
 
 // The X1 canary promoted; branch protection now requires only the reusable

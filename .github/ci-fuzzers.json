@@ -32,5 +32,9 @@
   { "name": "FuzzLoadReplayMarks", "pkg": "./internal/auth/" },
   { "name": "FuzzLoadRotationState", "pkg": "./internal/auth/" },
   { "name": "FuzzServerKeyRotation", "pkg": "./internal/server/" },
-  { "name": "FuzzEdgeKeyRotationRequest", "pkg": "./internal/edge/" }
+  { "name": "FuzzEdgeKeyRotationRequest", "pkg": "./internal/edge/" },
+  { "name": "FuzzProxyConnectExchange", "pkg": "./internal/edge/" },
+  { "name": "FuzzEventStreamDecode", "pkg": "./internal/docker/" },
+  { "name": "FuzzRegistryServer", "pkg": "./internal/docker/" },
+  { "name": "FuzzLoadOrCreateAgentID", "pkg": "./internal/auth/" }
 ]

@@ -1,0 +1,4 @@
+go test fuzz v1
+string("https://index.docker.io/v1/")
+string("image: Docker.IO/library/nginx\nimage: Registry-1.Docker.io/y")
+string("{\"auths\":{\"https://index.docker.io/v1/\":{},\"ghcr.io\":{}}}")
