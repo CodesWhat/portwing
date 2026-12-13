@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: MIT
+
+//go:build integration
+
+package integration
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// podmanImage is fully qualified because a stock Podman install has no
+// unqualified-search registries configured.
+const podmanImage = "docker.io/library/alpine:3.20"
+
+// requirePodman skips unless the Podman job opted in. The job points
+// PORTWING_TEST_DOCKER_SOCKET at the rootful Podman socket, so every server
+// these tests start talks to Podman, not the runner's dockerd.
+func requirePodman(t *testing.T) {
+	t.Helper()
+	if os.Getenv("PORTWING_PODMAN_INTEGRATION") != "1" {
+		t.Skip("PORTWING_PODMAN_INTEGRATION=1 not set; skipping Podman tests")
+	}
+}
+
+// podmanRun starts a detached container through the rootful Podman CLI and
+// returns its full ID. The CLI needs sudo for the rootful store; the socket
+// the server uses reaches the same store.
+func podmanRun(t *testing.T, args ...string) (id string, cleanup func()) {
+	t.Helper()
+	full := append([]string{"podman", "run", "-d"}, args...)
+	out, err := exec.Command("sudo", full...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("podman run: %v\n%s", err, out)
+	}
+	// Podman can print pull progress ahead of the ID; the ID is the last line.
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	id = strings.TrimSpace(lines[len(lines)-1])
+	return id, func() {
+		exec.Command("sudo", "podman", "rm", "-f", id).Run() //nolint:errcheck
+	}
+}
+
+type podmanSSEEvent struct {
+	Type string `json:"type"`
+	Data struct {
+		ContainerID string `json:"containerId"`
+		Action      string `json:"action"`
+		ExitCode    *int   `json:"exitCode"`
+	} `json:"data"`
+}
+
+// TestPodmanInventoryEventsExecProxy runs the agent against a real rootful
+// Podman socket: inventory lists a started container, the event stream carries
+// start and a die with Podman's containerExitCode, exec output comes back
+// through the hijack proxy, and /version and /system/df pass through.
+func TestPodmanInventoryEventsExecProxy(t *testing.T) {
+	requirePodman(t)
+	base, stopServer := startServer(t)
+	defer stopServer()
+
+	// Subscribe before any container starts so start and die can't be missed.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/events", nil)
+	if err != nil {
+		t.Fatalf("NewRequest SSE: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/events: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/events: got %d, want 200", resp.StatusCode)
+	}
+	events := make(chan podmanSSEEvent, 64)
+	go func() {
+		defer close(events)
+		sc := bufio.NewScanner(resp.Body)
+		sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+		for sc.Scan() {
+			payload, ok := strings.CutPrefix(sc.Text(), "data:")
+			if !ok {
+				continue
+			}
+			var ev podmanSSEEvent
+			if json.Unmarshal([]byte(payload), &ev) == nil && ev.Type == "dd:container-event" {
+				events <- ev
+			}
+		}
+	}()
+
+	// A short-lived container exits 7 so the die event has a known code.
+	shortID, cleanupShort := podmanRun(t, podmanImage, "sh", "-c", "sleep 3; exit 7")
+	defer cleanupShort()
+	longID, cleanupLong := podmanRun(t, podmanImage, "sleep", "300")
+	defer cleanupLong()
+
+	t.Run("inventory", func(t *testing.T) {
+		deadline := time.Now().Add(startupMax)
+		for time.Now().Before(deadline) {
+			resp := get(t, base, "/api/containers")
+			var containers []map[string]any
+			err := json.NewDecoder(resp.Body).Decode(&containers)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || err != nil {
+				t.Fatalf("GET /api/containers: status %d, decode err %v", resp.StatusCode, err)
+			}
+			for _, c := range containers {
+				if id, _ := c["id"].(string); id == longID {
+					return
+				}
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		t.Fatalf("container %s not in /api/containers within %s", longID[:12], startupMax)
+	})
+
+	t.Run("events", func(t *testing.T) {
+		var sawStart bool
+		timeout := time.After(45 * time.Second)
+		for {
+			select {
+			case ev, ok := <-events:
+				if !ok {
+					t.Fatal("event stream closed before die arrived")
+				}
+				if !strings.HasPrefix(shortID, ev.Data.ContainerID) || ev.Data.ContainerID == "" {
+					continue
+				}
+				switch ev.Data.Action {
+				case "start":
+					sawStart = true
+				case "die":
+					if !sawStart {
+						t.Error("die arrived before start")
+					}
+					if ev.Data.ExitCode == nil || *ev.Data.ExitCode != 7 {
+						t.Fatalf("die exit code = %v, want 7 (containerExitCode fallback)", ev.Data.ExitCode)
+					}
+					return
+				}
+			case <-timeout:
+				t.Fatalf("no die event for %s (sawStart=%v)", shortID[:12], sawStart)
+			}
+		}
+	})
+
+	t.Run("exec", func(t *testing.T) {
+		createBody := `{"AttachStdout":true,"AttachStderr":true,"Tty":false,"Cmd":["echo","portwing-podman-exec"]}`
+		creq, err := http.NewRequest(http.MethodPost, base+"/containers/"+longID+"/exec", strings.NewReader(createBody))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		creq.Header.Set("Authorization", "Bearer "+testToken)
+		creq.Header.Set("Content-Type", "application/json")
+		cresp, err := http.DefaultClient.Do(creq)
+		if err != nil {
+			t.Fatalf("create exec: %v", err)
+		}
+		raw, _ := io.ReadAll(cresp.Body)
+		cresp.Body.Close()
+		var created struct{ ID string }
+		if err := json.Unmarshal(raw, &created); err != nil || created.ID == "" {
+			t.Fatalf("create exec: status %d body %s", cresp.StatusCode, raw)
+		}
+
+		addr := strings.TrimPrefix(base, "http://")
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatalf("dial Portwing: %v", err)
+		}
+		defer conn.Close()
+		startBody := `{"Detach":false,"Tty":false}`
+		rawReq := "POST /exec/" + created.ID + "/start HTTP/1.1\r\nHost: " + addr + "\r\n" +
+			"Authorization: Bearer " + testToken + "\r\n" +
+			"Connection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/json\r\n" +
+			"Content-Length: " + strconv.Itoa(len(startBody)) + "\r\n\r\n" + startBody
+		if _, err := io.WriteString(conn, rawReq); err != nil {
+			t.Fatalf("write exec start: %v", err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+		br := bufio.NewReader(conn)
+		hr, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatalf("read exec start response: %v", err)
+		}
+		t.Logf("exec start status = %d", hr.StatusCode)
+		if hr.StatusCode != http.StatusSwitchingProtocols && hr.StatusCode != http.StatusOK {
+			t.Fatalf("exec start status = %d, want 101 or 200", hr.StatusCode)
+		}
+		// The stream is multiplexed with 8-byte frame headers; the payload is
+		// still contiguous, so a substring match is enough.
+		var out bytes.Buffer
+		_, _ = io.Copy(&out, br)
+		if !bytes.Contains(out.Bytes(), []byte("portwing-podman-exec")) {
+			t.Fatalf("exec output missing marker, got %q", out.String())
+		}
+	})
+
+	t.Run("proxy", func(t *testing.T) {
+		resp := get(t, base, "/version")
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /version: %d %s", resp.StatusCode, body)
+		}
+		if !bytes.Contains(body, []byte("Podman")) {
+			t.Fatalf("/version is not Podman's: %.300s", body)
+		}
+
+		resp = get(t, base, "/system/df")
+		body, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !json.Valid(body) {
+			t.Fatalf("GET /system/df: %d %.300s", resp.StatusCode, body)
+		}
+
+		resp = get(t, base, "/containers/json")
+		body, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(longID)) {
+			t.Fatalf("GET /containers/json: %d, container %s missing", resp.StatusCode, longID[:12])
+		}
+	})
+}
