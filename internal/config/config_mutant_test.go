@@ -177,7 +177,9 @@ func TestListenAddressStripsAnEmptyBracketPair(t *testing.T) {
 // reached and dropping them changes nothing: there the mutant is equivalent.
 func TestDetectDockerSocketReturnsTheFirstCandidateThatExists(t *testing.T) {
 	home := t.TempDir()
-	desktopSocket := filepath.Join(home, ".docker", "run", "docker.sock")
+	// Same construction as dockerSocketCandidates, so the comparison holds
+	// where filepath.Join would use backslashes.
+	desktopSocket := home + "/.docker/run/docker.sock"
 	if err := os.MkdirAll(filepath.Dir(desktopSocket), 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}

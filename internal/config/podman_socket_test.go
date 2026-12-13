@@ -166,11 +166,14 @@ func TestPickDockerSocket(t *testing.T) {
 				return m
 			}
 			present, connects := set(tt.present), set(tt.connects)
-			got, isPodman := pickDockerSocket(docker, podman,
+			got, isPodman, probed := pickDockerSocket(docker, podman,
 				func(p string) bool { return present[p] },
 				func(p string) bool { return connects[p] })
 			if got != tt.want || isPodman != tt.wantPodman {
 				t.Fatalf("got (%q, %v), want (%q, %v)", got, isPodman, tt.want, tt.wantPodman)
+			}
+			if wantProbed := connects[got]; probed != wantProbed {
+				t.Fatalf("probed = %v, want %v", probed, wantProbed)
 			}
 		})
 	}

@@ -48,9 +48,14 @@ func requirePodman(t *testing.T) {
 // returns its full ID. The CLI needs sudo for the rootful store; the socket
 // the server uses reaches the same store.
 func podmanRun(t *testing.T, args ...string) (id string, cleanup func()) {
+	return podmanRunCtx(context.Background(), t, args...)
+}
+
+// podmanRunCtx is podmanRun with the call also bounded by parent's deadline.
+func podmanRunCtx(parent context.Context, t *testing.T, args ...string) (id string, cleanup func()) {
 	t.Helper()
 	full := append([]string{"podman", "run", "-d"}, args...)
-	ctx, cancel := context.WithTimeout(context.Background(), podmanCmdTimeout)
+	ctx, cancel := context.WithTimeout(parent, podmanCmdTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "sudo", full...).CombinedOutput()
 	if err != nil {
@@ -91,9 +96,11 @@ type podmanSSEEvent struct {
 // ready for the first one still gets a later one. It fails after a deadline.
 func waitForPodmanEvents(t *testing.T, events <-chan podmanSSEEvent) {
 	t.Helper()
-	deadline := time.After(podmanReadyTimeout)
+	readyCtx, cancelReady := context.WithTimeout(context.Background(), podmanReadyTimeout)
+	defer cancelReady()
+	deadline := readyCtx.Done()
 	for {
-		_, cleanup := podmanRun(t, podmanImage, "true")
+		_, cleanup := podmanRunCtx(readyCtx, t, podmanImage, "true")
 		attempt := time.After(5 * time.Second)
 	wait:
 		for {

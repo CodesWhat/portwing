@@ -690,8 +690,9 @@ func dialUnixSocket(path string) bool {
 // connection, Docker candidates before Podman ones so a host running both keeps
 // Docker. When none connect it returns the first existing candidate so the
 // startup error still names a path, and with none existing the default Docker
-// path. isPodman reports whether the result came from the Podman list.
-func pickDockerSocket(docker, podman []string, exists, dial func(string) bool) (path string, isPodman bool) {
+// path. isPodman reports whether the result came from the Podman list and
+// probed whether it accepted a connection.
+func pickDockerSocket(docker, podman []string, exists, dial func(string) bool) (path string, isPodman, probed bool) {
 	var firstExisting string
 	var firstIsPodman bool
 	try := func(list []string, podmanList bool) (string, bool) {
@@ -709,15 +710,15 @@ func pickDockerSocket(docker, podman []string, exists, dial func(string) bool) (
 		return "", false
 	}
 	if p, ok := try(docker, false); ok {
-		return p, false
+		return p, false, true
 	}
 	if p, ok := try(podman, true); ok {
-		return p, true
+		return p, true, true
 	}
 	if firstExisting != "" {
-		return firstExisting, firstIsPodman
+		return firstExisting, firstIsPodman, false
 	}
-	return "/var/run/docker.sock", false
+	return "/var/run/docker.sock", false, false
 }
 
 func detectDockerSocket() string {
@@ -741,9 +742,12 @@ func detectDockerSocketWith(home, xdgRuntimeDir string, uid int, lstat func(stri
 		}
 	}
 
-	path, isPodman := pickDockerSocket(dockerSocketCandidates(home), podman, exists, dial)
-	if isPodman {
+	path, isPodman, probed := pickDockerSocket(dockerSocketCandidates(home), podman, exists, dial)
+	switch {
+	case probed && isPodman:
 		slog.Info("no Docker socket accepted a connection, using the first Podman socket that did", "socket", path)
+	case !probed && exists(path):
+		slog.Info("no socket accepted a connection, using the first existing path", "socket", path)
 	}
 	return path
 }

@@ -276,7 +276,8 @@ func TestDetectDockerSocketFindsExistingSocket(t *testing.T) {
 	if err := os.MkdirAll(sockDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	sockPath := filepath.Join(sockDir, "docker.sock")
+	// Same construction as dockerSocketCandidates (forward slashes).
+	sockPath := dir + "/.orbstack/run/docker.sock"
 	if err := os.WriteFile(sockPath, []byte{}, 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
