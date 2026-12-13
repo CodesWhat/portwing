@@ -622,20 +622,24 @@ type fileOwnership struct {
 	UID       uint32
 	// WritableByOthers is true when the group or world write bit is set.
 	WritableByOthers bool
+	// Sticky is true when the sticky bit is set, as on /tmp.
+	Sticky bool
 }
 
 // trustedPodmanSocket reports whether path is a Podman socket this agent may
 // talk to. The rootful socket must be a real socket owned by root. A rootless
 // one must be a real socket owned by uid, inside a podman/ directory and a
 // runtime directory that uid owns and nobody else can write to. Nothing may
-// be a symlink.
+// be a symlink. Every ancestor directory up to "/" must also be a real
+// directory owned by root or uid that another user can't swap entries in:
+// not group/other-writable, or sticky like /tmp.
 func trustedPodmanSocket(path string, uid int, lstat func(string) (fileOwnership, bool)) bool {
 	sock, ok := lstat(path)
 	if !ok || sock.IsSymlink || !sock.IsSocket {
 		return false
 	}
 	if path == rootfulPodmanSocket {
-		return sock.UID == 0
+		return sock.UID == 0 && safeAncestors(path, uid, lstat)
 	}
 	if uid <= 0 || sock.UID != uint32(uid) {
 		return false
@@ -647,7 +651,26 @@ func trustedPodmanSocket(path string, uid int, lstat func(string) (fileOwnership
 			return false
 		}
 	}
-	return true
+	return safeAncestors(path, uid, lstat)
+}
+
+// safeAncestors walks every parent directory of path up to "/".
+func safeAncestors(path string, uid int, lstat func(string) (fileOwnership, bool)) bool {
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		info, ok := lstat(dir)
+		if !ok || info.IsSymlink || !info.IsDir {
+			return false
+		}
+		if info.UID != 0 && (uid <= 0 || info.UID != uint32(uid)) {
+			return false
+		}
+		if info.WritableByOthers && !info.Sticky {
+			return false
+		}
+		if dir == filepath.Dir(dir) {
+			return true
+		}
+	}
 }
 
 // dockerDialTimeout bounds the connect probe used to pick among detected sockets.
@@ -703,23 +726,24 @@ func detectDockerSocket() string {
 		_, err := os.Stat(path)
 		return err == nil
 	}
+	return detectDockerSocketWith(
+		os.Getenv("HOME"), os.Getenv("XDG_RUNTIME_DIR"), os.Getuid(),
+		lstatOwnership, exists, dialUnixSocket,
+	)
+}
 
-	uid := os.Getuid()
+// detectDockerSocketWith is detectDockerSocket with the host seams injected.
+func detectDockerSocketWith(home, xdgRuntimeDir string, uid int, lstat func(string) (fileOwnership, bool), exists, dial func(string) bool) string {
 	var podman []string
-	for _, p := range podmanSocketCandidates(os.Getenv("XDG_RUNTIME_DIR"), uid) {
-		if trustedPodmanSocket(p, uid, lstatOwnership) {
+	for _, p := range podmanSocketCandidates(xdgRuntimeDir, uid) {
+		if trustedPodmanSocket(p, uid, lstat) {
 			podman = append(podman, p)
 		}
 	}
 
-	path, isPodman := pickDockerSocket(
-		dockerSocketCandidates(os.Getenv("HOME")),
-		podman,
-		exists,
-		dialUnixSocket,
-	)
+	path, isPodman := pickDockerSocket(dockerSocketCandidates(home), podman, exists, dial)
 	if isPodman {
-		slog.Info("no Docker socket found, using the Podman socket", "socket", path)
+		slog.Info("no Docker socket accepted a connection, using the first Podman socket that did", "socket", path)
 	}
 	return path
 }

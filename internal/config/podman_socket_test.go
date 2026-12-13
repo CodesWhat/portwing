@@ -3,11 +3,15 @@
 package config
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestPodmanSocketCandidates(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Podman socket detection is unix-only; candidate paths use unix separators")
+	}
 	tests := []struct {
 		name string
 		xdg  string
@@ -45,6 +49,9 @@ func TestPodmanSocketCandidates(t *testing.T) {
 }
 
 func TestTrustedPodmanSocket(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Podman socket detection is unix-only")
+	}
 	const (
 		rootless = "/run/user/1000/podman/podman.sock"
 		podDir   = "/run/user/1000/podman"
@@ -54,10 +61,16 @@ func TestTrustedPodmanSocket(t *testing.T) {
 	dir := func(uid uint32, shared bool) fileOwnership {
 		return fileOwnership{IsDir: true, UID: uid, WritableByOthers: shared}
 	}
+	rootDir := func() fileOwnership { return dir(0, false) }
 	good := map[string]fileOwnership{
-		rootless: sock(1000),
-		podDir:   dir(1000, false),
-		runDir:   dir(1000, false),
+		rootless:            sock(1000),
+		podDir:              dir(1000, false),
+		runDir:              dir(1000, false),
+		"/run/user":         rootDir(),
+		"/run":              rootDir(),
+		"/":                 rootDir(),
+		"/run/podman":       rootDir(),
+		rootfulPodmanSocket: sock(0),
 	}
 	with := func(path string, o fileOwnership) map[string]fileOwnership {
 		m := map[string]fileOwnership{}
@@ -92,10 +105,18 @@ func TestTrustedPodmanSocket(t *testing.T) {
 		{"rootless runtime dir is symlink", rootless, 1000, with(runDir, fileOwnership{IsSymlink: true, IsDir: true, UID: 1000}), false},
 		{"rootless runtime dir missing", rootless, 1000, without(runDir), false},
 		{"rootless as root", rootless, 0, good, false},
-		{"rootful ok", rootfulPodmanSocket, 1000, map[string]fileOwnership{rootfulPodmanSocket: sock(0)}, true},
-		{"rootful owned by user", rootfulPodmanSocket, 1000, map[string]fileOwnership{rootfulPodmanSocket: sock(1000)}, false},
-		{"rootful symlink", rootfulPodmanSocket, 0, map[string]fileOwnership{rootfulPodmanSocket: {IsSymlink: true, IsSocket: true}}, false},
-		{"rootful regular file", rootfulPodmanSocket, 0, map[string]fileOwnership{rootfulPodmanSocket: {}}, false},
+		{"shared writable non-sticky ancestor", rootless, 1000, with("/run", fileOwnership{IsDir: true, UID: 0, WritableByOthers: true}), false},
+		{"shared writable sticky ancestor", rootless, 1000, with("/run/user", fileOwnership{IsDir: true, UID: 0, WritableByOthers: true, Sticky: true}), true},
+		{"symlinked ancestor", rootless, 1000, with("/run/user", fileOwnership{IsSymlink: true, IsDir: true, UID: 0}), false},
+		{"ancestor owned by another user", rootless, 1000, with("/run", dir(1001, false)), false},
+		{"ancestor owned by the agent user", rootless, 1000, with("/run/user", dir(1000, false)), true},
+		{"root dir missing", rootless, 1000, without("/"), false},
+		{"rootful ok", rootfulPodmanSocket, 1000, good, true},
+		{"rootful owned by user", rootfulPodmanSocket, 1000, with(rootfulPodmanSocket, sock(1000)), false},
+		{"rootful symlink", rootfulPodmanSocket, 0, with(rootfulPodmanSocket, fileOwnership{IsSymlink: true, IsSocket: true}), false},
+		{"rootful regular file", rootfulPodmanSocket, 0, with(rootfulPodmanSocket, fileOwnership{}), false},
+		{"rootful shared writable ancestor", rootfulPodmanSocket, 1000, with("/run/podman", dir(0, true)), false},
+		{"rootful symlinked run", rootfulPodmanSocket, 1000, with("/run", fileOwnership{IsSymlink: true, IsDir: true}), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

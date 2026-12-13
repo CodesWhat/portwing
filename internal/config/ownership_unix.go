@@ -27,5 +27,6 @@ func lstatOwnership(path string) (fileOwnership, bool) {
 		IsSymlink:        mode&os.ModeSymlink != 0,
 		UID:              uint32(st.Uid),
 		WritableByOthers: mode.Perm()&0o022 != 0,
+		Sticky:           mode&os.ModeSticky != 0,
 	}, true
 }
