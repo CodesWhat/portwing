@@ -61,6 +61,35 @@ type podmanSSEEvent struct {
 	} `json:"data"`
 }
 
+// waitForPodmanEvents blocks until a container event reaches the stream,
+// starting a throwaway container each attempt so a subscription that was not
+// ready for the first one still gets a later one. It fails after a deadline.
+func waitForPodmanEvents(t *testing.T, events <-chan podmanSSEEvent) {
+	t.Helper()
+	deadline := time.After(60 * time.Second)
+	for {
+		_, cleanup := podmanRun(t, podmanImage, "true")
+		attempt := time.After(5 * time.Second)
+	wait:
+		for {
+			select {
+			case _, ok := <-events:
+				cleanup()
+				if !ok {
+					t.Fatal("event stream closed before it became ready")
+				}
+				return
+			case <-attempt:
+				cleanup()
+				break wait
+			case <-deadline:
+				cleanup()
+				t.Fatal("Portwing's Podman event subscription never became ready")
+			}
+		}
+	}
+}
+
 // TestPodmanInventoryEventsExecProxy runs the agent against a real rootful
 // Podman socket: inventory lists a started container, the event stream carries
 // start and a die with Podman's containerExitCode, exec output comes back
@@ -83,10 +112,13 @@ func TestPodmanInventoryEventsExecProxy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /api/events: %v", err)
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
 		t.Fatalf("GET /api/events: got %d, want 200", resp.StatusCode)
 	}
+	done := make(chan struct{})
+	defer close(done)
+	defer resp.Body.Close()
 	events := make(chan podmanSSEEvent, 64)
 	go func() {
 		defer close(events)
@@ -99,10 +131,19 @@ func TestPodmanInventoryEventsExecProxy(t *testing.T) {
 			}
 			var ev podmanSSEEvent
 			if json.Unmarshal([]byte(payload), &ev) == nil && ev.Type == "dd:container-event" {
-				events <- ev
+				select {
+				case events <- ev:
+				case <-done:
+					return
+				}
 			}
 		}
 	}()
+
+	// Portwing's upstream Podman subscription starts after the SSE stream
+	// opens and nothing signals when it is live, so run throwaway containers
+	// until one of their events comes through. Only then start the real ones.
+	waitForPodmanEvents(t, events)
 
 	// A short-lived container exits 7 so the die event has a known code.
 	shortID, cleanupShort := podmanRun(t, podmanImage, "sh", "-c", "sleep 3; exit 7")
