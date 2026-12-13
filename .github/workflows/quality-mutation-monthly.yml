@@ -76,7 +76,9 @@ jobs:
       # One name|package per line, equal to the gating matrix below
       # (scripts/mutation-config.test.mjs cross-checks it, as it does the
       # history job's MUTATION_PACKAGES). This job runs before the matrix and
-      # has no access to its context.
+      # has no access to its context. ./internal/docker is measured in three
+      # legs, so its package is listed three times; selecting it selects all
+      # three.
       - name: Resolve the packages to measure
         id: scope
         env:
@@ -91,6 +93,8 @@ jobs:
             banner|./internal/banner
             config|./internal/config
             docker|./internal/docker
+            docker-compose|./internal/docker
+            docker-compose-runtime|./internal/docker
             edge|./internal/edge
             generic|./internal/generic
             log|./internal/log
@@ -132,7 +136,10 @@ jobs:
     name: "Quality: Gremlins (${{ matrix.name }})"
     needs: scope
     runs-on: ubuntu-26.04
-    timeout-minutes: 120
+    # Most legs finish well inside 120 minutes. The ./internal/docker legs set
+    # their own (matrix.timeout_minutes) because they rerun a ~30 s suite per
+    # mutant.
+    timeout-minutes: ${{ matrix.timeout_minutes || 120 }}
 
     # A leg that the scoped dispatch did not select still starts, because a
     # job-level `if` cannot read the matrix. Every step below checks this
@@ -198,10 +205,50 @@ jobs:
             package: ./internal/config
             efficacy: 97.75
             mcover: 100
+          # ./internal/docker is measured in three legs, split by file with
+          # Gremlins' --exclude-files (scripts/ci/mutation-exclude-files.sh owns
+          # which file is in which leg). The compose stack added ~9,000
+          # production lines and ~27,000 lines with tests, and every mutant
+          # reruns the whole package suite (~40 s to gather coverage on the
+          # runner). One leg decided 1,463 mutants in the 118 minutes run
+          # 48967838968 had before the 120 minute timeout cancelled it, with
+          # compose_txn.go still going. The compose files are about 1,400 of
+          # those mutants, so they take two legs of roughly an hour each.
           - name: docker
             package: ./internal/docker
+            # Everything that isn't compose*.go, with the floors it had before
+            # the stack: the same files, the same mutators.
+            timeout_minutes: 60
             efficacy: 93.48
             mcover: 93.68
+          - name: docker-compose
+            package: ./internal/docker
+            # MUT-COMPOSE-STACK-DOCKER: compose.go and the files that decide
+            # what a request may do (guard, host, load, project, registry
+            # config, trust, integration hooks). Measure first, ratchet after
+            # the first run: floor 0 until a full run measures it, the same
+            # pattern MUT-SANDBOX used. Dispatch it with
+            # packages=internal/docker.
+            # Gathering takes 25-40 s, so the default coefficient of 3 gives a
+            # mutant 75-120 s, less than run 48967838968's 121 s once the
+            # test speedups shorten the gather. 5 keeps the budget at or above
+            # that, and the package's TestMain watchdog still fails a hang.
+            timeout_minutes: 120
+            timeout_coefficient: 5
+            efficacy: 0
+            mcover: 0
+          - name: docker-compose-runtime
+            package: ./internal/docker
+            # MUT-COMPOSE-STACK-DOCKER: the files that run it: the transaction
+            # journal (compose_txn*), the sandbox, the process group and the
+            # pinned stack directory. Measure first, ratchet after the first
+            # run. Several of these are Linux-only (Landlock, pidfd), so this
+            # leg can only be measured on the runner. Same coefficient reason
+            # as docker-compose.
+            timeout_minutes: 120
+            timeout_coefficient: 5
+            efficacy: 0
+            mcover: 0
           - name: edge
             package: ./internal/edge
             efficacy: 85.54
@@ -351,6 +398,12 @@ jobs:
               ;;
             ./internal/banner)
               gremlins_args+=(--exclude-files '(^|/)gen/main[.]go$')
+              ;;
+            ./internal/docker)
+              # One leg per share of the package's files. The script fails on
+              # a file no leg claims, so this can't pass with it unmutated.
+              docker_excludes="$(scripts/ci/mutation-exclude-files.sh "${{ matrix.name }}")"
+              gremlins_args+=(--exclude-files "${docker_excludes}")
               ;;
           esac
           if [ "${{ matrix.zero_mutants || false }}" = "true" ]; then
@@ -626,6 +679,8 @@ jobs:
             banner|./internal/banner
             config|./internal/config
             docker|./internal/docker
+            docker-compose|./internal/docker
+            docker-compose-runtime|./internal/docker
             edge|./internal/edge
             generic|./internal/generic
             log|./internal/log
@@ -953,6 +1008,23 @@ jobs:
               ./internal/docker|docker|93.48
               ./internal/mcp|mcp|93.78
               ./internal/metrics|metrics|90.00
+          - group: docker-compose
+            # MUT-COMPOSE-STACK-DOCKER: the compose stack's share of
+            # ./internal/docker runs in its own legs, split the same way as
+            # the gating matrix (scripts/ci/mutation-exclude-files.sh). Floor
+            # 0 until a full run measures the 6 extra mutators against it. The
+            # row's package floor is the gating leg's efficacy, and the
+            # coefficient is the gating leg's.
+            floor: 0
+            timeout_minutes: 90
+            packages: |
+              ./internal/docker|docker-compose|0|5
+          - group: docker-compose-runtime
+            # MUT-COMPOSE-STACK-DOCKER: see docker-compose above.
+            floor: 0
+            timeout_minutes: 90
+            packages: |
+              ./internal/docker|docker-compose-runtime|0|5
           - group: misc-c
             # Measured 92.86% in run 33901506579 (2026-09-04): killed 39,
             # lived 3 summed across portwing, banner, config, log, pool and
@@ -1150,6 +1222,10 @@ jobs:
               ./internal/banner)
                 scope_args+=(--exclude-files '(^|/)gen/main[.]go$')
                 ;;
+              ./internal/docker)
+                docker_excludes="$(scripts/ci/mutation-exclude-files.sh "${name}")"
+                scope_args+=(--exclude-files "${docker_excludes}")
+                ;;
             esac
 
             if ! "${resource_cap[@]+"${resource_cap[@]}"}" gremlins unleash --tags="" \
@@ -1319,6 +1395,8 @@ jobs:
             misc-b|./internal/docker
             misc-b|./internal/mcp
             misc-b|./internal/metrics
+            docker-compose|./internal/docker
+            docker-compose-runtime|./internal/docker
             misc-c|./cmd/portwing
             misc-c|./internal/banner
             misc-c|./internal/config
@@ -1338,6 +1416,8 @@ jobs:
             generic|81
             misc-a|92
             misc-b|92
+            docker-compose|0
+            docker-compose-runtime|0
             misc-c|90
             sandbox|0
         run: |
