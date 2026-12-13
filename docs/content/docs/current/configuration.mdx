@@ -166,7 +166,7 @@ unauthenticated listener on a non-loopback address.
 
 | Variable | Default | Description |
 |---|---|---|
-| `DOCKER_SOCKET` | Auto-detect | Path to the Docker Unix socket. Portwing checks `/var/run/docker.sock`, `~/.docker/run/docker.sock`, `~/.orbstack/run/docker.sock`, and `/run/docker.sock` in that order; falls back to `/var/run/docker.sock` if none exist. |
+| `DOCKER_SOCKET` | Auto-detect | Path to the Docker Unix socket. Portwing checks `/var/run/docker.sock`, `~/.docker/run/docker.sock`, `~/.orbstack/run/docker.sock`, and `/run/docker.sock` in that order. If none exist it tries the Podman sockets (see [Podman](#podman)); it falls back to `/var/run/docker.sock` if none exist. |
 | `STACKS_DIR` | `/data/stacks` | Directory where Compose stack files are stored and managed. |
 
 Compose stack paths use rooted filesystem access. Relative symlinks that remain
@@ -175,6 +175,31 @@ links that escape the root are rejected. File writes continue to reject symlink
 directory components. Errors for rejected request paths omit symlink targets.
 
 Portwing talks to the Docker daemon over the Unix socket only — there is no `DOCKER_HOST` TCP transport.
+
+### Podman
+
+Portwing speaks the Docker-compatible API, which Podman serves. With
+`DOCKER_SOCKET` unset, Portwing checks the Docker paths first and then these
+Podman paths, so a host running both keeps using Docker:
+
+1. `/run/podman/podman.sock` (rootful)
+2. `$XDG_RUNTIME_DIR/podman/podman.sock` (rootless; skipped unless `XDG_RUNTIME_DIR` is set and absolute)
+3. `/run/user/<uid>/podman/podman.sock` (rootless, using the uid Portwing runs as)
+
+Portwing logs when it picks a Podman socket. To force one, set `DOCKER_SOCKET`.
+
+Podman doesn't create the socket by default. Rootful hosts need
+`systemctl enable --now podman.socket`. Rootless hosts need the user socket,
+`systemctl --user enable --now podman.socket`, and Portwing has to run as that
+same user, since the socket lives under that user's runtime directory. Without
+systemd you can run `podman system service --time=0` instead.
+
+Known differences from Docker:
+
+- `GET /system/df` comes back in Podman's older response shape. Portwing proxies it as is, so a controller that expects the current Docker shape may not parse it.
+- Event attributes differ. A `die` event reports the exit code as `containerExitCode` rather than `exitCode`; Portwing reads both. Podman adds its own attributes (for example `podId` and `PODMAN_SYSTEMD_UNIT`) that Portwing ignores.
+- Compose through `docker-compose` against the Podman socket is untested, and so is the Landlock sandbox around compose on Podman. Treat both as unsupported for now.
+- Only the Docker-compatible API is supported. Podman's native `/libpod` routes aren't part of what Portwing's own features use.
 
 ---
 
