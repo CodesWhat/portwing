@@ -166,7 +166,7 @@ unauthenticated listener on a non-loopback address.
 
 | Variable | Default | Description |
 |---|---|---|
-| `DOCKER_SOCKET` | Auto-detect | Path to the Docker Unix socket. Portwing checks `/var/run/docker.sock`, `~/.docker/run/docker.sock`, `~/.orbstack/run/docker.sock`, and `/run/docker.sock` in that order. If none exist it tries the Podman sockets (see [Podman](#podman)); it falls back to `/var/run/docker.sock` if none exist. |
+| `DOCKER_SOCKET` | Auto-detect | Path to the Docker Unix socket. Portwing checks `/var/run/docker.sock`, `~/.docker/run/docker.sock`, `~/.orbstack/run/docker.sock`, and `/run/docker.sock` in that order. Auto-detect picks the first candidate that accepts a connection: those Docker paths first, then the Podman sockets (see [Podman](#podman)). If none accept a connection it falls back to the first path that exists, or `/var/run/docker.sock` if none do. |
 | `STACKS_DIR` | `/data/stacks` | Directory where Compose stack files are stored and managed. |
 
 Compose stack paths use rooted filesystem access. Relative symlinks that remain
@@ -179,8 +179,13 @@ Portwing talks to the Docker daemon over the Unix socket only — there is no `D
 ### Podman
 
 Portwing speaks the Docker-compatible API, which Podman serves. With
-`DOCKER_SOCKET` unset, Portwing checks the Docker paths first and then these
-Podman paths, so a host running both keeps using Docker:
+`DOCKER_SOCKET` unset, Portwing picks the first candidate that accepts a connection: the Docker
+paths first, then these Podman paths, so a host running both keeps using
+Docker. If none accept a connection it falls back to the first path that
+exists. A Podman socket only counts if root (rootful) or the agent user (rootless)
+owns it and every directory above it is a real directory owned by root or
+that user and not writable by others (a sticky directory such as `/tmp` is
+fine):
 
 1. `/run/podman/podman.sock` (rootful)
 2. `$XDG_RUNTIME_DIR/podman/podman.sock` (rootless; skipped unless `XDG_RUNTIME_DIR` is set and absolute)
