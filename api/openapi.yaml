@@ -1268,6 +1268,8 @@ paths:
         - Env var keys validated against `^[a-zA-Z_][a-zA-Z0-9_]*$` and
           checked against the denylist.
         - Service names must not start with `-` (flag-injection prevention).
+        - No component of a stack file path, `stackDir` or `stackName` may
+          be longer than 255 bytes (`NAME_MAX`, counted in bytes).
         - Registry auth passed via `--password-stdin` (never in argv).
       tags: [Compose]
       security:
