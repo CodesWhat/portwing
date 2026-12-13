@@ -10,6 +10,8 @@ run-name: >-
 # preinstalled on the GitHub-hosted runner. Tests exercise a real Portwing
 # server (TOKEN auth, drydock adapter) pointed at /var/run/docker.sock.
 # No dind — the runner's Docker is configured the way a production host would be.
+# A second job runs the Podman-tagged tests against the runner's rootful Podman
+# API socket (PORTWING_PODMAN_INTEGRATION=1).
 
 on:
   workflow_dispatch:
@@ -143,3 +145,89 @@ jobs:
             echo "Sockguard preset tests skipped; the pinned binary is not on PATH" >&2
             exit 1
           fi
+
+  integration-podman:
+    name: "Integration (rootful Podman)"
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: block
+          # Same list as the dockerd job, plus the Ubuntu archive hosts for the
+          # apt fallback when the image doesn't ship Podman.
+          allowed-endpoints: >
+            api.github.com:443
+            archive.ubuntu.com:80
+            auth.docker.io:443
+            azure.archive.ubuntu.com:80
+            dl.google.com:443
+            docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
+            docker-images-prod.s3.dualstack.us-west-2.amazonaws.com:443
+            github.com:443
+            go.dev:443
+            production.cloudflare.docker.com:443
+            production.cloudfront.docker.com:443
+            proxy.golang.org:443
+            registry-1.docker.io:443
+            release-assets.githubusercontent.com:443
+            security.ubuntu.com:80
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Ensure Podman is installed
+        # GitHub's Ubuntu images ship Podman. If a future image drops it, fall
+        # back to the distro package from the Ubuntu archive (signed by the
+        # archive keyring apt already trusts), nothing third-party.
+        run: |
+          set -euo pipefail
+          if ! command -v podman >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends podman
+          fi
+          podman --version
+
+      - name: Start the rootful Podman API socket
+        run: |
+          set -euo pipefail
+          sudo systemctl start podman.socket
+          sudo test -S /run/podman/podman.sock
+          # The tests run as the runner user, so hand it the socket instead of
+          # running the whole Go toolchain under sudo (that would leave root-owned
+          # files in the Go caches and the workspace). The CLI side of the tests
+          # still uses sudo for the rootful store. This is a throwaway runner.
+          sudo chown "$(id -u):$(id -g)" /run/podman/podman.sock
+          curl --silent --show-error --fail --unix-socket /run/podman/podman.sock http://d/version
+
+      - name: Pre-pull alpine sentinel image
+        run: sudo podman pull docker.io/library/alpine:3.20
+
+      - name: Run Podman integration tests
+        # DOCKER_SOCKET is set explicitly (via PORTWING_TEST_DOCKER_SOCKET, which
+        # the harness passes to the agent) so the runner's dockerd, which is also
+        # present, is never picked. Auto-detect preferring Docker over Podman is
+        # covered by the table test in internal/config; it can't be asserted here
+        # without stopping the runner's Docker. -run is scoped to the Podman test
+        # so the dockerd-only tests don't run against Podman.
+        # Fails if the test skips, which happens when the opt-in env is lost.
+        env:
+          PORTWING_PODMAN_INTEGRATION: '1'
+          PORTWING_TEST_DOCKER_SOCKET: /run/podman/podman.sock
+        run: |
+          set -euo pipefail
+          go test -tags=integration -count=1 -v -timeout=10m -race -run '^TestPodman' ./internal/integration/ | tee "${RUNNER_TEMP}/podman-tier.log"
+          if grep -q -- '--- SKIP' "${RUNNER_TEMP}/podman-tier.log"; then
+            echo "Podman integration tests skipped" >&2
+            exit 1
+          fi
+          grep -q -- '--- PASS: TestPodmanInventoryEventsExecProxy' "${RUNNER_TEMP}/podman-tier.log"

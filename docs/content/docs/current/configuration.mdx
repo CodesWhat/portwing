@@ -201,6 +201,8 @@ Known differences from Docker:
 - Compose through `docker-compose` against the Podman socket is untested, and so is the Landlock sandbox around compose on Podman. Treat both as unsupported for now.
 - Only the Docker-compatible API is supported. Podman's native `/libpod` routes aren't part of what Portwing's own features use.
 
+CI runs inventory, events (start and die with the exit code), exec and proxied `/version` and `/system/df` against a real rootful Podman socket in the "Integration (rootful Podman)" job. Rootless Podman and the socket auto-detect order aren't exercised there: the runner also has Docker, which auto-detect prefers, so the job sets `DOCKER_SOCKET` explicitly and the detect order is covered by a unit test.
+
 ---
 
 ## Agent Identity
