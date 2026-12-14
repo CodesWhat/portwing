@@ -83,6 +83,23 @@ if [ -n "${FUZZ_PARALLEL:-}" ]; then
 		;;
 	esac
 fi
+expected_minimize="${FUZZ_MINIMIZE_TIME-5s}"
+if [ -n "${expected_minimize}" ]; then
+	case " $* " in
+	*" -fuzzminimizetime=${expected_minimize} "*) ;;
+	*)
+		echo "go test missing -fuzzminimizetime=${expected_minimize} in args: $*" >&2
+		exit 97
+		;;
+	esac
+else
+	case " $* " in
+	*" -fuzzminimizetime="*)
+		echo "go test got -fuzzminimizetime= although FUZZ_MINIMIZE_TIME is empty: $*" >&2
+		exit 98
+		;;
+	esac
+fi
 
 count=0
 if [ -f "${MOCK_STATE:-}" ]; then count="$(cat "${MOCK_STATE}")"; fi
