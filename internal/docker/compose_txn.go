@@ -141,6 +141,11 @@ const (
 	txnJournalVersion = 2
 	txnApplying       = "applying"
 	txnCommitted      = "committed"
+	// txnRollingBack marks a journal whose live rollback has begun. It is made
+	// durable before the first file is restored, so recovery finishes the
+	// rollback instead of reading a stack with every file still applied as a
+	// completed update.
+	txnRollingBack = "rolling_back"
 	// composeTxnDirName is the directory under the state directory that holds
 	// one subdirectory per open transaction.
 	composeTxnDirName = "compose-txn"
@@ -1266,20 +1271,20 @@ func (t *stackTxn) rollback() {
 		t.finish()
 		return
 	}
-	if t.marked || t.uncertain {
-		// The decision may be on disk. Take it back, durably, before undoing
-		// anything, so a crash part-way through the undo isn't read as a
-		// committed update. When that can't be done the files and backups
-		// stay, and recovery decides from whatever the journal says.
-		if _, err := t.writeJournalState(txnApplying); err != nil {
-			slog.Error("could not take back a compose transaction's commit, its files and backups stay for recovery", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(err.Error()))
-			t.cm.markTxnPending(t.own, t.opDir)
-			t.finish()
-			return
-		}
-		t.marked, t.uncertain = false, false
+	// The intent to restore is made durable before the first file is touched. It
+	// also takes back a commit decision that may be on disk, so a crash
+	// part-way through the undo isn't read as a committed update, and it keeps a
+	// stack whose files are all still applied from being read as a completed
+	// update. When it can't be written the files and backups stay, and recovery
+	// decides from whatever the journal says.
+	if err := t.writeJournal(txnRollingBack); err != nil {
+		slog.Error("could not record a compose transaction's rollback, its files and backups stay for recovery", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(err.Error()))
+		t.cm.markTxnPending(t.own, t.opDir)
+		t.finish()
+		return
 	}
-	ok := undoTxn(t.pin, t.opDir, t.journal(txnApplying), false)
+	t.marked, t.uncertain = false, false
+	ok := undoTxn(t.pin, t.opDir, t.journal(txnRollingBack), false)
 	if ok {
 		txnStep("restored", t.opDir)
 		if err := retireOpDir(t.opDir); err != nil {
@@ -1410,7 +1415,9 @@ func undoTxn(pin *os.File, opDir string, j *txnJournal, verify bool) bool {
 //  3. Otherwise, a mix of original and applied files: a crash between renames.
 //     Every file at its applied state is restored.
 //
-// A journal with no hashes can't be verified, so nothing is touched.
+// A journal with no hashes can't be verified, so nothing is touched. A journal
+// in the rolling_back state (a live rollback that didn't finish) skips rule 2:
+// it restores every applied file unless rule 1 applies.
 type recoveryPlan struct {
 	// undo[i] is set for the changes to restore (rule 3).
 	undo    []bool
@@ -1489,7 +1496,9 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 	switch {
 	case len(p.changed) > 0:
 		p.undo = make([]bool, j.Backed)
-	case allApplied:
+	case allApplied && j.State != txnRollingBack:
+		// A rollback in progress means to restore, so only an update that
+		// may have completed rolls forward.
 		p.undo = make([]bool, j.Backed)
 		p.forward = true
 	}
@@ -2055,7 +2064,7 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 		slog.Info("compose transaction was committed, backups removed", "op", op)
 		cm.clearTxn(opDir)
 		return true
-	case txnApplying:
+	case txnApplying, txnRollingBack:
 		if cm.rollbackInterrupted(opDir, op, &j) {
 			cm.clearTxn(opDir)
 			return true
@@ -2129,7 +2138,8 @@ func (cm *ComposeManager) settleJournalless(opDir string) bool {
 	return true
 }
 
-// persistApplying writes the journal as applying again, durably: a temp file,
+// persistApplying writes the journal as applying again (a rolling_back one
+// stays rolling_back, it is already the decision to restore), durably: a temp file,
 // fsync, rename and the directory's sync, under the operation directory's lock.
 // A journal that reads applying may be the visible half of a decision that
 // isn't durable yet, a commit marker that was taken back whose demotion hasn't
@@ -2137,7 +2147,9 @@ func (cm *ComposeManager) settleJournalless(opDir string) bool {
 // bring the committed marker back over a half-restored stack.
 func persistApplying(opDir string, j *txnJournal) error {
 	applying := *j
-	applying.State = txnApplying
+	if applying.State != txnRollingBack {
+		applying.State = txnApplying
+	}
 	data, err := json.Marshal(&applying)
 	if err != nil {
 		return err

@@ -721,10 +721,10 @@ func TestStackTxnPlanIsBounded(t *testing.T) {
 		if err := cm.writeStackFilesTxn(ComposeRequest{StackName: "app", Files: files}, &txn); err != nil {
 			t.Fatal(err)
 		}
-		txn.rollback()
 		if writes != 2 { // the plan, then the plan again once the backups are durable
 			t.Fatalf("%d journal writes for 40 files, want 2", writes)
 		}
+		txn.rollback()
 	})
 }
 

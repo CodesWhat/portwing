@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -286,4 +287,79 @@ func TestRecoveryOfAJournalWithoutHashesRestoresNothing(t *testing.T) {
 	if left := opDirs(t, state); len(left) != 0 {
 		t.Fatalf("op dirs after recovery = %v", left)
 	}
+}
+
+// failedRollback applies two replaced files and runs a live rollback whose
+// restores fail from the failAfter-th restore on, so the journal is left
+// unresolved in the rolling_back state.
+func failedRollback(t *testing.T, failAfter int) (stacks, state string) {
+	t.Helper()
+	stacks, state = journalFixture(t)
+	cm := journalManager(stacks, state)
+	var txn stackTxn
+	req := ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "new compose\n", "conf/keep.txt": "new keep\n"}}
+	if err := cm.writeStackFilesTxn(req, &txn); err != nil {
+		t.Fatal(err)
+	}
+	restores := 0
+	setTxnFsync(t, func(f *os.File) error {
+		if strings.Contains(f.Name(), ".portwing-r") {
+			restores++
+			if restores > failAfter {
+				return syscall.EIO
+			}
+		}
+		return f.Sync()
+	})
+	txn.rollback()
+	setTxnFsync(t, nil)
+	if len(opDirs(t, state)) != 1 {
+		t.Fatalf("op dirs = %v, want the unresolved one kept", opDirs(t, state))
+	}
+	if got := readTxnJournalState(t, state); got != txnRollingBack {
+		t.Fatalf("journal state = %q, want %q", got, txnRollingBack)
+	}
+	return stacks, state
+}
+
+// A live rollback that fails before restoring anything leaves every file
+// applied. The journal says rolling_back, so recovery finishes the rollback
+// instead of keeping the update.
+func TestRecoveryFinishesARollbackThatRestoredNothing(t *testing.T) {
+	stacks, state := failedRollback(t, 0)
+	requireStackFile(t, stacks, "compose.yaml", "new compose\n")
+	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
+	logs := captureWarnings(t)
+	journalManager(stacks, state)
+	requireStackFile(t, stacks, "compose.yaml", "old compose\n")
+	requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
+	requireRetired(t, state, logs)
+	if strings.Contains(logs.String(), "kept as they are") {
+		t.Fatalf("a rollback in progress must not roll forward:\n%s", logs)
+	}
+}
+
+// A rollback that restored some files and then stopped is finished too.
+func TestRecoveryFinishesARollbackThatRestoredSomeFiles(t *testing.T) {
+	stacks, state := failedRollback(t, 1)
+	// Newest first: keep.txt was restored, compose.yaml was not.
+	requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
+	requireStackFile(t, stacks, "compose.yaml", "new compose\n")
+	logs := captureWarnings(t)
+	journalManager(stacks, state)
+	requireStackFile(t, stacks, "compose.yaml", "old compose\n")
+	requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
+	requireRetired(t, state, logs)
+}
+
+// A rolling_back journal still yields to another writer: a file in neither
+// state restores nothing and is named in the warning.
+func TestRecoveryOfARollbackLeavesAStackAnotherWriterChanged(t *testing.T) {
+	stacks, state := failedRollback(t, 0)
+	writeStackFile(t, stacks, "conf/keep.txt", "someone else\n")
+	logs := captureWarnings(t)
+	journalManager(stacks, state)
+	requireStackFile(t, stacks, "conf/keep.txt", "someone else\n")
+	requireStackFile(t, stacks, "compose.yaml", "new compose\n")
+	requireRetired(t, state, logs, "nothing restored", "stack=app", "conf/keep.txt")
 }

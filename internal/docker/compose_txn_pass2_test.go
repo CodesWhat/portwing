@@ -206,9 +206,6 @@ func TestRollbackThatCantDemoteTheMarkerHoldsTheStack(t *testing.T) {
 	if err := cm.checkTxnPending(pwKey(t, cm, "app")); err == nil {
 		t.Fatal("the stack was released with its transaction unresolved")
 	}
-	// With every file applied the retry would roll forward: put one back so
-	// the stack is a mix and the retry restores it.
-	revertCompose(t, stacks)
 
 	setTxnFsync(t, nil)
 	unlock, err := cm.lockStackAdmitted(t.Context(), pwKey(t, cm, "app"))
