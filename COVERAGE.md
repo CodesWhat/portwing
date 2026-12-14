@@ -22,9 +22,12 @@ impractical test infrastructure:
 - Compile-time `GOOS=windows` branches — dead code on linux/darwin; cannot be
   compiled or executed in CI
 
-The **enforced floor defaults to 97%** (`COVERAGE_MIN` in
+The **enforced floor defaults to 97.6%** (`COVERAGE_MIN` in
 `scripts/ci/go-test.sh`; the env override exists for local experiments, CI
-does not set it, so 97 is what every CI run enforces). Achieved total as of
+does not set it, so 97.6 is what every CI run enforces). It sits one point
+under the 98.61% Codecov reported on main on 2026-12-13. To raise it, change
+the default in `go-test.sh`, this paragraph and `scripts/ci-adapters.test.mjs`
+together. Achieved total as of
 2026-09-02: **97.4%** (run `33684784256`, job `100429523414`, commit
 `7f61a77`), with 97.3% on the four commits before it. Keeping a floor below
 the achieved total is the org standard for the Go repos: drydock stays at
