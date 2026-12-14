@@ -147,7 +147,7 @@ jobs:
           ./scripts/ci/verify-compose-containerd.sh /tmp/docker-compose "${COMPOSE_DOCKERFILE}" go.opentelemetry.io/otel/trace
 
       - name: Run Grype vulnerability scanner
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439  # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6  # v7.4.3
         id: grype
         with:
           image: portwing:grype-scan
@@ -159,7 +159,7 @@ jobs:
       - name: Upload Grype SARIF to code scanning
         # Code scanning uploads require GHAS, not available on free private repos.
         if: always() && github.event.repository.visibility == 'public'
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea  # v4.39.4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           sarif_file: ${{ steps.grype.outputs.sarif }}
           category: ${{ matrix.category }}
@@ -270,7 +270,7 @@ jobs:
         # binaries such as the TypeScript compiler) is absent on CI and is never
         # scanned; the exclusion keeps it out for local runs and if an install
         # step is ever added.
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439  # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6  # v7.4.3
         id: grype-deps
         with:
           path: .
@@ -283,7 +283,7 @@ jobs:
 
       - name: Upload Grype dependency SARIF
         if: always() && github.event.repository.visibility == 'public' && steps.grype-deps.outputs.sarif != ''
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea  # v4.39.4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           sarif_file: ${{ steps.grype-deps.outputs.sarif }}
           category: grype-deps
@@ -349,7 +349,7 @@ jobs:
         # HIGH finding into a warning annotation instead of failing the job.
         # .grype.yaml carries the expiring picomatch waiver.
         if: always()
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439  # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6  # v7.4.3
         id: grype-web
         with:
           path: ${{ runner.temp }}/web-lock
@@ -360,7 +360,7 @@ jobs:
 
       - name: Upload Grype web toolchain SARIF
         if: always() && github.event.repository.visibility == 'public' && steps.grype-web.outputs.sarif != ''
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea  # v4.39.4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           sarif_file: ${{ steps.grype-web.outputs.sarif }}
           # The scan ran on a staged copy, so findings carry absolute paths
@@ -428,7 +428,7 @@ jobs:
 
       - name: Upload Gosec SARIF
         if: always() && github.event.repository.visibility == 'public'
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea  # v4.39.4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           sarif_file: gosec-results.sarif
           category: gosec
@@ -650,7 +650,7 @@ jobs:
         # does not re-fire here. A red run on this job means the image users
         # are currently pulling has an unadjudicated HIGH: either cut a
         # release, or add a justified, version-scoped ignore.
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439  # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6  # v7.4.3
         id: grype
         with:
           image: ${{ steps.platform_digest.outputs.ref }}
@@ -667,7 +667,7 @@ jobs:
         # and uploading a path that was never written just adds a second,
         # misleading red step on top of the real one.
         if: always() && github.event.repository.visibility == 'public' && steps.grype.outputs.sarif != ''
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea  # v4.39.4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           sarif_file: ${{ steps.grype.outputs.sarif }}
           category: grype-published-release-${{ matrix.slug }}
