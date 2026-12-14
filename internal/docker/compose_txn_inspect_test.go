@@ -5,6 +5,7 @@ package docker
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -26,18 +27,20 @@ func TestClassifyOpenError(t *testing.T) {
 		wantPresent bool
 		wantErr     bool
 	}{
-		"absent":           {err: &fs.PathError{Op: "openat", Err: unix.ENOENT}},
-		"link":             {err: &fs.PathError{Op: "openat", Err: unix.ELOOP}, wantSum: "other", wantPresent: true},
-		"file as dir":      {err: &fs.PathError{Op: "openat", Err: unix.ENOTDIR}, wantSum: "other", wantPresent: true},
-		"socket":           {err: &fs.PathError{Op: "openat", Err: unix.ENXIO}, wantSum: "other", wantPresent: true},
-		"directory":        {err: &fs.PathError{Op: "openat", Err: unix.EISDIR}, wantSum: "other", wantPresent: true},
-		"wrong type":       {err: errNotRegular, wantSum: "other", wantPresent: true},
-		"out of memory":    {err: &fs.PathError{Op: "openat", Err: unix.ENOMEM}, wantErr: true},
-		"io error":         {err: &fs.PathError{Op: "openat", Err: unix.EIO}, wantErr: true},
-		"denied":           {err: &fs.PathError{Op: "openat", Err: unix.EACCES}, wantErr: true},
-		"descriptors":      {err: &fs.PathError{Op: "openat", Err: unix.EMFILE}, wantErr: true},
-		"interrupted":      {err: &fs.PathError{Op: "openat", Err: unix.EINTR}, wantErr: true},
-		"no unknown guess": {err: errors.New("something else"), wantErr: true},
+		"absent":            {err: &fs.PathError{Op: "openat", Err: unix.ENOENT}},
+		"link":              {err: &fs.PathError{Op: "openat", Err: unix.ELOOP}, wantSum: "other", wantPresent: true},
+		"file as dir":       {err: &fs.PathError{Op: "openat", Err: unix.ENOTDIR}, wantSum: "other", wantPresent: true},
+		"unconfirmed ENXIO": {err: &fs.PathError{Op: "openat", Err: unix.ENXIO}, wantErr: true},
+		"confirmed socket":  {err: fmt.Errorf("refusing special file %q: %w", "x", errNotRegular), wantSum: "other", wantPresent: true},
+		"stat failed":       {err: fmt.Errorf("statting: %w: %w", errUnconfirmed, unix.ENOENT), wantErr: true},
+		"directory":         {err: &fs.PathError{Op: "openat", Err: unix.EISDIR}, wantSum: "other", wantPresent: true},
+		"wrong type":        {err: errNotRegular, wantSum: "other", wantPresent: true},
+		"out of memory":     {err: &fs.PathError{Op: "openat", Err: unix.ENOMEM}, wantErr: true},
+		"io error":          {err: &fs.PathError{Op: "openat", Err: unix.EIO}, wantErr: true},
+		"denied":            {err: &fs.PathError{Op: "openat", Err: unix.EACCES}, wantErr: true},
+		"descriptors":       {err: &fs.PathError{Op: "openat", Err: unix.EMFILE}, wantErr: true},
+		"interrupted":       {err: &fs.PathError{Op: "openat", Err: unix.EINTR}, wantErr: true},
+		"no unknown guess":  {err: errors.New("something else"), wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sum, present, err := classifyOpenError(tc.err)
@@ -285,24 +288,32 @@ func TestJournalWithANegativeSizeIsNotUsed(t *testing.T) {
 	}
 }
 
-func TestFileStateMatches(t *testing.T) {
-	applied := fileState{present: true, sum: "aa", mode: 0o640, modeKnown: true}
+func TestPositionInTheChainOfStates(t *testing.T) {
+	st := func(sum string, mode uint32, known bool) fileState {
+		return fileState{present: true, sum: sum, mode: mode, modeKnown: known}
+	}
+	orig, applied := st("aa", 0o640, true), st("bb", 0o600, true)
+	same := []fileState{st("aa", 0o640, true), st("aa", 0o600, true)}
 	for name, tc := range map[string]struct {
-		state, cur fileState
-		want       bool
+		states []fileState
+		cur    fileState
+		want   int
 	}{
-		"same content and mode":         {applied, fileState{present: true, sum: "aa", mode: 0o640, modeKnown: true}, true},
-		"same content, other mode":      {applied, fileState{present: true, sum: "aa", mode: 0o600, modeKnown: true}, false},
-		"other content, same mode":      {applied, fileState{present: true, sum: "bb", mode: 0o640, modeKnown: true}, false},
-		"mode not recorded, any mode":   {fileState{present: true, sum: "aa"}, fileState{present: true, sum: "aa", mode: 0o600, modeKnown: true}, true},
-		"mode not recorded, other data": {fileState{present: true, sum: "aa"}, fileState{present: true, sum: "bb", mode: 0o600, modeKnown: true}, false},
-		"absent matches absent":         {fileState{}, fileState{}, true},
-		"absent is not present":         {fileState{}, applied, false},
-		"present is not absent":         {applied, fileState{}, false},
+		"applied content, any mode":      {[]fileState{orig, applied}, st("bb", 0o777, true), 1},
+		"original content, any mode":     {[]fileState{orig, applied}, st("aa", 0o777, true), 0},
+		"other content":                  {[]fileState{orig, applied}, st("cc", 0o600, true), -1},
+		"absent is not present":          {[]fileState{orig, applied}, fileState{}, -1},
+		"same bytes, the applied mode":   {same, st("aa", 0o600, true), 1},
+		"same bytes, the original mode":  {same, st("aa", 0o640, true), 0},
+		"same bytes, neither mode":       {same, st("aa", 0o644, true), -1},
+		"same bytes, applied mode unset": {[]fileState{st("aa", 0o640, true), st("aa", 0, false)}, st("aa", 0o644, true), 1},
+		"same bytes, no mode read":       {same, fileState{present: true, sum: "aa"}, 1},
+		"absent twice, last wins":        {[]fileState{{}, st("bb", 0o600, true), {}}, fileState{}, 2},
+		"absent at the start":            {[]fileState{{}, st("bb", 0o600, true)}, fileState{}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := tc.state.matches(tc.cur); got != tc.want {
-				t.Fatalf("matches = %v, want %v", got, tc.want)
+			if got := position(tc.states, tc.cur); got != tc.want {
+				t.Fatalf("position = %d, want %d", got, tc.want)
 			}
 		})
 	}
@@ -352,33 +363,35 @@ func TestJournalRecordsTheAppliedMode(t *testing.T) {
 	}
 }
 
-// A file whose bytes are the update's but whose permission bits were changed
-// since is not the update's file, and the stack is someone else's now.
-func TestRecoveryReadsAPermissionOnlyChangeAsChanged(t *testing.T) {
+// The permission bits are looked at only for a file whose content is both the
+// original's and the update's, so a file with the update's bytes and other bits
+// is still the update's: a chmod the filesystem didn't keep, or one made since,
+// is not a reason to give up the journal.
+func TestRecoveryIgnoresThePermissionsOfAFileOnlyOneStateHas(t *testing.T) {
 	stacks, state := crashApplied(t)
 	chmodStackFile(t, stacks, "conf/keep.txt", 0o660)
 	logs := captureWarnings(t)
 	journalManager(stacks, state)
-	requireKept(t, state, logs, "nothing restored", "conf/keep.txt")
+	requireRetired(t, state, logs, "kept as they are")
 	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
 	if got := stackFileMode(t, stacks, "conf/keep.txt"); got != 0o660 {
-		t.Fatalf("mode = %04o, the operator's chmod was undone", got)
+		t.Fatalf("mode = %04o, the file was touched", got)
 	}
-	requireStackFile(t, stacks, "compose.yaml", "new compose\n")
 }
 
-// The same for a file holding the original bytes with other permission bits.
-func TestRecoveryReadsAnOriginalWithOtherPermissionsAsChanged(t *testing.T) {
+// The same for a file holding the original bytes: another mode, as a restore
+// onto a fresh inode can leave, is not a change, and the rest is restored.
+func TestRecoveryIgnoresThePermissionsOfAnOriginalFile(t *testing.T) {
 	stacks, state := crashApplied(t)
 	revertCompose(t, stacks)
 	chmodStackFile(t, stacks, "compose.yaml", 0o644)
 	logs := captureWarnings(t)
 	journalManager(stacks, state)
-	requireKept(t, state, logs, "nothing restored", "compose.yaml")
+	requireRetired(t, state, logs, "journal retired")
 	if got := stackFileMode(t, stacks, "compose.yaml"); got != 0o644 {
 		t.Fatalf("mode = %04o, the file was touched", got)
 	}
-	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
+	requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
 }
 
 // A journal that records no applied mode compares content alone, as it did.

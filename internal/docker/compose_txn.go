@@ -20,7 +20,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
@@ -96,6 +95,12 @@ type stackTxn struct {
 	// until recovery has read what the journal says.
 	marked    bool
 	uncertain bool
+	// effective is the permission bits each staged temp file got, by its name,
+	// as the filesystem reported them after the chmod. modesDirty is set while
+	// one of them differs from the AppliedMode the journal holds, which has to
+	// be corrected before the first rename.
+	effective  map[string]uint32
+	modesDirty bool
 }
 
 // dirID is a directory's identity.
@@ -143,11 +148,11 @@ type stackChange struct {
 	// didn't record them, which recovery hashes as it always did.
 	AppliedSize *int64 `json:"appliedSize,omitempty"`
 	BackupSize  *int64 `json:"backupSize,omitempty"`
-	// AppliedMode is the permission bits the transaction gives the file it
-	// writes, as Mode is those of the file it replaced. A file only counts as
-	// the transaction's or the original when its permission bits match too, so a
-	// chmod made since is a change. nil in a journal that didn't record it, which
-	// compares content alone.
+	// AppliedMode is the permission bits the file the transaction writes ended up
+	// with, as the filesystem reported them after the chmod, as Mode is those of
+	// the file it replaced. Recovery looks at them only when the file's content
+	// is both the original's and the transaction's, a permission-only change.
+	// nil in a journal that didn't record it, which compares content alone.
 	AppliedMode *uint32 `json:"appliedMode,omitempty"`
 }
 
@@ -190,9 +195,11 @@ var (
 	txnMaxChanges       = 2048
 	txnMaxDirs          = 2048
 	txnMaxJournal int64 = 4 << 20
-	// txnMaxRetained is how many retained operation directories are kept. Past
-	// it the one retained longest ago is removed.
-	txnMaxRetained = 16
+	// txnMaxRetained and txnMaxRetainedBytes bound the retained operation
+	// directories, by count and by the bytes of the files in them. Past either
+	// the one retained longest ago is removed.
+	txnMaxRetained            = 16
+	txnMaxRetainedBytes int64 = 512 << 20
 )
 
 var (
@@ -369,19 +376,30 @@ func (cm *ComposeManager) openPinnedStack(root *os.Root, own string) (*os.File, 
 // under the journal would be taken for an operation directory. It fails closed
 // when either can't be resolved.
 func checkTxnOverlap(txnDir, stacksDir string) error {
+	return checkDirOverlap("transaction", txnDir, stacksDir)
+}
+
+// checkRetainedOverlap is checkTxnOverlap for the retained directory: backups
+// kept there would be in the build context of a stack, or a stacks directory in
+// it would be taken for retained operation directories.
+func checkRetainedOverlap(retained, stacksDir string) error {
+	return checkDirOverlap("retained", retained, stacksDir)
+}
+
+func checkDirOverlap(label, dir, stacksDir string) error {
 	if stacksDir == "" {
 		return nil
 	}
-	txn, err := canonicalStackLockPath(txnDir)
+	resolved, err := canonicalStackLockPath(dir)
 	if err != nil {
-		return fmt.Errorf("resolving the transaction directory: %w", err)
+		return fmt.Errorf("resolving the %s directory: %w", label, err)
 	}
 	stacks, err := canonicalStackLockPath(stacksDir)
 	if err != nil {
 		return fmt.Errorf("resolving the stacks directory: %w", err)
 	}
-	if pathWithin(stacks, txn) || pathWithin(txn, stacks) {
-		return fmt.Errorf("the transaction directory %s and STACKS_DIR %s overlap", txn, stacks)
+	if pathWithin(stacks, resolved) || pathWithin(resolved, stacks) {
+		return fmt.Errorf("the %s directory %s and STACKS_DIR %s overlap", label, resolved, stacks)
 	}
 	return nil
 }
@@ -521,6 +539,9 @@ func mkdirAllDurable(path string, perm os.FileMode) error {
 // closes it, so the published directory is never one a scan can lock.
 func makeOpDir(base, stacksDir string) (string, *os.File, error) {
 	if err := checkTxnOverlap(base, stacksDir); err != nil {
+		return "", nil, err
+	}
+	if err := checkRetainedOverlap(filepath.Join(filepath.Dir(base), txnRetainedDirName), stacksDir); err != nil {
 		return "", nil, err
 	}
 	// The state directory names compose-txn, and compose-txn names the
@@ -1108,6 +1129,43 @@ func (t *stackTxn) saveBackup(c *stackChange) (err error) {
 // regular file (a directory, a FIFO, a device).
 var errNotRegular = errors.New("not a regular file")
 
+// errUnconfirmed is what openPinnedFile wraps when it can't say what rel is: a
+// stat of the opened descriptor failed, or an open reported a special file that
+// a stat of the name then did not confirm. Nothing is known of the file, so
+// recovery is retried, not decided.
+var errUnconfirmed = errors.New("the file could not be identified")
+
+// txnFstat is the stat of an opened file, a variable so tests can fail it.
+var txnFstat = func(f *os.File) (fs.FileInfo, error) { return f.Stat() }
+
+// txnOpenLast opens the last component of a journaled file below its parent
+// directory descriptor, a variable so tests can make it report ENXIO.
+var txnOpenLast = unix.Openat
+
+// txnFstatat is the stat of a name below a directory descriptor without
+// following a link, a variable so tests can fail it.
+var txnFstatat = func(dirfd int, name string, st *unix.Stat_t) error {
+	return unix.Fstatat(dirfd, name, st, unix.AT_SYMLINK_NOFOLLOW)
+}
+
+// confirmSpecial says what an open that failed with ENXIO means. A socket, or a
+// device with nothing behind it, can't be opened for reading without blocking,
+// and that is the only thing ENXIO is taken for: the name is stat'ed, without
+// following a link, below the pinned directory, and only a socket, FIFO or
+// device is a file nobody journaled. Anything else, a failed stat included,
+// is an error that leaves the journal pending.
+func confirmSpecial(dirfd int, name, rel string, openErr error) error {
+	var st unix.Stat_t
+	if err := txnFstatat(dirfd, name, &st); err != nil {
+		return fmt.Errorf("opening %q: %w: %w", rel, errUnconfirmed, err)
+	}
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFSOCK, unix.S_IFIFO, unix.S_IFCHR, unix.S_IFBLK:
+		return fmt.Errorf("refusing special file %q: %w", rel, errNotRegular)
+	}
+	return fmt.Errorf("opening %q: %w: %w", rel, errUnconfirmed, openErr)
+}
+
 // txnOpenPinned is openPinnedFile, a variable so tests can fail an open with an
 // error recovery has no rule for.
 var txnOpenPinned = openPinnedFile
@@ -1134,15 +1192,19 @@ func openPinnedFile(pin *os.File, rel string) (*os.File, error) {
 		}
 		dirfd, owned = next, true
 	}
-	fd, err := unix.Openat(dirfd, parts[len(parts)-1], unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	last := parts[len(parts)-1]
+	fd, err := txnOpenLast(dirfd, last, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENXIO) {
+		return nil, confirmSpecial(dirfd, last, rel, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("opening %q: %w", rel, err)
 	}
 	f := os.NewFile(uintptr(fd), rel) // #nosec G115 -- a descriptor is not negative here.
-	info, err := f.Stat()
+	info, err := txnFstat(f)
 	if err != nil {
 		_ = f.Close()
-		return nil, err
+		return nil, fmt.Errorf("statting %q: %w: %w", rel, errUnconfirmed, err)
 	}
 	if !info.Mode().IsRegular() {
 		_ = f.Close()
@@ -1151,16 +1213,54 @@ func openPinnedFile(pin *os.File, rel string) (*os.File, error) {
 	return f, nil
 }
 
-// stageFile writes data to the change's journaled temp file.
+// stageFile writes data to the change's journaled temp file and notes the
+// permission bits the file ended up with, which replace journals before the
+// first rename when they are not the ones the plan asked for.
 func (t *stackTxn) stageFile(c stackChange, data []byte, mode os.FileMode) error {
 	if err := mkdirRootedNoSymlinks(t.stack, filepath.Dir(c.Staged)); err != nil {
 		return err
 	}
-	return stageNamedFile(t.stack, c.Staged, data, mode)
+	got, err := stageNamedFile(t.stack, c.Staged, data, mode)
+	if err != nil {
+		return err
+	}
+	if t.effective == nil {
+		t.effective = map[string]uint32{}
+	}
+	perm := uint32(got.Perm())
+	t.effective[c.Staged] = perm
+	if c.AppliedMode != nil && *c.AppliedMode != perm {
+		t.modesDirty = true
+	}
+	return nil
+}
+
+// recordEffectiveModes puts the permission bits the staged files really have
+// into the changes and writes the journal again, durably. A filesystem that
+// doesn't keep a chmod (CIFS, FUSE) gives the file other bits than the plan
+// asked for, and recovery compares what it finds with what the journal says the
+// transaction wrote.
+func (t *stackTxn) recordEffectiveModes() error {
+	for i := range t.changes {
+		c := &t.changes[i]
+		if perm, ok := t.effective[c.Staged]; ok && c.Staged != "" && c.AppliedMode != nil {
+			c.AppliedMode = &perm
+		}
+	}
+	if err := t.writeJournal(txnApplying); err != nil {
+		return err
+	}
+	t.modesDirty = false
+	return nil
 }
 
 // replace moves the staged file onto the change's target in one rename.
 func (t *stackTxn) replace(c stackChange) error {
+	if t.modesDirty {
+		if err := t.recordEffectiveModes(); err != nil {
+			return err
+		}
+	}
 	if err := t.stack.Rename(c.Staged, c.Rel); err != nil {
 		return err
 	}
@@ -1309,80 +1409,6 @@ func retireOpDir(opDir string) error {
 		return err
 	}
 	return os.RemoveAll(opDir)
-}
-
-// retainOpDir moves an operation directory, journal and backups, into the
-// retained directory under the same name with one rename, so the backups are
-// never in a half-removed state, and stamps it with the time it was retained.
-// Both parents are synced, the retained one first so the directory has a durable
-// name before the old one goes. It returns where the directory is now. Past
-// txnMaxRetained the oldest retained directories are removed.
-//
-// This is for a recovery that restored nothing because it could not tell the
-// stack's files from someone else's work: the backups may be the only copy of a
-// file an operator wrote, so they are kept, not deleted with the journal.
-func retainOpDir(opDir, retained string) (string, error) {
-	if err := mkdirAllDurable(retained, 0o700); err != nil {
-		return "", fmt.Errorf("creating the retained directory: %w", err)
-	}
-	dest := filepath.Join(retained, filepath.Base(opDir))
-	if err := txnRename(opDir, dest); err != nil {
-		return "", fmt.Errorf("moving the operation directory aside: %w", err)
-	}
-	now := time.Now()
-	_ = os.Chtimes(dest, now, now) // best effort: it only orders the pruning
-	if err := syncDirPath(retained); err != nil {
-		return dest, err
-	}
-	if err := syncDirPath(filepath.Dir(opDir)); err != nil {
-		return dest, err
-	}
-	pruneRetained(retained, filepath.Base(opDir))
-	return dest, nil
-}
-
-// pruneRetained removes the oldest operation directories in the retained
-// directory until txnMaxRetained are left. keep, the one just retained, is
-// never chosen. Anything that isn't an operation directory is left alone, and a
-// failure only logs: the retained copy is already safe.
-func pruneRetained(retained, keep string) {
-	entries, err := os.ReadDir(retained)
-	if err != nil {
-		slog.Error("could not list the retained compose transactions", "dir", applog.Sanitize(retained), "error", applog.Sanitize(err.Error()))
-		return
-	}
-	type retainedOp struct {
-		name string
-		at   time.Time
-	}
-	var ops []retainedOp
-	for _, e := range entries {
-		if !e.IsDir() || !txnOpNameRe.MatchString(e.Name()) || e.Name() == keep {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		ops = append(ops, retainedOp{e.Name(), info.ModTime()})
-	}
-	excess := len(ops) + 1 - txnMaxRetained
-	if excess <= 0 {
-		return
-	}
-	slices.SortFunc(ops, func(a, b retainedOp) int {
-		if c := a.at.Compare(b.at); c != 0 {
-			return c
-		}
-		return strings.Compare(a.name, b.name)
-	})
-	for _, o := range ops[:excess] {
-		if err := retireOpDir(filepath.Join(retained, o.name)); err != nil {
-			slog.Error("could not remove an old retained compose transaction", "op", o.name, "error", applog.Sanitize(err.Error()))
-			continue
-		}
-		slog.Info("removed the oldest retained compose transaction", "op", o.name, "kept", txnMaxRetained)
-	}
 }
 
 // rollback puts every replaced or removed file back, removes the files and
@@ -1567,7 +1593,7 @@ type recoveryPlan struct {
 
 // fileState is what a file holds: absent, or the hex SHA-256 of its content and
 // its permission bits. modeKnown is false for a state whose mode the journal
-// doesn't record, which then matches any mode.
+// doesn't record.
 type fileState struct {
 	present   bool
 	sum       string
@@ -1575,13 +1601,50 @@ type fileState struct {
 	modeKnown bool
 }
 
-// matches reports whether cur, a file as found, is this state: the same
-// presence and content, and the same permission bits when they are recorded.
-func (s fileState) matches(cur fileState) bool {
-	if s.present != cur.present || s.sum != cur.sum {
-		return false
+// sameContent reports whether cur, a file as found, has this state's presence
+// and content.
+func (s fileState) sameContent(cur fileState) bool {
+	return s.present == cur.present && s.sum == cur.sum
+}
+
+// position is where cur sits in the chain of states, the original first and
+// what each change wrote after it, or -1 when it is none of them. Content
+// decides. The permission bits only decide between states that have the same
+// content, a change that rewrote a file's bytes with other permissions: a live
+// mode equal to one state's recorded mode is that state, and one equal to none
+// of them is a file someone else changed. A state whose mode the journal doesn't
+// record, or a file with no mode, is decided by content alone, and then the
+// latest of the states with that content wins. Where only one state has the
+// file's content its mode is not looked at: a filesystem that doesn't keep a
+// chmod, or a restore that can't reproduce the original's mode, is not a change.
+func position(states []fileState, cur fileState) int {
+	var same []int
+	for k, st := range states {
+		if st.sameContent(cur) {
+			same = append(same, k)
+		}
 	}
-	return !s.present || !s.modeKnown || s.mode == cur.mode
+	switch len(same) {
+	case 0:
+		return -1
+	case 1:
+		return same[0]
+	}
+	if cur.present && cur.modeKnown {
+		known := true
+		for _, k := range same {
+			known = known && states[k].modeKnown
+		}
+		if known {
+			for i := len(same) - 1; i >= 0; i-- {
+				if states[same[i]].mode == cur.mode {
+					return same[i]
+				}
+			}
+			return -1
+		}
+	}
+	return same[len(same)-1]
 }
 
 // planRecovery classifies the first Backed changes. A file the transaction
@@ -1614,7 +1677,7 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 			states = append(states, fileState{})
 			sizes = append(sizes, nil)
 		} else {
-			h, err := hashBackup(opDir, first.Backup)
+			h, err := hashBackup(opDir, first.Backup, first.BackupSize)
 			if err != nil {
 				return p, err
 			}
@@ -1644,13 +1707,7 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 		if err != nil {
 			return p, err
 		}
-		pos := -1
-		for k := len(states) - 1; k >= 0; k-- {
-			if states[k].matches(cur) {
-				pos = k
-				break
-			}
-		}
+		pos := position(states, cur)
 		if pos < 0 {
 			p.changed = append(p.changed, rel)
 		} else if pos > 0 {
@@ -1705,15 +1762,19 @@ func boundLog(value string, limit int) string {
 // classifyOpenError says what a failed open of a journaled stack file means. A
 // file that isn't there is absent. A link where a file or directory should be,
 // a file where a directory should be, a directory, FIFO, socket or device are
-// positively something nobody journaled, and read as the content "other".
-// Anything else (EIO, ENOMEM, EACCES, descriptor limits, a failed stat) says
-// nothing about what the file holds, so it is an error and the recovery is
-// retried: guessing "other" would authorize giving up the journal.
+// positively something nobody journaled, and read as the content "other"; a
+// socket arrives as errNotRegular, once openPinnedFile has confirmed it.
+// Anything else (EIO, ENOMEM, EACCES, descriptor limits, a failed stat, an
+// ENXIO nothing confirmed) says nothing about what the file holds, so it is an
+// error and the recovery is retried: guessing "other" would authorize giving up
+// the journal.
 func classifyOpenError(err error) (sum string, present bool, _ error) {
 	switch {
+	case errors.Is(err, errUnconfirmed):
+		return "", false, err
 	case errors.Is(err, unix.ENOENT):
 		return "", false, nil
-	case errors.Is(err, unix.ELOOP), errors.Is(err, unix.ENOTDIR), errors.Is(err, unix.ENXIO), errors.Is(err, unix.EISDIR), errors.Is(err, errNotRegular):
+	case errors.Is(err, unix.ELOOP), errors.Is(err, unix.ENOTDIR), errors.Is(err, unix.EISDIR), errors.Is(err, errNotRegular):
 		return "other", true, nil
 	}
 	return "", false, err
@@ -1746,7 +1807,7 @@ func inspectPinnedFile(pin *os.File, rel string, plausible func(size int64) bool
 		return fileState{present: present, sum: sum}, err
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
+	info, err := txnFstat(f)
 	if err != nil {
 		return fileState{}, err
 	}
@@ -1764,13 +1825,34 @@ func inspectPinnedFile(pin *os.File, rel string, plausible func(size int64) bool
 	return fileState{present: true, sum: hex.EncodeToString(h.Sum(nil)), mode: uint32(info.Mode().Perm()), modeKnown: true}, nil
 }
 
-// hashBackup returns the hex SHA-256 of a backup in the operation directory.
-func hashBackup(opDir, name string) (string, error) {
+// checkBackupSize refuses a backup whose length is not the one the journal
+// recorded when it was made: a truncated or extended copy is not the file it
+// stands for. size is nil for a journal that didn't record one.
+func checkBackupSize(f *os.File, name string, size *int64) error {
+	if size == nil {
+		return nil
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() != *size {
+		return fmt.Errorf("the backup %s is %d bytes, the journal recorded %d", name, info.Size(), *size)
+	}
+	return nil
+}
+
+// hashBackup returns the hex SHA-256 of a backup in the operation directory,
+// after checking its length against size.
+func hashBackup(opDir, name string, size *int64) (string, error) {
 	f, err := os.Open(filepath.Join(opDir, name)) // #nosec G304 -- a backup the journal names, checked to be a plain name.
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = f.Close() }()
+	if err := checkBackupSize(f, name, size); err != nil {
+		return "", err
+	}
 	h := sha256.New()
 	if _, err := io.Copy(h, io.LimitReader(f, txnMaxBackupFile+1)); err != nil {
 		return "", err
@@ -1789,6 +1871,9 @@ func restoreBackup(pin *os.File, opDir string, c stackChange) error {
 		return err
 	}
 	defer func() { _ = src.Close() }()
+	if err := checkBackupSize(src, c.Backup, c.BackupSize); err != nil {
+		return err
+	}
 	rdir, err := walkDir(pin, filepath.Dir(c.Restore), true)
 	if err != nil {
 		return err
@@ -1836,6 +1921,9 @@ func restoreBackup(pin *os.File, opDir string, c stackChange) error {
 	}
 	if n > txnMaxBackupFile {
 		return fail(fmt.Errorf("the backup of %q is larger than the %d bytes a backup can hold", c.Rel, txnMaxBackupFile))
+	}
+	if c.BackupSize != nil && n != *c.BackupSize {
+		return fail(fmt.Errorf("the backup of %q changed while it was being restored: %d bytes, the journal recorded %d", c.Rel, n, *c.BackupSize))
 	}
 	if err := txnFsync(f); err != nil {
 		return fail(err)
@@ -2169,6 +2257,11 @@ func (cm *ComposeManager) scanTxns() bool {
 		slog.Error("compose transaction directory is not scanned", "dir", applog.Sanitize(cm.txnDir), "error", applog.Sanitize(err.Error()))
 		return true
 	}
+	if err := checkRetainedOverlap(cm.retainedDir(), cm.stacksDir); err != nil {
+		slog.Error("retained compose transactions are not reconciled", "dir", applog.Sanitize(cm.retainedDir()), "error", applog.Sanitize(err.Error()))
+	} else {
+		cm.reconcileRetained()
+	}
 	d, err := os.Open(cm.txnDir) // #nosec G304 -- the configured transaction directory.
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -2443,7 +2536,11 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 		return false
 	}
 	if keep {
-		retained, err := retainOpDir(opDir, cm.retainedDir())
+		err := checkRetainedOverlap(cm.retainedDir(), cm.stacksDir)
+		var retained string
+		if err == nil {
+			retained, err = retainOpDir(opDir, cm.retainedDir())
+		}
 		if err != nil {
 			slog.Error("compose transaction restored nothing but its directory could not be moved aside, the journal stays pending", "op", op, "error", applog.Sanitize(err.Error()))
 			return false
@@ -2452,7 +2549,13 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 		return true
 	}
 	if err := retireOpDir(opDir); err != nil {
-		slog.Error("compose transaction was rolled back but its directory could not be removed, the journal stays pending", "op", op, "error", applog.Sanitize(err.Error()))
+		if _, statErr := os.Lstat(filepath.Join(opDir, txnJournalName)); errors.Is(statErr, fs.ErrNotExist) {
+			// The journal is gone, so what is left is a directory with no journal,
+			// which the next attempt only deletes.
+			slog.Error("compose transaction was rolled back but removing its directory is incomplete, what is left is discarded on the next attempt", "op", op, "error", applog.Sanitize(err.Error()))
+		} else {
+			slog.Error("compose transaction was rolled back but its journal could not be removed, the journal stays pending", "op", op, "error", applog.Sanitize(err.Error()))
+		}
 		return false
 	}
 	slog.Warn("compose transaction was interrupted and its journal retired", "op", op, "changes", len(j.Changes))
