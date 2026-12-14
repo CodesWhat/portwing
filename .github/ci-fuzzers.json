@@ -42,5 +42,9 @@
   { "name": "FuzzRecoverComposeTxn", "pkg": "./internal/docker/" },
   { "name": "FuzzReadComposeOwner", "pkg": "./internal/docker/" },
   { "name": "FuzzParseProcStartTime", "pkg": "./internal/docker/" },
-  { "name": "FuzzParseComposeVersion", "pkg": "./internal/docker/" }
+  { "name": "FuzzParseComposeVersion", "pkg": "./internal/docker/" },
+  { "name": "FuzzProxyConnectExchange", "pkg": "./internal/edge/" },
+  { "name": "FuzzEventStreamDecode", "pkg": "./internal/docker/" },
+  { "name": "FuzzRegistryServer", "pkg": "./internal/docker/" },
+  { "name": "FuzzLoadOrCreateAgentID", "pkg": "./internal/auth/" }
 ]

@@ -58,6 +58,10 @@ fuzzers=(
 	"FuzzReadComposeOwner|./internal/docker/"
 	"FuzzParseProcStartTime|./internal/docker/"
 	"FuzzParseComposeVersion|./internal/docker/"
+	"FuzzProxyConnectExchange|./internal/edge/"
+	"FuzzEventStreamDecode|./internal/docker/"
+	"FuzzRegistryServer|./internal/docker/"
+	"FuzzLoadOrCreateAgentID|./internal/auth/"
 )
 
 # --- seed-replay tier (PW-7.37) ----------------------------------------------

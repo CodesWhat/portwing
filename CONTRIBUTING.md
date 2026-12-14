@@ -101,6 +101,10 @@ go test -run=^$ -fuzz=^FuzzRecoverComposeTxn$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzReadComposeOwner$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzParseProcStartTime$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzParseComposeVersion$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzProxyConnectExchange$ -fuzztime=5s ./internal/edge/
+go test -run=^$ -fuzz=^FuzzEventStreamDecode$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzRegistryServer$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzLoadOrCreateAgentID$ -fuzztime=5s ./internal/auth/
 ```
 
 Every target ships a committed seed corpus under
