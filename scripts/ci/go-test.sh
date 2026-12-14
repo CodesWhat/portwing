@@ -60,7 +60,13 @@ go test -race -shuffle=on -covermode=atomic -coverprofile="${coverage_file}" ${p
 # slightly ahead of its tests. It is a whole number rather than the measured
 # total because the floor is here to catch a real regression, not to pin a
 # figure that moves a tenth of a point whenever a test file lands.
-COVERAGE_MIN="${COVERAGE_MIN:-97}"
+#
+# Raised from 97 to 97.6 on 2026-12-13. Codecov reports 98.61% on main, so 97
+# had drifted into 1.6 points of slack. 97.6 is the reported total minus one
+# point, rounded down to a tenth. Raise it when the total has held a point
+# above the floor for a release; keep COVERAGE.md and ci-adapters.test.mjs in
+# step with it.
+COVERAGE_MIN="${COVERAGE_MIN:-97.6}"
 if [[ ! ${COVERAGE_MIN} =~ ^[0-9]+([.][0-9]+)?$ ]]; then
 	echo "COVERAGE_MIN must be a non-negative decimal percentage" >&2
 	exit 2

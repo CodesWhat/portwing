@@ -119,10 +119,10 @@ test("Go test adapter defaults to the documented coverage floor", (t) => {
     MOCK_GO_TEST_SUCCESS: "1",
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /floor 97%/u);
+  assert.match(result.stdout, /floor 97[.]6%/u);
   assert.match(
     fs.readFileSync(path.join(ROOT, "COVERAGE.md"), "utf8"),
-    /enforced floor defaults to 97%/u,
+    /enforced floor defaults to 97[.]6%/u,
   );
 });
 
