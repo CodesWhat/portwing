@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // keptOpDir writes an operation directory for journal j under the state
@@ -217,5 +218,57 @@ func TestRetireOpDirRetainsKeptCopiesAndRemovesAnEmptyDisplacedDirectory(t *test
 	}
 	if ops := retainedOps(t, state); len(ops) != 1 {
 		t.Fatalf("retained = %v, want only the directory with the copy", ops)
+	}
+}
+
+// Kept-copy retention shares the scan's lock budget: with the retained
+// directory's lock held elsewhere, one scan waits for it once however many
+// operation directories hold kept copies. Each directory stays where it was
+// with its journal pending, and the next scan, once the lock is free, retains
+// them all.
+func TestScanWaitsForTheRetainedLockOnceForKeptCopies(t *testing.T) {
+	stacks, state := journalFixture(t)
+	first := keptOpDir(t, stacks, state, txnJournal{Own: "app", State: txnCommitted}, "a save\n")
+	base := filepath.Join(state, composeTxnDirName)
+	copyTree(t, first, filepath.Join(base, "00000000000000b1"))
+	copyTree(t, first, filepath.Join(base, "00000000000000b2"))
+	retained := filepath.Join(state, txnRetainedDirName)
+	held, err := lockRetained(retained)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	defer func() {
+		if !released {
+			_ = held.Close()
+		}
+	}()
+	const wait = 400 * time.Millisecond
+	setDuration(t, &txnRetainedLockWait, wait)
+	start := time.Now()
+	cm := journalManager(stacks, state)
+	elapsed := time.Since(start)
+	if elapsed < wait {
+		t.Fatalf("scan took %v, it should have waited %v for the lock once", elapsed, wait)
+	}
+	if elapsed >= 2*wait {
+		t.Fatalf("scan took %v: it waited for the lock more than once (budget %v)", elapsed, wait)
+	}
+	if ops := opDirs(t, state); len(ops) != 3 {
+		t.Fatalf("op dirs = %v, want all three left in place", ops)
+	}
+	for _, op := range opDirs(t, state) {
+		if _, err := os.Stat(filepath.Join(base, op, txnJournalName)); err != nil {
+			t.Fatalf("journal of %s is gone: %v", op, err)
+		}
+	}
+	_ = held.Close()
+	released = true
+	cm.RecoverComposeTxns()
+	if ops := opDirs(t, state); len(ops) != 0 {
+		t.Fatalf("op dirs = %v after the lock was free, want none", ops)
+	}
+	if got := retainedOps(t, state); len(got) != 3 {
+		t.Fatalf("retained = %v, want all three", got)
 	}
 }
