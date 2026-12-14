@@ -778,7 +778,7 @@ func TestUndoReportsADirectoryItCannotRemove(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(app, "a"), 0o750) }) // #nosec G302 -- the test needs a directory mode that denies access.
 	logs := captureWarnings(t)
 	j := &txnJournal{Version: txnJournalVersion, Own: "app", Changes: []stackChange{}, Dirs: []string{"a/b"}}
-	if undoTxn(gapsPinned(t, app), t.TempDir(), j) {
+	if undoTxn(gapsPinned(t, app), t.TempDir(), j, false) {
 		t.Fatal("undo reported success with a directory it couldn't remove")
 	}
 	if !strings.Contains(logs.String(), "removing a compose stack directory failed") {
