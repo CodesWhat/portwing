@@ -782,7 +782,11 @@ func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request) {
 	} else if !resp.Success {
 		outcome = audit.OutcomeError
 	}
-	s.auditor.ComposeOp(actor, req.Operation, req.StackName, outcome, auditKeyID(r), audit.WithStackDir(req.EffectiveStackDir()))
+	opts := []audit.Option{auditKeyID(r), audit.WithStackDir(req.EffectiveStackDir())}
+	if resp.LabelMode {
+		opts = append(opts, audit.WithReason(audit.ReasonLabelMode))
+	}
+	s.auditor.ComposeOp(actor, req.Operation, req.StackName, outcome, opts...)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)

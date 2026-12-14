@@ -515,6 +515,8 @@ environment or a file the request didn't send isn't matched, so write it in lowe
 [Registry login isolation](/security-model) for the limits.
 Requests without `registryAuth` use the agent's Docker config unchanged.
 
+When the compose input guard refuses a stack, `down`, `stop`, `start`, `restart`, `ps` and `logs` still run, by project label and without reading the stack's files, as long as the request has no `files`, `envVars`, `clearEnvFile` or `registryAuth`. `up` and `pull` stay refused with `refusing compose input`, and so does `removeVolumes`: label mode never removes volumes. A stack with no containers is refused too, since the project is read from the labels on its containers. The output of such a run starts with `compose input refused (<reason>); ran by project label only`, except for `ps`, whose JSON is left alone, and the audit record carries reason `label_mode`. See [Security model](/security-model).
+
 For the `logs` operation, `tail` defaults to 100 lines and is clamped to a
 maximum of 500 — the agent always passes an explicit `--tail`, so an unbounded
 dump is never the default. Combined stdout and stderr from any compose

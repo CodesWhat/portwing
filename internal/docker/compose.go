@@ -176,6 +176,10 @@ type ComposeResponse struct {
 	// subprocess was running and the subprocess has since exited. It is not
 	// part of the wire response; callers use it to audit the outcome.
 	Cancelled bool `json:"-"`
+	// LabelMode is set when the compose input guard refused the stack and the
+	// operation ran by project label only (compose_label.go). It is not part of
+	// the wire response; the audit record carries it as a reason.
+	LabelMode bool `json:"-"`
 }
 
 const (
@@ -902,10 +906,39 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	plan, err := guardInputs(cm, ctx, req, childEnv, stack, nameFor)
 	if err != nil {
 		var refused *composeInputError
-		if errors.As(err, &refused) {
-			slog.Warn("compose input refused", "stack", applog.Sanitize(req.StackName), "operation", applog.Sanitize(req.Operation), "reason", applog.Sanitize(err.Error()))
+		if !errors.As(err, &refused) {
+			return &ComposeResponse{Success: false, Error: err.Error()}, nil
 		}
-		return &ComposeResponse{Success: false, Error: err.Error()}, nil
+		slog.Warn("compose input refused", "stack", applog.Sanitize(req.StackName), "operation", applog.Sanitize(req.Operation), "reason", applog.Sanitize(err.Error()))
+		// A refused stack can still be torn down or inspected by its project
+		// labels, which reads none of the files the guard refused. A request that
+		// writes anything, and up or pull, stays refused.
+		if !labelModeEligible(req) || ctx.Err() != nil {
+			return &ComposeResponse{Success: false, Error: err.Error()}, nil
+		}
+		cwd, cleanupCwd, cwdErr := cm.labelCwd(op)
+		if cwdErr != nil {
+			return &ComposeResponse{Success: false, Error: fmt.Sprintf("%s; label mode is not available: %v", err.Error(), cwdErr)}, nil
+		}
+		defer cleanupCwd()
+		lp, lerr := cm.labelModePlan(ctx, req, refused, projectDir, cwd)
+		if lerr != nil {
+			return &ComposeResponse{Success: false, Error: fmt.Sprintf("%s; label mode is not available: %v", err.Error(), lerr)}, nil
+		}
+		slog.Warn("compose input guard bypassed: running by project label only", "stack", applog.Sanitize(req.StackName), "operation", applog.Sanitize(req.Operation), "project", applog.Sanitize(lp.projectName))
+		plan = lp
+	}
+	// done marks a response as one label mode produced, which the audit record
+	// says. The note goes before the output of an operation whose output is
+	// prose; ps prints JSON that a caller parses, so it gets no extra line.
+	done := func(r *ComposeResponse) *ComposeResponse {
+		if plan.labelMode {
+			r.LabelMode = true
+			if req.Operation != "ps" {
+				r.Output = plan.note + "\n" + r.Output
+			}
+		}
+		return r
 	}
 	// The path still reaches the pinned directory once the guard is done, so a
 	// stack swapped in and out while it ran is caught where the OS gives no
@@ -983,30 +1016,30 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	}
 
 	if err != nil {
-		return &ComposeResponse{
+		return done(&ComposeResponse{
 			Success: false,
 			Output:  output,
 			Error:   err.Error(),
 
 			Cancelled: cancelled,
-		}, nil
+		}), nil
 	}
 
 	if launchErr != nil {
 		// Compose ran on the new files but the update couldn't be recorded as
 		// committed. The files stay and the stack is held until recovery has
 		// read the journal.
-		return &ComposeResponse{
+		return done(&ComposeResponse{
 			Success: false,
 			Output:  output,
 			Error:   fmt.Sprintf("the update started but could not be recorded as committed: %v", launchErr),
-		}, nil
+		}), nil
 	}
 
-	return &ComposeResponse{
+	return done(&ComposeResponse{
 		Success: true,
 		Output:  output,
-	}, nil
+	}), nil
 }
 
 // maxNameBytes is NAME_MAX: the longest single path component the filesystem
@@ -1826,6 +1859,16 @@ func (cm *ComposeManager) commandFor(ctx context.Context, req ComposeRequest, pl
 	stackDir := effectiveStackDir(req)
 	projectDir := plan.projectDir
 
+	// Label mode names no file, project directory or env file: Compose works from
+	// the project's labels. Only the operations that act on existing containers
+	// get that, whatever the plan says.
+	if plan.labelMode && (!labelModeOps[req.Operation] || plan.projectName == "") {
+		return nil, fmt.Errorf("compose operation %q can't run by project label", req.Operation)
+	}
+	if plan.labelMode && req.RemoveVolumes {
+		return nil, errors.New("label mode never removes volumes")
+	}
+
 	var args []string
 
 	if cm.isV2 {
@@ -1836,22 +1879,24 @@ func (cm *ComposeManager) commandFor(ctx context.Context, req ComposeRequest, pl
 		args = append(args, "-p", plan.projectName)
 	}
 
-	for _, f := range plan.files {
-		args = append(args, "-f", f)
-	}
-
-	// Project directory.
-	args = append(args, "--project-directory", projectDir)
-
-	if plan.explicit {
-		for _, f := range plan.envFiles {
-			args = append(args, "--env-file", f)
+	if !plan.labelMode {
+		for _, f := range plan.files {
+			args = append(args, "-f", f)
 		}
-	} else if envFile, err := cm.statRootedEnvFile(stackDir); !req.ClearEnvFile && err == nil && envFile != "" {
-		// Env file if it exists. The existence check goes through os.Root so a
-		// swapped symlink cannot make it stat a file outside STACKS_DIR.
-		// clearEnvFile skips it for this run.
-		args = append(args, "--env-file", envFile)
+
+		// Project directory.
+		args = append(args, "--project-directory", projectDir)
+
+		if plan.explicit {
+			for _, f := range plan.envFiles {
+				args = append(args, "--env-file", f)
+			}
+		} else if envFile, err := cm.statRootedEnvFile(stackDir); !req.ClearEnvFile && err == nil && envFile != "" {
+			// Env file if it exists. The existence check goes through os.Root so a
+			// swapped symlink cannot make it stat a file outside STACKS_DIR.
+			// clearEnvFile skips it for this run.
+			args = append(args, "--env-file", envFile)
+		}
 	}
 
 	switch req.Operation {
@@ -1908,6 +1953,9 @@ func (cm *ComposeManager) commandFor(ctx context.Context, req ComposeRequest, pl
 	// #nosec G204 -- compose binary is detected locally and args are built from validated request fields without shell expansion.
 	cmd := exec.CommandContext(ctx, cm.composeBin, args...)
 	cmd.Dir = projectDir
+	if plan.labelMode {
+		cmd.Dir = plan.cwd
+	}
 	// Execute runs it through runInProcessGroup: a dropped tunnel or client
 	// must not SIGKILL a half-finished deploy, so the whole process group gets
 	// SIGTERM and is only killed after composeStopGrace.

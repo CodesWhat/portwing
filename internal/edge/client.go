@@ -1739,7 +1739,12 @@ func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.Reques
 	} else if !resp.Success {
 		outcome = audit.OutcomeError
 	}
-	recordCompose(outcome, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), "")
+	// Record label mode the same way as standard mode's handleCompose.
+	reason := ""
+	if resp.LabelMode {
+		reason = audit.ReasonLabelMode
+	}
+	recordCompose(outcome, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), reason)
 
 	// ComposeResponse is a plain struct of strings and bools, so Marshal
 	// cannot fail.

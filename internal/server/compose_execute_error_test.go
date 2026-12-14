@@ -143,3 +143,56 @@ func TestHandleComposeAuditsStackDir(t *testing.T) {
 		})
 	}
 }
+
+// labelModeCompose reports an operation the compose manager ran by project
+// label only, because the input guard refused the stack.
+type labelModeCompose struct{ labelMode bool }
+
+func (c labelModeCompose) Execute(context.Context, docker.ComposeRequest) (*docker.ComposeResponse, error) {
+	return &docker.ComposeResponse{Success: true, LabelMode: c.labelMode}, nil
+}
+
+// A label-mode run is allowed, and its record says the guard was bypassed on
+// purpose. A normal run carries no reason.
+func TestHandleComposeAuditsLabelMode(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		labelMode  bool
+		wantReason string
+	}{
+		{"label mode", true, audit.ReasonLabelMode},
+		{"normal run", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			auditor, closeAudit, err := audit.New("", 16)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(closeAudit)
+			rl := NewRateLimiter()
+			t.Cleanup(rl.Stop)
+			s := &Server{compose: labelModeCompose{labelMode: tc.labelMode}, rateLimiter: rl, auditor: auditor, cfg: minimalConfig()}
+
+			req := httptest.NewRequest(http.MethodPost, "/_portwing/compose", bytes.NewReader([]byte(`{"operation":"down","stackName":"app"}`)))
+			req.RemoteAddr = "192.0.2.7:4000"
+			s.handleCompose(httptest.NewRecorder(), req)
+
+			var n int
+			for _, r := range auditor.Records(0) {
+				if r.Event != audit.EventComposeOp {
+					continue
+				}
+				n++
+				if r.Outcome != audit.OutcomeAllowed || r.Reason != tc.wantReason || r.StackDir != "app" {
+					t.Fatalf("record = %+v, want allowed with reason %q and stack_dir app", r, tc.wantReason)
+				}
+			}
+			if n != 1 {
+				t.Fatalf("got %d compose_op records, want 1", n)
+			}
+		})
+	}
+}
