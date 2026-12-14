@@ -4,13 +4,17 @@ package docker
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -27,6 +31,13 @@ const (
 	// txnFuzzOp is the operation directory's name, which recovery only opens
 	// when it is sixteen lowercase hex digits.
 	txnFuzzOp = "0123456789abcdef"
+	// txnFuzzLeftovers ends the journal in a fuzz input. What follows it is a
+	// list of what a v1.11 agent leaves behind (see txnFuzzV111Leftovers), so
+	// an input without it is a plain journal and the corpus written before the
+	// list existed still runs.
+	txnFuzzLeftovers = "\n@LEFTOVERS@\n"
+	// txnFuzzMaxLeftovers bounds the list.
+	txnFuzzMaxLeftovers = 8
 )
 
 // FuzzRecoverComposeTxn writes arbitrary bytes as the journal of an
@@ -51,8 +62,18 @@ const (
 // lock file beside it, and nothing else: everything else under world/ must keep
 // its names, file sizes, modes and modification times. When the operation
 // directory was retained, the retained directory holds exactly it, with its
-// journal, a marker and the backups as they were staged, and a second recovery
-// leaves that copy as it is. Nothing may panic.
+// journal, a marker, the backups as they were staged and the copies a v1.11
+// undo kept in displaced/, and a second recovery leaves that copy as it is.
+// Nothing may panic.
+//
+// After the journal an input can list what a v1.11 agent leaves behind when it
+// is downgraded to this version: .portwing-displaced-<operation>-<n> entries in
+// the stack's directories (a regular file, a link, a directory), a restore
+// that was cut off between the move aside and the link, and the copies of a
+// workload's saves in displaced/ of the operation directory (see
+// txnFuzzV111Leftovers). A byte sequence that existed only in one of those
+// entries before the recovery must exist somewhere afterwards: in the stacks
+// directory, in the operation directory or in the retained directory.
 func FuzzRecoverComposeTxn(f *testing.F) {
 	// Every input runs in a fresh directory that is removed right after, so a
 	// durability sync only makes the run wait for the disk (on a NAS or a CI
@@ -62,7 +83,8 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 	realFsync := txnFsync
 	txnFsync = func(*os.File) error { return nil }
 	f.Cleanup(func() { txnFsync = realFsync })
-	f.Fuzz(func(t *testing.T, journal []byte) {
+	f.Fuzz(func(t *testing.T, input []byte) {
+		journal, leftovers, _ := bytes.Cut(input, []byte(txnFuzzLeftovers))
 		world, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
@@ -106,11 +128,14 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 		// quadratically in the input's length. The checks after the recovery
 		// still run over the smaller world.
 		var parsed txnJournal
+		var keptCopies map[string]string
 		if json.Unmarshal(journal, &parsed) == nil && parsed.validate() == nil {
 			txnFuzzStackFiles(t, world, stacks, outside, opDir)
+			keptCopies = txnFuzzV111Leftovers(t, filepath.Join(stacks, "app"), opDir, parsed, leftovers)
 		}
 
 		before := txnFuzzSnapshot(t, world, stacks, opDir)
+		onlyCopies := txnFuzzOnlyCopies(t, stacks, opDir, parsed)
 		cm := &ComposeManager{stacksDir: stacks, txnDir: txnDir}
 		cm.RecoverComposeTxns()
 		after := txnFuzzSnapshot(t, world, stacks, opDir)
@@ -129,10 +154,11 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 		}
 
 		retained := filepath.Join(world, "state", txnRetainedDirName)
+		txnFuzzRequireCopies(t, onlyCopies, stacks, opDir, retained, input)
 		kept := txnFuzzCheckRetained(t, retained, map[string]string{
 			backupName(1): "old compose\n",
 			backupName(2): "OLD=1\n",
-		}, journal)
+		}, keptCopies, journal)
 		if kept == nil {
 			return
 		}
@@ -216,8 +242,9 @@ func txnFuzzTree(t *testing.T, dir string) map[string]string {
 // txnFuzzCheckRetained checks what recovery left in the retained directory. It
 // returns nil when nothing was retained. Otherwise the directory must hold
 // exactly the one operation directory the fuzzer staged: its journal, which
-// still reads as a journal, a valid marker, and the backups byte for byte.
-func txnFuzzCheckRetained(t *testing.T, retained string, backups map[string]string, journal []byte) map[string]string {
+// still reads as a journal, a valid marker, the backups byte for byte, and the
+// copies a v1.11 undo kept, keyed by their path below the operation directory.
+func txnFuzzCheckRetained(t *testing.T, retained string, backups, keptCopies map[string]string, journal []byte) map[string]string {
 	t.Helper()
 	entries, err := os.ReadDir(retained)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -238,6 +265,9 @@ func txnFuzzCheckRetained(t *testing.T, retained string, backups map[string]stri
 			t.Fatalf("retained backup %s = %q, %v; want %q\njournal: %q", name, got, err, content, journal)
 		}
 	}
+	if len(keptCopies) > 0 {
+		want[compatKeptDir] = true
+	}
 	files, err := os.ReadDir(op)
 	if err != nil {
 		t.Fatal(err)
@@ -247,6 +277,21 @@ func txnFuzzCheckRetained(t *testing.T, retained string, backups map[string]stri
 			t.Fatalf("the retained operation directory holds an unexpected %s\njournal: %q", f.Name(), journal)
 		}
 		delete(want, f.Name())
+	}
+	for rel, content := range keptCopies {
+		got, err := os.ReadFile(filepath.Join(op, rel))
+		if err != nil || string(got) != content {
+			t.Fatalf("retained kept copy %s = %q, %v; want %q\njournal: %q", rel, got, err, content, journal)
+		}
+	}
+	if len(keptCopies) > 0 {
+		inKept, err := os.ReadDir(filepath.Join(op, compatKeptDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(inKept) != len(keptCopies) {
+			t.Fatalf("the retained displaced directory holds %d entries, want %d\njournal: %q", len(inKept), len(keptCopies), journal)
+		}
 	}
 	if len(want) != 0 {
 		t.Fatalf("the retained operation directory is missing %v\njournal: %q", want, journal)
@@ -311,4 +356,261 @@ func txnFuzzSnapshot(t *testing.T, world, stacks, opDir string) map[string]strin
 		t.Fatal(err)
 	}
 	return got
+}
+
+// txnFuzzV111Leftovers makes what a v1.11 agent leaves when it is downgraded to
+// this version, from the list that follows the journal in a fuzz input. Each
+// record is four bytes: kind, change, slot and content.
+//
+//	kind&3 == 0  a displaced entry in the stack: a regular file
+//	kind&3 == 1  a link (content picks the target, one reaches the sentinel
+//	             outside the stacks directory)
+//	kind&3 == 2  a directory with a file in it
+//	kind&3 == 3  a copy a v1.11 undo kept in displaced/ of the operation
+//	             directory, with its sidecar
+//	kind&4       the entry is the change's live file moved aside: the file is
+//	             renamed to it, so the name is absent
+//	kind&8       the change's restore temp file exists, holding its backup
+//	kind&0x40    the slot of a kept copy is "<n>-1", not "<n>"
+//	kind&0x80    the entry is another operation's
+//
+// The entry is number change%4 plus slot%3 times the stride, so records collide
+// on a change's name and, with a change past the journal's, on none. A kept
+// copy is only made under a journal that is applying or rolling back: a v1.11
+// agent keeps copies only while it undoes an update, and never touches a
+// committed one. It returns the files made in displaced/, by their path below
+// the operation directory.
+func txnFuzzV111Leftovers(t *testing.T, app, opDir string, j txnJournal, spec []byte) map[string]string {
+	t.Helper()
+	kept := map[string]string{}
+	for r := 0; r+4 <= len(spec) && r/4 < txnFuzzMaxLeftovers; r += 4 {
+		kind, idx, slot, sel := spec[r], int(spec[r+1]%4), int(spec[r+2]%3), spec[r+3]
+		n := idx + slot*compatDisplacedStride
+		var c *stackChange
+		dir := "."
+		if idx < len(j.Changes) {
+			c = &j.Changes[idx]
+			dir = filepath.Dir(c.Rel)
+		}
+		content := []byte(txnFuzzLeftoverContent(sel, r))
+		if kind&3 == 3 {
+			if j.State != txnApplying && j.State != txnRollingBack {
+				continue
+			}
+			name := strconv.Itoa(n)
+			if kind&0x40 != 0 {
+				name += "-1"
+			}
+			rel := "compose.yaml"
+			if c != nil {
+				rel = c.Rel
+			}
+			// The sidecar v1.11 writes next to a kept copy; this version only
+			// carries it.
+			side, err := json.Marshal(map[string]any{"rel": rel, "aside": compatDisplacedPrefix + txnFuzzOp + "-" + strconv.Itoa(n), "mode": 0o600, "size": len(content), "sha256": "00"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			keptDir := filepath.Join(opDir, compatKeptDir)
+			if err := os.MkdirAll(keptDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for file, data := range map[string][]byte{name: content, name + ".json": side} {
+				if err := os.WriteFile(filepath.Join(keptDir, file), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				kept[filepath.Join(compatKeptDir, file)] = string(data)
+			}
+			continue
+		}
+		parent, ok := txnFuzzPlainDir(app, dir)
+		if !ok {
+			continue
+		}
+		op := txnFuzzOp
+		if kind&0x80 != 0 {
+			op = "fedcba9876543210"
+		}
+		aside := filepath.Join(parent, compatDisplacedPrefix+op+"-"+strconv.Itoa(n))
+		if _, err := os.Lstat(aside); err == nil {
+			continue
+		}
+		made := false
+		if kind&4 != 0 && kind&3 == 0 && c != nil {
+			if live, ok := txnFuzzPlainDir(app, filepath.Dir(c.Rel)); ok {
+				made = os.Rename(filepath.Join(live, filepath.Base(c.Rel)), aside) == nil
+			}
+		}
+		if !made {
+			switch kind & 3 {
+			case 0:
+				made = os.WriteFile(aside, content, 0o640) == nil
+			case 1:
+				targets := []string{"../../outside/sentinel.txt", "compose.yaml", "nowhere"}
+				made = os.Symlink(targets[int(sel)%len(targets)], aside) == nil
+			case 2:
+				made = os.Mkdir(aside, 0o750) == nil && os.WriteFile(filepath.Join(aside, "inner"), content, 0o640) == nil
+			}
+		}
+		if made && kind&8 != 0 && c != nil && c.Backup != "" && c.Restore != "" {
+			if restore, ok := txnFuzzPlainDir(app, filepath.Dir(c.Restore)); ok {
+				if backup, err := os.ReadFile(filepath.Join(opDir, c.Backup)); err == nil {
+					_ = os.WriteFile(filepath.Join(restore, filepath.Base(c.Restore)), backup, 0o600)
+				}
+			}
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept
+}
+
+// txnFuzzLeftoverContent is what a leftover holds: bytes of its own, or bytes
+// another file of the world holds too (the backups and the applied files), so a
+// copy is sometimes the only one and sometimes not.
+func txnFuzzLeftoverContent(sel byte, record int) string {
+	switch sel % 4 {
+	case 0:
+		return fmt.Sprintf("save %d\n", record)
+	case 1:
+		return "old compose\n"
+	case 2:
+		return "new compose\n"
+	}
+	return "dup\n"
+}
+
+// txnFuzzPlainDir returns app/rel, made if it isn't there, when no component of
+// it is a link, a file or a path out of app.
+func txnFuzzPlainDir(app, rel string) (string, bool) {
+	if !filepath.IsLocal(rel) {
+		return "", false
+	}
+	dir := app
+	if rel != "." {
+		for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+			dir = filepath.Join(dir, part)
+			info, err := os.Lstat(dir)
+			if os.IsNotExist(err) {
+				if os.Mkdir(dir, 0o750) != nil {
+					return "", false
+				}
+				continue
+			}
+			if err != nil || !info.IsDir() {
+				return "", false
+			}
+		}
+	}
+	return dir, true
+}
+
+// txnFuzzFingerprints lists what is below root: for every regular file and link,
+// its bytes or its target, and whether it is an entry a v1.11 agent left (a
+// displaced entry, or a file below one, or a kept copy in displaced/ of an
+// operation directory). A root that is not there has none.
+func txnFuzzFingerprints(t *testing.T, dir string, keptDir bool) (copies, others []string) {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		var fp string
+		switch {
+		case d.IsDir():
+			return nil
+		case d.Type()&fs.ModeSymlink != 0:
+			target, err := root.Readlink(rel)
+			if err != nil {
+				return err
+			}
+			fp = "link " + target
+		default:
+			data, err := root.ReadFile(rel)
+			if err != nil {
+				return err
+			}
+			fp = "file " + string(data)
+		}
+		copy := false
+		for _, part := range strings.Split(rel, "/") {
+			copy = copy || strings.HasPrefix(part, compatDisplacedPrefix)
+		}
+		if keptDir {
+			copy = strings.HasPrefix(rel, compatKeptDir+"/") && !strings.HasSuffix(rel, ".json")
+		}
+		if copy {
+			copies = append(copies, fp)
+		} else {
+			others = append(others, fp)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return copies, others
+}
+
+// txnFuzzOnlyCopies returns the bytes and link targets that are held only by a
+// displaced entry or a kept copy before the recovery. What the update itself
+// wrote (the journal records its hash) is not a save of anyone's: undoing the
+// update replaces it, as a v1.11 undo does when it settles the entry.
+func txnFuzzOnlyCopies(t *testing.T, stacks, opDir string, j txnJournal) []string {
+	t.Helper()
+	applied := map[string]bool{}
+	for _, c := range j.Changes {
+		if c.Applied != "" {
+			applied[c.Applied] = true
+		}
+	}
+	copies, others := txnFuzzFingerprints(t, stacks, false)
+	keptCopies, keptOthers := txnFuzzFingerprints(t, opDir, true)
+	copies = append(copies, keptCopies...)
+	others = append(others, keptOthers...)
+	var only []string
+	seen := map[string]bool{}
+	for _, fp := range copies {
+		if data, ok := strings.CutPrefix(fp, "file "); ok {
+			sum := sha256.Sum256([]byte(data))
+			if applied[hex.EncodeToString(sum[:])] {
+				continue
+			}
+		}
+		if !slices.Contains(others, fp) && !seen[fp] {
+			seen[fp] = true
+			only = append(only, fp)
+		}
+	}
+	return only
+}
+
+// txnFuzzRequireCopies fails when something that only a displaced entry or a
+// kept copy held is gone from the stacks directory, the operation directory
+// (still in the transaction directory) and the retained directory.
+func txnFuzzRequireCopies(t *testing.T, only []string, stacks, opDir, retained string, input []byte) {
+	t.Helper()
+	if len(only) == 0 {
+		return
+	}
+	var held []string
+	for _, root := range []string{stacks, opDir, retained} {
+		copies, others := txnFuzzFingerprints(t, root, false)
+		held = append(held, copies...)
+		held = append(held, others...)
+	}
+	for _, fp := range only {
+		if !slices.Contains(held, fp) {
+			t.Fatalf("recovery lost the only copy of %q\ninput: %q", fp, input)
+		}
+	}
 }
