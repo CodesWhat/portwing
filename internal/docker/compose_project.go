@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"go.yaml.in/yaml/v4"
 
@@ -271,9 +272,12 @@ func declaresNameInFiles(files []string) (bool, error) {
 }
 
 // readCappedFile reads a regular file in full, refusing one over limit bytes
-// instead of returning a prefix of it.
+// instead of returning a prefix of it. The file is opened without blocking and
+// its type is checked on the descriptor, so a FIFO swapped in for a compose
+// file after the guard's own check can't hold the open past the caller's
+// deadline.
 func readCappedFile(path string, limit int64) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- a compose file the guard selected.
 	if err != nil {
 		return nil, err
 	}

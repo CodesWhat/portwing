@@ -30,10 +30,17 @@ var recoveryGuard = (*ComposeManager).guardInterrupted
 // compose file selection, the stack's env file, no files of a request.
 //
 // nil means the guard accepts the stack. A *composeInputError is a refusal.
-// Any other error (a loader failure, the Docker lookup of the project name, a
-// timeout) says nothing about the files and leaves the decision for another
-// attempt.
+// Any other error says nothing about the files and leaves the decision for
+// another attempt: a loader that failed instead of refusing (the confined
+// child was killed, exited non-zero or ran out of memory, which Execute
+// reports as a refusal because it fails closed), the Docker lookup of the
+// project name, a timeout, and a sandbox COMPOSE_SANDBOX=required can't
+// provide, where Execute refuses and recovery must not load the project
+// without the confinement the operator asked for.
 func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
+	if err := cm.checkSandbox(); err != nil {
+		return fmt.Errorf("the compose input guard could not decide: %s", err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), recoveryGuardTimeout)
 	defer cancel()
 	req := ComposeRequest{StackName: own, StackDir: own, Operation: "ps"}
@@ -57,9 +64,30 @@ func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
 	nameFor := func(files []string) (string, error) {
 		return cm.projectNameForFiles(ctx, own, projectDir, files)
 	}
-	_, err = guardInputs(cm, ctx, req, env, pin, nameFor)
+	// The in-process loader (no sandbox) reads files through compose-go, which
+	// can't be interrupted: a FIFO swapped in for a compose file after the guard
+	// checked its type would hold the read, and with it the stack's locks, past
+	// the deadline. The load runs in its own goroutine so the deadline holds; one
+	// that never returns is abandoned, and its result is dropped.
+	type outcome struct{ err error }
+	done := make(chan outcome, 1)
+	load := guardInputs
+	go func() {
+		_, err := load(cm, ctx, req, env, pin, nameFor)
+		done <- outcome{err}
+	}()
+	select {
+	case res := <-done:
+		err = res.err
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
 	if err != nil {
 		var refused *composeInputError
+		var failed *composeLoaderError
+		if errors.As(err, &failed) {
+			return fmt.Errorf("the compose input guard could not decide: the compose loader failed: %v", failed.cause)
+		}
 		if !errors.As(err, &refused) {
 			return fmt.Errorf("the compose input guard could not decide: %w", err)
 		}

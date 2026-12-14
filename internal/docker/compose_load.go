@@ -201,12 +201,12 @@ func (cm *ComposeManager) guardConfined(ctx context.Context, req ComposeRequest,
 	}
 	if err != nil {
 		slog.Debug("compose load failed", "stack", applog.Sanitize(req.StackName), "error", applog.Sanitize(err.Error()))
-		return nil, refuse(composeLoadFailed)
+		return nil, loaderFailure(err)
 	}
 	resp, err := parseComposeLoadResponse(out)
 	if err != nil {
 		slog.Debug("compose load output rejected", "stack", applog.Sanitize(req.StackName), "error", applog.Sanitize(err.Error()))
-		return nil, refuse(composeLoadFailed)
+		return nil, loaderFailure(err)
 	}
 	if resp.Plan == nil {
 		return nil, loadRefusal(resp.Refusal, nameErr)
@@ -242,9 +242,31 @@ func (cm *ComposeManager) undeclaredProjectName(ctx context.Context, stackDir, p
 	return deriveProjectName(stackDir), false, nil
 }
 
+// composeLoaderError is the refusal Execute reports when the confined loader
+// failed without refusing anything: the child was killed or exited non-zero,
+// ran out of memory, or wrote output (or a "refusal" that isn't the guard's
+// own) the agent can't use. It is a *composeInputError to Execute, which
+// fails closed, and errors.As finds that refusal through Unwrap. Recovery
+// tells the two apart (see guardInterrupted): a loader that failed has not
+// judged the files.
+type composeLoaderError struct {
+	refusal *composeInputError
+	cause   error
+}
+
+func (e *composeLoaderError) Error() string { return e.refusal.Error() }
+func (e *composeLoaderError) Unwrap() error { return e.refusal }
+
+// loaderFailure is the error for a confined loader that failed, as opposed to
+// one that refused.
+func loaderFailure(cause error) error {
+	return &composeLoaderError{refusal: &composeInputError{msg: refusalPrefix + composeLoadFailed}, cause: cause}
+}
+
 // loadRefusal turns the loader's refusal into the error Execute reports. A
 // message that isn't one of the guard's own refusals (or is oversized) is not
-// repeated. The failed name lookup the agent passed in comes back as itself.
+// repeated, and counts as a loader failure. The failed name lookup the agent
+// passed in comes back as itself.
 func loadRefusal(msg string, nameErr error) error {
 	switch {
 	case nameErr != nil && msg == nameErr.Error():
@@ -252,7 +274,7 @@ func loadRefusal(msg string, nameErr error) error {
 	case strings.HasPrefix(msg, refusalPrefix) && len(msg) <= composeLoadMaxRefusal && !strings.ContainsAny(msg, "\n\r\x00"):
 		return &composeInputError{msg: msg}
 	}
-	return refuse(composeLoadFailed)
+	return loaderFailure(errors.New("the loader's refusal is not a guard refusal"))
 }
 
 // parseComposeLoadResponse decodes exactly one response object carrying either
