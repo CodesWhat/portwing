@@ -1048,7 +1048,7 @@ func TestExecuteCanceledStackWaitDoesNotWrite(t *testing.T) {
 			select {
 			case got = <-done:
 				cm.stackLocksMu.Lock()
-				refs := cm.stackLocks[lockKey].refs
+				refs := cm.stackLocks[foldStackKey(lockKey)].refs
 				cm.stackLocksMu.Unlock()
 				if refs != 1 {
 					t.Errorf("references after canceled waiter = %d, want owner only", refs)
@@ -1103,7 +1103,7 @@ func waitForStackReferences(t *testing.T, cm *ComposeManager, key string, want i
 	for {
 		cm.stackLocksMu.Lock()
 		refs := 0
-		if entry := cm.stackLocks[key]; entry != nil {
+		if entry := cm.stackLocks[foldStackKey(key)]; entry != nil {
 			refs = entry.refs
 		}
 		cm.stackLocksMu.Unlock()

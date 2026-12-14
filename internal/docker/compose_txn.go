@@ -2308,8 +2308,13 @@ var errTxnUnresolved = errors.New("an earlier update was interrupted and its pre
 func (cm *ComposeManager) unresolvedFor(own string) (overlapping map[string]string, unknown []string) {
 	cm.txnMu.Lock()
 	defer cm.txnMu.Unlock()
+	// Owners compare folded (foldStackKey), so a journal written for "APP" holds
+	// "app" back, and one written by an earlier build with its spelling stored
+	// as-is still matches.
+	foldedOwn := foldStackKey(own)
 	for opDir, o := range cm.txnPending {
-		if o == own || pathWithin(o, own) || pathWithin(own, o) {
+		foldedO := foldStackKey(o)
+		if foldedO == foldedOwn || pathWithin(foldedO, foldedOwn) || pathWithin(foldedOwn, foldedO) {
 			if overlapping == nil {
 				overlapping = map[string]string{}
 			}

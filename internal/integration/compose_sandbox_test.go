@@ -233,7 +233,10 @@ func sandboxRoutes() []sandboxRoute {
 		},
 		// The five cases the compose input guard deferred to the kernel
 		// (COMPOSE-GUARD-FOLLOWUP). case_alias and bind_mount_alias are separate
-		// subtests below because they need a filesystem or a mount.
+		// subtests below because they need a filesystem or a mount. The guard
+		// reads the cwd://, oci-layout tag and cache attribute spellings the way
+		// Buildx does too (compose_guard_deferred_test.go), but the guard is off
+		// for these runs, so a refusal here is the kernel's.
 		{
 			name: "cwd_dockerfile_remote_context",
 			// The context is a tarball the test serves on loopback ({{CTX}}), the
@@ -943,6 +946,33 @@ func TestComposeSandbox(t *testing.T) {
 			sibling := filepath.Join(alias, siblingRel, "secret.env")
 			rel, dir := c.stack("alias_sibling", sandboxService+"    env_file:\n      - \""+sibling+"\"\n", nil, nil, "")
 			c.expectDenied(denial{rel: rel, dir: dir, probe: sibling, compose: true})
+		})
+
+		t.Run("bind_mount_self_alias", func(t *testing.T) {
+			// A bind mount of STACKS_DIR inside STACKS_DIR is a stack path that
+			// resolves to a path of its own, so comparing paths with the root
+			// misses it. The sandbox can't help: the kernel judges the directory,
+			// and a policy rooted at this "stack" would grant the whole stacks
+			// directory, so the request has to be refused before Compose starts.
+			c := w.newCase(t)
+			self := filepath.Join(c.stacks, c.h.prefix+"-self")
+			if err := os.MkdirAll(self, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command("sudo", "-n", "mount", "--bind", c.stacks, self).CombinedOutput(); err != nil {
+				t.Skipf("this runner doesn't allow a bind mount (sudo mount --bind): %v\n%s", err, out)
+			}
+			// Registered after the case's cleanups, so it runs before them.
+			t.Cleanup(func() {
+				if out, err := exec.Command("sudo", "-n", "umount", "-l", self).CombinedOutput(); err != nil {
+					t.Errorf("umount %s: %v\n%s", self, err, out)
+				}
+			})
+
+			resp := c.execute("up", c.h.prefix+"-self", false, false)
+			if resp.Success || !strings.Contains(resp.Error, "the stacks directory itself") {
+				t.Fatalf("up on a bind mount of the stacks directory: want a refusal naming it, got success=%v error=%q\n%s", resp.Success, resp.Error, resp.Output)
+			}
 		})
 	})
 
