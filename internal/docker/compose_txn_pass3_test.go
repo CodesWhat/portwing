@@ -45,15 +45,8 @@ func TestLiveRollbackRetainsTheOpDirWhenADisplacedCopyIsKept(t *testing.T) {
 	txn.rollback()
 
 	requireNoStackFile(t, stacks, "conf/keep.txt")
-	var aside string
-	for rel, data := range displacedIn(t, filepath.Join(stacks, "app")) {
-		if filepath.Dir(rel) == "conf" {
-			aside = data
-		}
-	}
-	if aside != "new keep\n" {
-		t.Fatalf("the displaced applied copy = %q, want it kept", aside)
-	}
+	requireNoDisplaced(t, filepath.Join(stacks, "app"))
+	requireKeptCopies(t, state, map[string]string{"conf/keep.txt": "new keep\n"})
 	if left := opDirs(t, state); len(left) != 0 {
 		t.Fatalf("op dirs = %v, want the operation moved to the retained directory", left)
 	}

@@ -355,10 +355,8 @@ func TestSettleKeepsADisplacedEntryWhoseFileIsAbsent(t *testing.T) {
 	journalManager(stacks, state)
 
 	requireNoStackFile(t, stacks, "conf/keep.txt")
-	got, err := os.ReadFile(aside)
-	if err != nil || string(got) != "new keep\n" {
-		t.Fatalf("the displaced applied copy = %q, %v; want it kept", got, err)
-	}
+	requireNoDisplaced(t, app)
+	requireKeptCopies(t, state, map[string]string{"conf/keep.txt": "new keep\n"})
 	if !strings.Contains(logs.String(), "displaced copy was kept") {
 		t.Fatalf("no notice that the copy was kept:\n%s", logs)
 	}

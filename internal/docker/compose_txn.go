@@ -1513,7 +1513,7 @@ func (t *stackTxn) rollback() {
 		slog.Warn("could not record a compose transaction's rollback, restoring its files anyway", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(err.Error()))
 	}
 	t.marked, t.uncertain = false, false
-	ok, keep := undoTxnKeep(t.pin, t.opDir, t.journal(txnRollingBack), false, nil)
+	ok, keep := undoTxnKeep(t.pin, t.opDir, t.journal(txnRollingBack), false, nil, t.base != "")
 	if ok {
 		txnStep("restored", t.opDir)
 		if keep {
@@ -1572,7 +1572,7 @@ func (t *stackTxn) finish() {
 // is then decided as a whole, see planRecovery. A live rollback runs under the stack
 // lock right after the update, so it undoes every change.
 func undoTxn(pin *os.File, opDir string, j *txnJournal, verify bool) bool {
-	ok, _ := undoTxnKeep(pin, opDir, j, verify, nil)
+	ok, _ := undoTxnKeep(pin, opDir, j, verify, nil, false)
 	return ok
 }
 
@@ -1586,12 +1586,13 @@ func undoTxn(pin *os.File, opDir string, j *txnJournal, verify bool) bool {
 // the stack is at the applied revision and the recovery would keep it, and
 // returns nil to keep the files, a *composeInputError to restore them instead,
 // and any other error to leave the journal pending.
-func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool, gate func() error) (ok, keep bool) {
+func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool, gate func() error, retainable bool) (ok, keep bool) {
 	ok = true
 	gone := func(err error) bool { return err == nil || errors.Is(err, fs.ErrNotExist) }
 	if pin != nil {
 		var plan recoveryPlan
 		d := newDisplacer(pin, opDir, j)
+		d.retainable = retainable
 		if verify {
 			// A crash between a move aside and the restore leaves the file
 			// absent with its entry beside it: put it back, so the stack is
@@ -2777,7 +2778,7 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 	if j.State == txnApplying && pin != nil {
 		gate = func() error { return recoveryGuard(cm, j.Own, pin) }
 	}
-	undone, keep := undoTxnKeep(pin, opDir, j, true, gate)
+	undone, keep := undoTxnKeep(pin, opDir, j, true, gate, true)
 	if !undone {
 		slog.Error("compose transaction was only partly rolled back, left for the next attempt", "op", op)
 		return false

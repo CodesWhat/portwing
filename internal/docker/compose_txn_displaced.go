@@ -144,10 +144,14 @@ type displacer struct {
 	// restore took the name away and neither the restored file nor the put-back
 	// could take it), so settle keeps it, for the retry to put back.
 	failed map[int]bool
-	// kept is set when settle left an unchanged entry in place because its
-	// file's name is absent, so the entry is the only copy of the file. The
+	// kept is set when settle moved an entry into the operation directory (see
+	// keepAside), or left an unchanged one in place that could not be moved,
+	// because its file's name is absent and it is the only copy of the file. The
 	// operation directory is then retained too (see undoTxnKeep).
 	kept bool
+	// retainable is set when the operation directory is kept (it is in the state
+	// directory), so a kept entry can be moved into it. See undoTxnKeep.
+	retainable bool
 }
 
 func newDisplacer(pin *os.File, opDir string, j *txnJournal) *displacer {
@@ -486,6 +490,15 @@ func (d *displacer) settle(all bool) bool {
 			}
 		}
 	}
+	// Copies an earlier pass made also keep the operation directory: a crash
+	// after the last aside left the stack and before the directory was retained
+	// must not end with the directory retired.
+	has, err := d.hasKeptCopies()
+	if err != nil {
+		slog.Error("looking for kept displaced compose stack files failed, the journal stays pending", "stack", boundLog(d.j.Own, logNameBytes), "error", applog.Sanitize(err.Error()))
+		return false
+	}
+	d.kept = d.kept || has
 	return ok
 }
 
@@ -519,10 +532,8 @@ func (d *displacer) settleOne(dirRel, name string) bool {
 				return false
 			}
 			if !live {
-				slog.Warn("a compose stack file is absent after the update was undone, its displaced copy was kept in its place",
-					"stack", boundLog(d.j.Own, logNameBytes), "file", boundLog(rel, logNameBytes), "displaced", boundLog(dispRel, logNameBytes))
-				d.kept = true
-				return true
+				return d.keepOrStay(dispRel, rel, n, "a compose stack file is absent after the update was undone, its displaced copy was kept in the retained operation directory",
+					"a compose stack file is absent after the update was undone, its displaced copy was kept in its place", "", true)
 			}
 		}
 		if err := unlinkPinned(d.pin, dispRel); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -535,8 +546,49 @@ func (d *displacer) settleOne(dirRel, name string) bool {
 	if err != nil {
 		why = "it could not be compared: " + err.Error()
 	}
-	slog.Warn("a compose stack file was changed while the update was being undone, the changed copy was kept beside the restored file",
-		"stack", boundLog(d.j.Own, logNameBytes), "file", boundLog(rel, logNameBytes), "displaced", boundLog(dispRel, logNameBytes), "reason", boundLog(why, logNameBytes))
+	return d.keepOrStay(dispRel, rel, n, "a compose stack file was changed while the update was being undone, the changed copy was kept in the retained operation directory",
+		"a compose stack file was changed while the update was being undone, the changed copy was kept beside the restored file", why, false)
+}
+
+// keepOrStay keeps a displaced entry: its bytes go into the operation
+// directory, which is then retained, and the entry leaves the stack (see
+// keepAside). An entry that can't be copied by nature (not a regular file, or
+// longer than a backup may be) stays beside the restored file, with a warning
+// naming it. A copy that fails leaves the entry where it is and the journal
+// pending, so the bytes are never dropped. msg is the warning for an entry that
+// was moved and stayMsg the one for an entry left where it was because the
+// operation directory can't hold it (no state directory). why, when set, is why the entry
+// wasn't taken for an unchanged one. onlyCopy is set when the entry can be the
+// only copy of its file, which keeps the operation directory even when the
+// entry could not be moved.
+func (d *displacer) keepOrStay(dispRel, rel string, n int, msg, stayMsg, why string, onlyCopy bool) bool {
+	args := []any{"stack", boundLog(d.j.Own, logNameBytes), "file", boundLog(rel, logNameBytes)}
+	if why != "" {
+		args = append(args, "reason", boundLog(why, logNameBytes))
+	}
+	if !d.retainable {
+		slog.Warn(stayMsg,
+			append(args, "displaced", boundLog(dispRel, logNameBytes))...)
+		d.kept = d.kept || onlyCopy
+		return true
+	}
+	res, slot, err := d.keepAside(dispRel, rel, n)
+	if err != nil {
+		slog.Error("a displaced compose stack file could not be moved out of the stack directory, it stays beside the restored file and the journal stays pending",
+			append(args, "displaced", boundLog(dispRel, logNameBytes), "error", boundLog(err.Error(), logNameBytes))...)
+		return false
+	}
+	switch res {
+	case keepMoved:
+		d.kept = true
+		slog.Warn(msg, append(args, "retained", boundLog(d.retainedCopyPath(slot), logNameBytes))...)
+	case keepStays:
+		// Nothing was copied, so this entry doesn't need the operation
+		// directory, and the stack file that matters is the one it displaced.
+		slog.Warn("a displaced compose stack file is not a regular file this size or smaller, so it could not be copied out of the stack directory and stays beside the restored file",
+			append(args, "displaced", boundLog(dispRel, logNameBytes))...)
+		d.kept = d.kept || onlyCopy
+	}
 	return true
 }
 

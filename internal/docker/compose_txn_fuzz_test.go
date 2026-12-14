@@ -5,6 +5,7 @@ package docker
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,9 +58,12 @@ const (
 // directory was retained, the retained directory holds exactly it, with its
 // journal, a marker and the backups as they were staged, and a second recovery
 // leaves that copy as it is. A restore moves the entry it replaces aside, and
-// the copy stays only when it held none of the file's states, with a warning
-// naming it: no displaced entry exists without one, and a second recovery
-// leaves them as they are. Nothing may panic.
+// the copy is kept only when it held none of the file's states, with a warning
+// naming it: it is moved into the retained operation's displaced/ directory,
+// with a sidecar that matches it, and no regular displaced file is left in the
+// stack of an operation that was retained. A displaced entry that is not a
+// regular file stays in the stack, with a warning naming it, and a second
+// recovery leaves it as it is. Nothing may panic.
 func FuzzRecoverComposeTxn(f *testing.F) {
 	// Every input runs in a fresh directory that is removed right after, so a
 	// durability sync only makes the run wait for the disk (on a NAS or a CI
@@ -157,6 +161,11 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 		}, journal)
 		if kept == nil {
 			return
+		}
+		for path, content := range displaced {
+			if content != "dir" {
+				t.Fatalf("a regular displaced file %s stayed in the stack of a settled operation\njournal: %q", path, journal)
+			}
 		}
 		(&ComposeManager{stacksDir: stacks, txnDir: txnDir}).RecoverComposeTxns()
 		if again := txnFuzzDisplaced(t, stacks, "", journal); !maps.Equal(again, displaced) {
@@ -404,6 +413,10 @@ func txnFuzzCheckRetained(t *testing.T, retained string, backups map[string]stri
 		t.Fatal(err)
 	}
 	for _, f := range files {
+		if f.Name() == txnDisplacedKeepDir && f.IsDir() {
+			txnFuzzCheckKept(t, filepath.Join(op, f.Name()), journal)
+			continue
+		}
 		if !want[f.Name()] {
 			t.Fatalf("the retained operation directory holds an unexpected %s\njournal: %q", f.Name(), journal)
 		}
@@ -424,6 +437,42 @@ func txnFuzzCheckRetained(t *testing.T, retained string, backups map[string]stri
 		t.Fatalf("the retained directory has no valid marker\njournal: %q", journal)
 	}
 	return txnFuzzTree(t, retained)
+}
+
+// txnFuzzCheckKept checks the kept copies of a retained operation: each is a
+// regular file named by a slot with a sidecar that says which stack file it
+// came from and holds the copy's hash and length, and there is no file besides.
+func txnFuzzCheckKept(t *testing.T, dir string, journal []byte) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copies := map[string]bool{}
+	for _, e := range entries {
+		if slot, ok := strings.CutSuffix(e.Name(), txnDisplacedSidecar); ok {
+			copies[slot] = true
+		}
+	}
+	for _, e := range entries {
+		slot := strings.TrimSuffix(e.Name(), txnDisplacedSidecar)
+		if !copies[slot] || !e.Type().IsRegular() {
+			t.Fatalf("the kept copies hold an unexpected %s (%v)\njournal: %q", e.Name(), e.Type(), journal)
+		}
+		if e.Name() == slot {
+			continue
+		}
+		var meta displacedCopy
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil || json.Unmarshal(data, &meta) != nil {
+			t.Fatalf("the sidecar %s is not readable: %v %q\njournal: %q", e.Name(), err, data, journal)
+		}
+		body, err := os.ReadFile(filepath.Join(dir, slot))
+		sum := sha256.Sum256(body)
+		if err != nil || meta.Size != int64(len(body)) || meta.SHA256 != hex.EncodeToString(sum[:]) {
+			t.Fatalf("the kept copy %s does not match its sidecar %+v: %v\njournal: %q", slot, meta, err, journal)
+		}
+	}
 }
 
 // txnFuzzSnapshot records every entry under world except the stacks directory,

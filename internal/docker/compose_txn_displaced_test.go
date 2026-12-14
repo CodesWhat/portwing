@@ -100,9 +100,10 @@ func TestRecoveryKeepsAFileSavedBetweenClassifyAndRestore(t *testing.T) {
 	requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
 	requireStackFile(t, stacks, ".env.drydock", "OLD=1\n")
 	requireNoStackFile(t, stacks, "a/b/c.conf")
-	requireDisplaced(t, app, map[string]string{"conf": "workload save\n", "a/b": "workload created\n"})
-	requireRetired(t, state, logs, "was changed while the update was being undone", "stack=app", "file=conf/keep.txt", "file=a/b/c.conf", "displaced=conf/"+displacedPrefix)
-	if left := stagedTempFiles(t, app); len(left) != len(displacedIn(t, app)) {
+	requireNoDisplaced(t, app)
+	requireKeptCopies(t, state, map[string]string{"conf/keep.txt": "workload save\n", "a/b/c.conf": "workload created\n"})
+	requireRetired(t, state, logs, "was changed while the update was being undone", "stack=app", "file=conf/keep.txt", "file=a/b/c.conf", "retained="+filepath.Join(state, txnRetainedDirName)+string(filepath.Separator))
+	if left := stagedTempFiles(t, app); len(left) != 0 {
 		t.Fatalf("temp files left: %v", left)
 	}
 }
@@ -318,7 +319,8 @@ func TestRecoveryFinishesAFileMovedAsideBeforeACrash(t *testing.T) {
 		journalManager(stacks, state)
 		requireNoStackFile(t, stacks, "a/b/c.conf")
 		requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
-		requireDisplaced(t, filepath.Join(stacks, "app"), map[string]string{"a/b": "workload created\n"})
+		requireNoDisplaced(t, filepath.Join(stacks, "app"))
+		requireKeptCopies(t, state, map[string]string{"a/b/c.conf": "workload created\n"})
 		requireRetired(t, state, logs, "was changed while the update was being undone", "file=a/b/c.conf")
 	})
 }
@@ -388,7 +390,8 @@ func TestRestoreWithoutHardLinksStillKeepsTheSave(t *testing.T) {
 	journalManager(stacks, state)
 	requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
 	requireStackFile(t, stacks, "compose.yaml", "old compose\n")
-	requireDisplaced(t, filepath.Join(stacks, "app"), map[string]string{"conf": "workload save\n"})
+	requireNoDisplaced(t, filepath.Join(stacks, "app"))
+	requireKeptCopies(t, state, map[string]string{"conf/keep.txt": "workload save\n"})
 	requireRetired(t, state, logs, "file=conf/keep.txt")
 }
 
