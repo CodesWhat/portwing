@@ -100,9 +100,21 @@ edge mode, when the controller WebSocket is disconnected.
   "agentId": "0123456789abcdef0123456789abcdef",
   "agentName": "my-server",
   "capabilities": ["compose", "exec", "metrics", "events", "dd:container-sync", "dd:container-event", "dd:logs", "dd:request-timeout", "event-replay"],
-  "v3": true
+  "v3": true,
+  "compose": {
+    "version": "v5.8.1",
+    "composeGo": "v2.17.3",
+    "sandbox": { "mode": "auto", "active": true, "abi": 4 }
+  }
 }
 ```
+
+`compose` is the host Compose state. `version` is the Compose version and
+`composeGo` the compose-go version read from the binary's build info (either is
+left out when it can't be read). `sandbox` is the `COMPOSE_SANDBOX` state:
+`mode`, whether it is `active`, `partial` when Landlock can't confine truncate
+(ABI 1 and 2), the Landlock `abi`, and a `reason` when it isn't active. See
+[Configuration](/configuration) for `COMPOSE_VERSION_CHECK` and `COMPOSE_SANDBOX`.
 
 `agentId` is the audience that Ed25519 signature version 3 binds to. It is
 generated once and persisted, unless `AGENT_ID` overrides it, and matches

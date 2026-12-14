@@ -191,9 +191,11 @@ Portwing talks to the Docker daemon over the Unix socket only — there is no `D
 
 Duration settings require integer seconds. Empty values use the defaults;
 malformed or out-of-range values stop startup and name the setting. Other
-integers and booleans don't work that way: a malformed value (for example
+integers and booleans mostly don't work that way: a malformed value (for example
 `MAX_STREAM_SESSIONS=abc` or `ALLOW_UNAUTHENTICATED=maybe`) silently falls back
-to the setting's default. The upper
+to the setting's default. The exceptions are `DISABLE_EXEC`, `DISABLE_COMPOSE`,
+`COMPOSE_VERSION_CHECK`, `COMPOSE_SANDBOX` and `COMPOSE_SSH_AGENT`, which stop
+startup on an invalid value. The upper
 bound also cannot exceed the platform's integer maximum (`2147483647` on
 32-bit builds).
 

@@ -281,6 +281,45 @@ components:
           items:
             type: string
           example: ["compose", "exec", "metrics", "events", "dd:container-sync", "dd:container-event", "dd:logs", "dd:request-timeout"]
+        compose:
+          type: object
+          description: >
+            Host Compose state. Present when the agent has Compose
+            information to report.
+          properties:
+            version:
+              type: string
+              description: Compose version from its own version output.
+              example: "v5.8.1"
+            composeGo:
+              type: string
+              description: >
+                compose-go version read from the Compose binary's Go build
+                info. Left out when it can't be read (a non-Go or stripped
+                binary, or an unresolvable path).
+              example: "v2.17.3"
+            sandbox:
+              type: object
+              description: The `COMPOSE_SANDBOX` state.
+              required: [mode, active]
+              properties:
+                mode:
+                  type: string
+                  enum: [auto, required, off]
+                active:
+                  type: boolean
+                  description: Whether Compose runs under the Landlock sandbox.
+                partial:
+                  type: boolean
+                  description: >
+                    True when Landlock ABI 1 or 2 confines reads but can't
+                    confine truncate.
+                abi:
+                  type: integer
+                  description: Landlock ABI version the kernel reports.
+                reason:
+                  type: string
+                  description: Why the sandbox isn't active, when it isn't.
 
     ComposeRequest:
       type: object
