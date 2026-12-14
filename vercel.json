@@ -5,5 +5,97 @@
       "**": false,
       "main": true
     }
-  }
+  },
+  "redirects": [
+    {
+      "source": "/:version(v\\d+\\.\\d+)",
+      "destination": "/docs/:version",
+      "permanent": true
+    },
+    {
+      "source": "/:version(v\\d+\\.\\d+)/:path*",
+      "destination": "/docs/:version/:path*",
+      "permanent": true
+    },
+    {
+      "source": "/api-reference",
+      "destination": "/docs/api-reference",
+      "permanent": true
+    },
+    {
+      "source": "/audit-logging",
+      "destination": "/docs/audit-logging",
+      "permanent": true
+    },
+    {
+      "source": "/authentication",
+      "destination": "/docs/authentication",
+      "permanent": true
+    },
+    {
+      "source": "/competitive-landscape",
+      "destination": "/docs/competitive-landscape",
+      "permanent": true
+    },
+    {
+      "source": "/configuration",
+      "destination": "/docs/configuration",
+      "permanent": true
+    },
+    {
+      "source": "/connection-modes",
+      "destination": "/docs/connection-modes",
+      "permanent": true
+    },
+    {
+      "source": "/drydock-integration",
+      "destination": "/docs/drydock-integration",
+      "permanent": true
+    },
+    {
+      "source": "/getting-started",
+      "destination": "/docs/getting-started",
+      "permanent": true
+    },
+    {
+      "source": "/installation",
+      "destination": "/docs/installation",
+      "permanent": true
+    },
+    {
+      "source": "/mcp-server",
+      "destination": "/docs/mcp-server",
+      "permanent": true
+    },
+    {
+      "source": "/migrating-from-watchtower",
+      "destination": "/docs/migrating-from-watchtower",
+      "permanent": true
+    },
+    {
+      "source": "/observability",
+      "destination": "/docs/observability",
+      "permanent": true
+    },
+    {
+      "source": "/security-model",
+      "destination": "/docs/security-model",
+      "permanent": true
+    },
+    {
+      "source": "/stability-policy",
+      "destination": "/docs/stability-policy",
+      "permanent": true
+    },
+    {
+      "source": "/standalone-mode",
+      "destination": "/docs/standalone-mode",
+      "permanent": true
+    },
+    {
+      "source": "/verification",
+      "destination": "/docs/verification",
+      "permanent": true
+    }
+  ]
 }
