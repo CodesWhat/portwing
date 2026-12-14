@@ -135,6 +135,13 @@ type stackChange struct {
 	// they existed has neither, and recovery restores nothing it can't verify.
 	Hashed  bool   `json:"hashed,omitempty"`
 	Applied string `json:"applied,omitempty"`
+	// AppliedSize is the length of the content Applied hashes, and BackupSize the
+	// length of the backup. Recovery compares them with the length of the file it
+	// finds before it hashes anything, so a file of any other length is known to
+	// be someone else's without being read. nil in a journal from a build that
+	// didn't record them, which recovery hashes as it always did.
+	AppliedSize *int64 `json:"appliedSize,omitempty"`
+	BackupSize  *int64 `json:"backupSize,omitempty"`
 }
 
 const (
@@ -242,6 +249,9 @@ func (j *txnJournal) validate() error {
 		}
 		if c.Backup != "" && (!txnBackupRe.MatchString(c.Backup) || c.Restore == "") {
 			return errors.New("a backup is named outside the operation directory or has no restore file")
+		}
+		if (c.AppliedSize != nil && *c.AppliedSize < 0) || (c.BackupSize != nil && *c.BackupSize < 0) {
+			return errors.New("a recorded file size is negative")
 		}
 	}
 	for _, d := range j.Dirs {
@@ -807,6 +817,8 @@ func (t *stackTxn) plan(files []txnFile) error {
 		if f.staged {
 			sum := sha256.Sum256(f.data)
 			c.Applied = hex.EncodeToString(sum[:])
+			size := int64(len(f.data))
+			c.AppliedSize = &size
 		}
 		info, err := t.root.Lstat(filepath.Join(t.own, f.rel))
 		if err == nil {
@@ -1065,6 +1077,7 @@ func (t *stackTxn) saveBackup(c *stackChange) (err error) {
 		return err
 	}
 	t.bytes += n
+	c.BackupSize = &n
 	return nil
 }
 
@@ -1559,20 +1572,35 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 		chain := chains[rel]
 		first := j.Changes[chain[0]]
 		states := make([]fileState, 0, len(chain)+1)
+		// sizes[k] is the length of states[k], nil when the journal doesn't say.
+		sizes := make([]*int64, 0, len(chain)+1)
 		if first.Backup == "" {
 			states = append(states, fileState{})
+			sizes = append(sizes, nil)
 		} else {
 			h, err := hashBackup(opDir, first.Backup)
 			if err != nil {
 				return p, err
 			}
 			states = append(states, fileState{true, h})
+			sizes = append(sizes, first.BackupSize)
 		}
 		for _, i := range chain {
 			c := j.Changes[i]
 			states = append(states, fileState{c.Staged != "", c.Applied})
+			sizes = append(sizes, c.AppliedSize)
 		}
-		sum, present, err := hashPinnedFile(pin, rel)
+		// A file whose length is none of the lengths of the states it can be in
+		// is someone else's, and isn't read.
+		plausible := func(size int64) bool {
+			for k, st := range states {
+				if st.present && (sizes[k] == nil || *sizes[k] == size) {
+					return true
+				}
+			}
+			return false
+		}
+		sum, present, err := hashPinnedFileIf(pin, rel, plausible)
 		if err != nil {
 			return p, err
 		}
@@ -1628,19 +1656,38 @@ func classifyOpenError(err error) (sum string, present bool, _ error) {
 	return "", false, err
 }
 
+// txnHashRead wraps the reader a stack file is hashed through, a variable so
+// tests can count what recovery reads.
+var txnHashRead = func(f *os.File) io.Reader { return f }
+
 // hashPinnedFile returns the hex SHA-256 of rel below the pinned directory.
 // present is false for a file that isn't there. Anything that is positively not
 // the transaction's regular file (a link, a directory, a special file, more than
 // a backup can hold) reads as content nobody journaled, never as an error; a
 // failure that doesn't say what is there (see classifyOpenError) is one.
 func hashPinnedFile(pin *os.File, rel string) (sum string, present bool, err error) {
+	return hashPinnedFileIf(pin, rel, nil)
+}
+
+// hashPinnedFileIf is hashPinnedFile that reads the file only when plausible
+// says its length could be one of the states the journal knows. A file of any
+// other length is "other" without being read, so a large file someone else
+// wrote costs a stat, not a hash. A nil plausible hashes every file.
+func hashPinnedFileIf(pin *os.File, rel string, plausible func(size int64) bool) (sum string, present bool, err error) {
 	f, err := txnOpenPinned(pin, rel)
 	if err != nil {
 		return classifyOpenError(err)
 	}
 	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return "", false, err
+	}
+	if size := info.Size(); size > txnMaxBackupFile || (plausible != nil && !plausible(size)) {
+		return "other", true, nil
+	}
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, txnMaxBackupFile+1))
+	n, err := io.Copy(h, io.LimitReader(txnHashRead(f), txnMaxBackupFile+1))
 	if err != nil {
 		return "", false, err
 	}

@@ -3,7 +3,9 @@
 package docker
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -138,5 +140,147 @@ func TestRecoveryReadsAWrongTypeOfFileAsChanged(t *testing.T) {
 			journalManager(stacks, state)
 			requireKept(t, state, logs, "nothing restored", "conf/keep.txt")
 		})
+	}
+}
+
+// countHashed records how many bytes recovery reads from each stack file it
+// hashes, keyed by the file's base name.
+func countHashed(t *testing.T) map[string]int64 {
+	t.Helper()
+	read := map[string]int64{}
+	orig := txnHashRead
+	txnHashRead = func(f *os.File) io.Reader {
+		return countingReader{r: f, n: func(k int) { read[filepath.Base(f.Name())] += int64(k) }}
+	}
+	t.Cleanup(func() { txnHashRead = orig })
+	return read
+}
+
+type countingReader struct {
+	r io.Reader
+	n func(int)
+}
+
+func (c countingReader) Read(p []byte) (int, error) {
+	k, err := c.r.Read(p)
+	c.n(k)
+	return k, err
+}
+
+func readJournalChanges(t *testing.T, state string) []stackChange {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(state, composeTxnDirName, opDirs(t, state)[0], txnJournalName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var j txnJournal
+	if err := json.Unmarshal(data, &j); err != nil {
+		t.Fatal(err)
+	}
+	return j.Changes
+}
+
+// The journal records the length of what each change writes and of each backup.
+func TestJournalRecordsFileSizes(t *testing.T) {
+	_, state := crashApplied(t)
+	// rel -> per change, in order: applied size, backup size; -1 for none. The
+	// env file is written with the upload and removed by a second plan, so its
+	// removal backs up what the first wrote.
+	want := map[string][][2]int64{
+		"compose.yaml":  {{int64(len("new compose\n")), int64(len("old compose\n"))}},
+		"conf/keep.txt": {{int64(len("new keep\n")), int64(len("old keep\n"))}},
+		"a/b/c.conf":    {{int64(len("created\n")), -1}},
+		".env.drydock":  {{int64(len("NEW=\"1\"\n")), int64(len("OLD=1\n"))}, {-1, int64(len("NEW=\"1\"\n"))}},
+	}
+	seen := map[string]int{}
+	for _, c := range readJournalChanges(t, state) {
+		w, ok := want[c.Rel]
+		if !ok || seen[c.Rel] >= len(w) {
+			t.Fatalf("unexpected change %q", c.Rel)
+		}
+		pair := w[seen[c.Rel]]
+		seen[c.Rel]++
+		for i, got := range []*int64{c.AppliedSize, c.BackupSize} {
+			switch {
+			case pair[i] < 0 && got != nil:
+				t.Fatalf("%s has size %d at %d, want none", c.Rel, *got, i)
+			case pair[i] >= 0 && (got == nil || *got != pair[i]):
+				t.Fatalf("%s size[%d] is not %d (recorded: %v)", c.Rel, i, pair[i], got != nil)
+			}
+		}
+	}
+	for rel, w := range want {
+		if seen[rel] != len(w) {
+			t.Fatalf("saw %d changes of %s, want %d", seen[rel], rel, len(w))
+		}
+	}
+}
+
+// A file whose length is neither the update's nor the original's is someone
+// else's, and recovery doesn't read it.
+func TestRecoveryDoesNotHashAFileOfAnotherLength(t *testing.T) {
+	stacks, state := crashApplied(t)
+	writeStackFile(t, stacks, "compose.yaml", strings.Repeat("x", 1<<20))
+	read := countHashed(t)
+	logs := captureWarnings(t)
+	journalManager(stacks, state)
+	requireKept(t, state, logs, "nothing restored", "compose.yaml")
+	if got := read["compose.yaml"]; got != 0 {
+		t.Fatalf("read %d bytes of a file whose length matches nothing", got)
+	}
+	// The files whose lengths do match are still hashed.
+	if read["keep.txt"] == 0 {
+		t.Fatalf("a file of a matching length was not read: %v", read)
+	}
+}
+
+// A file of the right length with other content is read, and found different.
+func TestRecoveryHashesAFileOfAMatchingLength(t *testing.T) {
+	stacks, state := crashApplied(t)
+	writeStackFile(t, stacks, "compose.yaml", "xxx compose\n")
+	read := countHashed(t)
+	logs := captureWarnings(t)
+	journalManager(stacks, state)
+	requireKept(t, state, logs, "nothing restored", "compose.yaml")
+	if got := read["compose.yaml"]; got != int64(len("xxx compose\n")) {
+		t.Fatalf("read %d bytes, want the whole file", got)
+	}
+}
+
+// A journal from a build that recorded no lengths is hashed as it always was.
+func TestRecoveryHashesEveryFileOfAJournalWithoutSizes(t *testing.T) {
+	stacks, state := crashApplied(t)
+	stripJournalFields(t, state, "appliedSize", "backupSize")
+	writeStackFile(t, stacks, "compose.yaml", strings.Repeat("x", 1<<20))
+	read := countHashed(t)
+	logs := captureWarnings(t)
+	journalManager(stacks, state)
+	requireKept(t, state, logs, "nothing restored", "compose.yaml")
+	if got := read["compose.yaml"]; got != 1<<20 {
+		t.Fatalf("read %d bytes, want all %d", got, 1<<20)
+	}
+}
+
+// And such a journal still settles the cases it did before.
+func TestRecoveryOfAJournalWithoutSizesStillRestoresAMix(t *testing.T) {
+	stacks, state := crashApplied(t)
+	stripJournalFields(t, state, "appliedSize", "backupSize")
+	revertCompose(t, stacks)
+	logs := captureWarnings(t)
+	journalManager(stacks, state)
+	requireStackFile(t, stacks, "compose.yaml", "old compose\n")
+	requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
+	requireRetired(t, state, logs)
+}
+
+func TestJournalWithANegativeSizeIsNotUsed(t *testing.T) {
+	bad := int64(-1)
+	j := &txnJournal{Version: txnJournalVersion, Own: "app", Changes: []stackChange{{Rel: "x", AppliedSize: &bad}}}
+	if err := j.validate(); err == nil {
+		t.Fatal("a negative applied size was accepted")
+	}
+	j.Changes[0] = stackChange{Rel: "x", Backup: "0001.bak", Restore: ".r", BackupSize: &bad}
+	if err := j.validate(); err == nil {
+		t.Fatal("a negative backup size was accepted")
 	}
 }
