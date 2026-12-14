@@ -1717,6 +1717,9 @@ func (cm *ComposeManager) commandFor(ctx context.Context, req ComposeRequest, pl
 	if plan.labelMode && (!labelModeOps[req.Operation] || plan.projectName == "") {
 		return nil, fmt.Errorf("compose operation %q can't run by project label", req.Operation)
 	}
+	if plan.labelMode && req.RemoveVolumes {
+		return nil, errors.New("label mode never removes volumes")
+	}
 
 	var args []string
 
