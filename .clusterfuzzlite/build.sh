@@ -124,6 +124,8 @@ build_fuzzer internal/config FuzzSourceAllowlistAdmits
 build_fuzzer internal/generic FuzzGenericFilterLabels
 build_fuzzer internal/generic FuzzGenericContainerLogsQuery
 build_fuzzer internal/docker FuzzIsExecRoute
+build_fuzzer internal/docker FuzzIsLibpodRoute
+build_fuzzer internal/docker FuzzStripAPIVersion
 build_fuzzer internal/server FuzzReadonlyAllowed
 build_fuzzer internal/edge FuzzExecDemuxer
 build_fuzzer internal/config FuzzParseHostAllowlist
