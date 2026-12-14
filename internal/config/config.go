@@ -86,6 +86,11 @@ type Config struct {
 	// For installs without Sockguard; both default to false.
 	DisableExec    bool
 	DisableCompose bool
+	// ComposeVersionCheck (COMPOSE_VERSION_CHECK) is "warn" (default), which
+	// logs the host Compose's compose-go version at startup, or "require",
+	// which also refuses compose operations when that version is outside the
+	// tested range or unknown.
+	ComposeVersionCheck string
 	// PreAuthBodyBudget (PREAUTH_BODY_BUDGET_BYTES) is the agent-wide pool of
 	// bytes unauthenticated signed requests may reserve for buffering their
 	// bodies before verification; one source may hold at most 1/4 of it. Zero
@@ -336,6 +341,11 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	composeVersionCheck, err := parseComposeVersionCheck(os.Getenv("COMPOSE_VERSION_CHECK"))
+	if err != nil {
+		return nil, err
+	}
+
 	cfg := &Config{
 		DrydockURL:                 drydockURL,
 		Token:                      token,
@@ -364,13 +374,14 @@ func Load() (*Config, error) {
 
 		SignatureV3Unavailable: v3Reason,
 
-		LogLevel:          getEnv("LOG_LEVEL", "info"),
-		SkipDFCollection:  getEnvBool("SKIP_DF_COLLECTION", false),
-		MaxStreamSessions: getEnvInt("MAX_STREAM_SESSIONS", 100),
-		MaxExecSessions:   getEnvInt("MAX_EXEC_SESSIONS", 100),
-		DisableExec:       disableExec,
-		DisableCompose:    disableCompose,
-		PreAuthBodyBudget: getEnvInt64("PREAUTH_BODY_BUDGET_BYTES", 128<<20),
+		LogLevel:            getEnv("LOG_LEVEL", "info"),
+		SkipDFCollection:    getEnvBool("SKIP_DF_COLLECTION", false),
+		MaxStreamSessions:   getEnvInt("MAX_STREAM_SESSIONS", 100),
+		MaxExecSessions:     getEnvInt("MAX_EXEC_SESSIONS", 100),
+		DisableExec:         disableExec,
+		DisableCompose:      disableCompose,
+		ComposeVersionCheck: composeVersionCheck,
+		PreAuthBodyBudget:   getEnvInt64("PREAUTH_BODY_BUDGET_BYTES", 128<<20),
 
 		Adapter: getEnv("ADAPTER", "drydock"),
 
@@ -655,6 +666,18 @@ func getEnvBoolStrict(key string, fallback bool) (bool, error) {
 		return false, fmt.Errorf("%s: invalid boolean %q (use true or false)", key, val)
 	}
 	return b, nil
+}
+
+// parseComposeVersionCheck validates COMPOSE_VERSION_CHECK. Empty means warn.
+func parseComposeVersionCheck(val string) (string, error) {
+	switch v := strings.ToLower(strings.TrimSpace(val)); v {
+	case "":
+		return "warn", nil
+	case "warn", "require":
+		return v, nil
+	default:
+		return "", fmt.Errorf("COMPOSE_VERSION_CHECK: invalid value %q (use warn or require)", strings.TrimSpace(val))
+	}
 }
 
 // DisabledCapabilities lists the capability names the operator switched off

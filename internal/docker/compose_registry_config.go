@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -361,12 +362,35 @@ func mustMarshalDecoded(v any) []byte {
 
 // operatorDockerConfigDir returns the directory the Docker CLI reads its
 // config from in the agent's own environment.
+//
+// The result is always absolute, so the config the agent inspects is the one
+// Compose reads: a relative DOCKER_CONFIG is taken against the agent's working
+// directory (buildEnv passes the absolute value on, because a Compose started
+// in the stack directory would otherwise resolve it there), and with HOME unset
+// the account's home from the user database is used, as Docker does. It is ""
+// when neither can be found.
 func operatorDockerConfigDir() string {
 	if dir := os.Getenv("DOCKER_CONFIG"); dir != "" {
-		return dir
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return ""
+		}
+		return abs
 	}
-	if home, err := os.UserHomeDir(); err == nil {
+	if home := accountHomeDir(); home != "" {
 		return filepath.Join(home, ".docker")
+	}
+	return ""
+}
+
+// accountHomeDir returns $HOME, or the home directory the user database lists
+// for the agent's uid when HOME is unset.
+func accountHomeDir() string {
+	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
+		return home
+	}
+	if u, err := user.Current(); err == nil && filepath.IsAbs(u.HomeDir) {
+		return u.HomeDir
 	}
 	return ""
 }

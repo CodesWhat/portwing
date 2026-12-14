@@ -5,6 +5,7 @@ package docker
 import (
 	"encoding/json"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -35,14 +36,21 @@ func TestOperatorConfigMarshal_PanicsOnUndecodedAuthEntry(t *testing.T) {
 	op.marshal()
 }
 
+// With HOME unset Docker falls back to the account's home from the user
+// database, so the agent does too. Only an account with no usable home gives
+// no config dir.
 func TestOperatorDockerConfigDir_NoHomeDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("home lookup uses USERPROFILE on windows")
 	}
 	t.Setenv("DOCKER_CONFIG", "")
 	t.Setenv("HOME", "")
-	if got := operatorDockerConfigDir(); got != "" {
-		t.Fatalf("operatorDockerConfigDir = %q, want empty with no DOCKER_CONFIG and no home", got)
+	want := ""
+	if u, err := user.Current(); err == nil && filepath.IsAbs(u.HomeDir) {
+		want = filepath.Join(u.HomeDir, ".docker")
+	}
+	if got := operatorDockerConfigDir(); got != want {
+		t.Fatalf("operatorDockerConfigDir = %q, want %q with no DOCKER_CONFIG and no HOME", got, want)
 	}
 }
 

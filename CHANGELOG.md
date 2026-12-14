@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `COMPOSE_VERSION_CHECK=warn|require` (default `warn`) checks the host Compose's compose-go version, read from the binary's Go build info without running it (from the plugin the docker CLI would load, and again whenever that file changes), against the v2.17.x the compose input guard is tested with. `warn` logs both versions at startup; `require` refuses compose operations outside that range or when the version is unknown. `/_portwing/info` reports them under `compose`.
 - A fuzz target now drives the `container_logs` log tail decoder with arbitrary multiplexed and raw streams. It checks against an independent reference model built from the decoded frames that the kept lines are the newest ones in order, that no line, line count or total size exceeds its bound, that `truncated` is set exactly when a line was dropped or cut, and that only a short frame header or payload produces an error. It runs in every fuzz tier and in ClusterFuzzLite.
 
 ### Changed

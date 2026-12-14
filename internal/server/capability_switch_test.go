@@ -14,6 +14,7 @@ import (
 	"github.com/codeswhat/portwing/internal/adapter/drydock"
 	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/config"
+	"github.com/codeswhat/portwing/internal/docker"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
 
@@ -254,5 +255,34 @@ func TestInfoOmitsDisabledCapabilities(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type hostInfoCompose struct{ composeExecutor }
+
+func (hostInfoCompose) HostInfo() docker.ComposeHost {
+	return docker.ComposeHost{Version: "5.8.1", ComposeGo: "v2.17.0"}
+}
+
+func TestInfoReportsComposeHostVersions(t *testing.T) {
+	t.Parallel()
+	s := newCapabilityServer(t, func(*config.Config) {})
+	s.compose = hostInfoCompose{s.compose}
+	rec := serve(s, http.MethodGet, "/_portwing/info", "", nil)
+	var body struct {
+		Compose docker.ComposeHost `json:"compose"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Compose.Version != "5.8.1" || body.Compose.ComposeGo != "v2.17.0" {
+		t.Fatalf("compose = %+v", body.Compose)
+	}
+
+	off := newCapabilityServer(t, func(c *config.Config) { c.DisableCompose = true })
+	off.compose = hostInfoCompose{off.compose}
+	rec = serve(off, http.MethodGet, "/_portwing/info", "", nil)
+	if strings.Contains(rec.Body.String(), `"compose":`) {
+		t.Fatalf("info reports compose versions with compose disabled: %s", rec.Body)
 	}
 }
