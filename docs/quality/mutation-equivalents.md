@@ -303,3 +303,4 @@ The five survivors: `compose_txn.go` `hashPinnedFile` (`+1` on the read limit,
 | Location | Mutant | Why |
 | --- | --- | --- |
 | compose_txn.go `planRecovery`, `make([]fileState, 0, len(chain)+1)` | ARITHMETIC_BASE | Capacity hint. A chain always has at least one change, so `len(chain)-1` is never negative, and the slice grows by `append` either way |
+| compose_txn.go `planRecovery`, `else if pos > 0` | CONDITIONALS_BOUNDARY | `pos > 0` against `>= 0`. At `pos == 0` the loop over `chain[:0]` has nothing to mark, so the plan is the same |
