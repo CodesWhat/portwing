@@ -209,7 +209,7 @@ Known differences from Docker:
 - `GET /system/df` comes back in Podman's older response shape. Portwing proxies it as is, so a controller that expects the current Docker shape may not parse it.
 - Event attributes differ. A `die` event reports the exit code as `containerExitCode` rather than `exitCode`; Portwing reads both. Podman adds its own attributes (for example `podId` and `PODMAN_SYSTEMD_UNIT`) that Portwing ignores.
 - Compose through `docker-compose` against the Podman socket is untested, and so is the Landlock sandbox around compose on Podman. Treat both as unsupported for now.
-- Only the Docker-compatible API is supported. Podman's native `/libpod` routes aren't part of what Portwing's own features use.
+- Only the Docker-compatible API is served. The proxy refuses Podman's native `/libpod` API in both modes with `403` and `code: "unsupported_api"`. See [Docker-compatible API only](/security-model#docker-compatible-api-only).
 
 CI runs inventory, events (start and die with the exit code), exec and proxied `/version` and `/system/df` against a real rootful Podman socket in the "Integration (rootful Podman)" job. Rootless Podman and the socket auto-detect order aren't exercised there: the runner also has Docker, which auto-detect prefers, so the job sets `DOCKER_SOCKET` explicitly and the detect order is covered by a unit test.
 
