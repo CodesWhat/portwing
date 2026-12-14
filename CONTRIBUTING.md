@@ -105,6 +105,8 @@ go test -run=^$ -fuzz=^FuzzProxyConnectExchange$ -fuzztime=5s ./internal/edge/
 go test -run=^$ -fuzz=^FuzzEventStreamDecode$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzRegistryServer$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzLoadOrCreateAgentID$ -fuzztime=5s ./internal/auth/
+go test -run=^$ -fuzz=^FuzzServeExportQuery$ -fuzztime=5s ./internal/audit/
+go test -run=^$ -fuzz=^FuzzValidateEnrollCode$ -fuzztime=5s ./internal/config/
 ```
 
 Every target ships a committed seed corpus under
