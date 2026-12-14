@@ -496,6 +496,11 @@ func TestPendingRefusalCoversTheStackItsAncestorsAndDescendants(t *testing.T) {
 	// lock chain: its exclusive lock, the one the ancestor's request would
 	// otherwise be racing for, is taken during the restore.
 	release()
+	// A mix of original and applied files is restored: take the created file
+	// away, as it was before, so keep.txt is still applied and gets restored.
+	if err := os.Remove(filepath.Join(stacks, "app", "conf", "added.txt")); err != nil {
+		t.Fatal(err)
+	}
 	heldDuringRestore := false
 	setTxnFsync(t, func(f *os.File) error {
 		if !heldDuringRestore && strings.Contains(f.Name(), ".portwing-r") {
@@ -579,7 +584,13 @@ func TestRestoreRecreatesAMissingInteriorParent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	journalManager(stacks, state)
+	// Recovery would leave a stack with a missing file alone (it is not in
+	// either state), so the restore itself is driven the way a live rollback
+	// runs it.
+	dir, j := readTxnJournal(t, state)
+	if !undoTxn(gapsPinned(t, app), dir, &j, false) {
+		t.Fatal("the restore failed")
+	}
 
 	info, err := os.Stat(filepath.Join(app, "conf", "keep.txt"))
 	if err != nil {
@@ -587,9 +598,6 @@ func TestRestoreRecreatesAMissingInteriorParent(t *testing.T) {
 	}
 	if got := readText(t, filepath.Join(app, "conf", "keep.txt")); got != "old keep\n" || info.Mode().Perm() != 0o644 {
 		t.Fatalf("keep.txt = %q mode %v", got, info.Mode().Perm())
-	}
-	if len(opDirs(t, state)) != 0 {
-		t.Fatalf("op dirs = %v", opDirs(t, state))
 	}
 }
 
@@ -772,7 +780,8 @@ func replaceTree(t *testing.T, dir, copy string) {
 
 // K9: the journal says applying through the launch and is promoted once the
 // process has started. A crash before the start or after it, before the
-// promotion, rolls back on the next start.
+// promotion, finds every file applied, so the next start keeps the new files
+// and retires the journal.
 func TestLaunchKeepsTheJournalApplyingUntilTheProcessHasStarted(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script")
@@ -782,13 +791,12 @@ func TestLaunchKeepsTheJournalApplyingUntilTheProcessHasStarted(t *testing.T) {
 		Operation: "up",
 		Files:     map[string]string{"compose.yaml": "services:\n  b:\n    image: new\n", "conf/keep.txt": "new keep\n"},
 	}
-	run := func(t *testing.T, crashStep string) (stacks, state string, before map[string]string, crashStacks, crashState string) {
+	run := func(t *testing.T, crashStep string) (stacks, state string, after map[string]string, crashStacks, crashState string) {
 		t.Helper()
 		cm, stack, _ := guardFixture(t, "services:\n  a:\n    image: old\n", map[string]string{"conf/keep.txt": "old keep\n"})
 		state = t.TempDir()
 		cm.WithTxnDir(state)
 		recordingCompose(t, cm)
-		before = txnTreeSnapshot(t, stack)
 		stacks = cm.stacksDir
 		crashStacks, crashState = filepath.Join(t.TempDir(), "stacks"), filepath.Join(t.TempDir(), "state")
 		states := map[string]string{}
@@ -812,12 +820,13 @@ func TestLaunchKeepsTheJournalApplyingUntilTheProcessHasStarted(t *testing.T) {
 		if left := opDirs(t, state); len(left) != 0 {
 			t.Fatalf("op dirs after the launch = %v", left)
 		}
-		return stacks, state, before, crashStacks, crashState
+		after = txnTreeSnapshot(t, stack)
+		return stacks, state, after, crashStacks, crashState
 	}
 
 	for name, step := range map[string]string{"before the start": "synced", "after the start, before the promotion": "promote"} {
-		t.Run("a crash "+name+" rolls back", func(t *testing.T) {
-			stacks, state, before, crashStacks, crashState := run(t, step)
+		t.Run("a crash "+name+" rolls forward", func(t *testing.T) {
+			stacks, state, after, crashStacks, crashState := run(t, step)
 			replaceTree(t, stacks, crashStacks)
 			replaceTree(t, state, crashState)
 			if j := journalStateAt(t, state); j != txnApplying {
@@ -825,7 +834,7 @@ func TestLaunchKeepsTheJournalApplyingUntilTheProcessHasStarted(t *testing.T) {
 			}
 			setTxnStep(t, func(string, string) {})
 			(&ComposeManager{stacksDir: stacks}).WithTxnDir(state)
-			requireSameTxnTree(t, txnTreeSnapshot(t, filepath.Join(stacks, "app")), before)
+			requireSameTxnTree(t, txnTreeSnapshot(t, filepath.Join(stacks, "app")), after)
 			if left := opDirs(t, state); len(left) != 0 {
 				t.Fatalf("op dirs after recovery = %v", left)
 			}

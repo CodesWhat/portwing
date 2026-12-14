@@ -123,7 +123,7 @@ func (w *inotifyOpens) drain() int {
 			return n
 		}
 		for off := 0; off < got; {
-			ev := (*unix.InotifyEvent)(unsafe.Pointer(&buf[off]))
+			ev := (*unix.InotifyEvent)(unsafe.Pointer(&buf[off])) //nolint:gosec // G103: inotify event ABI needs unsafe.Pointer
 			n++
 			off += unix.SizeofInotifyEvent + int(ev.Len)
 		}

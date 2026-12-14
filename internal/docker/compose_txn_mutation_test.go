@@ -282,7 +282,7 @@ func TestWriteStackFilesNeverReportsSuccessForAnUncommittedUpdate(t *testing.T) 
 func TestRetryTxnsFinishesEveryUnknownOperationDirectory(t *testing.T) {
 	stacks, state := journalFixture(t)
 	before := txnTreeSnapshot(t, stacks)
-	crashAt(t, journalManager(stacks, state), 10)
+	crashAt(t, journalManager(stacks, state), 6) // mid-apply: some files applied, some original
 	dirs := opDirs(t, state)
 	if len(dirs) != 1 {
 		t.Fatalf("op dirs after the crash = %v, want one", dirs)

@@ -117,7 +117,9 @@ func TestSyncHelpersRefuseAFIFOWithoutBlocking(t *testing.T) {
 // rewritten as applying and the directory holding it is synced.
 func TestRecoveryMakesTheApplyingMarkerDurableBeforeItsFirstWrite(t *testing.T) {
 	stacks, state := journalFixture(t)
-	crashMidApply(t, stacks, state)
+	// Past the created file, so a replaced one is already applied and has to be
+	// written back.
+	crashAtStep(t, journalManager(stacks, state), "applied", 1)
 
 	var log []string
 	opParent := filepath.Join(state, composeTxnDirName)

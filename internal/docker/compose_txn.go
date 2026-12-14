@@ -5,6 +5,7 @@ package docker
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -126,6 +127,13 @@ type stackChange struct {
 	// these and nothing else.
 	Staged  string `json:"staged,omitempty"`
 	Restore string `json:"restore,omitempty"`
+	// Hashed marks a change that records Applied. Applied is the hex SHA-256 of
+	// the content the transaction writes to Rel, empty when it removes the file.
+	// Both are journaled before the first file is touched, so recovery can tell
+	// the transaction's own write from one made after it. A journal from before
+	// they existed has neither, and recovery restores nothing it can't verify.
+	Hashed  bool   `json:"hashed,omitempty"`
+	Applied string `json:"applied,omitempty"`
 }
 
 const (
@@ -133,6 +141,11 @@ const (
 	txnJournalVersion = 2
 	txnApplying       = "applying"
 	txnCommitted      = "committed"
+	// txnRollingBack marks a journal whose live rollback has begun. It is made
+	// durable before the first file is restored, so recovery finishes the
+	// rollback instead of reading a stack with every file still applied as a
+	// completed update.
+	txnRollingBack = "rolling_back"
 	// composeTxnDirName is the directory under the state directory that holds
 	// one subdirectory per open transaction.
 	composeTxnDirName = "compose-txn"
@@ -733,6 +746,9 @@ func backupName(n int) string {
 type txnFile struct {
 	rel    string
 	staged bool
+	// data is the content a staged file gets. Its hash is journaled with the
+	// plan.
+	data []byte
 }
 
 // begin journals files, backs up what they replace, and arms the journal. The
@@ -778,7 +794,11 @@ func (t *stackTxn) plan(files []txnFile) error {
 		}
 	}
 	for _, f := range files {
-		c := stackChange{Rel: f.rel}
+		c := stackChange{Rel: f.rel, Hashed: true}
+		if f.staged {
+			sum := sha256.Sum256(f.data)
+			c.Applied = hex.EncodeToString(sum[:])
+		}
 		info, err := t.root.Lstat(filepath.Join(t.own, f.rel))
 		switch {
 		case err == nil:
@@ -1251,20 +1271,20 @@ func (t *stackTxn) rollback() {
 		t.finish()
 		return
 	}
-	if t.marked || t.uncertain {
-		// The decision may be on disk. Take it back, durably, before undoing
-		// anything, so a crash part-way through the undo isn't read as a
-		// committed update. When that can't be done the files and backups
-		// stay, and recovery decides from whatever the journal says.
-		if _, err := t.writeJournalState(txnApplying); err != nil {
-			slog.Error("could not take back a compose transaction's commit, its files and backups stay for recovery", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(err.Error()))
-			t.cm.markTxnPending(t.own, t.opDir)
-			t.finish()
-			return
-		}
-		t.marked, t.uncertain = false, false
+	// The intent to restore is made durable before the first file is touched. It
+	// also takes back a commit decision that may be on disk, so a crash
+	// part-way through the undo isn't read as a committed update, and it keeps a
+	// stack whose files are all still applied from being read as a completed
+	// update. When it can't be written the files and backups stay, and recovery
+	// decides from whatever the journal says.
+	if err := t.writeJournal(txnRollingBack); err != nil {
+		slog.Error("could not record a compose transaction's rollback, its files and backups stay for recovery", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(err.Error()))
+		t.cm.markTxnPending(t.own, t.opDir)
+		t.finish()
+		return
 	}
-	ok := undoTxn(t.pin, t.opDir, t.journal(txnApplying))
+	t.marked, t.uncertain = false, false
+	ok := undoTxn(t.pin, t.opDir, t.journal(txnRollingBack), false)
 	if ok {
 		txnStep("restored", t.opDir)
 		if err := retireOpDir(t.opDir); err != nil {
@@ -1306,12 +1326,33 @@ func (t *stackTxn) finish() {
 // file operation goes through a parent opened below it without following a
 // link, so a component a workload has redirected, within the stack or out of
 // it, stops the undo and leaves the journal in place.
-func undoTxn(pin *os.File, opDir string, j *txnJournal) bool {
+//
+// verify is set for recovery, which may run long after the update: the stack
+// is then decided as a whole, see planRecovery. A live rollback runs under the stack
+// lock right after the update, so it undoes every change.
+func undoTxn(pin *os.File, opDir string, j *txnJournal, verify bool) bool {
 	ok := true
 	gone := func(err error) bool { return err == nil || errors.Is(err, fs.ErrNotExist) }
 	if pin != nil {
+		var plan recoveryPlan
+		if verify {
+			var err error
+			if plan, err = planRecovery(pin, opDir, j); err != nil {
+				slog.Error("reading a compose stack file before restoring it failed", "error", applog.Sanitize(err.Error()))
+				return false
+			}
+			switch {
+			case len(plan.changed) > 0:
+				warnChangedSince(j.Own, plan.changed)
+			case plan.forward:
+				slog.Warn("compose stack files are at the interrupted update's revision, kept as they are; the containers may need a redeploy", "stack", applog.Sanitize(j.Own))
+			}
+		}
 		for i := j.Backed - 1; i >= 0; i-- {
 			c := j.Changes[i]
+			if verify && !plan.undo[i] {
+				continue
+			}
 			if c.Backup == "" {
 				if err := unlinkPinned(pin, c.Rel); !gone(err) {
 					slog.Error("removing a compose stack file failed", "file", applog.Sanitize(c.Rel), "error", applog.Sanitize(err.Error()))
@@ -1356,6 +1397,158 @@ func undoTxn(pin *os.File, opDir string, j *txnJournal) bool {
 		return false
 	}
 	return true
+}
+
+// recoveryPlan is the decision for a whole interrupted transaction. A file is
+// compared with what the transaction wrote (the journaled hash) and with what
+// it replaced (the backup), and the stack as a whole is decided first:
+//
+//  1. Any journaled file in neither state (changed, unhashable, over the
+//     hashing limit, a replaced file that is gone, a created file holding
+//     other content): someone else wrote the stack after the interrupted
+//     update. Nothing is restored and the changed files are logged.
+//  2. Otherwise, every file at its applied state (a removed file absent, a
+//     created or replaced one holding the applied content): the file phase
+//     completed, either in the original process or by another writer
+//     deploying the same revision. Nothing is restored, the files stay at the
+//     new revision.
+//  3. Otherwise, a mix of original and applied files: a crash between renames.
+//     Every file at its applied state is restored.
+//
+// A journal with no hashes can't be verified, so nothing is touched. A journal
+// in the rolling_back state (a live rollback that didn't finish) skips rule 2:
+// it restores every applied file unless rule 1 applies.
+type recoveryPlan struct {
+	// undo[i] is set for the changes to restore (rule 3).
+	undo    []bool
+	changed []string
+	// forward is set when rule 2 applies.
+	forward bool
+}
+
+// fileState is what a file holds: absent, or the hex SHA-256 of its content.
+type fileState struct {
+	present bool
+	sum     string
+}
+
+// planRecovery classifies the first Backed changes. A file the transaction
+// changed more than once is a chain of states: the original, then what each
+// change wrote, and its position in the chain says how far the update got. An
+// error means a file couldn't be read and the recovery has to be retried.
+func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, error) {
+	p := recoveryPlan{undo: make([]bool, j.Backed)}
+	chains := map[string][]int{}
+	var order []string
+	for i, c := range j.Changes[:j.Backed] {
+		if !c.Hashed {
+			slog.Warn("compose stack files left as they are: the interrupted update's journal records no hash of what it wrote, so it can't be checked", "stack", applog.Sanitize(j.Own))
+			return p, nil
+		}
+		if _, ok := chains[c.Rel]; !ok {
+			order = append(order, c.Rel)
+		}
+		chains[c.Rel] = append(chains[c.Rel], i)
+	}
+	allApplied := true
+	for _, rel := range order {
+		chain := chains[rel]
+		first := j.Changes[chain[0]]
+		states := make([]fileState, 0, len(chain)+1)
+		if first.Backup == "" {
+			states = append(states, fileState{})
+		} else {
+			h, err := hashBackup(opDir, first.Backup)
+			if err != nil {
+				return p, err
+			}
+			states = append(states, fileState{true, h})
+		}
+		for _, i := range chain {
+			c := j.Changes[i]
+			states = append(states, fileState{c.Staged != "", c.Applied})
+		}
+		sum, present, err := hashPinnedFile(pin, rel)
+		if err != nil {
+			return p, err
+		}
+		cur := fileState{present, sum}
+		pos := -1
+		for k := len(states) - 1; k >= 0; k-- {
+			if states[k] == cur {
+				pos = k
+				break
+			}
+		}
+		switch {
+		case pos < 0:
+			p.changed = append(p.changed, rel)
+		case pos > 0:
+			// Undoing the first pos changes of the chain leads back to the original.
+			for _, i := range chain[:pos] {
+				p.undo[i] = true
+			}
+		}
+		if pos != len(chain) {
+			allApplied = false
+		}
+	}
+	switch {
+	case len(p.changed) > 0:
+		p.undo = make([]bool, j.Backed)
+	case allApplied && j.State != txnRollingBack:
+		// A rollback in progress means to restore, so only an update that
+		// may have completed rolls forward.
+		p.undo = make([]bool, j.Backed)
+		p.forward = true
+	}
+	return p, nil
+}
+
+func warnChangedSince(own string, files []string) {
+	slog.Warn("compose stack changed after an interrupted update, nothing restored and the journal retired", "stack", applog.Sanitize(own), "files", applog.Sanitize(strings.Join(files, ", ")))
+}
+
+// hashPinnedFile returns the hex SHA-256 of rel below the pinned directory.
+// present is false for a file that isn't there. Anything that can't be the
+// transaction's regular file (a link, a directory, a special file, more than a
+// backup can hold) reads as content nobody journaled, never as an error; only
+// a failure to read what is there is one.
+func hashPinnedFile(pin *os.File, rel string) (sum string, present bool, err error) {
+	f, err := openPinnedFile(pin, rel)
+	if err != nil {
+		switch {
+		case errors.Is(err, unix.ENOENT):
+			return "", false, nil
+		case errors.Is(err, unix.EIO), errors.Is(err, unix.EACCES), errors.Is(err, unix.EPERM), errors.Is(err, unix.EMFILE), errors.Is(err, unix.ENFILE):
+			return "", false, err
+		}
+		return "other", true, nil
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, txnMaxBackupFile+1))
+	if err != nil {
+		return "", false, err
+	}
+	if n > txnMaxBackupFile {
+		return "other", true, nil
+	}
+	return hex.EncodeToString(h.Sum(nil)), true, nil
+}
+
+// hashBackup returns the hex SHA-256 of a backup in the operation directory.
+func hashBackup(opDir, name string) (string, error) {
+	f, err := os.Open(filepath.Join(opDir, name)) // #nosec G304 -- a backup the journal names, checked to be a plain name.
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, io.LimitReader(f, txnMaxBackupFile+1)); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // restoreBackup puts a saved file back over its path in one rename, through a
@@ -1871,7 +2064,7 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 		slog.Info("compose transaction was committed, backups removed", "op", op)
 		cm.clearTxn(opDir)
 		return true
-	case txnApplying:
+	case txnApplying, txnRollingBack:
 		if cm.rollbackInterrupted(opDir, op, &j) {
 			cm.clearTxn(opDir)
 			return true
@@ -1945,7 +2138,8 @@ func (cm *ComposeManager) settleJournalless(opDir string) bool {
 	return true
 }
 
-// persistApplying writes the journal as applying again, durably: a temp file,
+// persistApplying writes the journal as applying again (a rolling_back one
+// stays rolling_back, it is already the decision to restore), durably: a temp file,
 // fsync, rename and the directory's sync, under the operation directory's lock.
 // A journal that reads applying may be the visible half of a decision that
 // isn't durable yet, a commit marker that was taken back whose demotion hasn't
@@ -1953,7 +2147,9 @@ func (cm *ComposeManager) settleJournalless(opDir string) bool {
 // bring the committed marker back over a half-restored stack.
 func persistApplying(opDir string, j *txnJournal) error {
 	applying := *j
-	applying.State = txnApplying
+	if applying.State != txnRollingBack {
+		applying.State = txnApplying
+	}
 	data, err := json.Marshal(&applying)
 	if err != nil {
 		return err
@@ -2014,7 +2210,7 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 		slog.Error("compose transaction can't be rolled back yet, left for the next attempt", "op", op, "error", applog.Sanitize(err.Error()))
 		return false
 	}
-	if !undoTxn(pin, opDir, j) {
+	if !undoTxn(pin, opDir, j, true) {
 		slog.Error("compose transaction was only partly rolled back, left for the next attempt", "op", op)
 		return false
 	}
@@ -2022,7 +2218,7 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 		slog.Error("compose transaction was rolled back but its directory could not be removed", "op", op, "error", applog.Sanitize(err.Error()))
 		return false
 	}
-	slog.Warn("compose transaction was interrupted, previous stack files restored", "op", op, "changes", len(j.Changes))
+	slog.Warn("compose transaction was interrupted and its journal retired", "op", op, "changes", len(j.Changes))
 	return true
 }
 
