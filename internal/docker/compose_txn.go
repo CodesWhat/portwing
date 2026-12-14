@@ -496,8 +496,12 @@ func unsyncedWithin(path string) []string {
 	txnUnsynced.Lock()
 	defer txnUnsynced.Unlock()
 	var out []string
+	folded := foldStackKey(path)
 	for d := range txnUnsynced.dirs {
-		if pathWithin(d, path) {
+		// Folded like the stack lock, so a spelling the lock treats as the same
+		// directory finds the entry another spelling recorded. The map keeps the
+		// path as made: that is the one to sync.
+		if pathWithin(foldStackKey(d), folded) {
 			out = append(out, d)
 		}
 	}
