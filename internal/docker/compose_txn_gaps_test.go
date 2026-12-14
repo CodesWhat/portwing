@@ -704,7 +704,7 @@ func TestRetireOpDirRefusesAJournalItCannotRemove(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, txnJournalName, "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := retireOpDir(dir); err == nil {
+	if _, err := retireOpDir(dir); err == nil {
 		t.Fatal("removed a journal that is a directory with something in it")
 	}
 }

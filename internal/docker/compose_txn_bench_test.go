@@ -147,7 +147,7 @@ func (r *txnBenchRig) replace(b *testing.B, t *stackTxn, first int) {
 func (r *txnBenchRig) drop(b *testing.B, t *stackTxn) {
 	b.Helper()
 	if t.opDir != "" {
-		if err := retireOpDir(t.opDir); err != nil {
+		if _, err := retireOpDir(t.opDir); err != nil {
 			b.Fatal(err)
 		}
 	}

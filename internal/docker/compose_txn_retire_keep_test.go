@@ -58,6 +58,14 @@ func requireKeptOpRetained(t *testing.T, cm *ComposeManager, state string, logs 
 	if !strings.Contains(out, "holds kept copies") || !strings.Contains(out, "stack="+stack) {
 		t.Fatalf("the log does not say the directory was retained for its kept copies:\n%s", out)
 	}
+	for _, claim := range []string{"journal retired", "backups removed", "had no journal, discarded", "discarding it", "could not be discarded"} {
+		if strings.Contains(out, claim) {
+			t.Fatalf("the log claims a removal (%q) of a directory that was retained:\n%s", claim, out)
+		}
+	}
+	if got := strings.Count(out, "holds kept copies"); got != 1 {
+		t.Fatalf("the retention is logged %d times, want once:\n%s", got, out)
+	}
 	if left := opDirs(t, state); len(left) != 0 {
 		t.Fatalf("the operation directory is still in the transaction directory: %v", left)
 	}
@@ -134,8 +142,8 @@ func TestRetireOpDirRetainsKeptCopiesAndRemovesAnEmptyDisplacedDirectory(t *test
 	opDir := keptOpDir(t, stacks, state, txnJournal{Own: "app", State: txnRollingBack}, "a save\n")
 	logs := captureWarnings(t)
 
-	if err := retireOpDir(opDir); err != nil {
-		t.Fatal(err)
+	if retained, err := retireOpDir(opDir); err != nil || !retained {
+		t.Fatalf("retireOpDir = %v, %v; want it retained", retained, err)
 	}
 	if _, err := os.Lstat(opDir); err == nil {
 		t.Fatal("the operation directory is still in the transaction directory")
@@ -151,8 +159,8 @@ func TestRetireOpDirRetainsKeptCopiesAndRemovesAnEmptyDisplacedDirectory(t *test
 	if err := os.MkdirAll(filepath.Join(empty, txnDisplacedKeepDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := retireOpDir(empty); err != nil {
-		t.Fatal(err)
+	if retained, err := retireOpDir(empty); err != nil || retained {
+		t.Fatalf("retireOpDir = %v, %v; want it removed", retained, err)
 	}
 	if _, err := os.Lstat(empty); err == nil {
 		t.Fatal("an operation directory with an empty displaced directory was kept")
