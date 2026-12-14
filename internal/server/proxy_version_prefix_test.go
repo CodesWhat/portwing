@@ -57,7 +57,7 @@ func TestIsDockerHijackPathVersionPrefixes(t *testing.T) {
 		{"exec start dots-only prefix hijacks like the daemon", "/v./exec/abc/start", true},
 		{"exec start dot-dot prefix hijacks like the daemon", "/v1../exec/abc/start", true},
 		{"exec start empty version is not a prefix", "/v/exec/abc/start", false},
-		{"exec start letters in the version are not a prefix", "/v1.x/exec/abc/start", false},
+		{"exec start letters in the version are a Podman prefix", "/v1.x/exec/abc/start", true},
 		{"exec start doubled prefix is not the route", "/v1.47/v1.47/exec/abc/start", false},
 		{"exec resize is not a hijack route", "/v1.47/exec/abc/resize", false},
 		{"container start is not a hijack route", "/v1.47/containers/abc/start", false},

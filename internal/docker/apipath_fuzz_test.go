@@ -17,13 +17,14 @@ import (
 // (?s) lets the name span a newline. The daemon's own ".*" does not, so a
 // decoded path with a newline in the name is a 404 there; IsExecRoute refusing
 // it anyway is the safe direction, and the reference follows it.
-var execRouteRef = regexp.MustCompile(`(?s)^(?:/v[0-9.]+)?(?:/containers/.+/(?:exec|attach|attach/ws)|/exec/.+/(?:start|resize|json))$`)
+var execRouteRef = regexp.MustCompile(`(?s)^(?:/v(?:[0-9.]+|[0-9][0-9A-Za-z.-]*))?(?:/containers/.+/(?:exec|attach|attach/ws)|/exec/.+/(?:start|resize|json))$`)
 
 // versionedRef matches a path that starts with a version prefix the daemon
-// would strip: "/v", one or more digits or dots, then a slash. A bare "/v1.44"
+// would strip: "/v", Docker's digits and dots or Podman's digit then letters,
+// digits, dots and hyphens, then a slash. A bare "/v1.44"
 // with nothing after it is not a prefix, which is StripAPIVersion's documented
 // behavior and moby's, since the versioned route needs the route path after it.
-var versionedRef = regexp.MustCompile(`(?s)^/v[0-9.]+/`)
+var versionedRef = regexp.MustCompile(`(?s)^/v(?:[0-9.]+|[0-9][0-9A-Za-z.-]*)/`)
 
 // FuzzIsExecRoute checks the DISABLE_EXEC classifier against the reference
 // above and against version-prefix invariance. The daemon strips one version
