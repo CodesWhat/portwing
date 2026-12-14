@@ -5,22 +5,29 @@ package docker
 import (
 	"fmt"
 	"net/url"
+	"path"
 	"strings"
 )
 
-// StripAPIVersion removes the API version prefix the Docker daemon's router
-// accepts and returns the route path that follows it, still starting with "/".
-// A path without a recognised prefix is returned unchanged.
+// StripAPIVersion removes the API version prefix a backend's router accepts and
+// returns the route path that follows it, still starting with "/". A path
+// without a recognised prefix is returned unchanged.
 //
-// The daemon registers every route twice, bare and under the gorilla/mux
-// matcher "/v{version:[0-9.]+}" (moby daemon/server/server.go, versionMatcher).
-// The version is therefore "v" followed by one or more digits and dots, not
-// only MAJOR.MINOR: the router accepts "/v1.47.0/", "/v01.47/", "/v1/" and
-// "/v./" in front of any route. Whether that version is supported is decided
-// after routing, so the daemon may still answer 400 for some of them. The "v"
-// is case-sensitive. Portwing matches the same shape wherever it recognises a
-// Docker route, so a spelling the router would accept can never classify
-// differently from its canonical form.
+// Two routers can sit behind the proxy, and the strip accepts what either one
+// does, so every gate sees the same unversioned path the backend routes on:
+//
+//   - Docker registers every route twice, bare and under the gorilla/mux
+//     matcher "/v{version:[0-9.]+}" (moby daemon/server/server.go,
+//     versionMatcher): "v" followed by digits and dots, so "/v1.47.0/",
+//     "/v01.47/", "/v1/" and "/v./" all route.
+//   - Podman's router accepts "/v{version:[0-9][0-9A-Za-z.-]*}": a digit, then
+//     letters, digits, dots and hyphens, so "/v5.0.0-dev/", "/v4.0.0-rc1/",
+//     "/v1a/" and "/v5-x/" all route.
+//
+// Only one leading segment is a version, as both routers accept one. Whether
+// the version is supported is decided after routing, so the backend may still
+// answer 400 for some of them. The "v" is case-sensitive. "/v/" and "/vfoo/"
+// are not versions.
 //
 // Paths are matched decoded and uncleaned, as the daemon sees them: mux routes
 // on URL.Path and redirects an unclean path rather than serving it.
@@ -29,14 +36,37 @@ func StripAPIVersion(path string) string {
 	if !ok {
 		return path
 	}
-	n := 0
-	for n < len(rest) && isVersionByte(rest[n]) {
-		n++
-	}
-	if n == 0 || n == len(rest) || rest[n] != '/' {
+	n := strings.IndexByte(rest, '/')
+	if n <= 0 || !isVersionSegment(rest[:n]) {
 		return path
 	}
 	return rest[n:]
+}
+
+// isVersionSegment reports whether seg, the text between "/v" and the next
+// "/", matches Docker's [0-9.]+ or Podman's [0-9][0-9A-Za-z.-]*.
+func isVersionSegment(seg string) bool {
+	dockerShape := true
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		if !isVersionByte(c) {
+			dockerShape = false
+			break
+		}
+	}
+	if dockerShape {
+		return true
+	}
+	if seg[0] < '0' || seg[0] > '9' {
+		return false
+	}
+	for i := 1; i < len(seg); i++ {
+		c := seg[i]
+		if !isVersionByte(c) && c != '-' && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
+			return false
+		}
+	}
+	return true
 }
 
 // IsResourceRoute reports whether path, after an optional API version prefix,
@@ -77,4 +107,20 @@ func ValidateAPIPath(path string) error {
 // session; see Route.IsExec. The path must be decoded.
 func IsExecRoute(path string) bool {
 	return RouteFromDecoded(path).IsExec()
+}
+
+// IsLibpodRoute reports whether the decoded request path addresses Podman's
+// native libpod API: its first API segment, after an optional version prefix,
+// is "libpod" in any letter case. Podman serves /libpod/... and
+// /v{N}/libpod/... next to the Docker-compatible routes, and the version can
+// be Podman's own (/v5.0.0/libpod/). The path is cleaned first, so dot
+// segments and doubled slashes can't hide the segment from a backend that
+// normalises them.
+func IsLibpodRoute(p string) bool {
+	if p == "" {
+		return false
+	}
+	rest := strings.TrimPrefix(StripAPIVersion(path.Clean("/"+p)), "/")
+	first, _, _ := strings.Cut(rest, "/")
+	return strings.EqualFold(first, "libpod")
 }

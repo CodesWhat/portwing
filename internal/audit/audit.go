@@ -117,6 +117,11 @@ const (
 // because DISABLE_EXEC or DISABLE_COMPOSE switched that capability off.
 const ReasonCapabilityDisabled = "capability_disabled"
 
+// ReasonUnsupportedAPI is the reason on a record for a request refused because
+// it addresses an API the proxy doesn't serve, such as Podman's native libpod
+// routes.
+const ReasonUnsupportedAPI = "unsupported_api"
+
 // ReasonRoleForbidden is the reason on a record for a request refused because
 // the Ed25519 key that signed it has a role that doesn't allow the route.
 const ReasonRoleForbidden = "role_forbidden"
