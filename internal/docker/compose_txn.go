@@ -1498,12 +1498,20 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool) (ok, ke
 	gone := func(err error) bool { return err == nil || errors.Is(err, fs.ErrNotExist) }
 	if pin != nil {
 		var plan recoveryPlan
+		d := newDisplacer(pin, opDir, j)
 		if verify {
+			// A crash between a move aside and the restore leaves the file
+			// absent with its entry beside it: put it back, so the stack is
+			// classified as it was.
+			if !d.restoreStranded() {
+				return false, false
+			}
 			var err error
 			if plan, err = planRecovery(pin, opDir, j); err != nil {
 				slog.Error("reading a compose stack file before restoring it failed, the journal stays pending", "stack", boundLog(j.Own, logNameBytes), "error", applog.Sanitize(err.Error()))
 				return false, false
 			}
+			d.chains = plan.chains
 			keep = plan.unverified || len(plan.changed) > 0
 			if len(plan.changed) > 0 {
 				warnChangedSince(j.Own, plan.changed)
@@ -1517,16 +1525,22 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool) (ok, ke
 				continue
 			}
 			if c.Backup == "" {
-				if err := unlinkPinned(pin, c.Rel); !gone(err) {
+				if err := d.remove(i, c); !gone(err) {
 					slog.Error("removing a compose stack file failed", "file", applog.Sanitize(c.Rel), "error", applog.Sanitize(err.Error()))
 					ok = false
 				}
 				continue
 			}
-			if err := restoreBackup(pin, opDir, c); err != nil {
+			if err := restoreBackupVia(pin, opDir, c, d, i); err != nil {
 				slog.Error("restoring a compose stack file failed", "file", applog.Sanitize(c.Rel), "error", applog.Sanitize(err.Error()))
 				ok = false
 			}
+		}
+		// What the restore moved aside is compared now, before the temp files
+		// and the directories the transaction made are removed: a copy that
+		// holds nothing new goes, and one that does stays beside its file.
+		if !d.settle(verify) {
+			ok = false
 		}
 		for _, c := range j.Changes {
 			for _, tmp := range []string{c.Staged, c.Restore} {
@@ -1590,6 +1604,8 @@ type recoveryPlan struct {
 	// unverified is set for a journal that records no hashes, which restores
 	// nothing because it can't be checked.
 	unverified bool
+	// chains are the states each classified file can be in, by its path.
+	chains map[string]chainStates
 }
 
 // fileState is what a file holds: absent, or the hex SHA-256 of its content and
@@ -1653,7 +1669,7 @@ func position(states []fileState, cur fileState) int {
 // change wrote, and its position in the chain says how far the update got. An
 // error means a file couldn't be read and the recovery has to be retried.
 func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, error) {
-	p := recoveryPlan{undo: make([]bool, j.Backed)}
+	p := recoveryPlan{undo: make([]bool, j.Backed), chains: map[string]chainStates{}}
 	chains := map[string][]int{}
 	var order []string
 	for i, c := range j.Changes[:j.Backed] {
@@ -1670,40 +1686,13 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 	allApplied := true
 	for _, rel := range order {
 		chain := chains[rel]
-		first := j.Changes[chain[0]]
-		states := make([]fileState, 0, len(chain)+1)
-		// sizes[k] is the length of states[k], nil when the journal doesn't say.
-		sizes := make([]*int64, 0, len(chain)+1)
-		if first.Backup == "" {
-			states = append(states, fileState{})
-			sizes = append(sizes, nil)
-		} else {
-			h, err := hashBackup(opDir, first.Backup, first.BackupSize)
-			if err != nil {
-				return p, err
-			}
-			states = append(states, fileState{present: true, sum: h, mode: first.Mode, modeKnown: true})
-			sizes = append(sizes, first.BackupSize)
+		cs, err := buildChainStates(opDir, j, chain)
+		if err != nil {
+			return p, err
 		}
-		for _, i := range chain {
-			c := j.Changes[i]
-			st := fileState{present: c.Staged != "", sum: c.Applied}
-			if st.present && c.AppliedMode != nil {
-				st.mode, st.modeKnown = *c.AppliedMode, true
-			}
-			states = append(states, st)
-			sizes = append(sizes, c.AppliedSize)
-		}
-		// A file whose length is none of the lengths of the states it can be in
-		// is someone else's, and isn't read.
-		plausible := func(size int64) bool {
-			for k, st := range states {
-				if st.present && (sizes[k] == nil || *sizes[k] == size) {
-					return true
-				}
-			}
-			return false
-		}
+		p.chains[rel] = cs
+		states := cs.states
+		plausible := cs.plausible
 		cur, err := inspectPinnedFile(pin, rel, plausible)
 		if err != nil {
 			return p, err
@@ -1888,6 +1877,13 @@ func hashBackup(opDir, name string, size *int64) (string, error) {
 // that no longer exists is made again. The copy is streamed, the file keeps its
 // owner and mode, and it is synced before the rename.
 func restoreBackup(pin *os.File, opDir string, c stackChange) error {
+	return restoreBackupVia(pin, opDir, c, nil, 0)
+}
+
+// restoreBackupVia is restoreBackup for change i of a journal. With a displacer
+// the entry the file is restored over is moved aside and settled afterwards,
+// and without one it is replaced by the rename.
+func restoreBackupVia(pin *os.File, opDir string, c stackChange, d *displacer, i int) error {
 	src, err := os.Open(filepath.Join(opDir, c.Backup)) // #nosec G304 -- a backup the journal names, checked to be a plain name.
 	if err != nil {
 		return err
@@ -1953,6 +1949,13 @@ func restoreBackup(pin *os.File, opDir string, c stackChange) error {
 	if err := f.Close(); err != nil {
 		_ = unix.Unlinkat(rdir.fd, rname, 0)
 		return err
+	}
+	if d != nil {
+		if err := d.place(rdir, rname, tdir, filepath.Dir(c.Rel), filepath.Base(c.Rel), i); err != nil {
+			_ = unix.Unlinkat(rdir.fd, rname, 0)
+			return err
+		}
+		return nil
 	}
 	if err := unix.Renameat(rdir.fd, rname, tdir.fd, filepath.Base(c.Rel)); err != nil {
 		_ = unix.Unlinkat(rdir.fd, rname, 0)

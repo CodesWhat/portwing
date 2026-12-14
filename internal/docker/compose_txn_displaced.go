@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: MIT
+
+package docker
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/sys/unix"
+
+	applog "github.com/codeswhat/portwing/internal/log"
+)
+
+// A restore or rollback never destroys a live stack entry by name. It checks
+// what the file holds (planRecovery, or nothing at all in a live rollback) and
+// replaces or removes it later, and a workload that saves the file in between
+// would lose that save. So the entry is renamed aside, in its own directory, to
+// .portwing-displaced-<operation>-<n>, the restored content is put in its place
+// (or the name is left absent), and only then is the displaced entry compared
+// with the states the journal knows for the file: unchanged and it is removed,
+// changed, unreadable or not a regular file and it stays, with a warning that
+// names it, so the operator can recover the save.
+//
+// The name is a function of the operation directory's name and the index of
+// the change in the journal, both on disk before any rename, so recovery finds
+// what a crash left by the name alone and no journal rewrite is needed per
+// file. n is the change's index plus displacedStride for every copy of the
+// name that was already taken.
+const (
+	displacedPrefix = ".portwing-displaced-"
+	displacedStride = 1 << 16
+	// displacedSlots is how many copies of one change's name a restore will
+	// make, and displacedTries how many times it tries to put the restored file
+	// in place before it gives up and leaves the journal for another attempt.
+	displacedSlots = 64
+	displacedTries = 4
+)
+
+// txnBeforeDisplace is called with a stack file's path just before a restore or
+// rollback replaces or removes it, the point where a write by the workload used
+// to be lost. A variable so tests can make that write.
+var txnBeforeDisplace = func(rel string) {}
+
+// txnLinkat is link(2) below a directory descriptor, a variable so tests can
+// fail it the way a filesystem without hard links does.
+var txnLinkat = unix.Linkat
+
+func displacedName(opID string, n int) string {
+	return displacedPrefix + opID + "-" + strconv.Itoa(n)
+}
+
+// parseDisplaced returns the number in a displaced name of this operation.
+func parseDisplaced(opID, name string) (int, bool) {
+	digits, ok := strings.CutPrefix(name, displacedPrefix+opID+"-")
+	if !ok || digits == "" || len(digits) > 9 {
+		return 0, false
+	}
+	for _, r := range digits {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(digits)
+	return n, err == nil
+}
+
+// chainStates are the states a file can be in during a transaction: the
+// original first, if it is known, then what each change wrote, with the length
+// of each when the journal records it.
+type chainStates struct {
+	states []fileState
+	sizes  []*int64
+}
+
+// plausible reports whether size is the length of one of the present states.
+func (cs chainStates) plausible(size int64) bool {
+	for k, st := range cs.states {
+		if st.present && (cs.sizes[k] == nil || *cs.sizes[k] == size) {
+			return true
+		}
+	}
+	return false
+}
+
+// buildChainStates reads the states of the file the changes in chain (indexes
+// into the journal, all of one Rel) lead through.
+func buildChainStates(opDir string, j *txnJournal, chain []int) (chainStates, error) {
+	first := j.Changes[chain[0]]
+	cs := chainStates{
+		states: make([]fileState, 0, len(chain)+1),
+		sizes:  make([]*int64, 0, len(chain)+1),
+	}
+	if first.Backup == "" {
+		cs.states = append(cs.states, fileState{})
+		cs.sizes = append(cs.sizes, nil)
+	} else {
+		h, err := hashBackup(opDir, first.Backup, first.BackupSize)
+		if err != nil {
+			return cs, err
+		}
+		cs.states = append(cs.states, fileState{present: true, sum: h, mode: first.Mode, modeKnown: true})
+		cs.sizes = append(cs.sizes, first.BackupSize)
+	}
+	for _, i := range chain {
+		c := j.Changes[i]
+		st := fileState{present: c.Staged != "", sum: c.Applied}
+		if st.present && c.AppliedMode != nil {
+			st.mode, st.modeKnown = *c.AppliedMode, true
+		}
+		cs.states = append(cs.states, st)
+		cs.sizes = append(cs.sizes, c.AppliedSize)
+	}
+	return cs, nil
+}
+
+// displacer moves live stack entries aside during one undo and settles them.
+type displacer struct {
+	pin   *os.File
+	opDir string
+	opID  string
+	j     *txnJournal
+	// chains are the states by file, from the recovery plan, and read on demand
+	// for a live rollback.
+	chains map[string]chainStates
+	// dirs are the directories (below the stack) something was displaced into.
+	dirs map[string]bool
+}
+
+func newDisplacer(pin *os.File, opDir string, j *txnJournal) *displacer {
+	return &displacer{
+		pin: pin, opDir: opDir, opID: filepath.Base(opDir), j: j,
+		chains: map[string]chainStates{}, dirs: map[string]bool{},
+	}
+}
+
+// chain returns the states of rel.
+func (d *displacer) chain(rel string) (chainStates, error) {
+	if cs, ok := d.chains[rel]; ok {
+		return cs, nil
+	}
+	var idx []int
+	for i, c := range d.j.Changes[:d.j.Backed] {
+		if c.Rel != rel {
+			continue
+		}
+		if !c.Hashed {
+			return chainStates{}, errors.New("the journal records no hash of what the update wrote")
+		}
+		idx = append(idx, i)
+	}
+	if len(idx) == 0 {
+		return chainStates{}, errors.New("the journal does not list the file")
+	}
+	cs, err := buildChainStates(d.opDir, d.j, idx)
+	if err != nil {
+		return cs, err
+	}
+	d.chains[rel] = cs
+	return cs, nil
+}
+
+// aside renames the entry name of dir to the first free displaced name of
+// change i and returns that name, "" when there was no such entry.
+func (d *displacer) aside(dir dirRef, dirRel string, i int, name string) (string, error) {
+	dname := ""
+	for k := range displacedSlots {
+		cand := displacedName(d.opID, i+k*displacedStride)
+		var st unix.Stat_t
+		err := unix.Fstatat(dir.fd, cand, &st, unix.AT_SYMLINK_NOFOLLOW)
+		if errors.Is(err, unix.ENOENT) {
+			dname = cand
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	if dname == "" {
+		return "", fmt.Errorf("%q has been displaced more than %d times", name, displacedSlots)
+	}
+	if err := unix.Renameat(dir.fd, name, dir.fd, dname); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return "", nil
+		}
+		return "", err
+	}
+	d.dirs[dirRel] = true
+	txnStep("displaced", d.opDir)
+	return dname, nil
+}
+
+// remove takes the change's file away: it is renamed aside, and the name stays
+// absent. A file that is already gone is not an error.
+func (d *displacer) remove(i int, c stackChange) error {
+	dirRel := filepath.Dir(c.Rel)
+	parent, err := walkDir(d.pin, dirRel, false)
+	if err != nil {
+		return err
+	}
+	defer parent.close()
+	txnBeforeDisplace(c.Rel)
+	_, err = d.aside(parent, dirRel, i, filepath.Base(c.Rel))
+	return err
+}
+
+// noHardLinks reports a link(2) error that says the filesystem can't make one,
+// as opposed to one that says the name is taken.
+func noHardLinks(err error) bool {
+	return errors.Is(err, unix.EPERM) || errors.Is(err, unix.EMLINK) || errors.Is(err, unix.ENOSYS) ||
+		errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EXDEV)
+}
+
+// place puts the restore temp file rname (in rdir) at tname in tdir, the
+// change's file, without replacing an entry that is there: the name is taken
+// with a link, which fails when it exists, and whatever holds it is moved aside
+// first. A filesystem without hard links gets a rename after the move aside,
+// which leaves a window for a workload that creates the name in between.
+func (d *displacer) place(rdir dirRef, rname string, tdir dirRef, dirRel, tname string, i int) error {
+	txnBeforeDisplace(filepath.Join(dirRel, tname))
+	linking := true
+	last := ""
+	fail := func(err error) error {
+		if last != "" {
+			_ = undisplace(tdir, last, tname)
+		}
+		return err
+	}
+	for range displacedTries {
+		if linking {
+			err := txnLinkat(rdir.fd, rname, tdir.fd, tname, 0)
+			if err == nil {
+				// The restore file is now the live one. Its other name goes, and
+				// a failure to remove it is the temp file cleanup's to report.
+				_ = unix.Unlinkat(rdir.fd, rname, 0)
+				return nil
+			}
+			switch {
+			case errors.Is(err, unix.EEXIST):
+			case noHardLinks(err):
+				linking = false
+			default:
+				return fail(err)
+			}
+		}
+		dname, err := d.aside(tdir, dirRel, i, tname)
+		if err != nil {
+			return fail(err)
+		}
+		if dname != "" {
+			last = dname
+		}
+		if !linking {
+			if err := unix.Renameat(rdir.fd, rname, tdir.fd, tname); err != nil {
+				return fail(err)
+			}
+			return nil
+		}
+	}
+	return fail(fmt.Errorf("%q was replaced again each time it was moved aside", tname))
+}
+
+// undisplace puts a displaced entry back under its name when the name is free,
+// the state a crash between the move aside and the restore leaves. A name that
+// has been taken since leaves the entry where it is, to be settled.
+func undisplace(dir dirRef, dname, name string) error {
+	err := txnLinkat(dir.fd, dname, dir.fd, name, 0)
+	if err == nil {
+		return unix.Unlinkat(dir.fd, dname, 0)
+	}
+	if !noHardLinks(err) {
+		return err
+	}
+	// A directory or a filesystem without hard links: rename, when the name is
+	// still free.
+	var st unix.Stat_t
+	if unix.Fstatat(dir.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil {
+		return nil
+	}
+	return unix.Renameat(dir.fd, dname, dir.fd, name)
+}
+
+// changeDirs lists the directories of the journaled files, below the stack.
+func (d *displacer) changeDirs() []string {
+	seen := map[string]bool{}
+	var dirs []string
+	for _, c := range d.j.Changes[:d.j.Backed] {
+		if dir := filepath.Dir(c.Rel); !seen[dir] {
+			seen[dir] = true
+			dirs = append(dirs, dir)
+		}
+	}
+	slices.Sort(dirs)
+	return dirs
+}
+
+// listDisplaced returns the names in dirRel that are displaced entries of this
+// operation. A directory that isn't there has none.
+func (d *displacer) listDisplaced(dirRel string) ([]string, error) {
+	ref, err := walkDir(d.pin, dirRel, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer ref.close()
+	fd, err := unix.Openat(ref.fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), dirRel) // #nosec G115 -- a descriptor is not negative here.
+	defer func() { _ = f.Close() }()
+	var names []string
+	for {
+		entries, err := f.ReadDir(txnReadBatch)
+		for _, e := range entries {
+			if _, ok := parseDisplaced(d.opID, e.Name()); ok {
+				names = append(names, e.Name())
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return names, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
+// restoreStranded undoes a move aside that a crash cut off before the restored
+// file was put in place: the file is absent, and the entry that held its name
+// is still beside it. Recovery then classifies the file as it was before the
+// move. A file the update removed is meant to be absent, and its displaced
+// entry is only settled.
+func (d *displacer) restoreStranded() bool {
+	ok := true
+	for _, dirRel := range d.changeDirs() {
+		names, err := d.listDisplaced(dirRel)
+		if err != nil {
+			slog.Error("listing displaced compose stack files failed, the journal stays pending", "stack", boundLog(d.j.Own, logNameBytes), "error", applog.Sanitize(err.Error()))
+			return false
+		}
+		// Of the copies of one file's name, the newest moved the live entry.
+		newest := map[int]string{}
+		top := map[int]int{}
+		for _, name := range names {
+			n, _ := parseDisplaced(d.opID, name)
+			i := n % displacedStride
+			if i >= d.j.Backed || filepath.Dir(d.j.Changes[i].Rel) != dirRel {
+				continue
+			}
+			if cur, seen := top[i]; !seen || n > cur {
+				top[i], newest[i] = n, name
+			}
+		}
+		for i, name := range newest {
+			c := d.j.Changes[i]
+			if c.Backup == "" {
+				continue
+			}
+			if !d.putBack(dirRel, name, filepath.Base(c.Rel)) {
+				ok = false
+			}
+		}
+	}
+	return ok
+}
+
+// putBack moves a displaced entry back to name when name is absent.
+func (d *displacer) putBack(dirRel, dname, name string) bool {
+	ref, err := walkDir(d.pin, dirRel, false)
+	if err != nil {
+		slog.Error("reaching a displaced compose stack file failed, the journal stays pending", "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "error", applog.Sanitize(err.Error()))
+		return false
+	}
+	defer ref.close()
+	var st unix.Stat_t
+	err = unix.Fstatat(ref.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
+	if err == nil {
+		return true
+	}
+	if !errors.Is(err, unix.ENOENT) {
+		slog.Error("checking a compose stack file failed, the journal stays pending", "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "error", applog.Sanitize(err.Error()))
+		return false
+	}
+	if err := undisplace(ref, dname, name); err != nil {
+		slog.Error("putting a displaced compose stack file back failed, the journal stays pending", "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "error", applog.Sanitize(err.Error()))
+		return false
+	}
+	return true
+}
+
+// settle compares every displaced entry of this operation, in the directories
+// the undo displaced into and, for recovery, all those the journal's files are
+// in, since a crash may have left one. It reports false when an entry that is
+// unchanged could not be removed or a directory could not be listed.
+func (d *displacer) settle(all bool) bool {
+	dirs := map[string]bool{}
+	for dir := range d.dirs {
+		dirs[dir] = true
+	}
+	if all {
+		for _, dir := range d.changeDirs() {
+			dirs[dir] = true
+		}
+	}
+	sorted := make([]string, 0, len(dirs))
+	for dir := range dirs {
+		sorted = append(sorted, dir)
+	}
+	slices.Sort(sorted)
+	ok := true
+	for _, dirRel := range sorted {
+		names, err := d.listDisplaced(dirRel)
+		if err != nil {
+			slog.Error("listing displaced compose stack files failed, the journal stays pending", "stack", boundLog(d.j.Own, logNameBytes), "error", applog.Sanitize(err.Error()))
+			ok = false
+			continue
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			if !d.settleOne(dirRel, name) {
+				ok = false
+			}
+		}
+	}
+	return ok
+}
+
+// settleOne removes a displaced entry that still holds one of the states the
+// journal knows for its file, and keeps and reports any other.
+func (d *displacer) settleOne(dirRel, name string) bool {
+	n, _ := parseDisplaced(d.opID, name)
+	i := n % displacedStride
+	if i >= d.j.Backed || filepath.Dir(d.j.Changes[i].Rel) != dirRel {
+		return true
+	}
+	rel := d.j.Changes[i].Rel
+	dispRel := filepath.Join(dirRel, name)
+	unchanged, err := d.unchanged(rel, dispRel)
+	if unchanged {
+		if err := unlinkPinned(d.pin, dispRel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Error("removing a displaced compose stack file failed", "file", boundLog(dispRel, logNameBytes), "error", applog.Sanitize(err.Error()))
+			return false
+		}
+		return true
+	}
+	why := "its content is not one the update knew"
+	if err != nil {
+		why = "it could not be compared: " + err.Error()
+	}
+	slog.Warn("a compose stack file was changed while the update was being undone, the changed copy was kept beside the restored file",
+		"stack", boundLog(d.j.Own, logNameBytes), "file", boundLog(rel, logNameBytes), "displaced", boundLog(dispRel, logNameBytes), "reason", boundLog(why, logNameBytes))
+	return true
+}
+
+// unchanged reports whether the displaced entry holds one of the states of rel.
+func (d *displacer) unchanged(rel, dispRel string) (bool, error) {
+	cs, err := d.chain(rel)
+	if err != nil {
+		return false, err
+	}
+	cur, err := inspectPinnedFile(d.pin, dispRel, cs.plausible)
+	if err != nil {
+		return false, err
+	}
+	return position(cs.states, cur) >= 0, nil
+}

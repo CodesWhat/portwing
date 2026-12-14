@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -52,7 +55,10 @@ const (
 // its names, file sizes, modes and modification times. When the operation
 // directory was retained, the retained directory holds exactly it, with its
 // journal, a marker and the backups as they were staged, and a second recovery
-// leaves that copy as it is. Nothing may panic.
+// leaves that copy as it is. A restore moves the entry it replaces aside, and
+// the copy stays only when it held none of the file's states, with a warning
+// naming it: no displaced entry exists without one, and a second recovery
+// leaves them as they are. Nothing may panic.
 func FuzzRecoverComposeTxn(f *testing.F) {
 	// Every input runs in a fresh directory that is removed right after, so a
 	// durability sync only makes the run wait for the disk (on a NAS or a CI
@@ -112,8 +118,13 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 
 		before := txnFuzzSnapshot(t, world, stacks, opDir)
 		cm := &ComposeManager{stacksDir: stacks, txnDir: txnDir}
+		var logs strings.Builder
+		prevLog := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 		cm.RecoverComposeTxns()
+		slog.SetDefault(prevLog)
 		after := txnFuzzSnapshot(t, world, stacks, opDir)
+		displaced := txnFuzzDisplaced(t, stacks, logs.String(), journal)
 
 		for path, want := range before {
 			if got, ok := after[path]; !ok {
@@ -137,6 +148,9 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 			return
 		}
 		(&ComposeManager{stacksDir: stacks, txnDir: txnDir}).RecoverComposeTxns()
+		if again := txnFuzzDisplaced(t, stacks, "", journal); !maps.Equal(again, displaced) {
+			t.Fatalf("a second recovery changed the displaced entries: %v -> %v\njournal: %q", displaced, again, journal)
+		}
 		again := txnFuzzTree(t, retained)
 		if len(again) != len(kept) {
 			t.Fatalf("a second recovery changed the retained copy: %v -> %v\njournal: %q", kept, again, journal)
@@ -180,6 +194,50 @@ func txnFuzzStackFiles(t *testing.T, world, stacks, outside, opDir string) {
 	if err := os.Symlink(outside, filepath.Join(stacks, "app", "escape")); err != nil {
 		t.Skipf("symlinks are not available: %v", err)
 	}
+}
+
+// txnFuzzDisplaced lists the displaced entries below the stacks directory, by
+// path, with their content. Nothing writes the stack while the fuzzed recovery
+// runs, so an entry exists only when the journal's own files made the restore
+// replace content that was none of the file's states, and then the recovery
+// logged it, naming the entry. logs is the recovery's log, "" to skip that
+// check (a recovery that is expected to find nothing more to do).
+func txnFuzzDisplaced(t *testing.T, stacks, logs string, journal []byte) map[string]string {
+	t.Helper()
+	root, err := os.OpenRoot(stacks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	got := map[string]string{}
+	err = fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(d.Name(), displacedPrefix) {
+			return nil
+		}
+		if !strings.HasPrefix(d.Name(), displacedPrefix+txnFuzzOp+"-") {
+			t.Fatalf("a displaced entry %s is not this operation's\njournal: %q", path, journal)
+		}
+		if logs != "" && !strings.Contains(logs, d.Name()) {
+			t.Fatalf("displaced entry %s was kept without a warning naming it:\n%s\njournal: %q", path, logs, journal)
+		}
+		content := "dir"
+		if !d.IsDir() {
+			data, err := fs.ReadFile(root.FS(), path)
+			if err != nil {
+				return err
+			}
+			content = string(data)
+		}
+		got[path] = content
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
 }
 
 // txnFuzzTree lists every file below dir with its content, the files of

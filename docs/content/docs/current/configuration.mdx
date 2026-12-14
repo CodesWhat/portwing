@@ -142,6 +142,8 @@ To fix it, stop the agent, then open `STATE_DIR/compose-txn-retained/<id>/retain
 
 A removal renames the directory to `.prune-<id>` in `compose-txn-retained/` before deleting it, so an interruption can't leave a half-deleted directory with a marker. Any `.prune-*` leftover is finished at the next startup, and after each retention, before the directory is listed, so a bad marker doesn't stop that. It's also safe to delete by hand while the agent is stopped. It never counts toward the 16 or the 512 MiB.
 
+A restore or rollback never overwrites a stack file by name. It renames the file that is there to `.portwing-displaced-<operation id>-<n>` in the same directory, puts the restored file in its place (or leaves the name absent for a file the update added), and then compares the displaced file with the contents the update knew about. If it matches, it is deleted. If the workload saved the file in the meantime, or the displaced entry can't be read or isn't a regular file, it stays, and the agent logs a warning naming the stack, the file and the displaced name. To recover the save, copy or rename the displaced file back over the real one; delete it when you don't need it. A leftover from a crash is settled at the next startup the same way. Compose ignores these names, so a kept file doesn't affect the stack.
+
 ### Credential source precedence
 
 When several sources are configured, Portwing selects them in this order:
