@@ -109,7 +109,7 @@ func RunComposeLoad(ctx context.Context, in io.Reader, env []string) (ComposeLoa
 	}
 	plan, err := cm.guardLoad(ctx, req.StackDir, req.EnvFile, env, nil, nameFor)
 	if err != nil {
-		return ComposeLoadResponse{Refusal: err.Error()}, nil
+		return ComposeLoadResponse{Refusal: boundRefusal(err.Error())}, nil
 	}
 	return ComposeLoadResponse{Plan: &ComposeLoadPlan{
 		ProjectDir:  plan.projectDir,
@@ -117,6 +117,22 @@ func RunComposeLoad(ctx context.Context, in io.Reader, env []string) (ComposeLoa
 		Files:       plan.files,
 		EnvFiles:    plan.envFiles,
 	}}, nil
+}
+
+// boundRefusal makes one of the guard's own refusals fit what the agent takes
+// (see loadRefusal). The guard quotes names from the compose file in its
+// messages, so an oversized or odd name would make a true refusal read as a
+// loader failure, which recovery leaves pending forever. The prefix stays, a
+// cut lands on a character boundary with "..." in place of the rest, control
+// characters (a newline, a NUL) are dropped and bytes that aren't UTF-8 become
+// U+FFFD before the cut, so the message is under the limit as the agent reads
+// it back. Any other message (the failed name lookup the agent passed in, which
+// it compares whole) is left as it is.
+func boundRefusal(msg string) string {
+	if !strings.HasPrefix(msg, refusalPrefix) {
+		return msg
+	}
+	return boundLog(msg, composeLoadMaxRefusal)
 }
 
 // decodeComposeLoadRequest reads exactly one request object from in and checks

@@ -41,6 +41,13 @@ func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
 	if err := cm.checkSandbox(); err != nil {
 		return errors.New("the compose input guard could not decide: " + err.Error())
 	}
+	// A load the last attempt abandoned at its deadline is still running, so
+	// starting another would pile up one blocked goroutine per retry. The
+	// journal stays pending until it returns.
+	errRunning := errors.New("the compose input guard could not decide: an earlier check of this stack is still running")
+	if _, running := cm.recoveryLoads.Load(own); running {
+		return errRunning
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), recoveryGuardTimeout)
 	defer cancel()
 	req := ComposeRequest{StackName: own, StackDir: own, Operation: "ps"}
@@ -68,12 +75,23 @@ func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
 	// can't be interrupted: a FIFO swapped in for a compose file after the guard
 	// checked its type would hold the read, and with it the stack's locks, past
 	// the deadline. The load runs in its own goroutine so the deadline holds; one
-	// that never returns is abandoned, and its result is dropped.
+	// that never returns is abandoned, its result is dropped, and the stack's
+	// entry in recoveryLoads stays until it does, so a retry waits instead of
+	// starting another.
+	//
+	// A confined load is a child process the deadline kills (SIGTERM, then
+	// SIGKILL for its group) and reaps. It is waited for before returning,
+	// because the scratch directory the deferred Close removes is the child's
+	// to use until then.
+	if _, running := cm.recoveryLoads.LoadOrStore(own, struct{}{}); running {
+		return errRunning
+	}
 	type outcome struct{ err error }
 	done := make(chan outcome, 1)
 	load := guardInputs
 	go func() {
 		_, err := load(cm, ctx, req, env, pin, nameFor)
+		cm.recoveryLoads.Delete(own)
 		done <- outcome{err}
 	}()
 	select {
@@ -81,6 +99,9 @@ func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
 		err = res.err
 	case <-ctx.Done():
 		err = ctx.Err()
+		if cm.sandbox.info.Active {
+			<-done
+		}
 	}
 	if err != nil {
 		var refused *composeInputError

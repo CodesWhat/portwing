@@ -144,6 +144,10 @@ type displacer struct {
 	// restore took the name away and neither the restored file nor the put-back
 	// could take it), so settle keeps it, for the retry to put back.
 	failed map[int]bool
+	// kept is set when settle left an unchanged entry in place because its
+	// file's name is absent, so the entry is the only copy of the file. The
+	// operation directory is then retained too (see undoTxnKeep).
+	kept bool
 }
 
 func newDisplacer(pin *os.File, opDir string, j *txnJournal) *displacer {
@@ -502,6 +506,25 @@ func (d *displacer) settleOne(dirRel, name string) bool {
 	dispRel := filepath.Join(dirRel, name)
 	unchanged, err := d.unchanged(rel, dispRel)
 	if unchanged {
+		// An entry is only a duplicate when the file it displaced is back under
+		// its name. With the name absent and a file the undo meant to restore,
+		// it can be the only applied copy: the restore temp file the recovery
+		// reads as "put in place" may have been removed by the workload, or the
+		// restored file deleted after it was linked. It stays, with its
+		// operation directory.
+		if d.j.Changes[i].Backup != "" {
+			live, lerr := d.liveName(dirRel, filepath.Base(rel))
+			if lerr != nil {
+				slog.Error("checking a compose stack file before removing its displaced copy failed, the journal stays pending", "file", boundLog(rel, logNameBytes), "error", applog.Sanitize(lerr.Error()))
+				return false
+			}
+			if !live {
+				slog.Warn("a compose stack file is absent after the update was undone, its displaced copy was kept in its place",
+					"stack", boundLog(d.j.Own, logNameBytes), "file", boundLog(rel, logNameBytes), "displaced", boundLog(dispRel, logNameBytes))
+				d.kept = true
+				return true
+			}
+		}
 		if err := unlinkPinned(d.pin, dispRel); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			slog.Error("removing a displaced compose stack file failed", "file", boundLog(dispRel, logNameBytes), "error", applog.Sanitize(err.Error()))
 			return false
@@ -515,6 +538,24 @@ func (d *displacer) settleOne(dirRel, name string) bool {
 	slog.Warn("a compose stack file was changed while the update was being undone, the changed copy was kept beside the restored file",
 		"stack", boundLog(d.j.Own, logNameBytes), "file", boundLog(rel, logNameBytes), "displaced", boundLog(dispRel, logNameBytes), "reason", boundLog(why, logNameBytes))
 	return true
+}
+
+// liveName reports whether name exists in dirRel, below the stack.
+func (d *displacer) liveName(dirRel, name string) (bool, error) {
+	ref, err := walkDir(d.pin, dirRel, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer ref.close()
+	var st unix.Stat_t
+	err = unix.Fstatat(ref.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
+	if errors.Is(err, unix.ENOENT) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // unchanged reports whether the displaced entry holds one of the states of rel.

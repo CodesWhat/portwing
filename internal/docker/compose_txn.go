@@ -102,6 +102,10 @@ type stackTxn struct {
 	// be corrected before the first rename.
 	effective  map[string]uint32
 	modesDirty bool
+	// appliedDir is the directory of the change applied last, set once one was.
+	// A change in another directory first syncs it (see orderApply).
+	appliedDir string
+	hasApplied bool
 }
 
 // dirID is a directory's identity.
@@ -1255,12 +1259,36 @@ func (t *stackTxn) recordEffectiveModes() error {
 	return nil
 }
 
+// orderApply makes the order the changes are applied in durable across a power
+// loss. Directory entries of different directories reach the disk in no
+// promised order, so a later rename could persist while an earlier one in
+// another directory is lost, a hole that no workload write explains and that
+// recovery would read as someone else's edit. Before a change in a directory
+// other than the last applied change's, that directory is synced: one sync per
+// switch, and the run of changes in the last directory is synced by prepare.
+// Nothing is synced for a transaction with no recovery (no operation
+// directory).
+func (t *stackTxn) orderApply(rel string) error {
+	dir := filepath.Dir(rel)
+	prev, had := t.appliedDir, t.hasApplied
+	if had && prev != dir && t.pin != nil && t.opDir != "" && !t.marked {
+		if err := syncPinnedDir(t.pin, prev); err != nil {
+			return fmt.Errorf("syncing the stack: %w", err)
+		}
+	}
+	t.appliedDir, t.hasApplied = dir, true
+	return nil
+}
+
 // replace moves the staged file onto the change's target in one rename.
 func (t *stackTxn) replace(c stackChange) error {
 	if t.modesDirty {
 		if err := t.recordEffectiveModes(); err != nil {
 			return err
 		}
+	}
+	if err := t.orderApply(c.Rel); err != nil {
+		return err
 	}
 	if err := t.stack.Rename(c.Staged, c.Rel); err != nil {
 		return err
@@ -1271,6 +1299,9 @@ func (t *stackTxn) replace(c stackChange) error {
 
 // unlink removes the change's file once its backup is journaled.
 func (t *stackTxn) unlink(c stackChange) error {
+	if err := t.orderApply(c.Rel); err != nil {
+		return err
+	}
 	if err := t.stack.Remove(c.Rel); err != nil {
 		return err
 	}
@@ -1559,11 +1590,22 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool, gate fu
 				j.State = txnRollingBack
 			}
 		}
+		// The restores are applied in reverse order, and each directory's
+		// entries are synced before the restore of a file in another one, for
+		// the reason the update's renames are (see orderApply).
+		restoredDir, restored := "", false
 		for i := j.Backed - 1; i >= 0; i-- {
 			c := j.Changes[i]
 			if verify && !plan.undo[i] {
 				continue
 			}
+			if dir := filepath.Dir(c.Rel); restored && restoredDir != dir {
+				if err := syncPinnedDir(pin, restoredDir); err != nil {
+					slog.Error("syncing a compose stack directory between restores failed", "dir", applog.Sanitize(restoredDir), "error", applog.Sanitize(err.Error()))
+					ok = false
+				}
+			}
+			restoredDir, restored = filepath.Dir(c.Rel), true
 			if c.Backup == "" {
 				if err := d.remove(i, c); !gone(err) {
 					slog.Error("removing a compose stack file failed", "file", applog.Sanitize(c.Rel), "error", applog.Sanitize(err.Error()))
@@ -1582,6 +1624,9 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool, gate fu
 		if !d.settle(verify) {
 			ok = false
 		}
+		// A displaced copy that is the only copy of a file keeps the operation
+		// directory beside it: the backups are the other evidence of the file.
+		keep = keep || d.kept
 		for i, c := range j.Changes {
 			for _, tmp := range []string{c.Staged, c.Restore} {
 				// The restore temp file of a change whose restore failed stays: it
