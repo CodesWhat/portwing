@@ -920,11 +920,13 @@ func (t *stackTxn) arm(first int) error {
 	}
 	prev := t.backed
 	t.backed = len(t.changes)
-	// The record that will decide the update, committed with every backup's
-	// metadata in it, has to fit as well: it is written after Compose has
-	// started, when a refusal could no longer undo anything. Checking it here
-	// refuses the update before the first file is staged.
-	if _, err := t.encodeJournal(txnCommitted); err != nil {
+	// The records that will decide the update, with every backup's metadata in
+	// them, have to fit as well: committed is written after Compose has started,
+	// and rolling_back before a rollback restores its first file, when a refusal
+	// could no longer undo anything. rolling_back is the longest state name, so
+	// what fits it fits the others. Checking it here refuses the update before
+	// the first file is staged.
+	if _, err := t.encodeJournal(txnRollingBack); err != nil {
 		t.backed = prev
 		return err
 	}
