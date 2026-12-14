@@ -1440,7 +1440,7 @@ func (t *stackTxn) discard() {
 	if t.opDir != "" {
 		if !t.marked {
 			slog.Error("a compose transaction was discarded before it was marked committed, leaving its directory", "dir", applog.Sanitize(t.opDir))
-		} else if _, err := retireOpDir(t.opDir); err != nil {
+		} else if _, err := t.cm.retireOp(t.opDir); err != nil {
 			slog.Error("could not remove a committed compose transaction's directory", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(err.Error()))
 		}
 	}
@@ -1479,12 +1479,18 @@ func (t *stackTxn) commit() error {
 // that logs a removal does so only when retained is false: retaining has
 // logged its own warning.
 func retireOpDir(opDir string) (retained bool, err error) {
+	return (*ComposeManager)(nil).retireOp(opDir)
+}
+
+// retireOp is retireOpDir with kept-copy retention under cm's scan lock
+// budget (see retainOp). A nil cm retains without a budget.
+func (cm *ComposeManager) retireOp(opDir string) (retained bool, err error) {
 	has, err := opDirHasKeptCopies(opDir)
 	if err != nil {
 		return false, fmt.Errorf("looking for kept copies before removing an operation directory: %w", err)
 	}
 	if has {
-		return true, retainKeptOpDir(opDir)
+		return true, cm.retainKeptOpDir(opDir)
 	}
 	if err := os.Remove(filepath.Join(opDir, txnJournalName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
@@ -1498,7 +1504,7 @@ func retireOpDir(opDir string) (retained bool, err error) {
 // retainKeptOpDir moves an operation directory that holds kept copies into the
 // retained directory, with a warning naming its stack. An error means it is
 // still where it was.
-func retainKeptOpDir(opDir string) error {
+func (cm *ComposeManager) retainKeptOpDir(opDir string) error {
 	op := filepath.Base(opDir)
 	retained := filepath.Join(filepath.Dir(filepath.Dir(opDir)), txnRetainedDirName)
 	stack, stacksDir := "", ""
@@ -1513,7 +1519,7 @@ func retainKeptOpDir(opDir string) error {
 			return err
 		}
 	}
-	dest, err := retainOpDir(opDir, retained)
+	dest, err := cm.retainOpTo(opDir, retained)
 	if err != nil {
 		return fmt.Errorf("retaining an operation directory that holds kept copies: %w", err)
 	}
@@ -1573,7 +1579,7 @@ func (t *stackTxn) rollback() {
 			} else {
 				slog.Warn("a compose transaction was rolled back and a displaced file was kept, its journal and backups are retained", "dir", applog.Sanitize(t.opDir), "retained", applog.Sanitize(retained))
 			}
-		} else if _, err := retireOpDir(t.opDir); err != nil {
+		} else if _, err := t.cm.retireOp(t.opDir); err != nil {
 			slog.Error("could not remove a rolled back compose transaction's directory", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(err.Error()))
 			ok = false
 		}
@@ -2619,7 +2625,7 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 	if errors.Is(err, fs.ErrNotExist) {
 		// The journal is written before the first change, so nothing was
 		// applied.
-		retained, err := retireOpDir(opDir)
+		retained, err := cm.retireOp(opDir)
 		if err != nil {
 			slog.Error("compose transaction had no journal and could not be discarded", "op", op, "error", applog.Sanitize(err.Error()))
 			cm.markTxnUnknown(opDir)
@@ -2655,7 +2661,7 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 	}
 	switch j.State {
 	case txnCommitted:
-		retained, err := retireOpDir(opDir)
+		retained, err := cm.retireOp(opDir)
 		if err != nil {
 			slog.Error("compose transaction was committed but its backups could not be removed", "op", op, "error", applog.Sanitize(err.Error()))
 			return false
@@ -2729,7 +2735,7 @@ func (cm *ComposeManager) settleJournalless(opDir string) bool {
 		return true
 	}
 	op := applog.Sanitize(filepath.Base(opDir))
-	retained, err := retireOpDir(opDir)
+	retained, err := cm.retireOp(opDir)
 	if err != nil {
 		slog.Error("compose transaction had no journal and could not be discarded", "op", op, "error", applog.Sanitize(err.Error()))
 		return true
@@ -2845,7 +2851,7 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 		slog.Warn("compose transaction was interrupted and restored nothing, its journal and backups are kept", "op", op, "retained", applog.Sanitize(retained), "changes", len(j.Changes))
 		return true
 	}
-	retained, err := retireOpDir(opDir)
+	retained, err := cm.retireOp(opDir)
 	if err != nil {
 		if _, statErr := os.Lstat(filepath.Join(opDir, txnJournalName)); errors.Is(statErr, fs.ErrNotExist) {
 			// The journal is gone, so what is left is a directory with no journal,
@@ -2879,6 +2885,15 @@ func (cm *ComposeManager) retainKept(opDir string) (string, error) {
 
 // retainOp is retainOpDir under the scan's lock budget.
 func (cm *ComposeManager) retainOp(opDir string) (string, error) {
+	return cm.retainOpTo(opDir, cm.retainedDir())
+}
+
+// retainOpTo is retainOp into the retained directory given. A nil cm has no
+// scan, so no budget.
+func (cm *ComposeManager) retainOpTo(opDir, retained string) (string, error) {
+	if cm == nil {
+		return retainOpDir(opDir, retained)
+	}
 	cm.txnMu.Lock()
 	budget := cm.retainScan
 	spent := budget != nil && budget.spent
@@ -2886,7 +2901,7 @@ func (cm *ComposeManager) retainOp(opDir string) (string, error) {
 	if spent {
 		return "", fmt.Errorf("the retained directory's lock already timed out in this scan: %w", errTxnBusy)
 	}
-	dest, err := retainOpDir(opDir, cm.retainedDir())
+	dest, err := retainOpDir(opDir, retained)
 	if err != nil && budget != nil && errors.Is(err, errTxnBusy) {
 		cm.txnMu.Lock()
 		budget.spent = true
@@ -2917,7 +2932,7 @@ func hasArmedBackup(j *txnJournal) bool {
 // logging msg (what it is about to do) only when it removes it; a directory
 // that holds kept copies is retained with its own warning.
 func (cm *ComposeManager) retire(opDir, op, msg string) bool {
-	retained, err := retireOpDir(opDir)
+	retained, err := cm.retireOp(opDir)
 	if err != nil {
 		slog.Error("compose transaction could not be discarded", "op", op, "error", applog.Sanitize(err.Error()))
 		return false
