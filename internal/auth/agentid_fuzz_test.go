@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -32,9 +31,6 @@ var agentIDShape = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 // The file is self-contained on purpose: ClusterFuzzLite lifts only the
 // _test.go file that holds the Fuzz function into a package build.
 func FuzzLoadOrCreateAgentID(f *testing.F) {
-	parent := f.TempDir()
-	iteration := 0
-
 	f.Add([]byte("0123456789abcdef0123456789abcdef\n"))
 	f.Add([]byte("0123456789abcdef0123456789abcdef"))
 	f.Add([]byte("edge-1\n"))
@@ -64,11 +60,10 @@ func FuzzLoadOrCreateAgentID(f *testing.F) {
 	f.Add([]byte(nil))
 
 	f.Fuzz(func(t *testing.T, content []byte) {
-		dir := filepath.Join(parent, strconv.Itoa(iteration))
-		iteration++
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		// The inner t's TempDir is removed when this iteration ends. A directory
+		// per iteration under the outer one would live until the whole run ends
+		// and fill the disk on a long -fuzztime.
+		dir := t.TempDir()
 		path := filepath.Join(dir, AgentIDFileName)
 		if err := os.WriteFile(path, content, 0o600); err != nil {
 			t.Fatal(err)
