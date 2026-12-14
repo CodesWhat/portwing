@@ -136,6 +136,54 @@ func TestRecoveryRetainsKeptCopiesOfACommittedJournal(t *testing.T) {
 	requireKeptOpRetained(t, cm, state, logs, "app", "a save\n")
 }
 
+// A directory with no journal is only deleted by recovery, and the same rule
+// holds for one that holds a kept copy.
+func TestRecoveryRetainsKeptCopiesOfADirectoryWithNoJournal(t *testing.T) {
+	stacks, state := journalFixture(t)
+	opDir := keptOpDir(t, stacks, state, txnJournal{Own: "app", State: txnCommitted}, "a save\n")
+	if err := os.Remove(filepath.Join(opDir, txnJournalName)); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureWarnings(t)
+
+	journalManager(stacks, state)
+
+	out := logs.String()
+	if !strings.Contains(out, "holds kept copies") || strings.Contains(out, "had no journal, discarded") {
+		t.Fatalf("the log does not say the directory was retained, or claims it was discarded:\n%s", out)
+	}
+	if left := opDirs(t, state); len(left) != 0 {
+		t.Fatalf("the operation directory is still in the transaction directory: %v", left)
+	}
+	got, err := os.ReadFile(filepath.Join(state, txnRetainedDirName, txnFuzzOp, txnDisplacedKeepDir, "0"))
+	if err != nil || string(got) != "a save\n" {
+		t.Fatalf("the retained kept copy = %q, %v", got, err)
+	}
+}
+
+// A retention that fails returns the error and leaves the directory where it
+// was, so the journal stays pending.
+func TestRetireOpDirLeavesAKeptCopyWhereItIsWhenItCannotRetainIt(t *testing.T) {
+	stacks, state := journalFixture(t)
+	opDir := keptOpDir(t, stacks, state, txnJournal{Own: "app", State: txnRollingBack}, "a save\n")
+	// A file where the retained directory belongs.
+	if err := os.WriteFile(filepath.Join(state, txnRetainedDirName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	retained, err := retireOpDir(opDir)
+	if err == nil {
+		t.Fatalf("retireOpDir = %v, nil; want the retention's error", retained)
+	}
+	got, readErr := os.ReadFile(filepath.Join(opDir, txnDisplacedKeepDir, "0"))
+	if readErr != nil || string(got) != "a save\n" {
+		t.Fatalf("the kept copy = %q, %v; want it left in place", got, readErr)
+	}
+	if _, statErr := os.Lstat(filepath.Join(opDir, txnJournalName)); statErr != nil {
+		t.Fatalf("the journal was removed: %v", statErr)
+	}
+}
+
 // retireOpDir refuses to remove a directory with kept copies for every caller,
 // and a directory whose displaced/ is empty is still removed.
 func TestRetireOpDirRetainsKeptCopiesAndRemovesAnEmptyDisplacedDirectory(t *testing.T) {
