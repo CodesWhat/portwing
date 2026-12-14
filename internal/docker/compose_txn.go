@@ -1499,6 +1499,12 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool) (ok, ke
 	if pin != nil {
 		var plan recoveryPlan
 		if verify {
+			// A crash of a v1.11 agent between moving a file aside and linking
+			// its replacement in leaves the file absent: put it back first, so
+			// the stack is classified as it was.
+			if !putBackStranded(pin, opDir, j) {
+				return false, false
+			}
 			var err error
 			if plan, err = planRecovery(pin, opDir, j); err != nil {
 				slog.Error("reading a compose stack file before restoring it failed, the journal stays pending", "stack", boundLog(j.Own, logNameBytes), "error", applog.Sanitize(err.Error()))
@@ -2566,7 +2572,15 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 		slog.Error("compose transaction was only partly rolled back, left for the next attempt", "op", op)
 		return false
 	}
-	if keep {
+	// A newer agent's undo may have kept the copy of a file a workload saved
+	// while it ran, in the operation directory. Retiring the directory would
+	// delete it.
+	kept, err := opDirHasKeptCopies(opDir)
+	if err != nil {
+		slog.Error("compose transaction was rolled back but its directory could not be checked for kept copies, the journal stays pending", "op", op, "error", applog.Sanitize(err.Error()))
+		return false
+	}
+	if keep || kept {
 		err := checkRetainedOverlap(cm.retainedDir(), cm.stacksDir)
 		var retained string
 		if err == nil {
@@ -2575,6 +2589,10 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 		if err != nil {
 			slog.Error("compose transaction restored nothing but its directory could not be moved aside, the journal stays pending", "op", op, "error", applog.Sanitize(err.Error()))
 			return false
+		}
+		if !keep {
+			slog.Warn("compose transaction was interrupted and rolled back, its journal, backups and the copies a newer agent kept of saved files are retained", "op", op, "retained", applog.Sanitize(retained), "changes", len(j.Changes))
+			return true
 		}
 		slog.Warn("compose transaction was interrupted and restored nothing, its journal and backups are kept", "op", op, "retained", applog.Sanitize(retained), "changes", len(j.Changes))
 		return true
