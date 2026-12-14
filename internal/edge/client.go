@@ -1274,6 +1274,10 @@ func (c *Client) readPump(ctx context.Context) error {
 			// takes a handler slot or registers a streamed body, so a
 			// refused upload reserves nothing. Its later stream frames find
 			// no pending body and fall through as unhandled.
+			if isLibpodRequestPath(req.Path) {
+				c.refuseUnsupportedRequest(req, c.currentOutboundTarget())
+				continue
+			}
 			if capability := c.disabledCapabilityFor(req.Path); capability != "" {
 				c.refuseDisabledRequest(req, c.currentOutboundTarget(), capability)
 				continue
@@ -1820,6 +1824,10 @@ func (c *Client) handleRequest(ctx context.Context, req protocol.RequestMessage)
 }
 
 func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessage, target outboundTarget) {
+	if isLibpodRequestPath(req.Path) {
+		c.refuseUnsupportedRequest(req, target)
+		return
+	}
 	if c.handleKeyRotationRequest(ctx, req, target) {
 		return
 	}
