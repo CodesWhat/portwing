@@ -329,6 +329,9 @@ type ComposeManager struct {
 	// directory could not list all of it. scanMu serialises the scans.
 	txnScanIncomplete bool
 	scanMu            sync.Mutex
+	// retainScan is the lock budget of the scan in progress, nil outside one
+	// (guarded by txnMu).
+	retainScan *retainBudget
 }
 
 // stackLockEntry is a reader/writer lock that waiters can abandon on context

@@ -651,22 +651,29 @@ func forceENXIO(t *testing.T, name string) {
 func TestRecoveryReadsASocketAsChanged(t *testing.T) {
 	stacks, state := crashApplied(t)
 	path := filepath.Join(stacks, "app", "conf", "keep.txt")
-	short, err := os.MkdirTemp("/tmp", "pw")
+	// A unix socket's path is limited to about 104 bytes, which a fixture
+	// directory under TMPDIR can pass. The socket is bound through a short link
+	// to the fixture's conf directory, in the same temp root, so it is made in
+	// place and there is no rename across mounts.
+	short, err := os.MkdirTemp("", "pw")
 	if err != nil {
 		t.Skipf("no short temp directory for a socket: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(short) })
-	ln, err := net.Listen("unix", filepath.Join(short, "s"))
+	if err := os.Symlink(filepath.Dir(path), filepath.Join(short, "c")); err != nil {
+		t.Skipf("no link for a socket: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", filepath.Join(short, "c", "keep.txt"))
 	if err != nil {
 		t.Skipf("unix sockets are not available: %v", err)
 	}
 	ln.(*net.UnixListener).SetUnlinkOnClose(false)
 	t.Cleanup(func() { _ = ln.Close() })
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(filepath.Join(short, "s"), path); err != nil {
-		t.Fatal(err)
+	if info, err := os.Lstat(path); err != nil || info.Mode().Type() != fs.ModeSocket {
+		t.Fatalf("%s is not a socket: %v, %v", path, info, err)
 	}
 	forceENXIO(t, "keep.txt")
 	logs := captureWarnings(t)

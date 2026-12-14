@@ -1853,9 +1853,18 @@ func hashBackup(opDir, name string, size *int64) (string, error) {
 	if err := checkBackupSize(f, name, size); err != nil {
 		return "", err
 	}
-	h := sha256.New()
-	if _, err := io.Copy(h, io.LimitReader(f, txnMaxBackupFile+1)); err != nil {
+	info, err := f.Stat()
+	if err != nil {
 		return "", err
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, txnMaxBackupFile+1))
+	if err != nil {
+		return "", err
+	}
+	// A hash of fewer bytes than the file has is of some other file.
+	if n != info.Size() {
+		return "", fmt.Errorf("the backup %s was read as %d bytes, it is %d", name, n, info.Size())
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
@@ -2253,6 +2262,15 @@ var txnReadDirBatch = func(d *os.File, n int) ([]os.DirEntry, error) { return d.
 // because it overlaps the stacks directory counts as complete: nothing is ever
 // journaled there (see makeOpDir), so there is nothing to find.
 func (cm *ComposeManager) scanTxns() bool {
+	budget := &retainBudget{}
+	cm.txnMu.Lock()
+	cm.retainScan = budget
+	cm.txnMu.Unlock()
+	defer func() {
+		cm.txnMu.Lock()
+		cm.retainScan = nil
+		cm.txnMu.Unlock()
+	}()
 	if err := checkTxnOverlap(cm.txnDir, cm.stacksDir); err != nil {
 		slog.Error("compose transaction directory is not scanned", "dir", applog.Sanitize(cm.txnDir), "error", applog.Sanitize(err.Error()))
 		return true
@@ -2539,7 +2557,7 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 		err := checkRetainedOverlap(cm.retainedDir(), cm.stacksDir)
 		var retained string
 		if err == nil {
-			retained, err = retainOpDir(opDir, cm.retainedDir())
+			retained, err = cm.retainOp(opDir)
 		}
 		if err != nil {
 			slog.Error("compose transaction restored nothing but its directory could not be moved aside, the journal stays pending", "op", op, "error", applog.Sanitize(err.Error()))
@@ -2560,6 +2578,30 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 	}
 	slog.Warn("compose transaction was interrupted and its journal retired", "op", op, "changes", len(j.Changes))
 	return true
+}
+
+// retainBudget is what one recovery scan may spend waiting for the retained
+// directory's lock: one wait. After the lock has timed out once, every other
+// operation that needs it in the same scan stays pending at once. Guarded by
+// the manager's txnMu.
+type retainBudget struct{ spent bool }
+
+// retainOp is retainOpDir under the scan's lock budget.
+func (cm *ComposeManager) retainOp(opDir string) (string, error) {
+	cm.txnMu.Lock()
+	budget := cm.retainScan
+	spent := budget != nil && budget.spent
+	cm.txnMu.Unlock()
+	if spent {
+		return "", fmt.Errorf("the retained directory's lock already timed out in this scan: %w", errTxnBusy)
+	}
+	dest, err := retainOpDir(opDir, cm.retainedDir())
+	if err != nil && budget != nil && errors.Is(err, errTxnBusy) {
+		cm.txnMu.Lock()
+		budget.spent = true
+		cm.txnMu.Unlock()
+	}
+	return dest, err
 }
 
 // retainedDir is where recovery keeps the operation directories it could not
