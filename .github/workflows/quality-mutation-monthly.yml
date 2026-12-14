@@ -219,7 +219,12 @@ jobs:
             package: ./internal/docker
             # Everything that isn't compose*.go, with the floors it had before
             # the stack: the same files, the same mutators.
-            timeout_minutes: 60
+            #
+            # 120 minutes, like the compose legs: the leg took 47m on
+            # 445a2e4f and 51m on f97818ee, then hit the old 60 minute cap on
+            # 9aafd72a (job 151703172645) with 267 of 282 mutants run and none
+            # timed out, because the ./internal/docker suite got slower.
+            timeout_minutes: 120
             efficacy: 93.48
             mcover: 93.68
           - name: docker-compose

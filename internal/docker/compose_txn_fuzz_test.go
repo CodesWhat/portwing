@@ -54,6 +54,14 @@ const (
 // journal, a marker and the backups as they were staged, and a second recovery
 // leaves that copy as it is. Nothing may panic.
 func FuzzRecoverComposeTxn(f *testing.F) {
+	// Every input runs in a fresh directory that is removed right after, so a
+	// durability sync only makes the run wait for the disk (on a NAS or a CI
+	// volume that is milliseconds per sync) and nothing it protects outlives
+	// the run. The invariants below read what recovery left, not what a power
+	// loss would keep, so the syncs are skipped here.
+	realFsync := txnFsync
+	txnFsync = func(*os.File) error { return nil }
+	f.Cleanup(func() { txnFsync = realFsync })
 	f.Fuzz(func(t *testing.T, journal []byte) {
 		world, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
@@ -63,31 +71,12 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 		outside := filepath.Join(world, "outside")
 		txnDir := filepath.Join(world, "state", composeTxnDirName)
 		opDir := filepath.Join(txnDir, txnFuzzOp)
-		for _, dir := range []string{filepath.Join(stacks, "app", "conf"), filepath.Join(stacks, "sibling"), outside, opDir} {
+		// The journal names the stack directory by device and inode, so that
+		// directory comes first and the journal is substituted against it.
+		for _, dir := range []string{filepath.Join(stacks, "app"), opDir} {
 			if err := os.MkdirAll(dir, 0o750); err != nil {
 				t.Fatal(err)
 			}
-		}
-		for path, content := range map[string]string{
-			filepath.Join(stacks, "app", "compose.yaml"):    "new compose\n",
-			filepath.Join(stacks, "app", ".env.drydock"):    "NEW=1\n",
-			filepath.Join(stacks, "app", "conf", "a.txt"):   "new a\n",
-			filepath.Join(stacks, "sibling", "compose.yml"): "sibling\n",
-			filepath.Join(outside, "sentinel.txt"):          "do not touch\n",
-			filepath.Join(outside, "compose.yaml"):          "outside compose\n",
-			filepath.Join(world, "state", "marker"):         "state\n",
-			filepath.Join(world, "top-level.txt"):           "top\n",
-			filepath.Join(opDir, backupName(1)):             "old compose\n",
-			filepath.Join(opDir, backupName(2)):             "OLD=1\n",
-		} {
-			if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
-				t.Fatal(err)
-			}
-		}
-		// A link out of the stack: a restore or removal through it must not
-		// reach the sentinel directory.
-		if err := os.Symlink(outside, filepath.Join(stacks, "app", "escape")); err != nil {
-			t.Skipf("symlinks are not available: %v", err)
 		}
 		quoted, err := json.Marshal(stacks)
 		if err != nil {
@@ -106,6 +95,19 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 		journal = bytes.ReplaceAll(journal, []byte(txnFuzzIno), []byte(strconv.FormatUint(id.Ino, 10)))
 		if err := os.WriteFile(filepath.Join(opDir, txnJournalName), journal, 0o600); err != nil {
 			t.Fatal(err)
+		}
+		// Recovery reads the journal and leaves the operation directory alone,
+		// before it looks at a stack, when the bytes don't decode into a journal
+		// or the journal doesn't validate (recoverTxn makes those two checks
+		// first, in this order). Nearly every input a mutation or the minimizer
+		// produces is one of those, and for them the files below would only be
+		// something recovery never reads: building, scanning and removing them
+		// costs more than the recovery, and the minimizer runs the target
+		// quadratically in the input's length. The checks after the recovery
+		// still run over the smaller world.
+		var parsed txnJournal
+		if json.Unmarshal(journal, &parsed) == nil && parsed.validate() == nil {
+			txnFuzzStackFiles(t, world, stacks, outside, opDir)
 		}
 
 		before := txnFuzzSnapshot(t, world, stacks, opDir)
@@ -145,6 +147,39 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 			}
 		}
 	})
+}
+
+// txnFuzzStackFiles fills the world a journal that recovery acts on needs:
+// the stack's files, a sibling stack, sentinels outside the stacks directory,
+// a link out of the stack, and the backups the journal can name.
+func txnFuzzStackFiles(t *testing.T, world, stacks, outside, opDir string) {
+	t.Helper()
+	for _, dir := range []string{filepath.Join(stacks, "app", "conf"), filepath.Join(stacks, "sibling"), outside} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, content := range map[string]string{
+		filepath.Join(stacks, "app", "compose.yaml"):    "new compose\n",
+		filepath.Join(stacks, "app", ".env.drydock"):    "NEW=1\n",
+		filepath.Join(stacks, "app", "conf", "a.txt"):   "new a\n",
+		filepath.Join(stacks, "sibling", "compose.yml"): "sibling\n",
+		filepath.Join(outside, "sentinel.txt"):          "do not touch\n",
+		filepath.Join(outside, "compose.yaml"):          "outside compose\n",
+		filepath.Join(world, "state", "marker"):         "state\n",
+		filepath.Join(world, "top-level.txt"):           "top\n",
+		filepath.Join(opDir, backupName(1)):             "old compose\n",
+		filepath.Join(opDir, backupName(2)):             "OLD=1\n",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A link out of the stack: a restore or removal through it must not
+	// reach the sentinel directory.
+	if err := os.Symlink(outside, filepath.Join(stacks, "app", "escape")); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
 }
 
 // txnFuzzTree lists every file below dir with its content, the files of
