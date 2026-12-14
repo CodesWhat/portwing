@@ -284,3 +284,118 @@ func TestJournalWithANegativeSizeIsNotUsed(t *testing.T) {
 		t.Fatal("a negative backup size was accepted")
 	}
 }
+
+func TestFileStateMatches(t *testing.T) {
+	applied := fileState{present: true, sum: "aa", mode: 0o640, modeKnown: true}
+	for name, tc := range map[string]struct {
+		state, cur fileState
+		want       bool
+	}{
+		"same content and mode":         {applied, fileState{present: true, sum: "aa", mode: 0o640, modeKnown: true}, true},
+		"same content, other mode":      {applied, fileState{present: true, sum: "aa", mode: 0o600, modeKnown: true}, false},
+		"other content, same mode":      {applied, fileState{present: true, sum: "bb", mode: 0o640, modeKnown: true}, false},
+		"mode not recorded, any mode":   {fileState{present: true, sum: "aa"}, fileState{present: true, sum: "aa", mode: 0o600, modeKnown: true}, true},
+		"mode not recorded, other data": {fileState{present: true, sum: "aa"}, fileState{present: true, sum: "bb", mode: 0o600, modeKnown: true}, false},
+		"absent matches absent":         {fileState{}, fileState{}, true},
+		"absent is not present":         {fileState{}, applied, false},
+		"present is not absent":         {applied, fileState{}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := tc.state.matches(tc.cur); got != tc.want {
+				t.Fatalf("matches = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func chmodStackFile(t *testing.T, stacks, rel string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(filepath.Join(stacks, "app", rel), mode); err != nil { //nolint:gosec // G302: a test fixture's mode
+		t.Fatal(err)
+	}
+}
+
+func stackFileMode(t *testing.T, stacks, rel string) os.FileMode {
+	t.Helper()
+	info, err := os.Stat(filepath.Join(stacks, "app", rel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Mode().Perm()
+}
+
+// The journal records the permission bits each change gives its file.
+func TestJournalRecordsTheAppliedMode(t *testing.T) {
+	stacks, state := crashApplied(t)
+	seen := 0
+	for _, c := range readJournalChanges(t, state) {
+		if c.Staged == "" {
+			if c.AppliedMode != nil {
+				t.Fatalf("%s is removed and has a mode", c.Rel)
+			}
+			continue
+		}
+		seen++
+		if c.AppliedMode == nil {
+			t.Fatalf("%s has no applied mode", c.Rel)
+		}
+		// The env file is written and then removed by a later plan.
+		if c.Rel == ".env.drydock" {
+			continue
+		}
+		if got := stackFileMode(t, stacks, c.Rel); os.FileMode(*c.AppliedMode) != got {
+			t.Fatalf("%s: journaled mode %04o, file has %04o", c.Rel, *c.AppliedMode, got)
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no staged change seen")
+	}
+}
+
+// A file whose bytes are the update's but whose permission bits were changed
+// since is not the update's file, and the stack is someone else's now.
+func TestRecoveryReadsAPermissionOnlyChangeAsChanged(t *testing.T) {
+	stacks, state := crashApplied(t)
+	chmodStackFile(t, stacks, "conf/keep.txt", 0o660)
+	logs := captureWarnings(t)
+	journalManager(stacks, state)
+	requireKept(t, state, logs, "nothing restored", "conf/keep.txt")
+	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
+	if got := stackFileMode(t, stacks, "conf/keep.txt"); got != 0o660 {
+		t.Fatalf("mode = %04o, the operator's chmod was undone", got)
+	}
+	requireStackFile(t, stacks, "compose.yaml", "new compose\n")
+}
+
+// The same for a file holding the original bytes with other permission bits.
+func TestRecoveryReadsAnOriginalWithOtherPermissionsAsChanged(t *testing.T) {
+	stacks, state := crashApplied(t)
+	revertCompose(t, stacks)
+	chmodStackFile(t, stacks, "compose.yaml", 0o644)
+	logs := captureWarnings(t)
+	journalManager(stacks, state)
+	requireKept(t, state, logs, "nothing restored", "compose.yaml")
+	if got := stackFileMode(t, stacks, "compose.yaml"); got != 0o644 {
+		t.Fatalf("mode = %04o, the file was touched", got)
+	}
+	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
+}
+
+// A journal that records no applied mode compares content alone, as it did.
+func TestRecoveryOfAJournalWithoutModesComparesContentAlone(t *testing.T) {
+	stacks, state := crashApplied(t)
+	stripJournalFields(t, state, "appliedMode")
+	chmodStackFile(t, stacks, "conf/keep.txt", 0o660)
+	logs := captureWarnings(t)
+	journalManager(stacks, state)
+	requireRetired(t, state, logs, "kept as they are")
+	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
+}
+
+func TestJournalWithAModeThatIsNotPermissionBitsIsNotUsed(t *testing.T) {
+	bad := uint32(0o4755)
+	j := &txnJournal{Version: txnJournalVersion, Own: "app", Changes: []stackChange{{Rel: "x", AppliedMode: &bad}}}
+	if err := j.validate(); err == nil {
+		t.Fatal("a setuid applied mode was accepted")
+	}
+}

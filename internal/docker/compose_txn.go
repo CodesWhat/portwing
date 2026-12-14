@@ -143,6 +143,12 @@ type stackChange struct {
 	// didn't record them, which recovery hashes as it always did.
 	AppliedSize *int64 `json:"appliedSize,omitempty"`
 	BackupSize  *int64 `json:"backupSize,omitempty"`
+	// AppliedMode is the permission bits the transaction gives the file it
+	// writes, as Mode is those of the file it replaced. A file only counts as
+	// the transaction's or the original when its permission bits match too, so a
+	// chmod made since is a change. nil in a journal that didn't record it, which
+	// compares content alone.
+	AppliedMode *uint32 `json:"appliedMode,omitempty"`
 }
 
 const (
@@ -258,6 +264,9 @@ func (j *txnJournal) validate() error {
 		}
 		if (c.AppliedSize != nil && *c.AppliedSize < 0) || (c.BackupSize != nil && *c.BackupSize < 0) {
 			return errors.New("a recorded file size is negative")
+		}
+		if c.AppliedMode != nil && *c.AppliedMode > uint32(os.ModePerm) {
+			return errors.New("a recorded file mode is not permission bits")
 		}
 	}
 	for _, d := range j.Dirs {
@@ -774,6 +783,9 @@ type txnFile struct {
 	// data is the content a staged file gets. Its hash is journaled with the
 	// plan.
 	data []byte
+	// mode is the permission bits a staged file gets, journaled with the plan.
+	// Zero means the caller doesn't say, and no mode is journaled.
+	mode os.FileMode
 }
 
 // begin journals files, backs up what they replace, and arms the journal. The
@@ -825,6 +837,9 @@ func (t *stackTxn) plan(files []txnFile) error {
 			c.Applied = hex.EncodeToString(sum[:])
 			size := int64(len(f.data))
 			c.AppliedSize = &size
+			if perm := uint32(f.mode.Perm()); perm != 0 {
+				c.AppliedMode = &perm
+			}
 		}
 		info, err := t.root.Lstat(filepath.Join(t.own, f.rel))
 		if err == nil {
@@ -1550,10 +1565,23 @@ type recoveryPlan struct {
 	unverified bool
 }
 
-// fileState is what a file holds: absent, or the hex SHA-256 of its content.
+// fileState is what a file holds: absent, or the hex SHA-256 of its content and
+// its permission bits. modeKnown is false for a state whose mode the journal
+// doesn't record, which then matches any mode.
 type fileState struct {
-	present bool
-	sum     string
+	present   bool
+	sum       string
+	mode      uint32
+	modeKnown bool
+}
+
+// matches reports whether cur, a file as found, is this state: the same
+// presence and content, and the same permission bits when they are recorded.
+func (s fileState) matches(cur fileState) bool {
+	if s.present != cur.present || s.sum != cur.sum {
+		return false
+	}
+	return !s.present || !s.modeKnown || s.mode == cur.mode
 }
 
 // planRecovery classifies the first Backed changes. A file the transaction
@@ -1590,12 +1618,16 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 			if err != nil {
 				return p, err
 			}
-			states = append(states, fileState{true, h})
+			states = append(states, fileState{present: true, sum: h, mode: first.Mode, modeKnown: true})
 			sizes = append(sizes, first.BackupSize)
 		}
 		for _, i := range chain {
 			c := j.Changes[i]
-			states = append(states, fileState{c.Staged != "", c.Applied})
+			st := fileState{present: c.Staged != "", sum: c.Applied}
+			if st.present && c.AppliedMode != nil {
+				st.mode, st.modeKnown = *c.AppliedMode, true
+			}
+			states = append(states, st)
 			sizes = append(sizes, c.AppliedSize)
 		}
 		// A file whose length is none of the lengths of the states it can be in
@@ -1608,14 +1640,13 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 			}
 			return false
 		}
-		sum, present, err := hashPinnedFileIf(pin, rel, plausible)
+		cur, err := inspectPinnedFile(pin, rel, plausible)
 		if err != nil {
 			return p, err
 		}
-		cur := fileState{present, sum}
 		pos := -1
 		for k := len(states) - 1; k >= 0; k-- {
-			if states[k] == cur {
+			if states[k].matches(cur) {
 				pos = k
 				break
 			}
@@ -1698,35 +1729,39 @@ var txnHashRead = func(f *os.File) io.Reader { return f }
 // a backup can hold) reads as content nobody journaled, never as an error; a
 // failure that doesn't say what is there (see classifyOpenError) is one.
 func hashPinnedFile(pin *os.File, rel string) (sum string, present bool, err error) {
-	return hashPinnedFileIf(pin, rel, nil)
+	cur, err := inspectPinnedFile(pin, rel, nil)
+	return cur.sum, cur.present, err
 }
 
-// hashPinnedFileIf is hashPinnedFile that reads the file only when plausible
-// says its length could be one of the states the journal knows. A file of any
-// other length is "other" without being read, so a large file someone else
-// wrote costs a stat, not a hash. A nil plausible hashes every file.
-func hashPinnedFileIf(pin *os.File, rel string, plausible func(size int64) bool) (sum string, present bool, err error) {
+// inspectPinnedFile is hashPinnedFile that also returns the file's permission
+// bits, and reads the file only when plausible says its length could be one of
+// the states the journal knows. A file of any other length is "other" without
+// being read, so a large file someone else wrote costs a stat, not a hash. A
+// nil plausible hashes every file.
+func inspectPinnedFile(pin *os.File, rel string, plausible func(size int64) bool) (fileState, error) {
+	other := fileState{present: true, sum: "other"}
 	f, err := txnOpenPinned(pin, rel)
 	if err != nil {
-		return classifyOpenError(err)
+		sum, present, err := classifyOpenError(err)
+		return fileState{present: present, sum: sum}, err
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return "", false, err
+		return fileState{}, err
 	}
 	if size := info.Size(); size > txnMaxBackupFile || (plausible != nil && !plausible(size)) {
-		return "other", true, nil
+		return other, nil
 	}
 	h := sha256.New()
 	n, err := io.Copy(h, io.LimitReader(txnHashRead(f), txnMaxBackupFile+1))
 	if err != nil {
-		return "", false, err
+		return fileState{}, err
 	}
 	if n > txnMaxBackupFile {
-		return "other", true, nil
+		return other, nil
 	}
-	return hex.EncodeToString(h.Sum(nil)), true, nil
+	return fileState{present: true, sum: hex.EncodeToString(h.Sum(nil)), mode: uint32(info.Mode().Perm()), modeKnown: true}, nil
 }
 
 // hashBackup returns the hex SHA-256 of a backup in the operation directory.
