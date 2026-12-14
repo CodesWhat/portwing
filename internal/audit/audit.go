@@ -121,6 +121,10 @@ const ReasonCapabilityDisabled = "capability_disabled"
 // the Ed25519 key that signed it has a role that doesn't allow the route.
 const ReasonRoleForbidden = "role_forbidden"
 
+// ReasonLabelMode is the reason on a record for a compose operation that ran by
+// project label only because the input guard refused the stack's files.
+const ReasonLabelMode = "label_mode"
+
 // Option adjusts an audit record before it is written.
 type Option func(*options)
 
