@@ -222,9 +222,9 @@ jobs:
         run: docker pull alpine:3.20
 
       - name: Run Compose sandbox proof
-        # Fails on any skip other than the two the test documents: a case alias
-        # needs a case-insensitive volume, and a bind-mounted alias needs
-        # sudo mount.
+        # Fails on any skip other than the three the test documents: a case alias
+        # needs a case-insensitive volume, and the two bind-mount subtests
+        # (an alias of STACKS_DIR, and one of it inside itself) need sudo mount.
         env:
           PORTWING_SANDBOX_INTEGRATION: '1'
           PORTWING_TEST_DOCKER_SOCKET: /var/run/docker.sock
@@ -235,7 +235,7 @@ jobs:
             echo "TestComposeSandbox did not pass" >&2
             exit 1
           fi
-          unexpected="$(grep -- '--- SKIP' "${RUNNER_TEMP}/compose-sandbox.log" | grep -v -E 'TestComposeSandbox/denied/(case_alias|bind_mount_alias) ' || true)"
+          unexpected="$(grep -- '--- SKIP' "${RUNNER_TEMP}/compose-sandbox.log" | grep -v -E 'TestComposeSandbox/denied/(case_alias|bind_mount_alias|bind_mount_self_alias) ' || true)"
           if [ -n "${unexpected}" ]; then
             echo "Unexpected skips in the sandbox proof:" >&2
             echo "${unexpected}" >&2
