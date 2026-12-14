@@ -1068,6 +1068,14 @@ func (t *stackTxn) saveBackup(c *stackChange) (err error) {
 	return nil
 }
 
+// errNotRegular is what openPinnedFile wraps when rel is there but is not a
+// regular file (a directory, a FIFO, a device).
+var errNotRegular = errors.New("not a regular file")
+
+// txnOpenPinned is openPinnedFile, a variable so tests can fail an open with an
+// error recovery has no rule for.
+var txnOpenPinned = openPinnedFile
+
 // openPinnedFile opens rel below the pinned directory for reading without
 // following a link in any component, including the last, and without blocking
 // on a FIFO. It refuses anything but a regular file.
@@ -1102,7 +1110,7 @@ func openPinnedFile(pin *os.File, rel string) (*os.File, error) {
 	}
 	if !info.Mode().IsRegular() {
 		_ = f.Close()
-		return nil, fmt.Errorf("refusing non-regular file %q", rel)
+		return nil, fmt.Errorf("refusing non-regular file %q: %w", rel, errNotRegular)
 	}
 	return f, nil
 }
@@ -1603,21 +1611,32 @@ func warnChangedSince(own string, files []string) {
 	slog.Warn("compose stack changed after an interrupted update, nothing restored", "stack", applog.Sanitize(own), "files", applog.Sanitize(strings.Join(files, ", ")))
 }
 
-// hashPinnedFile returns the hex SHA-256 of rel below the pinned directory.
-// present is false for a file that isn't there. Anything that can't be the
-// transaction's regular file (a link, a directory, a special file, more than a
-// backup can hold) reads as content nobody journaled, never as an error; only
-// a failure to read what is there is one.
-func hashPinnedFile(pin *os.File, rel string) (sum string, present bool, err error) {
-	f, err := openPinnedFile(pin, rel)
-	if err != nil {
-		switch {
-		case errors.Is(err, unix.ENOENT):
-			return "", false, nil
-		case errors.Is(err, unix.EIO), errors.Is(err, unix.EACCES), errors.Is(err, unix.EPERM), errors.Is(err, unix.EMFILE), errors.Is(err, unix.ENFILE):
-			return "", false, err
-		}
+// classifyOpenError says what a failed open of a journaled stack file means. A
+// file that isn't there is absent. A link where a file or directory should be,
+// a file where a directory should be, a directory, FIFO, socket or device are
+// positively something nobody journaled, and read as the content "other".
+// Anything else (EIO, ENOMEM, EACCES, descriptor limits, a failed stat) says
+// nothing about what the file holds, so it is an error and the recovery is
+// retried: guessing "other" would authorize giving up the journal.
+func classifyOpenError(err error) (sum string, present bool, _ error) {
+	switch {
+	case errors.Is(err, unix.ENOENT):
+		return "", false, nil
+	case errors.Is(err, unix.ELOOP), errors.Is(err, unix.ENOTDIR), errors.Is(err, unix.ENXIO), errors.Is(err, unix.EISDIR), errors.Is(err, errNotRegular):
 		return "other", true, nil
+	}
+	return "", false, err
+}
+
+// hashPinnedFile returns the hex SHA-256 of rel below the pinned directory.
+// present is false for a file that isn't there. Anything that is positively not
+// the transaction's regular file (a link, a directory, a special file, more than
+// a backup can hold) reads as content nobody journaled, never as an error; a
+// failure that doesn't say what is there (see classifyOpenError) is one.
+func hashPinnedFile(pin *os.File, rel string) (sum string, present bool, err error) {
+	f, err := txnOpenPinned(pin, rel)
+	if err != nil {
+		return classifyOpenError(err)
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
