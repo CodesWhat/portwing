@@ -797,6 +797,15 @@ func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request) {
 // handleDockerProxy is the transparent Docker API proxy. It forwards requests
 // to the local Docker daemon, handling both regular and streaming responses.
 func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
+	// Portwing serves the Docker-compatible API only. Podman's native libpod
+	// routes (exec, attach, events, logs) would bypass the exec, stream and
+	// role gates below, which recognise Docker-shaped paths, so they are
+	// refused before any of them runs.
+	if docker.IsLibpodRoute(r.URL.Path) {
+		s.refuseLibpod(w, r)
+		return
+	}
+
 	// DISABLE_EXEC refuses every exec and attach route before the hijack,
 	// slot and forwarding logic below sees it. The path is the decoded
 	// URL.Path with the daemon's optional version prefix handled, the same
@@ -1291,6 +1300,19 @@ func (s *Server) refuseExec(w http.ResponseWriter, r *http.Request) {
 		s.auditor.APIRequest(actor, r.Method, r.URL.Path, audit.OutcomeDenied, http.StatusForbidden, 0, auditKeyID(r), audit.WithReason(audit.ReasonCapabilityDisabled))
 	}
 	writeCapabilityDisabled(w, protocol.CapExec)
+}
+
+// refuseLibpod answers 403 for a request to Podman's native libpod API and
+// audits it as a denied api_request with the unsupported_api reason.
+func (s *Server) refuseLibpod(w http.ResponseWriter, r *http.Request) {
+	actor := s.rateLimiter.clientIP(r)
+	s.auditor.APIRequest(actor, r.Method, r.URL.Path, audit.OutcomeDenied, http.StatusForbidden, 0, auditKeyID(r), audit.WithReason(audit.ReasonUnsupportedAPI))
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"message": "the libpod API is not served; only the Docker-compatible API is available",
+		"code":    protocol.ErrorCodeUnsupportedAPI,
+	})
 }
 
 // writeCapabilityDisabled writes the 403 JSON body for a switched-off capability.

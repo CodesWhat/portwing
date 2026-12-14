@@ -134,6 +134,13 @@ Exec still allows arbitrary commands inside unprotected workloads. Keep the
 filtered socket access-controlled, and use Sockguard ownership labels and
 client profiles when access must be limited to particular workloads.
 
+### Docker-compatible API only
+
+The proxy serves the Docker-compatible API. When the socket belongs to Podman,
+its native API (`/libpod/...` and `/v{N}/libpod/...`) is refused with `403` and
+`code: "unsupported_api"`, audited as denied with reason `unsupported_api`,
+because `DISABLE_EXEC`, stream limits and key roles only recognise Docker routes.
+
 ### Disabling exec and compose
 
 Without Sockguard, `DISABLE_EXEC=true` and `DISABLE_COMPOSE=true` turn off the

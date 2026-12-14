@@ -5,6 +5,7 @@ package docker
 import (
 	"fmt"
 	"net/url"
+	"path"
 	"strings"
 )
 
@@ -102,4 +103,20 @@ func IsExecRoute(path string) bool {
 		IsResourceRoute(path, "exec", "json") ||
 		IsResourceRoute(path, "containers", "attach") ||
 		IsResourceRoute(path, "containers", "attach/ws")
+}
+
+// IsLibpodRoute reports whether the decoded request path addresses Podman's
+// native libpod API: its first API segment, after an optional version prefix,
+// is "libpod" in any letter case. Podman serves /libpod/... and
+// /v{N}/libpod/... next to the Docker-compatible routes, and the version can
+// be Podman's own (/v5.0.0/libpod/). The path is cleaned first, so dot
+// segments and doubled slashes can't hide the segment from a backend that
+// normalises them.
+func IsLibpodRoute(p string) bool {
+	if p == "" {
+		return false
+	}
+	rest := strings.TrimPrefix(StripAPIVersion(path.Clean("/"+p)), "/")
+	first, _, _ := strings.Cut(rest, "/")
+	return strings.EqualFold(first, "libpod")
 }

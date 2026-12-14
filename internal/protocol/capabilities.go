@@ -21,6 +21,10 @@ const CapEventReplay = "event-replay"
 // operator disabled that capability.
 const ErrorCodeCapabilityDisabled = "capability_disabled"
 
+// ErrorCodeUnsupportedAPI is the "code" field of the 403 body for a proxied
+// request to an API Portwing doesn't serve, such as Podman's native libpod API.
+const ErrorCodeUnsupportedAPI = "unsupported_api"
+
 // ErrorCodeRoleForbidden is the code on the 403 a Standard-mode request gets
 // when the Ed25519 key that signed it has a role that doesn't allow the route.
 const ErrorCodeRoleForbidden = "role_forbidden"
