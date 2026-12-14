@@ -1431,10 +1431,21 @@ func (t *stackTxn) rollback() {
 	// update. When it can't be written the files and backups stay, and recovery
 	// decides from whatever the journal says.
 	if err := t.writeJournal(txnRollingBack); err != nil {
-		slog.Error("could not record a compose transaction's rollback, its files and backups stay for recovery", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(err.Error()))
-		t.cm.markTxnPending(t.own, t.opDir)
-		t.finish()
-		return
+		if t.marked || t.uncertain {
+			// A committed marker may be on disk and could not be taken back, so
+			// a restore that stopped part-way would be read as a finished update.
+			slog.Error("could not record a compose transaction's rollback, its files and backups stay for recovery", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(err.Error()))
+			t.cm.markTxnPending(t.own, t.opDir)
+			t.finish()
+			return
+		}
+		// The journal still reads applying (or rolling_back, if the rename went
+		// through), and no commit decision is on disk, so restoring now is
+		// safe: a restore that stops part-way leaves a mix of original and
+		// applied files, which recovery restores, and one that completes is
+		// retired below. Every file goes through the displacer, so a save made
+		// meanwhile is kept.
+		slog.Warn("could not record a compose transaction's rollback, restoring its files anyway", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(err.Error()))
 	}
 	t.marked, t.uncertain = false, false
 	ok := undoTxn(t.pin, t.opDir, t.journal(txnRollingBack), false)
@@ -1484,7 +1495,7 @@ func (t *stackTxn) finish() {
 // is then decided as a whole, see planRecovery. A live rollback runs under the stack
 // lock right after the update, so it undoes every change.
 func undoTxn(pin *os.File, opDir string, j *txnJournal, verify bool) bool {
-	ok, _ := undoTxnKeep(pin, opDir, j, verify)
+	ok, _ := undoTxnKeep(pin, opDir, j, verify, nil)
 	return ok
 }
 
@@ -1493,7 +1504,12 @@ func undoTxn(pin *os.File, opDir string, j *txnJournal, verify bool) bool {
 // in neither state) or could not check them (a journal without hashes). The
 // backups may then be the only copy of an operator's file, so the caller keeps
 // the operation directory instead of deleting it.
-func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool) (ok, keep bool) {
+//
+// gate is set for the recovery of an applying journal. It is asked once, when
+// the stack is at the applied revision and the recovery would keep it, and
+// returns nil to keep the files, a *composeInputError to restore them instead,
+// and any other error to leave the journal pending.
+func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool, gate func() error) (ok, keep bool) {
 	ok = true
 	gone := func(err error) bool { return err == nil || errors.Is(err, fs.ErrNotExist) }
 	if pin != nil {
@@ -1515,7 +1531,18 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool) (ok, ke
 			keep = plan.unverified || len(plan.changed) > 0
 			if len(plan.changed) > 0 {
 				warnChangedSince(j.Own, plan.changed)
-			} else if plan.forward {
+			} else if plan.forward && gate != nil {
+				if err := gate(); err != nil {
+					var refused *composeInputError
+					if !errors.As(err, &refused) {
+						slog.Error("the compose input guard could not check an interrupted update's files, the journal stays pending", "stack", boundLog(j.Own, logNameBytes), "error", boundLog(err.Error(), logNameBytes))
+						return false, false
+					}
+					slog.Warn("compose stack files restored: the interrupted update's revision is refused by the compose input guard", "stack", boundLog(j.Own, logNameBytes), "reason", boundLog(refused.Error(), logNameBytes))
+					plan.undo, plan.forward = plan.forwardUndo, false
+				}
+			}
+			if plan.forward {
 				slog.Warn("compose stack files are at the interrupted update's revision, kept as they are; the containers may need a redeploy", "stack", boundLog(j.Own, logNameBytes))
 			}
 		}
@@ -1588,7 +1615,10 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool) (ok, ke
 //     created or replaced one holding the applied content): the file phase
 //     completed, either in the original process or by another writer
 //     deploying the same revision. Nothing is restored, the files stay at the
-//     new revision.
+//     new revision, provided the compose input guard accepts the stack. Execute
+//     runs the guard after the files are applied, so an applying journal can
+//     hold a revision the guard refused; recovery restores that one as rule 3
+//     does, and leaves the journal pending when the guard can't decide.
 //  3. Otherwise, a mix of original and applied files: a crash between renames.
 //     Every file at its applied state is restored.
 //
@@ -1599,8 +1629,10 @@ type recoveryPlan struct {
 	// undo[i] is set for the changes to restore (rule 3).
 	undo    []bool
 	changed []string
-	// forward is set when rule 2 applies.
-	forward bool
+	// forward is set when rule 2 applies. forwardUndo is then what rule 3 would
+	// restore, for a recovery that decides against keeping the files.
+	forward     bool
+	forwardUndo []bool
 	// unverified is set for a journal that records no hashes, which restores
 	// nothing because it can't be checked.
 	unverified bool
@@ -1715,6 +1747,7 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 	} else if allApplied && j.State != txnRollingBack {
 		// A rollback in progress means to restore, so only an update that
 		// may have completed rolls forward.
+		p.forwardUndo = p.undo
 		p.undo = make([]bool, j.Backed)
 		p.forward = true
 	}
@@ -2564,7 +2597,11 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 		slog.Error("compose transaction can't be rolled back yet, left for the next attempt", "op", op, "error", applog.Sanitize(err.Error()))
 		return false
 	}
-	undone, keep := undoTxnKeep(pin, opDir, j, true)
+	var gate func() error
+	if j.State == txnApplying && pin != nil {
+		gate = func() error { return recoveryGuard(cm, j.Own, pin) }
+	}
+	undone, keep := undoTxnKeep(pin, opDir, j, true, gate)
 	if !undone {
 		slog.Error("compose transaction was only partly rolled back, left for the next attempt", "op", op)
 		return false
