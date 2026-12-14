@@ -106,6 +106,9 @@ type stackTxn struct {
 	// A change in another directory first syncs it (see orderApply).
 	appliedDir string
 	hasApplied bool
+	// parentsSynced are the parents of the created directories already synced
+	// at a switch, so each is synced once.
+	parentsSynced map[string]bool
 }
 
 // dirID is a directory's identity.
@@ -1275,8 +1278,39 @@ func (t *stackTxn) orderApply(rel string) error {
 		if err := syncPinnedDir(t.pin, prev); err != nil {
 			return fmt.Errorf("syncing the stack: %w", err)
 		}
+		if err := t.syncCreatedParents(prev, dir); err != nil {
+			return fmt.Errorf("syncing the stack: %w", err)
+		}
 	}
 	t.appliedDir, t.hasApplied = dir, true
+	return nil
+}
+
+// syncCreatedParents syncs the parent of every directory the transaction
+// created, once, deepest first, up to the stack's own directory. The directory
+// a change was applied in is synced at a switch, but a directory the update
+// made has its own entry in its parent, which that sync doesn't cover: a power
+// loss could keep a later change and lose the directory, and the earlier change
+// in it. synced is the directory the switch just synced. A parent that is the
+// directory of the change about to be applied waits: it is synced when the
+// update moves on from it, and entries of one directory reach the disk in the
+// order they were made.
+func (t *stackTxn) syncCreatedParents(synced, next string) error {
+	for i := len(t.dirs) - 1; i >= 0; i-- {
+		parent := filepath.Dir(t.dirs[i])
+		if t.parentsSynced[parent] || parent == next {
+			continue
+		}
+		if parent != synced {
+			if err := syncPinnedDir(t.pin, parent); err != nil {
+				return err
+			}
+		}
+		if t.parentsSynced == nil {
+			t.parentsSynced = map[string]bool{}
+		}
+		t.parentsSynced[parent] = true
+	}
 	return nil
 }
 
@@ -1479,10 +1513,22 @@ func (t *stackTxn) rollback() {
 		slog.Warn("could not record a compose transaction's rollback, restoring its files anyway", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(err.Error()))
 	}
 	t.marked, t.uncertain = false, false
-	ok := undoTxn(t.pin, t.opDir, t.journal(txnRollingBack), false)
+	ok, keep := undoTxnKeep(t.pin, t.opDir, t.journal(txnRollingBack), false, nil)
 	if ok {
 		txnStep("restored", t.opDir)
-		if err := retireOpDir(t.opDir); err != nil {
+		if keep {
+			// A displaced copy was kept beside an absent name: it can be the
+			// only copy of the file the update replaced, and the backups are
+			// the other evidence of it. The operation directory is retained
+			// the way recovery retains one, not retired.
+			retained, err := t.cm.retainKept(t.opDir)
+			if err != nil {
+				slog.Error("a rolled back compose transaction kept a displaced file but its directory could not be moved aside, the journal stays pending", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(err.Error()))
+				ok = false
+			} else {
+				slog.Warn("a compose transaction was rolled back and a displaced file was kept, its journal and backups are retained", "dir", applog.Sanitize(t.opDir), "retained", applog.Sanitize(retained))
+			}
+		} else if err := retireOpDir(t.opDir); err != nil {
 			slog.Error("could not remove a rolled back compose transaction's directory", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(err.Error()))
 			ok = false
 		}
@@ -2737,11 +2783,7 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 		return false
 	}
 	if keep {
-		err := checkRetainedOverlap(cm.retainedDir(), cm.stacksDir)
-		var retained string
-		if err == nil {
-			retained, err = cm.retainOp(opDir)
-		}
+		retained, err := cm.retainKept(opDir)
 		if err != nil {
 			slog.Error("compose transaction restored nothing but its directory could not be moved aside, the journal stays pending", "op", op, "error", applog.Sanitize(err.Error()))
 			return false
@@ -2768,6 +2810,15 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 // operation that needs it in the same scan stays pending at once. Guarded by
 // the manager's txnMu.
 type retainBudget struct{ spent bool }
+
+// retainKept moves an operation directory whose journal and backups must stay
+// into the retained directory, after checking it can't overlap the stacks.
+func (cm *ComposeManager) retainKept(opDir string) (string, error) {
+	if err := checkRetainedOverlap(cm.retainedDir(), cm.stacksDir); err != nil {
+		return "", err
+	}
+	return cm.retainOp(opDir)
+}
 
 // retainOp is retainOpDir under the scan's lock budget.
 func (cm *ComposeManager) retainOp(opDir string) (string, error) {

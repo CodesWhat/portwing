@@ -15,6 +15,22 @@ import (
 // journal pending, to be retried before the stack's next operation.
 var recoveryGuardTimeout = 30 * time.Second
 
+// recoveryLoadExpiry is how long a load a guard call abandoned at its deadline
+// keeps its stack from starting another. A load blocked for good (a FIFO
+// opened for reading, say) would otherwise hold the stack's guard for the
+// agent's life: after the expiry a retry may start a new one, at most one extra
+// goroutine per expiry. A variable so tests can shorten it.
+var recoveryLoadExpiry = 10 * time.Minute
+
+// recoveryLoad is a stack's entry in the manager's recoveryLoads: when its load
+// started. The load clears the entry only if it still owns it.
+type recoveryLoad struct{ started time.Time }
+
+// errLoaderNotReaped is what a guard call reports when the confined loader was
+// still unreaped a grace after it was killed. It is not a refusal: the journal
+// stays pending, and a later attempt decides.
+var errLoaderNotReaped = errors.New("the confined compose loader is still running after it was killed, it is being reaped in the background")
+
 // recoveryGuard is the check recovery makes before it rolls an interrupted
 // update forward. It is a variable so tests can stub the guard, which loads
 // the compose project, for the many recovery tests that only care about files.
@@ -45,13 +61,19 @@ func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
 	// starting another would pile up one blocked goroutine per retry. The
 	// journal stays pending until it returns.
 	errRunning := errors.New("the compose input guard could not decide: an earlier check of this stack is still running")
-	if _, running := cm.recoveryLoads.Load(own); running {
+	if cm.recoveryLoadRunning(own) {
 		return errRunning
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), recoveryGuardTimeout)
 	defer cancel()
 	req := ComposeRequest{StackName: own, StackDir: own, Operation: "ps"}
 
+	var closeOp func()
+	defer func() {
+		if closeOp != nil {
+			closeOp()
+		}
+	}()
 	env := cm.buildEnv()
 	if !cm.allowSSHAgent {
 		env = withoutSSHAgent(env)
@@ -61,7 +83,9 @@ func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
 		if err != nil {
 			return err
 		}
-		defer op.Close()
+		// The scratch directory is the confined child's until it is reaped. It
+		// goes when this returns, unless the reap is handed to the background.
+		closeOp = op.Close
 		env = op.env(env, cm.allowSSHAgent)
 	}
 	projectDir, err := cm.resolvePath(own, ".")
@@ -76,22 +100,34 @@ func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
 	// checked its type would hold the read, and with it the stack's locks, past
 	// the deadline. The load runs in its own goroutine so the deadline holds; one
 	// that never returns is abandoned, its result is dropped, and the stack's
-	// entry in recoveryLoads stays until it does, so a retry waits instead of
-	// starting another.
+	// entry in recoveryLoads stays until it does or expires (see
+	// recoveryLoadExpiry), so a retry waits instead of starting another.
 	//
 	// A confined load is a child process the deadline kills (SIGTERM, then
 	// SIGKILL for its group) and reaps. It is waited for before returning,
 	// because the scratch directory the deferred Close removes is the child's
 	// to use until then.
-	if _, running := cm.recoveryLoads.LoadOrStore(own, struct{}{}); running {
-		return errRunning
+	entry := &recoveryLoad{started: time.Now()}
+	for {
+		held, loaded := cm.recoveryLoads.LoadOrStore(own, entry)
+		if !loaded {
+			break
+		}
+		if h, ok := held.(*recoveryLoad); ok && time.Since(h.started) < recoveryLoadExpiry {
+			return errRunning
+		}
+		// An expired entry is replaced; losing the race to another retry means
+		// that one's load is the running one.
+		if cm.recoveryLoads.CompareAndSwap(own, held, entry) {
+			break
+		}
 	}
 	type outcome struct{ err error }
 	done := make(chan outcome, 1)
 	load := guardInputs
 	go func() {
 		_, err := load(cm, ctx, req, env, pin, nameFor)
-		cm.recoveryLoads.Delete(own)
+		cm.recoveryLoads.CompareAndDelete(own, entry)
 		done <- outcome{err}
 	}()
 	select {
@@ -100,7 +136,25 @@ func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
 	case <-ctx.Done():
 		err = ctx.Err()
 		if cm.sandbox.info.Active {
-			<-done
+			// The child gets SIGTERM at the deadline and SIGKILL a grace later,
+			// so a wait of two graces is the kill plus one. A child still not
+			// reaped by then (uninterruptible I/O) is left to a goroutine that
+			// removes the scratch directory once it is.
+			wait := time.NewTimer(2 * composeStopGrace)
+			select {
+			case <-done:
+				wait.Stop()
+			case <-wait.C:
+				if closeOp != nil {
+					cleanup := closeOp
+					closeOp = nil
+					go func() {
+						<-done
+						cleanup()
+					}()
+				}
+				err = errLoaderNotReaped
+			}
 		}
 	}
 	if err != nil {
@@ -115,4 +169,15 @@ func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
 		return err
 	}
 	return nil
+}
+
+// recoveryLoadRunning reports whether a load abandoned by an earlier guard call
+// of the stack is still running and not expired.
+func (cm *ComposeManager) recoveryLoadRunning(own string) bool {
+	held, ok := cm.recoveryLoads.Load(own)
+	if !ok {
+		return false
+	}
+	h, isLoad := held.(*recoveryLoad)
+	return !isLoad || time.Since(h.started) < recoveryLoadExpiry
 }

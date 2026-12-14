@@ -284,7 +284,7 @@ type ComposeManager struct {
 	// adoptionLogged records project directories already announced as adopted
 	// so the info log fires once per stack, not per operation.
 	adoptionLogged sync.Map
-	// recoveryLoads holds the stacks (by their own name) whose recovery guard
+	// recoveryLoads holds the stacks (by their own name, a *recoveryLoad) whose recovery guard
 	// load is still running after the guard gave up on it at its deadline, an
 	// in-process load that can't be interrupted. See guardInterrupted.
 	recoveryLoads sync.Map
