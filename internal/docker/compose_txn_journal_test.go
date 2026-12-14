@@ -206,6 +206,36 @@ func TestStackTxnCrashAtEveryStepRecoversThePreviousRevision(t *testing.T) {
 		t.Fatalf("only %d steps reported", total)
 	}
 	applied := txnTreeSnapshot(t, stacks)
+	// The request applies in two phases that share one journal. From the end of
+	// the first phase every journaled file is at its applied state, except
+	// between the second phase's "armed" step and its rename, where the file
+	// it is about to change is still original. A crash while every file is
+	// applied rolls forward (whole-stack rule 2); a crash in a mix of original
+	// and applied files, or with everything original, restores the previous
+	// revision.
+	probeStacks, probeState := journalFixture(t)
+	probe := crashAt(t, journalManager(probeStacks, probeState), -1)
+	phase1End, lastArmed, lastApplied := -1, -1, -1
+	for i, s := range probe {
+		switch s {
+		case "journal":
+			if phase1End < 0 && i > 0 && lastApplied >= 0 {
+				phase1End = i - 1
+			}
+		case "armed":
+			lastArmed = i
+		case "applied":
+			lastApplied = i
+		}
+	}
+	if phase1End < 0 {
+		t.Fatalf("no second phase in %v", probe)
+	}
+	// What the stack holds once the first phase is applied: the env file is
+	// rewritten there and only removed by the second phase.
+	phase1Stacks, phase1State := journalFixture(t)
+	crashAt(t, journalManager(phase1Stacks, phase1State), phase1End)
+	phase1 := txnTreeSnapshot(t, phase1Stacks)
 
 	for n := range total {
 		t.Run(fmt.Sprintf("step %d", n), func(t *testing.T) {
@@ -222,9 +252,12 @@ func TestStackTxnCrashAtEveryStepRecoversThePreviousRevision(t *testing.T) {
 			// A fresh manager, as after a restart.
 			journalManager(stacks, state)
 			want := before
-			if steps[n] == "committed" {
-				// The last step is after the commit was made durable.
+			switch {
+			case n >= lastApplied:
+				// Every file was applied: the recovery keeps the new revision.
 				want = applied
+			case n >= phase1End && n < lastArmed:
+				want = phase1
 			}
 			requireSameTxnTree(t, txnTreeSnapshot(t, stacks), want)
 			if left := opDirs(t, state); len(left) != 0 {
@@ -412,8 +445,10 @@ func TestRecoverComposeTxnsRetriesAnIncompleteRollback(t *testing.T) {
 	total := len(crashAt(t, journalManager(probe, probeState), -1))
 	stacks, state := journalFixture(t)
 	before := txnTreeSnapshot(t, stacks)
-	// Crash after every change was applied, so recovery has files to restore.
+	// Crash after every change was applied, then put one file back as it was:
+	// a stack with every file applied rolls forward, a mix is restored.
 	crashAt(t, journalManager(stacks, state), total-2)
+	revertCompose(t, stacks)
 
 	// A restore that fails keeps the op dir for the next start.
 	setTxnStep(t, func(string, string) {})

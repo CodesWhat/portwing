@@ -2,6 +2,7 @@ package docker
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,6 +49,17 @@ func requireNoStackFile(t *testing.T, stacks, rel string) {
 	}
 }
 
+// revertCompose puts compose.yaml back as the fixture had it, so a stack whose
+// files were all applied becomes a mix of original and applied files, which is
+// what a crash between renames leaves.
+func revertCompose(t *testing.T, stacks string) {
+	t.Helper()
+	writeStackFile(t, stacks, "compose.yaml", "old compose\n")
+	if err := os.Chmod(filepath.Join(stacks, "app", "compose.yaml"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func writeStackFile(t *testing.T, stacks, rel, data string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(stacks, "app", rel), []byte(data), 0o600); err != nil {
@@ -55,10 +67,35 @@ func writeStackFile(t *testing.T, stacks, rel, data string) {
 	}
 }
 
-func TestRecoveryRestoresFilesStillHoldingTheAppliedContent(t *testing.T) {
-	stacks, state := crashApplied(t)
+// The recovery rule is decided for the whole stack: any file in neither state
+// restores nothing, every file applied rolls forward, a mix restores.
+
+func requireRetired(t *testing.T, state string, logs fmt.Stringer, want ...string) {
+	t.Helper()
+	out := logs.String()
+	for _, w := range want {
+		if !strings.Contains(out, w) {
+			t.Fatalf("log missing %q:\n%s", w, out)
+		}
+	}
+	if left := opDirs(t, state); len(left) != 0 {
+		t.Fatalf("the journal counts as resolved, op dirs = %v", left)
+	}
+}
+
+func requireAllApplied(t *testing.T, stacks string) {
+	t.Helper()
 	requireStackFile(t, stacks, "compose.yaml", "new compose\n")
+	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
+	requireStackFile(t, stacks, "a/b/c.conf", "created\n")
 	requireNoStackFile(t, stacks, ".env.drydock")
+}
+
+// Rule 3: a crash in the middle of the renames, a mix of original and applied
+// files, restores every file still at its applied state.
+func TestRecoveryRestoresAMixOfOriginalAndAppliedFiles(t *testing.T) {
+	stacks, state := crashApplied(t)
+	revertCompose(t, stacks)
 	logs := captureWarnings(t)
 	journalManager(stacks, state)
 	requireStackFile(t, stacks, "compose.yaml", "old compose\n")
@@ -70,8 +107,62 @@ func TestRecoveryRestoresFilesStillHoldingTheAppliedContent(t *testing.T) {
 	if strings.Contains(logs.String(), "changed after an interrupted update") {
 		t.Fatalf("unexpected changed-file warning:\n%s", logs)
 	}
-	if left := opDirs(t, state); len(left) != 0 {
-		t.Fatalf("op dirs after recovery = %v", left)
+	requireRetired(t, state, logs)
+}
+
+// Rule 2: every file at its applied state means the file phase completed, in
+// the original process or by another writer deploying the same revision.
+func TestRecoveryKeepsAStackWhoseFilesAreAllApplied(t *testing.T) {
+	stacks, state := crashApplied(t)
+	requireAllApplied(t, stacks)
+	logs := captureWarnings(t)
+	journalManager(stacks, state)
+	requireAllApplied(t, stacks)
+	requireRetired(t, state, logs, "kept as they are", "stack=app", "redeploy")
+}
+
+// v1.10 killed mid-update, rolled back to v1.9, and v1.9 redeploys the same
+// revision: every file equals what the journal applied, and the next start
+// must not restore the originals over it.
+func TestRecoveryAfterTheSameRevisionWasRedeployedRestoresNothing(t *testing.T) {
+	stacks, state := crashApplied(t)
+	// Another writer first put the originals back, then deployed the same
+	// revision again.
+	writeStackFile(t, stacks, "compose.yaml", "old compose\n")
+	writeStackFile(t, stacks, "conf/keep.txt", "old keep\n")
+	writeStackFile(t, stacks, "compose.yaml", "new compose\n")
+	writeStackFile(t, stacks, "conf/keep.txt", "new keep\n")
+	logs := captureWarnings(t)
+	journalManager(stacks, state)
+	requireAllApplied(t, stacks)
+	requireRetired(t, state, logs, "kept as they are")
+}
+
+// Rule 1: one file changed by another writer restores nothing, whatever state
+// the others are in, and the warning names it.
+func TestRecoveryWithAPartlyChangedStackRestoresNothing(t *testing.T) {
+	for name, prep := range map[string]func(t *testing.T, stacks string){
+		"others applied": func(t *testing.T, stacks string) {},
+		"others original": func(t *testing.T, stacks string) {
+			revertCompose(t, stacks)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stacks, state := crashApplied(t)
+			prep(t, stacks)
+			writeStackFile(t, stacks, "conf/keep.txt", "someone else\n")
+			wantCompose, _ := readStackFile(t, stacks, "compose.yaml")
+			logs := captureWarnings(t)
+			journalManager(stacks, state)
+			requireStackFile(t, stacks, "conf/keep.txt", "someone else\n")
+			requireStackFile(t, stacks, "compose.yaml", wantCompose)
+			requireStackFile(t, stacks, "a/b/c.conf", "created\n")
+			requireNoStackFile(t, stacks, ".env.drydock")
+			requireRetired(t, state, logs, "nothing restored", "stack=app", "conf/keep.txt")
+			if strings.Contains(logs.String(), "compose.yaml") {
+				t.Fatalf("an unchanged file is not listed:\n%s", logs)
+			}
+		})
 	}
 }
 
@@ -86,33 +177,13 @@ func TestRecoveryLeavesFilesWrittenAfterTheInterruptedUpdate(t *testing.T) {
 	requireStackFile(t, stacks, "compose.yaml", "newer compose\n")
 	requireStackFile(t, stacks, ".env.drydock", "NEWER=1\n")
 	requireStackFile(t, stacks, "a/b/c.conf", "newer created\n")
-	// The file nobody touched is still undone.
-	requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
-	out := logs.String()
-	for _, want := range []string{"changed after an interrupted update", "file=compose.yaml", "file=.env.drydock", "stack=app"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("warning log missing %q:\n%s", want, out)
-		}
-	}
-	if left := opDirs(t, state); len(left) != 0 {
-		t.Fatalf("the journal counts as resolved, op dirs = %v", left)
-	}
+	// Restoring nothing includes the file nobody touched.
+	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
+	requireRetired(t, state, logs, "nothing restored", "stack=app", "compose.yaml", ".env.drydock", "a/b/c.conf")
 }
 
-func TestRecoveryLeavesAFileAlreadyEqualToTheOriginal(t *testing.T) {
-	stacks, state := crashApplied(t)
-	writeStackFile(t, stacks, "compose.yaml", "old compose\n")
-	logs := captureWarnings(t)
-	journalManager(stacks, state)
-	requireStackFile(t, stacks, "compose.yaml", "old compose\n")
-	if strings.Contains(logs.String(), "file=compose.yaml") {
-		t.Fatalf("a file equal to the original shouldn't warn:\n%s", logs)
-	}
-	requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
-}
-
-func TestRecoveryHandlesCreatedAndRemovedFilesThatChanged(t *testing.T) {
-	t.Run("created file already gone", func(t *testing.T) {
+func TestRecoveryHandlesCreatedAndRemovedFilesInEachState(t *testing.T) {
+	t.Run("created file already gone is original, the rest restore", func(t *testing.T) {
 		stacks, state := crashApplied(t)
 		if err := os.Remove(filepath.Join(stacks, "app", "a", "b", "c.conf")); err != nil {
 			t.Fatal(err)
@@ -121,25 +192,65 @@ func TestRecoveryHandlesCreatedAndRemovedFilesThatChanged(t *testing.T) {
 		journalManager(stacks, state)
 		requireNoStackFile(t, stacks, "a/b/c.conf")
 		requireStackFile(t, stacks, "compose.yaml", "old compose\n")
+		requireStackFile(t, stacks, ".env.drydock", "OLD=1\n")
 		if strings.Contains(logs.String(), "c.conf") {
 			t.Fatalf("nothing to warn about:\n%s", logs)
 		}
+		requireRetired(t, state, logs)
 	})
-	t.Run("replaced file deleted since", func(t *testing.T) {
-		// Nothing newer is there to lose, so the previous file comes back.
+	t.Run("created file holding other content restores nothing", func(t *testing.T) {
+		stacks, state := crashApplied(t)
+		writeStackFile(t, stacks, "a/b/c.conf", "other\n")
+		logs := captureWarnings(t)
+		journalManager(stacks, state)
+		requireStackFile(t, stacks, "a/b/c.conf", "other\n")
+		requireStackFile(t, stacks, "compose.yaml", "new compose\n")
+		requireRetired(t, state, logs, "a/b/c.conf")
+	})
+	t.Run("replaced file deleted since is in neither state", func(t *testing.T) {
 		stacks, state := crashApplied(t)
 		if err := os.Remove(filepath.Join(stacks, "app", "conf", "keep.txt")); err != nil {
 			t.Fatal(err)
 		}
+		logs := captureWarnings(t)
 		journalManager(stacks, state)
-		requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
+		requireNoStackFile(t, stacks, "conf/keep.txt")
+		requireStackFile(t, stacks, "compose.yaml", "new compose\n")
+		requireRetired(t, state, logs, "conf/keep.txt")
 	})
-	t.Run("removed file rewritten with the original", func(t *testing.T) {
+	t.Run("removed file rewritten with the original is original", func(t *testing.T) {
 		stacks, state := crashApplied(t)
 		writeStackFile(t, stacks, ".env.drydock", "OLD=1\n")
 		journalManager(stacks, state)
 		requireStackFile(t, stacks, ".env.drydock", "OLD=1\n")
+		requireStackFile(t, stacks, "compose.yaml", "old compose\n")
+		requireNoStackFile(t, stacks, "a/b/c.conf")
 	})
+	t.Run("removed file rewritten with other content restores nothing", func(t *testing.T) {
+		stacks, state := crashApplied(t)
+		writeStackFile(t, stacks, ".env.drydock", "OTHER=1\n")
+		logs := captureWarnings(t)
+		journalManager(stacks, state)
+		requireStackFile(t, stacks, ".env.drydock", "OTHER=1\n")
+		requireStackFile(t, stacks, "compose.yaml", "new compose\n")
+		requireRetired(t, state, logs, ".env.drydock")
+	})
+}
+
+// A file over the hashing limit can't be told from content someone else wrote,
+// so it is in neither state and the stack restores nothing. The limit is the
+// backup limit (64 MiB). It is reachable only for content the update writes: a
+// replaced file over it is refused at backup time, but nothing in this package
+// caps an uploaded file below it (the only bounds are 2048 files and a 4 MiB
+// journal), so a larger upload can be journaled.
+func TestRecoveryTreatsAnOversizeFileAsChanged(t *testing.T) {
+	stacks, state := crashApplied(t)
+	setInt64(t, &txnMaxBackupFile, 8)
+	logs := captureWarnings(t)
+	journalManager(stacks, state)
+	requireStackFile(t, stacks, "compose.yaml", "new compose\n")
+	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
+	requireRetired(t, state, logs, "nothing restored", "compose.yaml")
 }
 
 func TestRecoveryOfAJournalWithoutHashesRestoresNothing(t *testing.T) {

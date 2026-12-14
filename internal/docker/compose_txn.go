@@ -1322,26 +1322,31 @@ func (t *stackTxn) finish() {
 // link, so a component a workload has redirected, within the stack or out of
 // it, stops the undo and leaves the journal in place.
 //
-// verify is set for recovery, which may run long after the update: a file is
-// then only touched while it still holds what the transaction wrote (or is
-// already as it was), see shouldUndo. A live rollback runs under the stack
+// verify is set for recovery, which may run long after the update: the stack
+// is then decided as a whole, see planRecovery. A live rollback runs under the stack
 // lock right after the update, so it undoes every change.
 func undoTxn(pin *os.File, opDir string, j *txnJournal, verify bool) bool {
 	ok := true
 	gone := func(err error) bool { return err == nil || errors.Is(err, fs.ErrNotExist) }
 	if pin != nil {
+		var plan recoveryPlan
+		if verify {
+			var err error
+			if plan, err = planRecovery(pin, opDir, j); err != nil {
+				slog.Error("reading a compose stack file before restoring it failed", "error", applog.Sanitize(err.Error()))
+				return false
+			}
+			switch {
+			case len(plan.changed) > 0:
+				warnChangedSince(j.Own, plan.changed)
+			case plan.forward:
+				slog.Warn("compose stack files are at the interrupted update's revision, kept as they are; the containers may need a redeploy", "stack", applog.Sanitize(j.Own))
+			}
+		}
 		for i := j.Backed - 1; i >= 0; i-- {
 			c := j.Changes[i]
-			if verify {
-				undo, err := shouldUndo(pin, opDir, j.Own, c)
-				if err != nil {
-					slog.Error("reading a compose stack file before restoring it failed", "file", applog.Sanitize(c.Rel), "error", applog.Sanitize(err.Error()))
-					ok = false
-					continue
-				}
-				if !undo {
-					continue
-				}
+			if verify && !plan.undo[i] {
+				continue
 			}
 			if c.Backup == "" {
 				if err := unlinkPinned(pin, c.Rel); !gone(err) {
@@ -1389,63 +1394,110 @@ func undoTxn(pin *os.File, opDir string, j *txnJournal, verify bool) bool {
 	return true
 }
 
-// shouldUndo decides, for recovery, whether a change is still the
-// transaction's to undo. The file is compared with what the transaction wrote
-// (the journaled hash) and with what it replaced (the backup):
+// recoveryPlan is the decision for a whole interrupted transaction. A file is
+// compared with what the transaction wrote (the journaled hash) and with what
+// it replaced (the backup), and the stack as a whole is decided first:
 //
-//   - holds the applied content: undo it. A file the transaction created is
-//     removed, a replaced one restored.
-//   - already as it was before (the backup's content, or absent when the
-//     transaction removed it or created it): nothing to do.
-//   - a replaced or removed file that is gone: nothing newer is there to lose,
-//     restore it.
-//   - anything else: something else wrote it since, for instance a newer revision deployed by another
-//     version after an interrupted update. It is left as it is, with a warning,
-//     and the change counts as resolved.
-//   - a journal with no hashes can't be verified, so nothing is touched.
+//  1. Any journaled file in neither state (changed, unhashable, over the
+//     hashing limit, a replaced file that is gone, a created file holding
+//     other content): someone else wrote the stack after the interrupted
+//     update. Nothing is restored and the changed files are logged.
+//  2. Otherwise, every file at its applied state (a removed file absent, a
+//     created or replaced one holding the applied content): the file phase
+//     completed, either in the original process or by another writer
+//     deploying the same revision. Nothing is restored, the files stay at the
+//     new revision.
+//  3. Otherwise, a mix of original and applied files: a crash between renames.
+//     Every file at its applied state is restored.
 //
-// An error means the file couldn't be read and the undo has to be retried.
-func shouldUndo(pin *os.File, opDir, own string, c stackChange) (bool, error) {
-	if !c.Hashed {
-		slog.Warn("compose stack file left as it is: the interrupted update's journal records no hash of what it wrote, so it can't be checked", "stack", applog.Sanitize(own), "file", applog.Sanitize(c.Rel))
-		return false, nil
-	}
-	cur, present, err := hashPinnedFile(pin, c.Rel)
-	if err != nil {
-		return false, err
-	}
-	removed := c.Staged == ""
-	if c.Backup == "" {
-		// Created by the transaction.
-		if !present {
-			return false, nil
-		}
-		if cur == c.Applied {
-			return true, nil
-		}
-		warnChangedSince(own, c.Rel)
-		return false, nil
-	}
-	if !present {
-		// The file the transaction replaced or removed is gone: nothing newer
-		// is there to lose, so the previous one comes back.
-		return true, nil
-	}
-	if !removed && cur == c.Applied {
-		return true, nil
-	}
-	orig, err := hashBackup(opDir, c.Backup)
-	if err != nil {
-		return false, err
-	}
-	if cur != orig {
-		warnChangedSince(own, c.Rel)
-	}
-	return false, nil
+// A journal with no hashes can't be verified, so nothing is touched.
+type recoveryPlan struct {
+	// undo[i] is set for the changes to restore (rule 3).
+	undo    []bool
+	changed []string
+	// forward is set when rule 2 applies.
+	forward bool
 }
 
-func warnChangedSince(own, rel string) {
-	slog.Warn("compose stack file changed after an interrupted update, left as it is", "stack", applog.Sanitize(own), "file", applog.Sanitize(rel))
+// fileState is what a file holds: absent, or the hex SHA-256 of its content.
+type fileState struct {
+	present bool
+	sum     string
+}
+
+// planRecovery classifies the first Backed changes. A file the transaction
+// changed more than once is a chain of states: the original, then what each
+// change wrote, and its position in the chain says how far the update got. An
+// error means a file couldn't be read and the recovery has to be retried.
+func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, error) {
+	p := recoveryPlan{undo: make([]bool, j.Backed)}
+	chains := map[string][]int{}
+	var order []string
+	for i, c := range j.Changes[:j.Backed] {
+		if !c.Hashed {
+			slog.Warn("compose stack files left as they are: the interrupted update's journal records no hash of what it wrote, so it can't be checked", "stack", applog.Sanitize(j.Own))
+			return p, nil
+		}
+		if _, ok := chains[c.Rel]; !ok {
+			order = append(order, c.Rel)
+		}
+		chains[c.Rel] = append(chains[c.Rel], i)
+	}
+	allApplied := true
+	for _, rel := range order {
+		chain := chains[rel]
+		first := j.Changes[chain[0]]
+		states := make([]fileState, 0, len(chain)+1)
+		if first.Backup == "" {
+			states = append(states, fileState{})
+		} else {
+			h, err := hashBackup(opDir, first.Backup)
+			if err != nil {
+				return p, err
+			}
+			states = append(states, fileState{true, h})
+		}
+		for _, i := range chain {
+			c := j.Changes[i]
+			states = append(states, fileState{c.Staged != "", c.Applied})
+		}
+		sum, present, err := hashPinnedFile(pin, rel)
+		if err != nil {
+			return p, err
+		}
+		cur := fileState{present, sum}
+		pos := -1
+		for k := len(states) - 1; k >= 0; k-- {
+			if states[k] == cur {
+				pos = k
+				break
+			}
+		}
+		switch {
+		case pos < 0:
+			p.changed = append(p.changed, rel)
+		case pos > 0:
+			// Undoing the first pos changes of the chain leads back to the original.
+			for _, i := range chain[:pos] {
+				p.undo[i] = true
+			}
+		}
+		if pos != len(chain) {
+			allApplied = false
+		}
+	}
+	switch {
+	case len(p.changed) > 0:
+		p.undo = make([]bool, j.Backed)
+	case allApplied:
+		p.undo = make([]bool, j.Backed)
+		p.forward = true
+	}
+	return p, nil
+}
+
+func warnChangedSince(own string, files []string) {
+	slog.Warn("compose stack changed after an interrupted update, nothing restored and the journal retired", "stack", applog.Sanitize(own), "files", applog.Sanitize(strings.Join(files, ", ")))
 }
 
 // hashPinnedFile returns the hex SHA-256 of rel below the pinned directory.
@@ -2154,7 +2206,7 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 		slog.Error("compose transaction was rolled back but its directory could not be removed", "op", op, "error", applog.Sanitize(err.Error()))
 		return false
 	}
-	slog.Warn("compose transaction was interrupted, previous stack files restored", "op", op, "changes", len(j.Changes))
+	slog.Warn("compose transaction was interrupted and its journal retired", "op", op, "changes", len(j.Changes))
 	return true
 }
 

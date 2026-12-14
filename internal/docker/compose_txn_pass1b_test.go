@@ -5,6 +5,7 @@ package docker
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -223,7 +224,11 @@ func TestStackTxnClearEnvFileThroughAnAliasRoundTrips(t *testing.T) {
 		}()
 		setTxnStep(t, func(string, string) {})
 		journalManager(stacks, state)
-		requireSameTxnTree(t, txnTreeSnapshot(t, filepath.Join(stacks, "app")), before)
+		// The one change was applied (the env file is gone), so the stack is at
+		// the update's revision and recovery keeps it.
+		want := maps.Clone(before)
+		delete(want, ".env.drydock")
+		requireSameTxnTree(t, txnTreeSnapshot(t, filepath.Join(stacks, "app")), want)
 		if left := opDirs(t, state); len(left) != 0 {
 			t.Fatalf("op dirs = %v", left)
 		}
@@ -456,7 +461,10 @@ func TestRecoverClearEnvFileOnlyLeavesNoExtraCopy(t *testing.T) {
 	}()
 	setTxnStep(t, func(string, string) {})
 	journalManager(stacks, state)
-	requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
+	// The one change was applied, so recovery keeps the removal.
+	want := maps.Clone(before)
+	delete(want, "app/.env.drydock")
+	requireSameTxnTree(t, txnTreeSnapshot(t, stacks), want)
 	if left := stagedTempFiles(t, stacks); len(left) != 0 {
 		t.Fatalf("temp files left: %v", left)
 	}
@@ -504,7 +512,7 @@ func TestStackWithAnUnresolvedRollbackIsRefusedUntilItIsFinished(t *testing.T) {
 	recordingCompose(t, cm)
 
 	var txn stackTxn
-	if err := cm.writeStackFilesTxn(ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "services: {}\n"}}, &txn); err != nil {
+	if err := cm.writeStackFilesTxn(ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "services: {}\n", "conf/keep.txt": "new keep\n"}}, &txn); err != nil {
 		t.Fatal(err)
 	}
 	setTxnFsync(t, func(f *os.File) error {
@@ -516,6 +524,11 @@ func TestStackWithAnUnresolvedRollbackIsRefusedUntilItIsFinished(t *testing.T) {
 	txn.rollback()
 	if len(opDirs(t, state)) != 1 {
 		t.Fatalf("op dirs = %v, want the unresolved one kept", opDirs(t, state))
+	}
+	// Both files are still applied, which recovery would roll forward. Put one
+	// back so the stack is the mix a partly finished rollback leaves.
+	if err := os.WriteFile(filepath.Join(stack, "conf", "keep.txt"), []byte("old keep\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	req := ComposeRequest{StackName: "app", Operation: "up", Files: map[string]string{"conf/keep.txt": "newer keep\n"}}

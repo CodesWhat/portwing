@@ -308,8 +308,6 @@ func TestExecuteKeepsAStartedUpdateWhoseCommitCantBeRecorded(t *testing.T) {
 	state := t.TempDir()
 	cm.WithTxnDir(state)
 	recordingCompose(t, cm)
-	before := txnTreeSnapshot(t, stack)
-
 	synced := false
 	setTxnStep(t, func(step, _ string) {
 		if step == "synced" {
@@ -345,15 +343,17 @@ func TestExecuteKeepsAStartedUpdateWhoseCommitCantBeRecorded(t *testing.T) {
 		t.Fatalf("journal state = %q, want applying: the decision was never made", j)
 	}
 
-	// Recovery reads the journal, puts the previous files back, and the stack
-	// takes its next operation.
+	// Recovery reads the journal, finds every file at the new revision and keeps
+	// them, and the stack takes its next operation.
 	setTxnFsync(t, nil)
 	setTxnStep(t, func(string, string) {})
 	resp, err = cm.Execute(t.Context(), ComposeRequest{StackName: "app", Operation: "ps"})
 	if err != nil || !resp.Success {
 		t.Fatalf("resp = %+v, err = %v, want the next operation to go ahead", resp, err)
 	}
-	requireSameTxnTree(t, txnTreeSnapshot(t, stack), before)
+	if got := readText(t, filepath.Join(stack, "compose.yaml")); got != "services:\n  b:\n    image: new\n" {
+		t.Fatalf("compose.yaml = %q, want the new revision kept", got)
+	}
 	if left := opDirs(t, state); len(left) != 0 {
 		t.Fatalf("op dirs after recovery = %v", left)
 	}
