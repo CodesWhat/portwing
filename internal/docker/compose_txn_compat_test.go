@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: MIT
+
+package docker
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// These tests build the state a v1.11 agent leaves and check that this version
+// reads it. They swap txnStep, so none of them runs in parallel.
+
+// markRollingBack rewrites the journal of the one operation directory as a
+// v1.11 recovery does before it restores a file.
+func markRollingBack(t *testing.T, state string) (opDir string, j txnJournal) {
+	t.Helper()
+	opDir, j = readTxnJournal(t, state)
+	j.State = txnRollingBack
+	data, err := json.Marshal(&j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(opDir, txnJournalName), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return opDir, j
+}
+
+// strandRestore leaves the stack as a v1.11 restore killed between the move
+// aside and the link does: rel is renamed to its displaced name, and the
+// restore temp file holds the content it was about to link in.
+func strandRestore(t *testing.T, stacks, opDir string, j txnJournal, rel string, withTemp bool) (aside string) {
+	t.Helper()
+	app := filepath.Join(stacks, "app")
+	for i, c := range j.Changes {
+		if c.Rel != rel {
+			continue
+		}
+		aside = filepath.Join(app, filepath.Dir(rel), displacedPrefix+filepath.Base(opDir)+"-"+strconv.Itoa(i))
+		if err := os.Rename(filepath.Join(app, rel), aside); err != nil {
+			t.Fatal(err)
+		}
+		if withTemp {
+			backup, err := os.ReadFile(filepath.Join(opDir, c.Backup))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(app, c.Restore), backup, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return aside
+	}
+	t.Fatalf("%s is not in the journal", rel)
+	return ""
+}
+
+// A v1.11 restore killed after it moved a file aside and before it linked the
+// restored one in leaves the file absent. Recovery puts the entry back and
+// restores the stack as it would have if the move had never happened.
+func TestRecoveryPutsBackAFileAV111RestoreMovedAside(t *testing.T) {
+	for _, rel := range []string{"compose.yaml", "conf/keep.txt"} {
+		t.Run(rel, func(t *testing.T) {
+			stacks, state := journalFixture(t)
+			before := txnTreeSnapshot(t, stacks)
+			crashAtStep(t, journalManager(stacks, state), "synced", 0)
+			opDir, j := markRollingBack(t, state)
+			strandRestore(t, stacks, opDir, j, rel, true)
+			if _, err := os.Stat(filepath.Join(stacks, "app", rel)); err == nil {
+				t.Fatalf("%s is still in place", rel)
+			}
+			logs := captureWarnings(t)
+
+			journalManager(stacks, state)
+
+			requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
+			requireRetired(t, state, logs, "journal retired")
+			if strings.Contains(logs.String(), "nothing restored") {
+				t.Fatalf("the absent file was read as someone else's change:\n%s", logs)
+			}
+		})
+	}
+}
+
+// With the restore temp file gone, the restored file had been linked in and the
+// name was emptied afterwards: the entry is not put back, and the stack is
+// treated as changed.
+func TestRecoveryDoesNotPutBackAFileTheWorkloadDeleted(t *testing.T) {
+	stacks, state := journalFixture(t)
+	crashAtStep(t, journalManager(stacks, state), "synced", 0)
+	opDir, j := markRollingBack(t, state)
+	_ = strandRestore(t, stacks, opDir, j, "compose.yaml", false)
+	logs := captureWarnings(t)
+
+	journalManager(stacks, state)
+
+	if _, err := os.Stat(filepath.Join(stacks, "app", "compose.yaml")); err == nil {
+		t.Fatal("the deleted file was brought back")
+	}
+	// v1.11 moves the kept entry out of the stack into the retained
+	// operation's displaced/ directory (v1.10 leaves it beside the file).
+	requireNoDisplaced(t, filepath.Join(stacks, "app"))
+	if ops := retainedOps(t, state); len(ops) != 1 {
+		t.Fatalf("retained ops = %v, want exactly one", ops)
+	}
+	if kept, _ := filepath.Glob(filepath.Join(state, "compose-txn-retained", "*", txnDisplacedKeepDir, "*")); len(kept) == 0 {
+		t.Fatal("the displaced entry was not kept in the retained operation")
+	}
+	if !strings.Contains(logs.String(), "nothing restored") {
+		t.Fatalf("logs = %s, want the stack reported as changed", logs)
+	}
+}
+
+// A v1.11 undo that kept a workload's save in the operation directory
+// (displaced/) must not have it deleted when this version retires the
+// operation: the directory is retained with the copy in it.
+func TestRecoveryRetainsAnOperationHoldingAV111KeptCopy(t *testing.T) {
+	stacks, state := journalFixture(t)
+	before := txnTreeSnapshot(t, stacks)
+	crashAtStep(t, journalManager(stacks, state), "armed", 0)
+	opDir, _ := markRollingBack(t, state)
+	kept := filepath.Join(opDir, txnDisplacedKeepDir)
+	if err := os.Mkdir(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kept, "1"), []byte("workload save\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kept, "1.json"), []byte(`{"rel":"compose.yaml","aside":"x","mode":384,"size":14,"sha256":"00"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureWarnings(t)
+
+	journalManager(stacks, state)
+
+	requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
+	requireRetired(t, state, logs, "retained")
+	ops := retainedOps(t, state)
+	if len(ops) != 1 {
+		t.Fatalf("retained ops = %v, want the operation", ops)
+	}
+	if got := readText(t, filepath.Join(state, txnRetainedDirName, ops[0], txnDisplacedKeepDir, "1")); got != "workload save\n" {
+		t.Fatalf("the kept copy = %q", got)
+	}
+	if strings.Contains(logs.String(), "journal retired") {
+		t.Fatalf("an operation with a kept copy was logged as retired:\n%s", logs)
+	}
+}
+
+// An empty displaced/ holds nothing to keep.
+func TestRecoveryRetiresAnOperationWithAnEmptyDisplacedDirectory(t *testing.T) {
+	stacks, state := journalFixture(t)
+	crashAtStep(t, journalManager(stacks, state), "armed", 0)
+	opDir, _ := markRollingBack(t, state)
+	if err := os.Mkdir(filepath.Join(opDir, txnDisplacedKeepDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureWarnings(t)
+
+	journalManager(stacks, state)
+
+	requireRetired(t, state, logs, "journal retired")
+	if ops := retainedOps(t, state); len(ops) != 0 {
+		t.Fatalf("retained ops = %v, want none", ops)
+	}
+}
