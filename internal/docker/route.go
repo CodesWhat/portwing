@@ -124,8 +124,13 @@ func (r Route) Unclean() bool {
 }
 
 // values parses the route's query, ignoring malformed pairs as url.ParseQuery
-// does.
+// does. An empty query returns nil rather than an empty map: lookups and
+// presence checks on a nil url.Values behave the same, and the request path
+// pays no allocation for the common query-less case.
 func (r Route) values() url.Values {
+	if r.Query == "" {
+		return nil
+	}
 	values, _ := url.ParseQuery(r.Query)
 	return values
 }

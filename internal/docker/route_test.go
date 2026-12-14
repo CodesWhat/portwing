@@ -132,3 +132,18 @@ func TestRouteDeadlineAndStreamingShareOneParse(t *testing.T) {
 		t.Fatal("PUT archive does not stream")
 	}
 }
+
+// TestRouteQuerylessClassifiersDoNotAllocate pins the hot proxy path: a request
+// with no query must not build a url.Values map to be classified.
+func TestRouteQuerylessClassifiersDoNotAllocate(t *testing.T) {
+	const stats = "/v1.41/containers/abc/stats"
+	if n := testing.AllocsPerRun(100, func() { _ = IsStreamingRequest("GET", stats) }); n != 0 {
+		t.Errorf("IsStreamingRequest(stats) allocates %v times, want 0", n)
+	}
+	if n := testing.AllocsPerRun(100, func() { _ = IsResourceRoute(stats, "containers", "stats") }); n != 0 {
+		t.Errorf("IsResourceRoute allocates %v times, want 0", n)
+	}
+	if got := (Route{}).values(); got != nil {
+		t.Errorf("values() on an empty query = %v, want nil", got)
+	}
+}
