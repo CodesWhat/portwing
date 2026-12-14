@@ -2127,7 +2127,13 @@ func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.Reques
 	} else if !resp.Success {
 		outcome = audit.OutcomeError
 	}
-	c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, outcome, target.auditKeyID(), audit.WithStackDir(composeReq.EffectiveStackDir()))
+	// A run by project label only bypassed the input guard on purpose, and the
+	// record says so, as standard mode's handleCompose does.
+	opts := []audit.Option{target.auditKeyID(), audit.WithStackDir(composeReq.EffectiveStackDir())}
+	if resp.LabelMode {
+		opts = append(opts, audit.WithReason(audit.ReasonLabelMode))
+	}
+	c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, outcome, opts...)
 
 	// ComposeResponse is a plain struct of strings and bools, so Marshal
 	// cannot fail.

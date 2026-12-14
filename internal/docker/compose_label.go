@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/consts"
+
+	applog "github.com/codeswhat/portwing/internal/log"
 )
 
 // Label mode runs a Compose operation on a stack the input guard refused,
@@ -153,7 +155,11 @@ func (cm *ComposeManager) labelModePlan(ctx context.Context, req ComposeRequest,
 	if err != nil {
 		return nil, err
 	}
-	reason := strings.TrimPrefix(refused.msg, "refusing compose input: ")
+	// The refusal can name a service or network from the stack's own files. It is
+	// cut to the size the loader's refusals are held to and loses its control
+	// characters, so the note can't carry a long or escape-laden string into the
+	// response.
+	reason := applog.SanitizeField(strings.TrimPrefix(refused.msg, "refusing compose input: "), composeLoadMaxRefusal)
 	return &composePlan{
 		projectDir:  projectDir,
 		projectName: name,
