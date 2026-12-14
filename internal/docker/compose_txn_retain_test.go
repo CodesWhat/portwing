@@ -202,9 +202,32 @@ func TestRecoveryLeavesTheJournalPendingWhenRetentionFails(t *testing.T) {
 	requireKept(t, state, logs, "nothing restored")
 }
 
+// seedRetained makes a retained operation directory with a valid marker, a
+// journal and a payload of the given size.
+func seedRetained(t *testing.T, state, name string, seq uint64, payload int) string {
+	t.Helper()
+	dir := filepath.Join(state, txnRetainedDirName, name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := fmt.Sprintf(`{"version":1,"seq":%d,"at":"2026-01-01T00:00:00Z"}`, seq)
+	for file, data := range map[string]string{
+		txnJournalName:        "{}",
+		txnRetainedMarkerName: marker,
+		"0001.bak":            strings.Repeat("x", payload),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
 // At most txnMaxRetained operation directories are kept, the one retained
-// longest ago going first. Entries that are not operation directories are not
-// ours to remove.
+// first going first. The order is the marker's sequence, not the directory's
+// age or name, and only a directory with a valid marker is counted or removed:
+// entries that are not ours, an operation-named directory with no marker and a
+// link to a directory included, are left alone.
 func TestRetainedDirectoryIsBounded(t *testing.T) {
 	stacks, state := crashApplied(t)
 	writeStackFile(t, stacks, "conf/keep.txt", "someone else\n")
@@ -213,22 +236,13 @@ func TestRetainedDirectoryIsBounded(t *testing.T) {
 	t.Cleanup(func() { txnMaxRetained = old })
 
 	base := filepath.Join(state, txnRetainedDirName)
-	if err := os.MkdirAll(base, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	now := time.Now()
-	seeded := []string{"00000000000000a1", "00000000000000a2", "00000000000000a3", "00000000000000a4"}
-	// a3 is the oldest although it sorts in the middle: age, not name, decides.
-	age := map[string]time.Duration{"00000000000000a1": 3 * time.Hour, "00000000000000a2": 2 * time.Hour, "00000000000000a3": 5 * time.Hour, "00000000000000a4": time.Hour}
-	for _, name := range seeded {
-		dir := filepath.Join(base, name)
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, txnJournalName), []byte("{}"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(dir, now.Add(-age[name]), now.Add(-age[name])); err != nil {
+	// a3 has the lowest sequence although it sorts in the middle and has the
+	// newest mtime: the sequence decides.
+	seq := map[string]uint64{"00000000000000a1": 3, "00000000000000a2": 4, "00000000000000a3": 1, "00000000000000a4": 5}
+	for _, name := range []string{"00000000000000a1", "00000000000000a2", "00000000000000a3", "00000000000000a4"} {
+		dir := seedRetained(t, state, name, seq[name], 1)
+		if err := os.Chtimes(dir, now, now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -238,6 +252,22 @@ func TestRetainedDirectoryIsBounded(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(base, "keepme"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// An operation-named directory without a marker is not counted or removed.
+	unmarked := filepath.Join(base, "00000000000000b1")
+	if err := os.Mkdir(unmarked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unmarked, "precious"), []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A link named like an operation directory is not followed.
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, txnRetainedMarkerName), []byte(`{"version":1,"seq":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(base, "00000000000000c1")); err != nil {
+		t.Fatal(err)
+	}
 
 	journalManager(stacks, state)
 	got := map[string]bool{}
@@ -245,19 +275,25 @@ func TestRetainedDirectoryIsBounded(t *testing.T) {
 		got[n] = true
 	}
 	// 4 seeded + the new one = 5 operation directories, three allowed: the new
-	// one and the two youngest seeded (a4, a2).
-	if len(got) != 5 {
-		t.Fatalf("retained entries = %v, want 3 operation directories plus the 2 foreign entries", got)
+	// one (sequence 6) and the two newest seeded (a4, a2).
+	if len(got) != 7 {
+		t.Fatalf("retained entries = %v, want 3 operation directories plus the 4 entries that are not ours", got)
 	}
 	for _, gone := range []string{"00000000000000a3", "00000000000000a1"} {
 		if got[gone] {
 			t.Fatalf("%s should have been removed, have %v", gone, got)
 		}
 	}
-	for _, kept := range []string{"00000000000000a4", "00000000000000a2", "notes.txt", "keepme"} {
+	for _, kept := range []string{"00000000000000a4", "00000000000000a2", "notes.txt", "keepme", "00000000000000b1", "00000000000000c1"} {
 		if !got[kept] {
 			t.Fatalf("%s should have been kept, have %v", kept, got)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(unmarked, "precious")); err != nil {
+		t.Fatalf("a directory without a marker was touched: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, txnRetainedMarkerName)); err != nil {
+		t.Fatalf("a link in the retained directory was followed: %v", err)
 	}
 	if len(opDirs(t, state)) != 0 {
 		t.Fatalf("op dirs = %v", opDirs(t, state))
@@ -330,8 +366,9 @@ func TestChangedFilesSampleTotalIsBounded(t *testing.T) {
 }
 
 // The retired wording is for a retirement that happened. A restore that
-// finished but whose directory couldn't be removed says the journal stays
-// pending, and does not say it was retired.
+// finished but whose directory couldn't be removed, after the journal was
+// unlinked, says the cleanup is incomplete, and does not say it was retired or
+// that a journal is pending.
 func TestRecoveryDoesNotClaimRetirementItDidNotDo(t *testing.T) {
 	stacks, state := crashApplied(t)
 	revertCompose(t, stacks)
@@ -348,8 +385,11 @@ func TestRecoveryDoesNotClaimRetirementItDidNotDo(t *testing.T) {
 	logs := captureWarnings(t)
 	journalManager(stacks, state)
 	out := logs.String()
-	if !strings.Contains(out, "the journal stays pending") {
-		t.Fatalf("no pending line:\n%s", out)
+	if !strings.Contains(out, "removing its directory is incomplete") {
+		t.Fatalf("no incomplete-cleanup line:\n%s", out)
+	}
+	if strings.Contains(out, "stays pending") {
+		t.Fatalf("the journal is gone, so nothing is pending on it:\n%s", out)
 	}
 	if strings.Contains(out, "journal retired") {
 		t.Fatalf("claimed a retirement that failed:\n%s", out)

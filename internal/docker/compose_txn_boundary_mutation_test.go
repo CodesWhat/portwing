@@ -50,7 +50,7 @@ func TestHashBackupCoversTheWholeFileAtTheLimit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(opDir, "0000.bak"), []byte("abcd"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := hashBackup(opDir, "0000.bak")
+	got, err := hashBackup(opDir, "0000.bak", nil)
 	if err != nil || got != sha256Hex("abcd") {
 		t.Fatalf("hashBackup = %q, %v; want the hash of all four bytes", got, err)
 	}

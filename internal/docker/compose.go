@@ -1505,7 +1505,7 @@ func stageRootedFile(root *os.Root, name string, data []byte, mode os.FileMode) 
 	}
 	for range 8 {
 		tmp := filepath.Join(filepath.Dir(name), "."+filepath.Base(name)+".portwing-"+stagingSuffix())
-		err := stageNamedFile(root, tmp, data, mode)
+		_, err := stageNamedFile(root, tmp, data, mode)
 		if os.IsExist(err) {
 			continue
 		}
@@ -1518,17 +1518,32 @@ func stageRootedFile(root *os.Root, name string, data []byte, mode os.FileMode) 
 }
 
 // stageNamedFile creates the temp file tmp, which must not exist, with the
-// given mode and content. A file it fails to write is removed again.
-func stageNamedFile(root *os.Root, tmp string, data []byte, mode os.FileMode) error {
+// given mode and content, and returns the permission bits the filesystem gave
+// it. They are read from a second descriptor on the file after the write and
+// the chmod, so a filesystem that ignores the chmod (CIFS, FUSE) is seen as it
+// is. A file it fails to write is removed again.
+func stageNamedFile(root *os.Root, tmp string, data []byte, mode os.FileMode) (os.FileMode, error) {
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return err
+		return 0, err
 	}
+	probe, err := dupFile(f)
+	if err != nil {
+		_ = f.Close()
+		_ = root.Remove(tmp)
+		return 0, err
+	}
+	defer func() { _ = probe.Close() }()
 	if err := writeStaged(f, data, mode); err != nil {
 		_ = root.Remove(tmp)
-		return err
+		return 0, err
 	}
-	return nil
+	info, err := probe.Stat()
+	if err != nil {
+		_ = root.Remove(tmp)
+		return 0, err
+	}
+	return info.Mode().Perm(), nil
 }
 
 func writeAndClose(f *os.File, data []byte, mode os.FileMode) error {

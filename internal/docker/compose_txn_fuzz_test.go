@@ -5,6 +5,7 @@ package docker
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -43,11 +44,15 @@ const (
 //	  state/compose-txn/<16 hex>/  the operation directory: journal.json,
 //	                         0001.bak, 0002.bak
 //	  state/compose-txn-retained/  where recovery may move it
+//	  state/compose-txn-retained.lock  the lock retention takes
 //
 // Recovery may change the stacks directory and the operation directory, and
-// the retained directory an unsettled operation directory is moved to, and
-// nothing else: everything else under world/ must keep its names, file sizes,
-// modes and modification times. Nothing may panic.
+// the retained directory an unsettled operation directory is moved to, with the
+// lock file beside it, and nothing else: everything else under world/ must keep
+// its names, file sizes, modes and modification times. When the operation
+// directory was retained, the retained directory holds exactly it, with its
+// journal, a marker and the backups as they were staged, and a second recovery
+// leaves that copy as it is. Nothing may panic.
 func FuzzRecoverComposeTxn(f *testing.F) {
 	f.Fuzz(func(t *testing.T, journal []byte) {
 		world, err := filepath.EvalSymlinks(t.TempDir())
@@ -120,12 +125,114 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 				t.Fatalf("recovery created %s (%s)\njournal: %q", path, got, journal)
 			}
 		}
+
+		retained := filepath.Join(world, "state", txnRetainedDirName)
+		kept := txnFuzzCheckRetained(t, retained, map[string]string{
+			backupName(1): "old compose\n",
+			backupName(2): "OLD=1\n",
+		}, journal)
+		if kept == nil {
+			return
+		}
+		(&ComposeManager{stacksDir: stacks, txnDir: txnDir}).RecoverComposeTxns()
+		again := txnFuzzTree(t, retained)
+		if len(again) != len(kept) {
+			t.Fatalf("a second recovery changed the retained copy: %v -> %v\njournal: %q", kept, again, journal)
+		}
+		for path, want := range kept {
+			if again[path] != want {
+				t.Fatalf("a second recovery changed retained %s: %q -> %q\njournal: %q", path, want, again[path], journal)
+			}
+		}
 	})
 }
 
+// txnFuzzTree lists every file below dir with its content, the files of
+// retained operation directories keyed by their path below dir.
+func txnFuzzTree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	got := map[string]string{}
+	err = fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			got[path+"/"] = "dir"
+			return nil
+		}
+		data, err := fs.ReadFile(root.FS(), path)
+		if err != nil {
+			return err
+		}
+		got[path] = string(data)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// txnFuzzCheckRetained checks what recovery left in the retained directory. It
+// returns nil when nothing was retained. Otherwise the directory must hold
+// exactly the one operation directory the fuzzer staged: its journal, which
+// still reads as a journal, a valid marker, and the backups byte for byte.
+func txnFuzzCheckRetained(t *testing.T, retained string, backups map[string]string, journal []byte) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(retained)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != txnFuzzOp || !entries[0].IsDir() {
+		t.Fatalf("the retained directory holds %v, want only %s\njournal: %q", entries, txnFuzzOp, journal)
+	}
+	op := filepath.Join(retained, txnFuzzOp)
+	want := map[string]bool{txnJournalName: true, txnRetainedMarkerName: true}
+	for name, content := range backups {
+		want[name] = true
+		got, err := os.ReadFile(filepath.Join(op, name))
+		if err != nil || string(got) != content {
+			t.Fatalf("retained backup %s = %q, %v; want %q\njournal: %q", name, got, err, content, journal)
+		}
+	}
+	files, err := os.ReadDir(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if !want[f.Name()] {
+			t.Fatalf("the retained operation directory holds an unexpected %s\njournal: %q", f.Name(), journal)
+		}
+		delete(want, f.Name())
+	}
+	if len(want) != 0 {
+		t.Fatalf("the retained operation directory is missing %v\njournal: %q", want, journal)
+	}
+	data, err := os.ReadFile(filepath.Join(op, txnJournalName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var j txnJournal
+	if json.Unmarshal(data, &j) != nil || j.validate() != nil {
+		t.Fatalf("the retained journal is not a journal: %q\njournal: %q", data, journal)
+	}
+	if _, ok := readRetainedMarker(op); !ok {
+		t.Fatalf("the retained directory has no valid marker\njournal: %q", journal)
+	}
+	return txnFuzzTree(t, retained)
+}
+
 // txnFuzzSnapshot records every entry under world except the stacks directory,
-// the operation directory and the retained directory, which recovery is allowed
-// to change. Files are
+// the operation directory, the retained directory and its lock file, which
+// recovery is allowed to change. Files are
 // described by size, mode and modification time, symlinks by their target, and
 // directories by existence alone: the parent of the operation directory
 // legitimately gets a new modification time when the operation directory is
@@ -139,6 +246,9 @@ func txnFuzzSnapshot(t *testing.T, world, stacks, opDir string) map[string]strin
 		}
 		if path == stacks || path == opDir || path == filepath.Join(world, "state", txnRetainedDirName) {
 			return filepath.SkipDir
+		}
+		if path == filepath.Join(world, "state", txnRetainedDirName+txnRetainedLockSuffix) {
+			return nil
 		}
 		rel, err := filepath.Rel(world, path)
 		if err != nil {
