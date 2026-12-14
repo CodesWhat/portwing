@@ -146,6 +146,16 @@ A restore or rollback never overwrites a stack file by name. It renames the file
 
 If the copy can't be made (a full disk, an I/O error), nothing is dropped: the displaced file stays in the stack, the journal stays pending, and the agent logs an error that says so and names it, and retries at the next start or before the stack's next operation. A crash after the copy and before the removal is finished the same way, without copying twice. A displaced entry that has no bytes to copy (a directory, a link, a special file) or is larger than 64 MiB, the most a backup holds, stays in the stack beside the restored file with a warning naming it; delete it when you don't need it, and add `.portwing-displaced-*` to the `.dockerignore` of a stack that is a build context. With no `STATE_DIR` there is no retained directory to move it to, and a kept file stays in the stack too. A leftover from a crash is settled at the next startup the same way. Compose ignores these names.
 
+#### Downgrading to v1.10
+
+v1.10 doesn't create `.portwing-displaced-*` entries or `displaced/` directories, and the v1.10 builds that include the downgrade fix read them: before they classify an interrupted update's stack they put back a file a killed v1.11 restore had moved aside, and they retain, instead of deleting, an operation directory that holds kept copies. An earlier v1.10 build does neither, so check by hand before you start it. Stop the agent first, then:
+
+- Look for `.portwing-displaced-*` in the stack directories (`find "$STACKS_DIR" -name '.portwing-displaced-*'`). If the entry's neighbour, the file it displaced, is missing, v1.11 was killed between moving the file aside and putting its replacement in. Rename the entry back to that name (`.portwing-displaced-<id>-<n>` in `conf/` came from a file in `conf/`; the journal under `compose-txn/<id>/journal.json` lists the files by index `n`). If the file is there, the entry is a copy v1.11 had not settled yet and you can delete it.
+- Look in `STATE_DIR/compose-txn/` for pending journals (`"state":"applying"` or `"rolling_back"`). v1.10 recovers these the way v1.11 does, except that it has no compose input guard check on an update it keeps and no ordering check, so start v1.11 once more first if you want those applied. A pending operation directory that has a `displaced/` directory in it holds a copy of a file a workload saved while the update was being undone; copy `displaced/<n>` over the stack file named in `<n>.json` before you start v1.10 if the build doesn't include the downgrade fix.
+- Look in `STATE_DIR/compose-txn-retained/*/displaced/` for kept copies. v1.10 counts their bytes toward the same 16 directories and 512 MiB, lists the directory by its `retained.json` and ignores the rest, so nothing breaks, but the oldest operation is removed first, copies included. Copy out any you still need.
+
+Leftover `.portwing-displaced-*` entries that v1.10 recovery doesn't settle are harmless to Compose. Delete them when you don't need them, and add `.portwing-displaced-*` to the `.dockerignore` of a stack that is a build context.
+
 ### Credential source precedence
 
 When several sources are configured, Portwing selects them in this order:
