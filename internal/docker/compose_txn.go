@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -149,6 +150,11 @@ const (
 	// composeTxnDirName is the directory under the state directory that holds
 	// one subdirectory per open transaction.
 	composeTxnDirName = "compose-txn"
+	// txnRetainedDirName is the directory beside it that keeps the operation
+	// directories recovery could not settle safely: the journal and backups of an
+	// interrupted update whose stack someone else changed, or whose journal can't
+	// be checked. They are the only copy of the files the update replaced.
+	txnRetainedDirName = "compose-txn-retained"
 	// txnReadBatch is how many operation directories recovery lists at a time.
 	txnReadBatch = 128
 )
@@ -165,6 +171,9 @@ var (
 	txnMaxChanges       = 2048
 	txnMaxDirs          = 2048
 	txnMaxJournal int64 = 4 << 20
+	// txnMaxRetained is how many retained operation directories are kept. Past
+	// it the one retained longest ago is removed.
+	txnMaxRetained = 16
 )
 
 var (
@@ -1258,6 +1267,80 @@ func retireOpDir(opDir string) error {
 	return os.RemoveAll(opDir)
 }
 
+// retainOpDir moves an operation directory, journal and backups, into the
+// retained directory under the same name with one rename, so the backups are
+// never in a half-removed state, and stamps it with the time it was retained.
+// Both parents are synced, the retained one first so the directory has a durable
+// name before the old one goes. It returns where the directory is now. Past
+// txnMaxRetained the oldest retained directories are removed.
+//
+// This is for a recovery that restored nothing because it could not tell the
+// stack's files from someone else's work: the backups may be the only copy of a
+// file an operator wrote, so they are kept, not deleted with the journal.
+func retainOpDir(opDir, retained string) (string, error) {
+	if err := mkdirAllDurable(retained, 0o700); err != nil {
+		return "", fmt.Errorf("creating the retained directory: %w", err)
+	}
+	dest := filepath.Join(retained, filepath.Base(opDir))
+	if err := txnRename(opDir, dest); err != nil {
+		return "", fmt.Errorf("moving the operation directory aside: %w", err)
+	}
+	now := time.Now()
+	_ = os.Chtimes(dest, now, now) // best effort: it only orders the pruning
+	if err := syncDirPath(retained); err != nil {
+		return dest, err
+	}
+	if err := syncDirPath(filepath.Dir(opDir)); err != nil {
+		return dest, err
+	}
+	pruneRetained(retained, filepath.Base(opDir))
+	return dest, nil
+}
+
+// pruneRetained removes the oldest operation directories in the retained
+// directory until txnMaxRetained are left. keep, the one just retained, is
+// never chosen. Anything that isn't an operation directory is left alone, and a
+// failure only logs: the retained copy is already safe.
+func pruneRetained(retained, keep string) {
+	entries, err := os.ReadDir(retained)
+	if err != nil {
+		slog.Error("could not list the retained compose transactions", "dir", applog.Sanitize(retained), "error", applog.Sanitize(err.Error()))
+		return
+	}
+	type retainedOp struct {
+		name string
+		at   time.Time
+	}
+	var ops []retainedOp
+	for _, e := range entries {
+		if !e.IsDir() || !txnOpNameRe.MatchString(e.Name()) || e.Name() == keep {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		ops = append(ops, retainedOp{e.Name(), info.ModTime()})
+	}
+	excess := len(ops) + 1 - txnMaxRetained
+	if excess <= 0 {
+		return
+	}
+	slices.SortFunc(ops, func(a, b retainedOp) int {
+		if c := a.at.Compare(b.at); c != 0 {
+			return c
+		}
+		return strings.Compare(a.name, b.name)
+	})
+	for _, o := range ops[:excess] {
+		if err := retireOpDir(filepath.Join(retained, o.name)); err != nil {
+			slog.Error("could not remove an old retained compose transaction", "op", o.name, "error", applog.Sanitize(err.Error()))
+			continue
+		}
+		slog.Info("removed the oldest retained compose transaction", "op", o.name, "kept", txnMaxRetained)
+	}
+}
+
 // rollback puts every replaced or removed file back, removes the files and
 // directories the transaction created, and drops the backups. When a file
 // can't be put back, the operation directory stays for recovery to retry, and
@@ -1330,16 +1413,27 @@ func (t *stackTxn) finish() {
 // is then decided as a whole, see planRecovery. A live rollback runs under the stack
 // lock right after the update, so it undoes every change.
 func undoTxn(pin *os.File, opDir string, j *txnJournal, verify bool) bool {
-	ok := true
+	ok, _ := undoTxnKeep(pin, opDir, j, verify)
+	return ok
+}
+
+// undoTxnKeep is undoTxn that also reports keep: the recovery restored nothing
+// because it could not tell the stack's files from someone else's work (a file
+// in neither state) or could not check them (a journal without hashes). The
+// backups may then be the only copy of an operator's file, so the caller keeps
+// the operation directory instead of deleting it.
+func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool) (ok, keep bool) {
+	ok = true
 	gone := func(err error) bool { return err == nil || errors.Is(err, fs.ErrNotExist) }
 	if pin != nil {
 		var plan recoveryPlan
 		if verify {
 			var err error
 			if plan, err = planRecovery(pin, opDir, j); err != nil {
-				slog.Error("reading a compose stack file before restoring it failed", "error", applog.Sanitize(err.Error()))
-				return false
+				slog.Error("reading a compose stack file before restoring it failed, the journal stays pending", "stack", applog.Sanitize(j.Own), "error", applog.Sanitize(err.Error()))
+				return false, false
 			}
+			keep = plan.unverified || len(plan.changed) > 0
 			if len(plan.changed) > 0 {
 				warnChangedSince(j.Own, plan.changed)
 			} else if plan.forward {
@@ -1383,7 +1477,7 @@ func undoTxn(pin *os.File, opDir string, j *txnJournal, verify bool) bool {
 		}
 	}
 	if !ok {
-		return false
+		return false, false
 	}
 	if j.OwnCreated {
 		if err := removeOwnedDir(j.StacksDir, j.Own, j.OwnID); err != nil {
@@ -1392,9 +1486,9 @@ func undoTxn(pin *os.File, opDir string, j *txnJournal, verify bool) bool {
 	}
 	if err := syncAffected(j.StacksDir, pin, j, true); err != nil {
 		slog.Error("syncing a rolled back compose stack failed", "error", applog.Sanitize(err.Error()))
-		return false
+		return false, false
 	}
-	return true
+	return true, keep
 }
 
 // recoveryPlan is the decision for a whole interrupted transaction. A file is
@@ -1422,6 +1516,9 @@ type recoveryPlan struct {
 	changed []string
 	// forward is set when rule 2 applies.
 	forward bool
+	// unverified is set for a journal that records no hashes, which restores
+	// nothing because it can't be checked.
+	unverified bool
 }
 
 // fileState is what a file holds: absent, or the hex SHA-256 of its content.
@@ -1441,6 +1538,7 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 	for i, c := range j.Changes[:j.Backed] {
 		if !c.Hashed {
 			slog.Warn("compose stack files left as they are: the interrupted update's journal records no hash of what it wrote, so it can't be checked", "stack", applog.Sanitize(j.Own))
+			p.unverified = true
 			return p, nil
 		}
 		if _, ok := chains[c.Rel]; !ok {
@@ -1502,7 +1600,7 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 }
 
 func warnChangedSince(own string, files []string) {
-	slog.Warn("compose stack changed after an interrupted update, nothing restored and the journal retired", "stack", applog.Sanitize(own), "files", applog.Sanitize(strings.Join(files, ", ")))
+	slog.Warn("compose stack changed after an interrupted update, nothing restored", "stack", applog.Sanitize(own), "files", applog.Sanitize(strings.Join(files, ", ")))
 }
 
 // hashPinnedFile returns the hex SHA-256 of rel below the pinned directory.
@@ -2206,16 +2304,32 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 		slog.Error("compose transaction can't be rolled back yet, left for the next attempt", "op", op, "error", applog.Sanitize(err.Error()))
 		return false
 	}
-	if !undoTxn(pin, opDir, j, true) {
+	undone, keep := undoTxnKeep(pin, opDir, j, true)
+	if !undone {
 		slog.Error("compose transaction was only partly rolled back, left for the next attempt", "op", op)
 		return false
 	}
+	if keep {
+		retained, err := retainOpDir(opDir, cm.retainedDir())
+		if err != nil {
+			slog.Error("compose transaction restored nothing but its directory could not be moved aside, the journal stays pending", "op", op, "error", applog.Sanitize(err.Error()))
+			return false
+		}
+		slog.Warn("compose transaction was interrupted and restored nothing, its journal and backups are kept", "op", op, "retained", applog.Sanitize(retained), "changes", len(j.Changes))
+		return true
+	}
 	if err := retireOpDir(opDir); err != nil {
-		slog.Error("compose transaction was rolled back but its directory could not be removed", "op", op, "error", applog.Sanitize(err.Error()))
+		slog.Error("compose transaction was rolled back but its directory could not be removed, the journal stays pending", "op", op, "error", applog.Sanitize(err.Error()))
 		return false
 	}
 	slog.Warn("compose transaction was interrupted and its journal retired", "op", op, "changes", len(j.Changes))
 	return true
+}
+
+// retainedDir is where recovery keeps the operation directories it could not
+// settle safely, beside the transaction directory in the state directory.
+func (cm *ComposeManager) retainedDir() string {
+	return filepath.Join(filepath.Dir(cm.txnDir), txnRetainedDirName)
 }
 
 // hasArmedBackup reports whether any change that can have been applied has a

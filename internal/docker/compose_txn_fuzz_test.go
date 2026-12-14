@@ -42,8 +42,10 @@ const (
 //	  outside/               sentinel files recovery must never touch
 //	  state/compose-txn/<16 hex>/  the operation directory: journal.json,
 //	                         0001.bak, 0002.bak
+//	  state/compose-txn-retained/  where recovery may move it
 //
 // Recovery may change the stacks directory and the operation directory, and
+// the retained directory an unsettled operation directory is moved to, and
 // nothing else: everything else under world/ must keep its names, file sizes,
 // modes and modification times. Nothing may panic.
 func FuzzRecoverComposeTxn(f *testing.F) {
@@ -121,8 +123,9 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 	})
 }
 
-// txnFuzzSnapshot records every entry under world except the stacks directory
-// and the operation directory, which recovery is allowed to change. Files are
+// txnFuzzSnapshot records every entry under world except the stacks directory,
+// the operation directory and the retained directory, which recovery is allowed
+// to change. Files are
 // described by size, mode and modification time, symlinks by their target, and
 // directories by existence alone: the parent of the operation directory
 // legitimately gets a new modification time when the operation directory is
@@ -134,7 +137,7 @@ func txnFuzzSnapshot(t *testing.T, world, stacks, opDir string) map[string]strin
 		if err != nil {
 			return err
 		}
-		if path == stacks || path == opDir {
+		if path == stacks || path == opDir || path == filepath.Join(world, "state", txnRetainedDirName) {
 			return filepath.SkipDir
 		}
 		rel, err := filepath.Rel(world, path)
