@@ -55,7 +55,7 @@ func requireNoStackFile(t *testing.T, stacks, rel string) {
 func revertCompose(t *testing.T, stacks string) {
 	t.Helper()
 	writeStackFile(t, stacks, "compose.yaml", "old compose\n")
-	if err := os.Chmod(filepath.Join(stacks, "app", "compose.yaml"), 0o640); err != nil {
+	if err := os.Chmod(filepath.Join(stacks, "app", "compose.yaml"), 0o640); err != nil { //nolint:gosec // G302: the fixture file is 0640
 		t.Fatal(err)
 	}
 }
