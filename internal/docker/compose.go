@@ -1069,6 +1069,13 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 	if lockKey == physicalBase {
 		return "", errStackIsStacksDir
 	}
+	// So can a bind mount of it, which resolves to another path. The directory
+	// is the same one, so compare identity, not spelling.
+	if target, err := root.Stat(filepath.Clean(stackDir)); err == nil {
+		if rootInfo, err := os.Stat(physicalBase); err == nil && os.SameFile(target, rootInfo) {
+			return "", errStackIsStacksDir
+		}
+	}
 	return lockKey, nil
 }
 
@@ -1083,7 +1090,7 @@ func rootedStackLockPath(root *os.Root, base, relative string) (string, error) {
 			}
 			// The rooted lookup has bounded every link before canonicalization.
 			resolved, err := filepath.EvalSymlinks(filepath.Join(base, current))
-			return filepath.Join(resolved, suffix), err
+			return filepath.Join(onDiskSpelling(base, resolved), suffix), err
 		} else if !os.IsNotExist(err) {
 			return "", err
 		}
@@ -1091,6 +1098,68 @@ func rootedStackLockPath(root *os.Root, base, relative string) (string, error) {
 		current = filepath.Dir(current)
 	}
 	return filepath.Join(base, suffix), nil
+}
+
+// onDiskSpelling returns resolved with each directory below base spelled the
+// way the volume stores it. EvalSymlinks keeps the spelling it was given, so on
+// a case-insensitive volume "team/APP" and "team/app" are one directory with two
+// lock keys, and two requests for it would not wait for each other. A path
+// outside base is returned as it is.
+//
+// Only a name that has a differently-cased twin in the same directory costs a
+// directory read, and the twin has to be the same file (os.SameFile): on a
+// case-sensitive volume the probe finds nothing, and two directories that differ
+// only by case keep their own spellings.
+func onDiskSpelling(base, resolved string) string {
+	rel, err := filepath.Rel(base, resolved)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return resolved
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	dir := base
+	for i, name := range parts {
+		parts[i] = onDiskName(dir, name)
+		dir = filepath.Join(dir, parts[i])
+	}
+	return filepath.Join(base, filepath.Join(parts...))
+}
+
+// onDiskName returns the spelling of the entry name in dir as the volume stores
+// it, or name when it has no case twin or the spelling can't be read.
+func onDiskName(dir, name string) string {
+	twin := strings.ToUpper(name)
+	if twin == name {
+		twin = strings.ToLower(name)
+	}
+	if twin == name {
+		return name
+	}
+	twinInfo, err := os.Lstat(filepath.Join(dir, twin))
+	if err != nil {
+		return name
+	}
+	info, err := os.Lstat(filepath.Join(dir, name))
+	if err != nil || !os.SameFile(info, twinInfo) {
+		return name
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return name
+	}
+	for _, e := range entries {
+		if e.Name() == name {
+			return name
+		}
+	}
+	for _, e := range entries {
+		if !strings.EqualFold(e.Name(), name) {
+			continue
+		}
+		if stored, err := e.Info(); err == nil && os.SameFile(stored, info) {
+			return e.Name()
+		}
+	}
+	return name
 }
 
 // canonicalStackLockPath resolves a trusted configured root to an absolute
