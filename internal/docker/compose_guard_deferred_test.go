@@ -22,6 +22,12 @@ func TestGuardReadsBuildInputsTheWayBuildxDoes(t *testing.T) {
 		{name: "remote context, cwd dockerfile inside", compose: remote + "      dockerfile: cwd://sub/Dockerfile\n"},
 		// With a local context Compose joins the prefix onto the context path.
 		{name: "local context, cwd dockerfile inside", compose: ctxDot + "      dockerfile: cwd://sub/Dockerfile\n"},
+		// The classic builder (DOCKER_BUILDKIT=0) has no cwd:// scheme, so a remote
+		// context's cwd:// Dockerfile is not read from the working directory.
+		{name: "classic builder, cwd dockerfile outside", compose: remote + "      dockerfile: cwd://%OUT%/secret.env\n", env: map[string]string{"DOCKER_BUILDKIT": "0"}},
+		{name: "classic builder spelled false, cwd dockerfile outside", compose: remote + "      dockerfile: cwd://%OUT%/secret.env\n", env: map[string]string{"DOCKER_BUILDKIT": "false"}},
+		{name: "buildkit on, cwd dockerfile outside", compose: remote + "      dockerfile: cwd://%OUT%/secret.env\n", env: map[string]string{"DOCKER_BUILDKIT": "1"}, want: `build.dockerfile of service "web"`},
+		{name: "unparsable buildkit value, cwd dockerfile outside", compose: remote + "      dockerfile: cwd://%OUT%/secret.env\n", env: map[string]string{"DOCKER_BUILDKIT": "nope"}, want: `build.dockerfile of service "web"`},
 
 		// Buildx strips whatever follows the last colon when any part of it looks
 		// like a tag, so the directory it opens is the shorter one.
@@ -33,6 +39,12 @@ func TestGuardReadsBuildInputsTheWayBuildxDoes(t *testing.T) {
 		// a later " type" doesn't replace the real backend.
 		{name: "cache_to local with a shadowing type", compose: ctxDot + "      cache_to:\n        - \"type=local,dest=%OUT%/cache, type=registry\"\n", want: `build.cache_to of service "web"`},
 		{name: "cache_from local with a shadowing type", compose: ctxDot + "      cache_from:\n        - \"type=local,src=%OUT%/cache, type=registry\"\n", want: `build.cache_from of service "web"`},
+		// The last type is the one Buildx uses. A local one that comes first is
+		// replaced, and one that comes last is the cache.
+		{name: "cache_to local replaced by a later registry type", compose: ctxDot + "      cache_to:\n        - \"type=local,dest=%OUT%/cache,type=registry,ref=example.com/cache\"\n"},
+		{name: "cache_from local replaced by a later registry type", compose: ctxDot + "      cache_from:\n        - \"type=local,src=%OUT%/cache,type=registry,ref=example.com/cache\"\n"},
+		{name: "cache_to registry replaced by a later local type", compose: ctxDot + "      cache_to:\n        - \"type=registry,ref=example.com/cache,type=local,dest=%OUT%/cache\"\n", want: `build.cache_to of service "web"`},
+		{name: "cache_from registry replaced by a later local type", compose: ctxDot + "      cache_from:\n        - \"type=registry,ref=example.com/cache,type=local,src=%OUT%/cache\"\n", want: `build.cache_from of service "web"`},
 		{name: "cache_to local with a repeated empty dest", compose: ctxDot + "      cache_to:\n        - \"type=local,dest=%OUT%/cache,dest=\"\n", want: `build.cache_to of service "web"`},
 	})
 }
@@ -51,6 +63,28 @@ func TestOCILayoutPathMatchesBuildxTagAndDigestStripping(t *testing.T) {
 	}
 }
 
+func TestClassicBuilderFollowsDockerBuildkit(t *testing.T) {
+	for _, tc := range []struct {
+		env  []string
+		want bool
+	}{
+		{nil, false},
+		{[]string{"DOCKER_BUILDKIT="}, false},
+		{[]string{"DOCKER_BUILDKIT=0"}, true},
+		{[]string{"DOCKER_BUILDKIT=false"}, true},
+		{[]string{"DOCKER_BUILDKIT=F"}, true},
+		{[]string{"DOCKER_BUILDKIT=1"}, false},
+		{[]string{"DOCKER_BUILDKIT=true"}, false},
+		{[]string{"DOCKER_BUILDKIT=off"}, false},
+		{[]string{"DOCKER_BUILDKIT=0", "DOCKER_BUILDKIT=1"}, false},
+		{[]string{"OTHER=0"}, false},
+	} {
+		if got := classicBuilder(tc.env); got != tc.want {
+			t.Errorf("classicBuilder(%q) = %v, want %v", tc.env, got, tc.want)
+		}
+	}
+}
+
 func TestLocalCacheEntryKeepsEveryTypeAttribute(t *testing.T) {
 	for _, tc := range []struct {
 		entry, attr string
@@ -61,6 +95,12 @@ func TestLocalCacheEntryKeepsEveryTypeAttribute(t *testing.T) {
 		{"type=local,dest=/x,dest=", "dest", true},
 		{"type=registry,ref=r/x:1", "dest", false},
 		{"type=local,dest=", "dest", false},
+		// The last type is effective, in either order.
+		{"type=local,dest=/x,type=registry,ref=r/x:1", "dest", false},
+		{"type=registry,ref=r/x:1,type=local,dest=/x", "dest", true},
+		{"type=local,src=/x,type=inline", "src", false},
+		{"type=inline,type=local,type=registry,src=/x", "src", false},
+		{"type=registry,type=inline,type=local,src=/x", "src", true},
 	} {
 		if got := localCacheEntry(tc.entry, tc.attr); got != tc.want {
 			t.Errorf("localCacheEntry(%q, %q) = %v, want %v", tc.entry, tc.attr, got, tc.want)
