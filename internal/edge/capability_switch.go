@@ -4,8 +4,6 @@ package edge
 
 import (
 	"log/slog"
-	"net/url"
-	"strings"
 
 	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/docker"
@@ -22,11 +20,7 @@ func (c *Client) composeDisabled() bool { return c.cfg != nil && c.cfg.DisableCo
 // percent-decoded as the daemon routes it, is one of the exec or attach routes
 // DISABLE_EXEC refuses.
 func isExecRequestPath(path string) bool {
-	pathOnly, _, _ := strings.Cut(path, "?")
-	if decoded, err := url.PathUnescape(pathOnly); err == nil {
-		pathOnly = decoded
-	}
-	return docker.IsExecRoute(pathOnly)
+	return docker.ParseRoute(path).IsExec()
 }
 
 // disabledCapabilityFor names the switched-off capability a request path
@@ -34,11 +28,11 @@ func isExecRequestPath(path string) bool {
 // takes a handler slot or registers a streamed body, so a refused upload
 // reserves nothing; handleRequestTo repeats the same checks.
 func (c *Client) disabledCapabilityFor(path string) string {
-	composePath, _, _ := strings.Cut(path, "?")
+	route := docker.ParseRoute(path)
 	switch {
-	case composePath == composeRequestPrefix && c.composeDisabled():
+	case route.Escaped == composeRequestPrefix && c.composeDisabled():
 		return protocol.CapCompose
-	case c.execDisabled() && isExecRequestPath(path):
+	case c.execDisabled() && route.IsExec():
 		return protocol.CapExec
 	}
 	return ""
