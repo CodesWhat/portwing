@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -159,4 +160,160 @@ func TestRecoveryRetiresAnOperationWithAnEmptyDisplacedDirectory(t *testing.T) {
 	if ops := retainedOps(t, state); len(ops) != 0 {
 		t.Fatalf("retained ops = %v, want none", ops)
 	}
+}
+
+// strandAs is strandRestore with the entry v1.11 moved aside made by mk, as the
+// copyNo'th copy of the name: the live file is parked outside the stack, mk
+// makes the aside, and the restore temp file holds the backup.
+func strandAs(t *testing.T, stacks, opDir string, j txnJournal, rel string, copyNo int, mk func(aside string)) (aside string) {
+	t.Helper()
+	app := filepath.Join(stacks, "app")
+	for i, c := range j.Changes {
+		if c.Rel != rel {
+			continue
+		}
+		if err := os.Rename(filepath.Join(app, rel), filepath.Join(t.TempDir(), "parked")); err != nil {
+			t.Fatal(err)
+		}
+		aside = filepath.Join(app, filepath.Dir(rel), compatDisplacedPrefix+filepath.Base(opDir)+"-"+strconv.Itoa(i+copyNo*compatDisplacedStride))
+		mk(aside)
+		backup, err := os.ReadFile(filepath.Join(opDir, c.Backup))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(app, c.Restore), backup, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return aside
+	}
+	t.Fatalf("%s is not in the journal", rel)
+	return ""
+}
+
+// An entry that is a link goes back as the link: it is moved, never followed,
+// so what it points at (here a file outside the stacks directory) is not
+// touched and not read as the stack file.
+func TestRecoveryPutsBackALinkEntryWithoutFollowingIt(t *testing.T) {
+	stacks, state := journalFixture(t)
+	crashAtStep(t, journalManager(stacks, state), "synced", 0)
+	opDir, j := markRollingBack(t, state)
+	outside := filepath.Join(t.TempDir(), "sentinel.txt")
+	if err := os.WriteFile(outside, []byte("do not touch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	aside := strandAs(t, stacks, opDir, j, "compose.yaml", 0, func(aside string) {
+		if err := os.Symlink(outside, aside); err != nil {
+			t.Fatal(err)
+		}
+	})
+	logs := captureWarnings(t)
+
+	journalManager(stacks, state)
+
+	name := filepath.Join(stacks, "app", "compose.yaml")
+	if target, err := os.Readlink(name); err != nil || target != outside {
+		t.Fatalf("compose.yaml = %q, %v; want the link to %s\n%s", target, err, outside, logs)
+	}
+	if _, err := os.Lstat(aside); err == nil {
+		t.Fatal("the entry is still beside the name")
+	}
+	if got := readText(t, outside); got != "do not touch\n" {
+		t.Fatalf("what the link points at was written: %q", got)
+	}
+	retained := requireKept(t, state, logs, "nothing restored")
+	if got := retainedBackups(t, retained); !got["old compose\n"] {
+		t.Fatalf("the backups were not kept: %v", got)
+	}
+}
+
+// An entry that is a directory goes back as the directory, as v1.11's own
+// recovery puts it back. The name is then not a file the update wrote, so the
+// stack is read as changed and nothing in it is restored over the directory.
+func TestRecoveryPutsBackADirectoryEntryAndRestoresNothingOverIt(t *testing.T) {
+	stacks, state := journalFixture(t)
+	crashAtStep(t, journalManager(stacks, state), "synced", 0)
+	opDir, j := markRollingBack(t, state)
+	strandAs(t, stacks, opDir, j, "compose.yaml", 0, func(aside string) {
+		if err := os.Mkdir(aside, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(aside, "inner"), []byte("workload data\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	logs := captureWarnings(t)
+
+	journalManager(stacks, state)
+
+	if got := readText(t, filepath.Join(stacks, "app", "compose.yaml", "inner")); got != "workload data\n" {
+		t.Fatalf("the directory's file = %q", got)
+	}
+	requireKept(t, state, logs, "nothing restored")
+}
+
+// A crash between the link and the unlink leaves the name and the entry as one
+// file. The next recovery does not put anything back, restores the stack as it
+// would have, and leaves the entry: no copy is lost and a second recovery of
+// the same state is the same.
+func TestRecoveryReadsAnEntryThatWasLinkedBackButNotUnlinked(t *testing.T) {
+	stacks, state := journalFixture(t)
+	before := txnTreeSnapshot(t, stacks)
+	crashAtStep(t, journalManager(stacks, state), "synced", 0)
+	opDir, j := markRollingBack(t, state)
+	aside := strandRestore(t, stacks, opDir, j, "compose.yaml", true)
+	if err := os.Link(aside, filepath.Join(stacks, "app", "compose.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureWarnings(t)
+
+	journalManager(stacks, state)
+
+	requireRetired(t, state, logs, "journal retired")
+	if strings.Contains(logs.String(), "put back") {
+		t.Fatalf("a name that is there was put back over:\n%s", logs)
+	}
+	after := txnTreeSnapshot(t, stacks)
+	asideRel := filepath.Join("app", filepath.Base(aside))
+	if got := after[asideRel]; !strings.Contains(got, "new compose") {
+		t.Fatalf("the entry = %q, want the applied copy kept", got)
+	}
+	delete(after, asideRel)
+	requireSameTxnTree(t, after, before)
+}
+
+// Entries of one change that share its number modulo the stride are copies of
+// the same name, and the newest, the highest number, is the one that held the
+// live entry. Entries of another operation, and of a number past the journal's
+// changes, are not this recovery's and stay.
+func TestRecoveryPutsBackTheNewestOfSeveralEntriesOfOneChange(t *testing.T) {
+	stacks, state := journalFixture(t)
+	crashAtStep(t, journalManager(stacks, state), "synced", 0)
+	opDir, j := markRollingBack(t, state)
+	older := strandRestore(t, stacks, opDir, j, "compose.yaml", true)
+	idx := slices.IndexFunc(j.Changes, func(c stackChange) bool { return c.Rel == "compose.yaml" })
+	app := filepath.Join(stacks, "app")
+	newest := filepath.Join(app, compatDisplacedPrefix+filepath.Base(opDir)+"-"+strconv.Itoa(idx+compatDisplacedStride))
+	foreign := filepath.Join(app, compatDisplacedPrefix+"fedcba9876543210-"+strconv.Itoa(idx+compatDisplacedStride))
+	beyond := filepath.Join(app, compatDisplacedPrefix+filepath.Base(opDir)+"-"+strconv.Itoa(len(j.Changes)))
+	for path, data := range map[string]string{newest: "the workload's save\n", foreign: "foreign\n", beyond: "beyond\n"} {
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logs := captureWarnings(t)
+
+	journalManager(stacks, state)
+
+	if got := readText(t, filepath.Join(app, "compose.yaml")); got != "the workload's save\n" {
+		t.Fatalf("compose.yaml = %q, want the newest entry", got)
+	}
+	if _, err := os.Lstat(newest); err == nil {
+		t.Fatal("the newest entry is still beside the name")
+	}
+	for path, want := range map[string]string{older: "new compose\n", foreign: "foreign\n", beyond: "beyond\n"} {
+		if got := readText(t, path); got != want {
+			t.Fatalf("%s = %q, want %q", filepath.Base(path), got, want)
+		}
+	}
+	requireKept(t, state, logs, "nothing restored")
 }
