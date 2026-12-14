@@ -30,6 +30,8 @@ const (
 	txnRetainedMarkerMax  = 4 << 10
 	txnRetainedVersion    = 1
 	txnRetainedLockSuffix = ".lock"
+	// txnPruningPrefix names a retained directory that is being removed.
+	txnPruningPrefix = ".prune-"
 )
 
 var (
@@ -53,6 +55,7 @@ type retainedMarker struct {
 type retainedOp struct {
 	name  string
 	seq   uint64
+	at    time.Time
 	bytes int64
 }
 
@@ -60,11 +63,22 @@ type retainedOp struct {
 // across processes, waiting for it a bounded time. The lock file is in the state
 // directory, beside the retained directory and not in it.
 func lockRetained(retained string) (*os.File, error) {
+	return lockRetainedWait(retained, txnRetainedLockWait)
+}
+
+// tryLockRetained takes the lock if it is free right now and reports errTxnBusy
+// at once if it is not.
+func tryLockRetained(retained string) (*os.File, error) {
+	return lockRetainedWait(retained, 0)
+}
+
+// lockRetainedWait is lockRetained with the wait given: none makes one attempt.
+func lockRetainedWait(retained string, wait time.Duration) (*os.File, error) {
 	f, err := os.OpenFile(retained+txnRetainedLockSuffix, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600) // #nosec G304 -- beside the retained directory in the state directory.
 	if err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(txnRetainedLockWait)
+	deadline := time.Now().Add(wait)
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) // #nosec G115 -- a descriptor fits an int.
 		if err == nil {
@@ -84,23 +98,44 @@ func lockRetained(retained string) (*os.File, error) {
 // readRetainedMarker reads dir's marker. ok is false for a directory with none,
 // one that isn't a plain file, or one that is not valid.
 func readRetainedMarker(dir string) (m retainedMarker, ok bool) {
+	m, exists, err := loadRetainedMarker(dir)
+	return m, exists && err == nil
+}
+
+// loadRetainedMarker reads dir's marker. exists is false only when there is no
+// retained.json at all, which is a directory that isn't ours. Anything else that
+// keeps the marker from being read or accepted is an error: the directory is
+// ours and its place in the order is unknown, so it can't be skipped.
+func loadRetainedMarker(dir string) (m retainedMarker, exists bool, err error) {
 	f, err := os.OpenFile(filepath.Join(dir, txnRetainedMarkerName), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- inside a retained operation directory.
+	if errors.Is(err, fs.ErrNotExist) {
+		return m, false, nil
+	}
 	if err != nil {
-		return m, false
+		return m, true, err
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return m, false
+	if err != nil {
+		return m, true, err
+	}
+	if !info.Mode().IsRegular() {
+		return m, true, errors.New("the retained marker is not a regular file")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, txnRetainedMarkerMax+1))
-	if err != nil || len(data) > txnRetainedMarkerMax {
-		return m, false
+	if err != nil {
+		return m, true, err
 	}
-	if json.Unmarshal(data, &m) != nil || m.Version != txnRetainedVersion || m.Seq == 0 {
-		return retainedMarker{}, false
+	if len(data) > txnRetainedMarkerMax {
+		return m, true, errors.New("the retained marker is too large")
 	}
-	return m, true
+	if err := json.Unmarshal(data, &m); err != nil {
+		return retainedMarker{}, true, err
+	}
+	if m.Version != txnRetainedVersion || m.Seq == 0 {
+		return retainedMarker{}, true, errors.New("the retained marker is not a valid one")
+	}
+	return m, true, nil
 }
 
 // dirBytes is the total size of the regular files below dir. Links are not
@@ -120,10 +155,14 @@ func dirBytes(dir string) int64 {
 }
 
 // listRetained returns the retained operation directories that have a valid
-// marker, oldest first. Each entry is looked at without following a link, and
-// what isn't a plain directory with an operation name and a marker is skipped.
-// A retained directory that is itself a link is an error: it would move backups
-// to wherever the link points. One that doesn't exist is empty.
+// marker, oldest first: by sequence, then by the time they were retained, then
+// by name. Each entry is looked at without following a link, and what isn't a
+// plain directory with an operation name and a marker file is skipped. A
+// directory whose marker file can't be read or isn't valid is an error, not a
+// skip: it is ours and its place in the order is unknown, so going on would
+// hand its sequence to the next one. A retained directory that is itself a link
+// is an error too: it would move backups to wherever the link points. One that
+// doesn't exist is empty.
 func listRetained(retained string) ([]retainedOp, error) {
 	info, err := os.Lstat(retained)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -148,11 +187,16 @@ func listRetained(retained string) ([]retainedOp, error) {
 		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
 			continue
 		}
-		m, ok := readRetainedMarker(dir)
-		if !ok {
+		m, exists, err := loadRetainedMarker(dir)
+		if err != nil {
+			return nil, fmt.Errorf("reading the marker of the retained directory %s: %w", e.Name(), err)
+		}
+		if !exists {
 			continue
 		}
-		ops = append(ops, retainedOp{name: e.Name(), seq: m.Seq, bytes: dirBytes(dir)})
+		// A time that doesn't parse is the zero time: the oldest.
+		at, _ := time.Parse(time.RFC3339Nano, m.At)
+		ops = append(ops, retainedOp{name: e.Name(), seq: m.Seq, at: at, bytes: dirBytes(dir)})
 	}
 	slices.SortFunc(ops, func(a, b retainedOp) int {
 		if a.seq != b.seq {
@@ -160,6 +204,9 @@ func listRetained(retained string) ([]retainedOp, error) {
 				return -1
 			}
 			return 1
+		}
+		if c := a.at.Compare(b.at); c != 0 {
+			return c
 		}
 		return strings.Compare(a.name, b.name)
 	})
@@ -238,6 +285,7 @@ func retainOpDir(opDir, retained string) (string, error) {
 // The caller holds the retained directory's lock. A failure only logs: what is
 // retained is already safe.
 func pruneRetained(retained, keep string) {
+	sweepPruned(retained)
 	ops, err := listRetained(retained)
 	if err != nil {
 		slog.Error("could not list the retained compose transactions", "dir", applog.Sanitize(retained), "error", applog.Sanitize(err.Error()))
@@ -259,7 +307,7 @@ func pruneRetained(retained, keep string) {
 		if o.name == keep {
 			continue
 		}
-		if err := retireOpDir(filepath.Join(retained, o.name)); err != nil {
+		if err := removeRetained(retained, o.name); err != nil {
 			slog.Error("could not remove an old retained compose transaction", "op", o.name, "error", applog.Sanitize(err.Error()))
 			continue
 		}
@@ -272,9 +320,61 @@ func pruneRetained(retained, keep string) {
 	}
 }
 
+// txnRemoveAll removes a directory tree, a variable so tests can interrupt it.
+var txnRemoveAll = os.RemoveAll
+
+// removeRetained removes a retained operation directory crash-safely. The
+// directory is first renamed to a name that is not an operation's, and the
+// parent synced, so an interruption part-way through the removal leaves a
+// directory sweepPruned finds and finishes, never an operation-named directory
+// whose marker is gone and which would then sit outside both bounds for good.
+// An error means the directory is still where it was. Once it has been renamed
+// it no longer counts, so a removal that fails after that is logged and left to
+// sweepPruned, and is not an error.
+func removeRetained(retained, name string) error {
+	pruning := filepath.Join(retained, txnPruningPrefix+name)
+	if err := txnRename(filepath.Join(retained, name), pruning); err != nil {
+		return err
+	}
+	if err := syncRetrying(retained); err != nil {
+		slog.Warn("a retained compose transaction was renamed for removal but the rename could not be made durable", "op", name, "error", applog.Sanitize(err.Error()))
+	}
+	if err := txnRemoveAll(pruning); err != nil {
+		slog.Error("could not finish removing an old retained compose transaction, the next pass will", "op", name, "error", applog.Sanitize(err.Error()))
+	}
+	return nil
+}
+
+// sweepPruned finishes the removals an earlier run was interrupted in: the
+// directories removeRetained renamed and did not get to remove. Only a plain
+// directory with the exact name is touched, and no link is followed. The
+// caller holds the lock. A failure only logs, and the next pass tries again.
+func sweepPruned(retained string) {
+	entries, err := os.ReadDir(retained)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		rest, ok := strings.CutPrefix(e.Name(), txnPruningPrefix)
+		if !ok || !txnOpNameRe.MatchString(rest) {
+			continue
+		}
+		path := filepath.Join(retained, e.Name())
+		if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+			continue
+		}
+		if err := txnRemoveAll(path); err != nil {
+			slog.Error("could not finish removing a retained compose transaction", "op", rest, "error", applog.Sanitize(err.Error()))
+			continue
+		}
+		slog.Info("finished removing a retained compose transaction an earlier run began to remove", "op", rest)
+	}
+}
+
 // reconcileRetained applies the retention bounds to what an earlier run left,
-// under the lock. A retained directory that doesn't exist has nothing to prune,
-// and isn't made.
+// under the lock, which it only takes if it is free: another process holding it
+// is retaining or pruning already, and startup has no reason to wait for that.
+// A retained directory that doesn't exist has nothing to prune, and isn't made.
 func (cm *ComposeManager) reconcileRetained() {
 	retained := cm.retainedDir()
 	if _, err := os.Lstat(retained); err != nil {
@@ -283,7 +383,11 @@ func (cm *ComposeManager) reconcileRetained() {
 		}
 		return
 	}
-	lock, err := lockRetained(retained)
+	lock, err := tryLockRetained(retained)
+	if errors.Is(err, errTxnBusy) {
+		slog.Debug("the retained compose transactions are being worked on by another process, not reconciled now", "dir", applog.Sanitize(retained))
+		return
+	}
 	if err != nil {
 		slog.Error("could not lock the retained compose transactions", "dir", applog.Sanitize(retained), "error", applog.Sanitize(err.Error()))
 		return

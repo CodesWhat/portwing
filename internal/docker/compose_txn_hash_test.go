@@ -245,10 +245,13 @@ func TestRecoveryHandlesCreatedAndRemovedFilesInEachState(t *testing.T) {
 // journal), so a larger upload can be journaled.
 func TestRecoveryTreatsAnOversizeFileAsChanged(t *testing.T) {
 	stacks, state := crashApplied(t)
-	setInt64(t, &txnMaxBackupFile, 8)
+	// The limit is the longest backup (12 bytes), so only the stack file, grown
+	// past it, is over: a backup over the limit is a short hash and stays pending.
+	setInt64(t, &txnMaxBackupFile, 12)
+	writeStackFile(t, stacks, "compose.yaml", "new compose, grown past the limit\n")
 	logs := captureWarnings(t)
 	journalManager(stacks, state)
-	requireStackFile(t, stacks, "compose.yaml", "new compose\n")
+	requireStackFile(t, stacks, "compose.yaml", "new compose, grown past the limit\n")
 	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
 	requireKept(t, state, logs, "nothing restored", "compose.yaml")
 }
