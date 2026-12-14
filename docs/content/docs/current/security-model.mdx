@@ -267,7 +267,7 @@ In production, run Portwing in standard mode behind a TLS reverse proxy. This ke
 
 ## Control 8 — Compose input guards
 
-Three independent validation steps protect the Compose code path:
+Four independent validation steps protect the Compose code path:
 
 **Root-confined file writes.** Compose upload paths are checked lexically, then
 opened through Go's directory-scoped `os.Root` API. Each directory component
@@ -284,6 +284,52 @@ A caller supplying `../../etc/passwd`, a symlinked directory, or a symlinked
 destination receives a validation error; no uploaded data is written outside
 the stacks directory.
 
+**Stack file reference guard.** Compose reads every file a stack references with the agent's own filesystem access, so those reads never pass through Sockguard. Before any Compose process starts, Portwing loads the stack's Compose files and refuses the request when `env_file`, `label_file`, `build.context`, a local `build.dockerfile`, `additional_contexts` (including `cwd://` and `oci-layout://` values) or `ssh` key paths, `extends.file`, an `include` path, project directory or env file, or a secrets or configs `file` resolves outside the stack directory, whether by absolute path, `..` or a symlink. It also refuses any remote `include` and any service with a `provider`. Values are checked after `${VAR}` interpolation from the stack's `.env` and `.env.drydock`, and `COMPOSE_FILE` and `COMPOSE_ENV_FILES` set in the stack's env are held to the same rule. A remote build context doesn't skip the build's other local inputs, and a local `cache_from` or `cache_to` is refused. Bind mount sources and the remote context itself are not checked: the daemon handles those, and Sockguard's policy covers the bind mounts.
+
+This guard checks the references the loaded Compose model declares and refuses them early, with a clear message, before Compose runs. It isn't what holds the boundary. Files that Compose or Buildx open while they run, such as an include's own relative paths or an implicit `.dockerignore`, aren't covered by it. The Compose sandbox below is what closes that gap.
+
+**YAML alias bombs.** A compose file whose merge keys refer to themselves, or whose aliases fan out like a billion-laughs list, is refused as a cyclic merge or excessive aliasing before the loader expands it. It takes under a millisecond and allocates nothing noticeable, and a test holds that to a 5 s and 64 MiB bound.
+
+### Compose sandbox
+
+**The guarantee.** On Linux with Landlock, Compose and everything it starts (the docker CLI, Buildx, the classic builder) can't open agent files outside the stack directory, whatever the stack says. An `env_file`, `include`, build context or `.dockerignore` symlink that points at `/data/credentials` fails with `permission denied` from the kernel, not from Portwing's own check. Portwing launches Compose through its hidden `compose-exec` subcommand, which restricts its own thread with Landlock, sets `no_new_privs` and then execs Compose, so the whole process tree inherits the restriction and can't lift it.
+
+**Kernel floor.** Linux 5.13 with `landlock` in the kernel's LSM list confines reads. Kernels below 6.2 (Landlock ABI 1 and 2) can't confine file truncation, so under `auto` the sandbox still runs there but `/_portwing/info` reports it as `partial`. `COMPOSE_SANDBOX=required` needs ABI 3 or newer (kernel 6.2) and treats anything lower as unavailable. Below 5.13, or with Landlock left out of the `lsm=` list, the sandbox is unavailable. It is also unavailable when the dynamic loader or a shared library can't be matched to exactly one file for the binary's own architecture, which is how a foreign-architecture copy on a multiarch host stays out of the grant.
+
+**Executables under `STACKS_DIR`.** The request file API writes under `STACKS_DIR`, so an executable or plugin location there could be replaced by a stack's own upload. Before the agent runs anything, including the `docker compose version` probe at startup, it checks that `docker`, `docker-compose`, the Docker config directory, every `cliPluginsExtraDirs` entry and each Compose or Buildx plugin candidate are outside `STACKS_DIR`, both as written and after following links. If one isn't, every compose operation is refused in every mode, `auto` and `off` included, and `required` isn't the only mode that says no. A host without Landlock still takes the ordinary `auto` fallback. Compose is refused in every mode, too, when the agent can't vouch for what it would run: a relative `cliPluginsExtraDirs` entry, a `config.json` it can't read, or a Docker config dir it can't resolve (no `DOCKER_CONFIG`, and a relative `HOME` with no account home). The agent pins the absolute `docker` path and its file identity at startup and runs registry login, the version probes and unsandboxed Compose through it. If docker is replaced (a package upgrade), the next operation resolves it again and re-pins it, with no restart, when the new file is absolute, outside `STACKS_DIR` and any stack-writable component, and a regular executable; a replacement that fails those checks is refused. A scratch root (the temp dir plus `portwing-compose`) that is inside `STACKS_DIR`, or contains it, is refused the same way before the startup sweep or any operation touches it; point `TMPDIR` somewhere else.
+
+**Modes.** `COMPOSE_SANDBOX` takes three values:
+
+- `auto` (the default) sandboxes when it can. When it can't, it logs one startup warning with the reason (old kernel, Landlock disabled, or a Compose binary it couldn't resolve) and compose operations run with only the userspace guard in front of them.
+- `required` refuses every compose operation with `refusing compose input: the Compose sandbox is required but unavailable` when the sandbox is unavailable (a kernel below ABI 3 counts), and logs one startup error. The agent itself still starts.
+- `off` skips the sandbox and logs a startup warning.
+
+**What stays reachable.** The Docker daemon socket and the registry and git network. Landlock filesystem rules don't govern `connect()` to a pathname Unix socket on kernels before ABI 9, so there the daemon socket and any other socket the agent's user can open stay reachable. Portwing applies no Landlock network rules, so a pull from a registry or a git fetch works as it did before. Sockguard (Control 2) remains the API boundary for what Compose can ask the daemon to do. On Landlock ABI 9 or newer, pathname Unix sockets are limited to the daemon socket (`DOCKER_HOST`, or `/var/run/docker.sock` when it is unset), plus the SSH agent socket when `COMPOSE_SSH_AGENT=allow`.
+
+**SSH agent.** SSH agent forwarding is off by default. Portwing strips `SSH_AUTH_SOCK` from the environment the input guard and Compose run with, in every mode: with `COMPOSE_SANDBOX=off`, or on a host where `auto` can't sandbox, `build.ssh` and `--ssh` still can't reach an agent socket. Set `COMPOSE_SSH_AGENT=allow` to opt in; on ABI 9 or newer that adds the one socket to the sandbox, and on older kernels the socket was already reachable.
+
+**What Compose can read and write.**
+
+- the stack directory, read and write, with no execute right and no device nodes, so Buildx can write its own `cache_to` export or an OCI layout lock inside it but nothing written there can run. It is opened by the agent before the input guard runs, one path component at a time from `STACKS_DIR` without following a link or blocking on a non-directory, and handed to the launcher as a descriptor, so a symlink, sibling or FIFO swapped in later can't redirect the grant. If the stack path stops reaching that directory before launch, the operation is refused;
+- a per-operation Docker config that holds only registry credentials (`auths`, `credsStore`, `credHelpers`), with no contexts and nothing else from the agent's real Docker config. Compose still needs those credentials to pull and push, so they stay readable by Compose and anything it starts;
+- public CA certificates and the resolver, hosts, nsswitch and time zone files it needs, never the host's TLS private keys;
+- the specific Docker, Compose and Buildx executables, passed to the launcher as descriptors the agent already verified so the execute rule lands on those files and not on a path that changed since, plus their dynamic loader, the shared libraries they link against and `/etc/ld.so.cache`, each as a file and never a whole directory. A library is the file of that name built for the same ELF class and machine as the binary that needs it, and the Buildx plugin is the first regular executable in docker's own search order;
+- a private scratch directory created for that one operation under `<temp dir>/portwing-compose` and removed afterward, which, with the stack directory, is the only place it can write besides `/dev/null`. `TMPDIR` and `BUILDX_CONFIG` point into it. Nothing in it can be executed and no device node can be created in it, so what Compose writes there can't be run from there. The startup sweep only touches a scratch root that is owned by the agent's user with mode `0700`.
+
+Any other descriptor the launcher inherited is closed before the exec.
+
+**Guard loading.** When the sandbox is active, the guard's own project loading runs under it too, in a confined child (`portwing compose-load`) with read access to the stack directory only, no writes and no sockets. A relative `include` or `extends` that points outside the stack is denied by the kernel before the file is opened. With the sandbox off or unavailable the guard loads in the agent, as before.
+
+**Launch confirmation.** The launcher reports a setup or exec failure on a status pipe. The compose update's journal commits only once the pipe closes cleanly, which means the exec went through; a failure or a cancelled run rolls the update back.
+
+**What it can't read.** `/proc` and `/sys`, so `/proc/<agent pid>/environ` is closed. Anything else outside the list above is denied too, including the rest of the agent's data directory.
+
+**Credential helpers.** The helper programs named in a Docker config (`credsStore`, `credHelpers`) aren't on the executable list, so they can't run inside the sandbox. A registry that depends on one fails to authenticate under the sandbox. Use a `registryAuth` login or the file store (`auths`) for registries Compose pulls from.
+
+**Checked on a real kernel.** The integration job runs on a Linux 7.0 kernel (Landlock ABI 8) and asserts that `env_file` and `include` reads outside the stack, a bind-mount alias of the stacks directory, each build route (build context, additional contexts, `cache_to`, `.dockerignore` symlink) and `/proc/<agent pid>/environ` are all denied, with no leak. The same job confirms the daemon socket and a registry pull still work, and that normal stacks deploy with Buildx and with the classic builder.
+
+**Host Compose.** On a native deb or rpm install the sandbox runs the host's Compose, and the agent resolves it at startup and again for each operation (see [Installation](/installation#compose-on-native-installs)). Each operation takes one verified Compose identity (device, inode, size and modification time) after it has the stack lock. The version decision and the launch policy use that same file, and the operation is refused if it is replaced before launch. Docker, Compose and Buildx go to the launcher as executable descriptors opened and verified after the journal sync, right before the launch. A relative `DOCKER_CONFIG` is resolved against the agent's working directory and passed on as an absolute path, so the config the agent inspects is the config Compose reads, and with `HOME` unset the account's home from the user database is used, as Docker does. `COMPOSE_VERSION_CHECK` is covered below.
+
 **Env-var denylist.** Environment variables passed in `ComposeRequest.EnvVars` must match `^[a-zA-Z_][a-zA-Z0-9_]*$` and must not be in the denylist:
 
 `LD_PRELOAD`, `LD_LIBRARY_PATH`, `PATH`, `DOCKER_HOST`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, `DOCKER_CONTEXT`, `HOME`, `SHELL`, `BASH_ENV`, `ENV`, `CDPATH`, `IFS`
@@ -295,6 +341,8 @@ The denylist covers dynamic linker hijacking (`LD_*`), shell init-file injection
 **Service-name flag-injection filter.** Service names in `ComposeRequest.Services` are rejected if they start with `-`. Docker Compose passes service names as positional arguments; a name like `--privileged` would be interpreted as a flag, potentially escalating privileges or altering Compose behaviour.
 
 These controls structurally prevent the class of root RCE via compose inputs demonstrated in Coolify (CVE-2025-64419 and CVE-2025-66209 through CVE-2025-66213), which are command-injection bugs: CVE-2025-64419 through docker-compose.yaml parameters, the rest through other operator-supplied names and paths. They don't inspect a Compose file for privileged or host-mount directives such as `privileged: true` or a Docker socket bind. Coolify's 2026-12-01 advisory ([GHSA-8g8g-9pv7-8jmg](https://github.com/coollabsio/coolify/security/advisories/GHSA-8g8g-9pv7-8jmg)), "Incomplete Docker Compose validation allows host compromise and cross-tenant access", is in that second class. That class is contained only when Portwing runs behind Sockguard with one of its presets, which inspect container-create bodies and deny host binds by default. Without Sockguard the agent doesn't block it.
+
+The compose input guard is tested against compose-go v2.17.x, and a native install runs the host's own Compose, so Portwing reads that binary's compose-go version at startup and logs it, and `COMPOSE_VERSION_CHECK=require` refuses compose operations when it is outside that range or unknown.
 
 ---
 

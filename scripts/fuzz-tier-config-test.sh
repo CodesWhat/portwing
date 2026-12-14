@@ -51,6 +51,13 @@ fuzzers=(
 	"FuzzIsResourceRoute|./internal/docker/"
 	"FuzzParseRoute|./internal/docker/"
 	"FuzzDecodeContainerLogTail|./internal/mcp/"
+	"FuzzDecodeComposeExecPolicy|./cmd/portwing/"
+	"FuzzComposeLoadRequest|./internal/docker/"
+	"FuzzComposeLoadResponse|./internal/docker/"
+	"FuzzRecoverComposeTxn|./internal/docker/"
+	"FuzzReadComposeOwner|./internal/docker/"
+	"FuzzParseProcStartTime|./internal/docker/"
+	"FuzzParseComposeVersion|./internal/docker/"
 )
 
 # --- seed-replay tier (PW-7.37) ----------------------------------------------

@@ -6,7 +6,7 @@
 # has already exported $SRC, $OUT, $WORK, $CC/$CXX, $CFLAGS/$CXXFLAGS,
 # $LIB_FUZZING_ENGINE and $SANITIZER; do not set them here.
 #
-# Every target below is one of the thirty-seven Go native `func Fuzz*(f *testing.F)`
+# Every target below is one of the forty-four Go native `func Fuzz*(f *testing.F)`
 # functions the other tiers already run. The fuzz bodies are the same code in
 # every tier; see "what a target may depend on" below for the two placement
 # rules this tier adds:
@@ -135,6 +135,13 @@ build_fuzzer internal/edge FuzzEdgeKeyRotationRequest
 build_fuzzer internal/docker FuzzIsResourceRoute
 build_fuzzer internal/docker FuzzParseRoute
 build_fuzzer internal/mcp FuzzDecodeContainerLogTail
+build_fuzzer cmd/portwing FuzzDecodeComposeExecPolicy
+build_fuzzer internal/docker FuzzComposeLoadRequest
+build_fuzzer internal/docker FuzzComposeLoadResponse
+build_fuzzer internal/docker FuzzRecoverComposeTxn
+build_fuzzer internal/docker FuzzReadComposeOwner
+build_fuzzer internal/docker FuzzParseProcStartTime
+build_fuzzer internal/docker FuzzParseComposeVersion
 
 # No seeds are copied out of internal/*/testdata/fuzz/, even though every target
 # is now required to ship one there. Go writes those files with a

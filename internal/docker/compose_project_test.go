@@ -155,7 +155,7 @@ func TestComposeFileName(t *testing.T) {
 		{"duplicate name key", "name: a\nname: b\n", "", true},
 		{"duplicate other key", "services: {}\nservices: {}\n", "", true},
 		{"tab indent", "services:\n\tweb: {}\n", "", true},
-		{"multi document", "name: a\n---\nname: b\n", "a", false},
+		{"multi document, the last name wins", "name: a\n---\nname: b\n", "b", false},
 		{"invalid yaml", "name: [unterminated\n", "", true},
 		{"root is a list", "- name: custom\n", "", true},
 	}

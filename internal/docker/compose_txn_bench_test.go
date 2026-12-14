@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: MIT
+
+package docker
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// txnBenchCase is one size of update: n files in the stack, or one file of big
+// bytes (near the per-file backup cap).
+type txnBenchCase struct {
+	name string
+	n    int
+	big  int
+}
+
+var txnBenchCases = []txnBenchCase{
+	{"files=1", 1, 0},
+	{"files=20", 20, 0},
+	{"files=200", 200, 0},
+	// txnMaxBackupFile is 64 MiB: 60 MiB is the largest file a stack can have and
+	// still be backed up with room for the rest of the transaction's budget.
+	{"big=60MiB", 1, 60 << 20},
+}
+
+// txnBenchRig is a stacks directory holding the stack "app" with a case's
+// files, and a state directory for journals.
+type txnBenchRig struct {
+	cm     *ComposeManager
+	stacks string
+	state  string
+	c      txnBenchCase
+	files  []txnFile
+	data   map[string][]byte
+	// timed is set while the benchmark's timer runs, so fsyncs are counted only
+	// then; fsyncs is the count.
+	timed  atomic.Bool
+	fsyncs atomic.Int64
+}
+
+func newTxnBenchRig(b *testing.B, c txnBenchCase, mode func(testing.TB)) *txnBenchRig {
+	b.Helper()
+	benchQuietLog(b)
+	mode(b)
+	r := &txnBenchRig{c: c, data: map[string][]byte{}}
+	r.stacks = benchStacksDir(b, 1)
+	stack := filepath.Join(r.stacks, "app")
+	if c.big > 0 {
+		payload := make([]byte, c.big)
+		for i := range payload {
+			payload[i] = byte(i)
+		}
+		r.data["compose.yaml"] = payload
+		if err := os.WriteFile(filepath.Join(stack, "compose.yaml"), payload, 0o640); err != nil {
+			b.Fatal(err)
+		}
+	} else {
+		benchSeedStack(b, stack, c.n)
+		for rel, content := range benchStackFiles(c.n) {
+			r.data[rel] = []byte(content)
+		}
+	}
+	rels := make([]string, 0, len(r.data))
+	for rel := range r.data {
+		rels = append(rels, rel)
+	}
+	sort.Strings(rels)
+	for _, rel := range rels {
+		r.files = append(r.files, txnFile{rel: rel, staged: true})
+	}
+	r.state = b.TempDir()
+	r.cm = &ComposeManager{stacksDir: r.stacks, composeBin: benchFakeCompose(b)}
+	r.cm.txnDir = filepath.Join(r.state, composeTxnDirName)
+	old := txnFsync
+	txnFsync = func(f *os.File) error {
+		if r.timed.Load() {
+			r.fsyncs.Add(1)
+		}
+		return old(f)
+	}
+	b.Cleanup(func() { txnFsync = old })
+	return r
+}
+
+// start, stop bracket the timed section.
+func (r *txnBenchRig) start(b *testing.B) { r.timed.Store(true); b.StartTimer() }
+func (r *txnBenchRig) stop(b *testing.B)  { b.StopTimer(); r.timed.Store(false) }
+
+func (r *txnBenchRig) report(b *testing.B) {
+	b.Helper()
+	b.ReportMetric(float64(r.fsyncs.Load())/float64(b.N), "fsyncs/op")
+}
+
+// open is a transaction on the stack, opened and told its stack as Execute does
+// before it plans.
+func (r *txnBenchRig) open(b *testing.B) *stackTxn {
+	b.Helper()
+	t := &stackTxn{}
+	if _, err := t.open(r.cm); err != nil {
+		b.Fatal(err)
+	}
+	if err := t.setOwn("app"); err != nil {
+		b.Fatal(err)
+	}
+	return t
+}
+
+func (r *txnBenchRig) begin(b *testing.B, t *stackTxn) int {
+	b.Helper()
+	first, err := t.begin(r.files)
+	if err != nil {
+		b.Fatal(err)
+	}
+	return first
+}
+
+func (r *txnBenchRig) stage(b *testing.B, t *stackTxn, first int) {
+	b.Helper()
+	for i, f := range r.files {
+		if err := t.stageFile(t.changes[first+i], r.data[f.rel], 0o640); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func (r *txnBenchRig) replace(b *testing.B, t *stackTxn, first int) {
+	b.Helper()
+	for i := range r.files {
+		if err := t.replace(t.changes[first+i]); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// drop ends a transaction without a restore or a commit: its operation
+// directory goes and the stack is left as it is, which is where every stage
+// benchmark starts from.
+func (r *txnBenchRig) drop(b *testing.B, t *stackTxn) {
+	b.Helper()
+	if t.opDir != "" {
+		if err := retireOpDir(t.opDir); err != nil {
+			b.Fatal(err)
+		}
+	}
+	t.finish()
+}
+
+// BenchmarkTxnStage is each stage of a stack update's journal in turn, for 1,
+// 20 and 200 files and one file near the backup cap. Every stage starts from
+// the state the stage before it leaves; only the named stage is timed.
+//
+//	begin    plan, first journal write, pin, backups, second journal write
+//	apply    stage every file, rename every file into place
+//	prepare  sync every directory the update changed
+//	promote  journal the commit decision
+//	discard  remove the operation directory
+//	rollback undo an applied update: restore backups, sync, remove
+//	cycle    the whole committed update, begin through discard
+func BenchmarkTxnStage(b *testing.B) {
+	for _, mode := range benchSyncModes {
+		for _, c := range txnBenchCases {
+			for _, stage := range []string{"begin", "apply", "prepare", "promote", "discard", "rollback", "cycle"} {
+				b.Run(fmt.Sprintf("sync=%s/%s/%s", mode.name, c.name, stage), func(b *testing.B) {
+					r := newTxnBenchRig(b, c, mode.set)
+					b.ReportAllocs()
+					for b.Loop() {
+						b.StopTimer()
+						t := r.open(b)
+						var first int
+						if stage != "begin" && stage != "cycle" {
+							first = r.begin(b, t)
+						}
+						if stage != "begin" && stage != "cycle" && stage != "apply" {
+							r.stage(b, t, first)
+							r.replace(b, t, first)
+						}
+						if stage == "promote" || stage == "discard" {
+							if err := t.prepare(); err != nil {
+								b.Fatal(err)
+							}
+						}
+						if stage == "discard" {
+							if err := t.promote(); err != nil {
+								b.Fatal(err)
+							}
+						}
+						r.start(b)
+						switch stage {
+						case "begin":
+							r.begin(b, t)
+						case "apply":
+							r.stage(b, t, first)
+							r.replace(b, t, first)
+						case "prepare":
+							if err := t.prepare(); err != nil {
+								b.Fatal(err)
+							}
+						case "promote":
+							if err := t.promote(); err != nil {
+								b.Fatal(err)
+							}
+						case "discard":
+							t.discard()
+						case "rollback":
+							t.rollback()
+						case "cycle":
+							first = r.begin(b, t)
+							r.stage(b, t, first)
+							r.replace(b, t, first)
+							if err := t.prepare(); err != nil {
+								b.Fatal(err)
+							}
+							if err := t.launched(); err != nil {
+								b.Fatal(err)
+							}
+						}
+						r.stop(b)
+						if stage != "discard" && stage != "rollback" && stage != "cycle" {
+							r.drop(b, t)
+						}
+						b.StartTimer()
+					}
+					r.report(b)
+				})
+			}
+		}
+	}
+}
+
+// txnLeftover builds one interrupted update's operation directory the way a
+// crash leaves it: a real transaction taken as far as its files being applied
+// and then let go of with its directory in place. The directory is moved out of
+// the transaction directory, where the scan would take it, and its path is
+// returned for txnCloneLeftovers.
+func txnLeftover(b *testing.B, r *txnBenchRig) string {
+	b.Helper()
+	t := r.open(b)
+	first := r.begin(b, t)
+	r.stage(b, t, first)
+	r.replace(b, t, first)
+	opDir := t.opDir
+	t.finish()
+	template := filepath.Join(b.TempDir(), "template")
+	if err := os.Rename(opDir, template); err != nil {
+		b.Fatal(err)
+	}
+	return template
+}
+
+// txnCloneLeftovers makes n operation directories under the transaction
+// directory from a template: the same journal and backups under n names. Each
+// recovers independently, which is the work the scan does per directory.
+func txnCloneLeftovers(b *testing.B, r *txnBenchRig, template string, n int, committed bool) {
+	b.Helper()
+	entries, err := os.ReadDir(template)
+	if err != nil {
+		b.Fatal(err)
+	}
+	type file struct {
+		name string
+		data []byte
+	}
+	var files []file
+	for _, e := range entries {
+		data, err := os.ReadFile(filepath.Join(template, e.Name()))
+		if err != nil {
+			b.Fatal(err)
+		}
+		if e.Name() == txnJournalName && committed {
+			var j txnJournal
+			if err := json.Unmarshal(data, &j); err != nil {
+				b.Fatal(err)
+			}
+			j.State = txnCommitted
+			if data, err = json.Marshal(j); err != nil {
+				b.Fatal(err)
+			}
+		}
+		files = append(files, file{e.Name(), data})
+	}
+	base := r.cm.txnDir
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		b.Fatal(err)
+	}
+	for i := range n {
+		var id [8]byte
+		id[0], id[6], id[7] = 0xe0, byte(i>>8), byte(i)
+		dir := filepath.Join(base, hex.EncodeToString(id[:]))
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			b.Fatal(err)
+		}
+		for _, f := range files {
+			if err := os.WriteFile(filepath.Join(dir, f.name), f.data, 0o600); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}
+
+// BenchmarkTxnRecovery is the startup scan of the transaction directory with 0,
+// 50 and 500 leftover operation directories, each one an interrupted update of
+// a one-file stack that is rolled back (applying) or only removed (committed).
+func BenchmarkTxnRecovery(b *testing.B) {
+	one := txnBenchCases[0]
+	for _, mode := range benchSyncModes {
+		b.Run(fmt.Sprintf("sync=%s/leftovers=0/no_dir", mode.name), func(b *testing.B) {
+			r := newTxnBenchRig(b, one, mode.set)
+			b.ReportAllocs()
+			for b.Loop() {
+				r.cm.RecoverComposeTxns()
+			}
+		})
+		b.Run(fmt.Sprintf("sync=%s/leftovers=0/empty_dir", mode.name), func(b *testing.B) {
+			r := newTxnBenchRig(b, one, mode.set)
+			if err := os.MkdirAll(r.cm.txnDir, 0o700); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				r.cm.RecoverComposeTxns()
+			}
+		})
+		for _, state := range []string{"applying", "committed"} {
+			for _, n := range []int{50, 500} {
+				b.Run(fmt.Sprintf("sync=%s/leftovers=%d/%s", mode.name, n, state), func(b *testing.B) {
+					r := newTxnBenchRig(b, one, mode.set)
+					template := txnLeftover(b, r)
+					b.ReportAllocs()
+					for b.Loop() {
+						b.StopTimer()
+						txnCloneLeftovers(b, r, template, n, state == "committed")
+						r.start(b)
+						r.cm.RecoverComposeTxns()
+						r.stop(b)
+						if left, _ := os.ReadDir(r.cm.txnDir); len(left) != 0 {
+							b.Fatalf("%d entries left in the transaction directory", len(left))
+						}
+						b.StartTimer()
+					}
+					r.report(b)
+				})
+			}
+		}
+	}
+}
+
+// BenchmarkScratchSweep is the startup sweep of the Compose scratch root with 0,
+// 50 and 500 operation directories: stale ones it removes, and fresh ones it
+// keeps (what every restart finds when a build is still running).
+func BenchmarkScratchSweep(b *testing.B) {
+	benchQuietLog(b)
+	oldBase := composeTmpBase
+	base, err := filepath.EvalSymlinks(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	composeTmpBase = func() string { return base }
+	b.Cleanup(func() { composeTmpBase = oldBase })
+
+	// makeOps creates n operation directories shaped like a real one: the
+	// Docker config with a config.json and the owner record of a dead group.
+	makeOps := func(b *testing.B, n int, age time.Duration) {
+		b.Helper()
+		root, err := ensureScratchRoot()
+		if err != nil {
+			b.Fatal(err)
+		}
+		when := time.Now().Add(-age)
+		for i := range n {
+			dir := filepath.Join(root, fmt.Sprintf("%s%06d", composeOpPrefix, i))
+			if err := os.MkdirAll(filepath.Join(dir, "docker-config"), 0o700); err != nil {
+				b.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "docker-config", "config.json"), []byte("{}"), 0o600); err != nil {
+				b.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, composeOwnerFile), []byte(`{"pgid":999999,"leaderStart":0}`), 0o600); err != nil {
+				b.Fatal(err)
+			}
+			if err := os.Chtimes(dir, when, when); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	wipe := func(b *testing.B) {
+		b.Helper()
+		root := filepath.Join(base, composeScratchDir)
+		if err := os.RemoveAll(root); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	b.Run("leftovers=0/no_root", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			sweepComposeTmpDirs(time.Now())
+		}
+	})
+	for _, n := range []int{0, 50, 500} {
+		b.Run(fmt.Sprintf("leftovers=%d/stale", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				b.StopTimer()
+				wipe(b)
+				makeOps(b, n, 2*composeTmpMaxAge)
+				b.StartTimer()
+				if got := sweepComposeTmpDirs(time.Now()); got != n {
+					b.Fatalf("removed %d, want %d", got, n)
+				}
+			}
+		})
+		b.Run(fmt.Sprintf("leftovers=%d/fresh", n), func(b *testing.B) {
+			wipe(b)
+			makeOps(b, n, 0)
+			b.ReportAllocs()
+			for b.Loop() {
+				if got := sweepComposeTmpDirs(time.Now()); got != 0 {
+					b.Fatalf("removed %d fresh dirs", got)
+				}
+			}
+		})
+	}
+	wipe(b)
+}
+
+// BenchmarkComposeStackExecuteStateDir is BenchmarkComposeStackExecute with
+// STATE_DIR set, which is how an agent runs when it has crash recovery:
+// journals and backups go under <state>/compose-txn, which makes the operation
+// directory durable (see makeOpDir), instead of into a temporary directory.
+func BenchmarkComposeStackExecuteStateDir(b *testing.B) {
+	benchQuietLog(b)
+	for _, mode := range benchSyncModes {
+		for _, n := range []int{1, 20} {
+			b.Run(fmt.Sprintf("sync=%s/files=%d", mode.name, n), func(b *testing.B) {
+				mode.set(b)
+				cm := &ComposeManager{stacksDir: benchStacksDir(b, n), composeBin: benchFakeCompose(b)}
+				cm.WithTxnDir(b.TempDir())
+				req := ComposeRequest{StackName: "app", Operation: "up", Files: benchStackFiles(n)}
+				fsyncs := benchCountFsyncs(b)
+				b.ReportAllocs()
+				for b.Loop() {
+					resp, err := cm.Execute(b.Context(), req)
+					if err != nil || !resp.Success {
+						b.Fatalf("Execute = %+v, %v", resp, err)
+					}
+				}
+				benchReportFsyncs(b, fsyncs)
+			})
+		}
+	}
+}

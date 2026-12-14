@@ -222,7 +222,12 @@ func TestWriteStackFilesRenameFailureCleansUp(t *testing.T) {
 			}
 			entries, _ := os.ReadDir(appDir)
 			for _, e := range entries {
-				if strings.HasPrefix(e.Name(), ".one.yml.portwing-") {
+				if !strings.HasPrefix(e.Name(), ".portwing-") {
+					continue
+				}
+				// Only one.yml's full temp is exactly 3 bytes. Leaving two.yml's alone keeps
+				// the failure on one.yml, whichever file is staged first.
+				if info, ierr := e.Info(); ierr == nil && info.Size() == int64(len("new")) {
 					_ = os.Remove(filepath.Join(appDir, e.Name()))
 				}
 			}

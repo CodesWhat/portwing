@@ -21,12 +21,23 @@ import (
 	"time"
 )
 
+// mkStack creates a stack directory holding a minimal compose file, so a
+// request for it gets past the compose input guard, which refuses a stack with
+// no compose file of its own.
+func mkStack(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func composeScriptManager(t *testing.T, script string) *ComposeManager {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "app"), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mkStack(t, filepath.Join(dir, "app"))
 	bin := filepath.Join(dir, "compose.sh")
 	if err := os.WriteFile(bin, []byte("#!/usr/bin/env sh\n"+script), 0o755); err != nil {
 		t.Fatal(err)
@@ -116,9 +127,7 @@ func TestExecuteZeroExitWithStderrIsSuccessWithOutputSurfaced(t *testing.T) {
 
 func TestExecuteReportsMissingComposeBinary(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "app"), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mkStack(t, filepath.Join(dir, "app"))
 	cm := &ComposeManager{stacksDir: dir, composeBin: filepath.Join(dir, "does-not-exist"), isV2: false}
 
 	resp, err := cm.Execute(t.Context(), ComposeRequest{StackName: "app", Operation: "up"})

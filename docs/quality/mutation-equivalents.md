@@ -54,8 +54,8 @@ next CI Gremlins run.
 | compose_procgroup.go:20; compose_procgroup_linux.go:24, 26 | ARITHMETIC_BASE | `composeWaitDelaySlack`, `composeGroupReapTimeout`, `composeGroupProbeInterval` initializers |
 | deadline.go:22, 26 | ARITHMETIC_BASE | `MaxRequestTimeout`, `stopTimeoutMargin` initializers |
 | compose_procgroup_other.go:37, 42, 44 | NEGATION, ARITHMETIC_BASE | non-Linux build of the process group wrapper. It is not compiled into the Linux test binary the run measures |
-| compose.go:574, 788; compose_registry_config.go:92, 338 | ARITHMETIC_BASE | `make` map capacity hints. A negative map hint is treated as zero. The slice hint in `buildEnv` (compose.go:1299) is not here: a negative slice capacity panics, and `TestBuildEnvWithEmptyProcessEnvironment` kills it |
-| compose_registry_config.go:150 | CONDITIONALS_BOUNDARY | `from < len(lower)` against `<=` in `registryHostSpellings`. At `from == len(lower)` `bytes.Index` of the non-empty needle returns -1 and the loop breaks, so the same spellings are found |
+| compose.go:574, 788, 988; compose_registry_config.go:92, 339 | ARITHMETIC_BASE | `make` map capacity hints. A negative map hint is treated as zero. The slice hint in `buildEnv` (compose.go:1299) is not here: a negative slice capacity panics, and `TestBuildEnvWithEmptyProcessEnvironment` kills it |
+| compose_registry_config.go:151 | CONDITIONALS_BOUNDARY | `from < len(lower)` against `<=` in `registryHostSpellings`. At `from == len(lower)` `bytes.Index` of the non-empty needle returns -1 and the loop breaks, so the same spellings are found |
 | events.go:181 | CONDITIONALS_BOUNDARY | `time.Since(connectedAt) > 30s`, exact clock equality |
 | health_probe.go:48 | CONDITIONALS_BOUNDARY | `time.Since(p.at) < ttl`, exact clock equality |
 
@@ -94,6 +94,25 @@ The cap comparisons in `compose.go` (logs tail), `compose_project.go` (name pref
 | Location | Mutant | Why |
 | --- | --- | --- |
 | buffer.go:13 | ARITHMETIC_BASE | `StreamBufferSize` const initializer. A test asserts it is 32 KiB |
+
+## sandbox
+
+Source: run 48957729154 (Linux, Landlock ABI 8, first measured run of
+`internal/sandbox`): 28 killed, 4 lived, 6 not covered. The three `Probe`
+survivors (`errno != 0 || int(r) < 1`) are killed by
+`TestProbeReadsTheKernelVersionResult`, which feeds the `landlockVersionSyscall`
+seam ENOSYS, EOPNOTSUPP, 0, 1, 2, 9, 1000 and a result that wraps negative.
+`sandbox_linux.go:55` (skipped-path report) is now the `reportSkipped` helper,
+killed by `TestReportSkipped`, and `closeInheritedFDs` is killed by
+`TestCloseInheritedFDsMarksEverythingFromThreeUp` and
+`TestCloseInheritedFDsFailsClosed` through the `closeRange` seam.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| rights.go:61 | CONDITIONALS_BOUNDARY | `abi > maxKnownABI` against `>=` in `handledAccessFS`. At `abi == maxKnownABI` the clamp assigns the value it already holds |
+| sandbox_linux.go:63 | CONDITIONALS_NEGATION | `closeInheritedFDs()` error check in `RestrictAndExecReport`. It only runs after `restrictThread` has locked the process into a Landlock domain, so it runs in the re-exec'd launch child, whose coverage the parent run doesn't attribute. The failure it handles needs `close_range` to fail |
+| sandbox_linux.go:129 | CONDITIONALS_NEGATION | `landlock_restrict_self` `errno != 0` in `restrictThread`. Same child-only path, and a kernel that passes the probe, `no_new_privs`, `create_ruleset` and every `add_rule` can't be made to fail here |
+| pool buffer.go:13 | ARITHMETIC_BASE | Listed in the same run's report, but it is `internal/pool`'s `StreamBufferSize` initializer, already recorded in the pool section above |
 
 ## adapter
 
@@ -232,3 +251,34 @@ now). The one new survivor was `unix.WEXITED|unix.WNOWAIT` in `waitLeaderExit`,
 killed by `TestWaitLeaderExitBlocksWhileTheLeaderRuns`: the mutant passes no
 `WEXITED`, so `Waitid` fails with `EINVAL` and the leader looks gone while it
 runs.
+
+## Run 49140069713 (test/mut-compose-docker at 1fb573c6)
+
+Source: the first run of the three `./internal/docker` legs (`docker`,
+`docker-compose`, `docker-compose-runtime`). 119 mutants listed: 63 LIVED and
+56 NOT COVERED. Every LIVED mutant but the rows below is killed by a
+`*_mutation_test.go` file in `internal/docker`, and a few of those files are
+Linux-only. Line numbers are from that run; match by code.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| pool/buffer.go:13 | ARITHMETIC_BASE | `StreamBufferSize` initializer (the pool package, in the same list) |
+| client.go:146, 151, 366; compose.go:31, 192; compose_host.go:54, 66; compose_procgroup.go:25; compose_procgroup_linux.go:24, 26; compose_project.go:35; compose_sandbox_run.go:473; deadline.go:21, 25 | ARITHMETIC_BASE | const/var initializers (`defaultDialTimeout`, `idleConnTimeout`, `maxDockerErrorBodyBytes`, `composeStopGrace`, `maxComposeOutputBytes`, `testedComposeGoRange`, `composeVersionProbeTimeout`, `composeWaitDelaySlack`, `composeGroupReapTimeout`, `composeGroupProbeInterval`, `maxComposeFileBytes`, `composeStatusDrain`, `MaxRequestTimeout`, `stopTimeoutMargin`) (NC) |
+| compose_procgroup_other.go:37, 42, 44, 47 | NEGATION, ARITHMETIC_BASE | non-Linux build of the process group wrapper, not compiled into the Linux test binary the run measures |
+| compose_integration_hooks.go:46, 50 | CONDITIONALS_NEGATION | `unguardedPlan` exists only in builds with the `integration` tag, so the measured test binary never contains it |
+| compose_guard.go:420, 422, 467, 469, 594, 595, 597, 815, 840 | CONDITIONALS_NEGATION, CONDITIONALS_BOUNDARY | `case` expressions in `selectEnvFiles`, `selectComposeFiles`, `checkOpenedFiles` and `checkBuild` (NC). The tests in `compose_guard_*_test.go` pin each branch |
+| compose_host.go:277, 280; compose_load.go:105, 250, 252; compose_sandbox_run.go:142, 211; compose_sandbox.go:841; compose_txn.go:784, 1823, 1893, 1895, 1929; compose.go:1367, 1369 | CONDITIONALS_NEGATION, CONDITIONALS_BOUNDARY | `case` expressions (NC) |
+| compose_sandbox.go:814 | ARITHMETIC_BASE | The `sandbox.DebugEnv+"="` operand of a `case` expression (NC) |
+| compose_sandbox_run.go:525 | ARITHMETIC_BASE | `"its status pipe could not be read: " + err.Error()` is string concatenation. `-` does not compile on strings, so there is no mutant to run |
+| compose_sandbox.go:673 | CONDITIONALS_NEGATION | `lock != nil` after a failed `Flock` on a directory the process created a line earlier. The open succeeded for the flock to run at all, and a flock on a fresh directory has no way to fail here |
+| compose_guard.go:738 | CONDITIONALS_BOUNDARY | `len(top) < guardMaxLstatPath` against `<=`. A path of 4096 bytes is past PATH_MAX, so the `Lstat` the mutant adds fails and the result is the same |
+| compose.go:1211 | ARITHMETIC_BASE | `make(map, len(relPaths)+1)` capacity hint |
+| compose.go:694 | CONDITIONALS_BOUNDARY | `len(req.Files) > 0` and `len(req.EnvVars) > 0` against `>= 0` in `Execute`. With nothing to upload or clear, `updateStackTxn` repeats `rootedPath` and `setOwn` on a stack the lock step already resolved and writes nothing |
+| compose_txn.go:1637 | CONDITIONALS_NEGATION | `own == ""` in `recoverOwned`. With the other branch taken, `recoverTxn` reads the same journal under the lock and settles the directory the same way |
+| compose_registry_config.go:151; events.go:181, 235; health_probe.go:48 | CONDITIONALS_BOUNDARY | Already recorded in the docker table and the run 48475118635 table above (`registryHostSpellings` `from < len(lower)`, `time.Since(connectedAt) > 30s`, `n > es.cursor`, `time.Since(p.at) < ttl`) |
+
+Run 49159242871 also listed compose_sandbox_run.go:441, 517, compose_sandbox.go:113,
+808, 975, compose_load.go:334, compose_txn.go:1012, 1417, compose.go:1413, 1599 and
+compose_guard.go:605. None is an equivalent: `compose_survivors_mutation_test.go`
+kills each one, and the map capacity hints at compose.go:988 and
+compose_registry_config.go:339 are recorded in the docker table above.

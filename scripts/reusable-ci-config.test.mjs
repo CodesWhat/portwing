@@ -64,6 +64,13 @@ const FUZZERS = [
   ["FuzzIsResourceRoute", "./internal/docker/"],
   ["FuzzParseRoute", "./internal/docker/"],
   ["FuzzDecodeContainerLogTail", "./internal/mcp/"],
+  ["FuzzDecodeComposeExecPolicy", "./cmd/portwing/"],
+  ["FuzzComposeLoadRequest", "./internal/docker/"],
+  ["FuzzComposeLoadResponse", "./internal/docker/"],
+  ["FuzzRecoverComposeTxn", "./internal/docker/"],
+  ["FuzzReadComposeOwner", "./internal/docker/"],
+  ["FuzzParseProcStartTime", "./internal/docker/"],
+  ["FuzzParseComposeVersion", "./internal/docker/"],
 ];
 
 // The X1 canary promoted; branch protection now requires only the reusable

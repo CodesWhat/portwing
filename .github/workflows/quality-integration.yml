@@ -10,6 +10,12 @@ run-name: >-
 # preinstalled on the GitHub-hosted runner. Tests exercise a real Portwing
 # server (TOKEN auth, drydock adapter) pointed at /var/run/docker.sock.
 # No dind — the runner's Docker is configured the way a production host would be.
+#
+# The sandbox job runs TestComposeSandbox, which proves the Compose Landlock
+# sandbox on the runner's kernel. It is a separate job because it switches
+# dockerd to the containerd image store (Buildx's default docker driver refuses
+# cache export without it) and restarts the daemon, which the main job
+# shouldn't see.
 
 on:
   workflow_dispatch:
@@ -34,6 +40,7 @@ on:
       - 'internal/generic/**'
       - 'internal/log/**'
       - 'internal/metrics/**'
+      - 'internal/sandbox/**'
       - 'Dockerfile*'
       - '.goreleaser.yml'
       - '.github/workflows/quality-integration.yml'
@@ -143,3 +150,95 @@ jobs:
             echo "Sockguard preset tests skipped; the pinned binary is not on PATH" >&2
             exit 1
           fi
+
+  sandbox:
+    name: "Compose sandbox (Landlock kernel)"
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            auth.docker.io:443
+            dl.google.com:443
+            docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
+            docker-images-prod.s3.dualstack.us-west-2.amazonaws.com:443
+            github.com:443
+            go.dev:443
+            production.cloudflare.docker.com:443
+            production.cloudfront.docker.com:443
+            proxy.golang.org:443
+            registry-1.docker.io:443
+            release-assets.githubusercontent.com:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Show the kernel and its LSM list
+        # Informational. The test itself fails when the Landlock probe fails.
+        run: |
+          uname -r
+          cat /sys/kernel/security/lsm || true
+          echo
+
+      - name: Switch dockerd to the containerd image store
+        run: |
+          set -euo pipefail
+          cfg=/etc/docker/daemon.json
+          tmp="${RUNNER_TEMP}/daemon.json"
+          if [ -s "${cfg}" ]; then
+            jq '.features = ((.features // {}) + {"containerd-snapshotter": true})' "${cfg}" > "${tmp}"
+          else
+            printf '{"features":{"containerd-snapshotter":true}}\n' > "${tmp}"
+          fi
+          sudo install -m 0644 "${tmp}" "${cfg}"
+          sudo systemctl restart docker
+          for _ in $(seq 1 30); do
+            if docker info > /dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker info --format 'driver-status={{.DriverStatus}}'
+          status="$(docker info --format '{{.DriverStatus}}')"
+          case "${status}" in
+            *io.containerd.snapshotter*) ;;
+            *) echo "dockerd is not on the containerd image store: ${status}" >&2; exit 1 ;;
+          esac
+          docker version
+          docker compose version
+          docker buildx version
+
+      - name: Pre-pull alpine sentinel image
+        run: docker pull alpine:3.20
+
+      - name: Run Compose sandbox proof
+        # Fails on any skip other than the two the test documents: a case alias
+        # needs a case-insensitive volume, and a bind-mounted alias needs
+        # sudo mount.
+        env:
+          PORTWING_SANDBOX_INTEGRATION: '1'
+          PORTWING_TEST_DOCKER_SOCKET: /var/run/docker.sock
+        run: |
+          set -euo pipefail
+          go test -tags=integration -count=1 -v -timeout=25m -run '^TestComposeSandbox$' ./internal/integration/ | tee "${RUNNER_TEMP}/compose-sandbox.log"
+          if ! grep -q -- '--- PASS: TestComposeSandbox ' "${RUNNER_TEMP}/compose-sandbox.log"; then
+            echo "TestComposeSandbox did not pass" >&2
+            exit 1
+          fi
+          unexpected="$(grep -- '--- SKIP' "${RUNNER_TEMP}/compose-sandbox.log" | grep -v -E 'TestComposeSandbox/denied/(case_alias|bind_mount_alias) ' || true)"
+          if [ -n "${unexpected}" ]; then
+            echo "Unexpected skips in the sandbox proof:" >&2
+            echo "${unexpected}" >&2
+            exit 1
+          fi
+          grep -- '--- SKIP' "${RUNNER_TEMP}/compose-sandbox.log" | while read -r line; do echo "::notice title=Compose sandbox::${line}"; done || true

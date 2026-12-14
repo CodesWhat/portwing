@@ -19,7 +19,7 @@ seed_fixture() {
 	while IFS= read -r corpus_dir; do
 		mkdir -p "${fixture}/${corpus_dir}"
 		cp "${corpus_dir}"/* "${fixture}/${corpus_dir}/"
-	done < <(find internal -type d -path '*/testdata/fuzz/*')
+	done < <(find internal cmd -type d -path '*/testdata/fuzz/*')
 	# The files that declare the targets, so the inventory-vs-tree check has a
 	# tree to read. Only the declaring files; nothing else compiles here.
 	while IFS= read -r fuzz_file; do

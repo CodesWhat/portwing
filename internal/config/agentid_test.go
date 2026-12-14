@@ -213,3 +213,36 @@ func TestLoadSignatureMinVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadStateDirExplicitFlag(t *testing.T) {
+	t.Run("STATE_DIR is explicit", func(t *testing.T) {
+		setEnv(t, "STATE_DIR", t.TempDir(), "KEY_ROTATION_DIR", "", "AUTHORIZED_KEYS", "/tmp/keys", "DRYDOCK_URL", "")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.StateDirExplicit {
+			t.Fatal("StateDirExplicit = false, want true")
+		}
+	})
+	t.Run("KEY_ROTATION_DIR is explicit", func(t *testing.T) {
+		setEnv(t, "STATE_DIR", "", "KEY_ROTATION_DIR", filepath.Join(t.TempDir(), "rot"), "AUTHORIZED_KEYS", "/tmp/keys", "DRYDOCK_URL", "")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.StateDirExplicit {
+			t.Fatal("StateDirExplicit = false, want true")
+		}
+	})
+	t.Run("the default is not", func(t *testing.T) {
+		setEnv(t, "STATE_DIR", "", "KEY_ROTATION_DIR", "", "AGENT_ID", "test-agent", "AUTHORIZED_KEYS", "/tmp/keys", "DRYDOCK_URL", "")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.StateDirExplicit || cfg.StateDir != DefaultStateDir {
+			t.Fatalf("StateDir = %q explicit = %v, want the default and false", cfg.StateDir, cfg.StateDirExplicit)
+		}
+	})
+}

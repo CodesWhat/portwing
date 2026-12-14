@@ -96,9 +96,7 @@ func TestExecute_BuildCommandError(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "app"), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mkStack(t, filepath.Join(dir, "app"))
 	cm := &ComposeManager{stacksDir: dir, composeBin: "docker", isV2: true}
 
 	resp, err := cm.Execute(t.Context(), ComposeRequest{StackName: "app", Operation: "nuke"})
@@ -244,9 +242,7 @@ func TestExecute_CommandFailure(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "app"), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mkStack(t, filepath.Join(dir, "app"))
 	// Use /usr/bin/false (always exits 1) as composeBin.
 	cm := &ComposeManager{stacksDir: dir, composeBin: "/usr/bin/false", isV2: false}
 
@@ -268,9 +264,7 @@ func TestExecute_CommandSuccess(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "app"), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mkStack(t, filepath.Join(dir, "app"))
 	// Use /usr/bin/true (always exits 0) as composeBin.
 	cm := &ComposeManager{stacksDir: dir, composeBin: "/usr/bin/true", isV2: false}
 
@@ -296,9 +290,7 @@ func TestExecute_CommandSuccess(t *testing.T) {
 // already serial because it mutates PATH, so this was the one exposed case.
 func TestExecute_MergesStdoutAndStderr(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "app"), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mkStack(t, filepath.Join(dir, "app"))
 
 	// Write a tiny script that produces both stdout and stderr output.
 	scriptPath := filepath.Join(dir, "compose-both.sh")
@@ -332,9 +324,7 @@ func TestExecute_MergesStdoutAndStderr(t *testing.T) {
 // Note: not parallel, same ETXTBSY reasoning as TestExecute_MergesStdoutAndStderr.
 func TestExecute_StdoutOnly_NoSeparatorNewline(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "app"), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mkStack(t, filepath.Join(dir, "app"))
 
 	scriptPath := filepath.Join(dir, "compose-stdout-only.sh")
 	script := "#!/usr/bin/env sh\nprintf 'stdout only'\n"
@@ -363,9 +353,7 @@ func TestExecute_StdoutOnly_NoSeparatorNewline(t *testing.T) {
 // Note: not parallel, same ETXTBSY reasoning as TestExecute_MergesStdoutAndStderr.
 func TestExecute_StderrOnly_NoLeadingSeparator(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "app"), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mkStack(t, filepath.Join(dir, "app"))
 
 	scriptPath := filepath.Join(dir, "compose-stderr-only.sh")
 	script := "#!/usr/bin/env sh\nprintf 'stderr only' >&2\n"
@@ -398,9 +386,7 @@ func TestExecute_StderrOnly_NoLeadingSeparator(t *testing.T) {
 // above — this test writes a script and immediately execs it.
 func TestExecute_TruncatesOversizedOutput(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "app"), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mkStack(t, filepath.Join(dir, "app"))
 
 	// Write a script that emits well over the cap (10MB) in 1MB chunks so the
 	// test doesn't depend on any single write() being larger than the cap.
@@ -672,9 +658,7 @@ func TestExecute_RegistryLoginFailure(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "app"), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mkStack(t, filepath.Join(dir, "app"))
 	cm := &ComposeManager{stacksDir: dir, composeBin: "docker", isV2: true}
 
 	req := ComposeRequest{
@@ -736,9 +720,7 @@ func TestRegistryLogin_Success(t *testing.T) {
 
 func TestExecuteRegistryLoginPreservesBareHostname(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "app"), 0o750); err != nil {
-		t.Fatal(err)
-	}
+	mkStack(t, filepath.Join(dir, "app"))
 
 	binDir := t.TempDir()
 	callsPath := filepath.Join(binDir, "calls")

@@ -451,6 +451,8 @@ curl -sN -H "@$AUTH_HEADER_FILE" \
 
 Execute Docker Compose sub-commands within the managed stacks directory (`STACKS_DIR`, default `/data/stacks`).
 
+The agent checks the file references that a stack's loaded Compose model declares and refuses any that point outside its own stack directory. Before any Compose process starts, it refuses the request with `success: false` and an error naming the key and service when `env_file`, `label_file`, `build.context`, a local `build.dockerfile`, `additional_contexts` or `ssh` key paths, `extends.file`, an `include` path, project directory or env file, or a secrets or configs `file` resolves outside it (absolute, `..` or a symlink), when an `include` is remote, or when a service has a `provider`. A local `cache_from` or `cache_to` is refused too. The check runs after variable interpolation, and it isn't what holds the boundary: on Linux with Landlock, Compose runs under a filesystem sandbox that denies reads outside the stack directory (`COMPOSE_SANDBOX`). Bind mount sources and remote build contexts are not checked. See [Security model](/security-model).
+
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `POST` | `/_portwing/compose` | Required | Run a Compose operation against a named stack. |
@@ -568,8 +570,10 @@ The agent applies these checks before running any Compose command:
 - `envVars` keys must match `^[a-zA-Z_][a-zA-Z0-9_]*$` and are checked against a denylist that includes `LD_PRELOAD`, `PATH`, `DOCKER_HOST`, `HOME`, `SHELL`, and related variables.
 - Omitting `envVars` (or sending it empty) keeps the `.env.drydock` from the previous deploy and still passes it as `--env-file`. Send `"clearEnvFile": true` to remove the file and skip `--env-file` for that run; it can't be combined with non-empty `envVars`. It also can't be combined with a `files` entry for `.env.drydock`.
 - Service names must not start with `-` (flag-injection prevention).
+- No component of a stack file path, the stack directory or the stack name may be longer than 255 bytes (`NAME_MAX`, counted in bytes, so multibyte names count more than their characters). A longer one is refused with `success: false` before any file is written.
 - Registry credentials are passed via `--password-stdin` and never appear in the process argument list.
 - Files written into the stack directory are path-resolved and verified to remain within the stacks directory.
+- A compose update is applied as one journaled transaction, so it is bounded: at most 2048 changed files (the uploads plus the removal of `.env.drydock` when `clearEnvFile` is set), at most 2048 created directories and a 4 MiB journal. The files it replaces or removes are backed up first, up to 64 MiB for any one file and 256 MiB in all, counted on what is already on disk rather than on the upload. A request over a limit is refused before any file changes. An empty `files` object with no `envVars` changes nothing.
 
 ### curl example
 
