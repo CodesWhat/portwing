@@ -50,5 +50,6 @@
   { "name": "FuzzRegistryServer", "pkg": "./internal/docker/" },
   { "name": "FuzzLoadOrCreateAgentID", "pkg": "./internal/auth/" },
   { "name": "FuzzServeExportQuery", "pkg": "./internal/audit/" },
-  { "name": "FuzzValidateEnrollCode", "pkg": "./internal/config/" }
+  { "name": "FuzzValidateEnrollCode", "pkg": "./internal/config/" },
+  { "name": "FuzzLabelProjectName", "pkg": "./internal/docker/" }
 ]

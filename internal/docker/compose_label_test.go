@@ -516,3 +516,37 @@ func TestLabelModeDoesNotGuessTheProjectName(t *testing.T) {
 		}
 	})
 }
+
+// The note echoes the guard's refusal, which can name a service or network
+// from the stack's own files. It is cut to the size the loader's refusals are
+// held to and drops control characters, so it can't carry a long string or an
+// escape sequence into the response.
+func TestLabelModeNoteBoundsAndCleansTheRefusal(t *testing.T) {
+	stack := t.TempDir()
+	cm := &ComposeManager{lister: fakeLister{containers: []ContainerJSON{
+		{Labels: map[string]string{composeProjectLabel: "proj", composeWorkingDirLabel: stack}},
+	}}}
+	refused := &composeInputError{msg: "refusing compose input: service \"a\x1b[31m\nb\r\x00\" " + strings.Repeat("x", 4096)}
+	plan, err := cm.labelModePlan(t.Context(), ComposeRequest{Operation: "down", StackName: "app"}, refused, stack, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsAny(plan.note, "\x1b\n\r\x00") {
+		t.Fatalf("note carries a control character: %q", plan.note)
+	}
+	if len(plan.note) > composeLoadMaxRefusal+256 {
+		t.Fatalf("note is %d bytes, want it bounded near %d", len(plan.note), composeLoadMaxRefusal)
+	}
+	if !strings.HasPrefix(plan.note, "compose input refused (service") || !strings.HasSuffix(plan.note, "...); ran by project label only") {
+		t.Fatalf("note = %q", plan.note)
+	}
+
+	short := &composeInputError{msg: "refusing compose input: env_file references a path outside the stack directory"}
+	plan, err = cm.labelModePlan(t.Context(), ComposeRequest{Operation: "down", StackName: "app"}, short, stack, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "compose input refused (env_file references a path outside the stack directory); ran by project label only"; plan.note != want {
+		t.Fatalf("note = %q, want %q", plan.note, want)
+	}
+}

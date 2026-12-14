@@ -1793,7 +1793,13 @@ func (c *Client) runComposeRequest(ctx context.Context, req protocol.RequestMess
 	} else if !resp.Success {
 		outcome = audit.OutcomeError
 	}
-	rec.compose(outcome, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), "")
+	// A run by project label only bypassed the input guard on purpose, and the
+	// record says so, as standard mode's handleCompose does.
+	reason := ""
+	if resp.LabelMode {
+		reason = audit.ReasonLabelMode
+	}
+	rec.compose(outcome, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), reason)
 
 	// ComposeResponse is a plain struct of strings and bools, so Marshal
 	// cannot fail.
