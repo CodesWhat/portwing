@@ -102,7 +102,7 @@ const advisoryTimeoutCoefficients = new Set([...timeoutCoefficients, "adapter-dr
 // Keyed by leg name, since the package is shared.
 const DOCKER_PACKAGE = "./internal/docker";
 const dockerLegs = new Map([
-  ["docker", { floors: [93.48, 93.68], timeoutMinutes: "60", timeoutCoefficient: undefined }],
+  ["docker", { floors: [93.48, 93.68], timeoutMinutes: "120", timeoutCoefficient: undefined }],
   ["docker-compose", { floors: [93.74, 94.28], timeoutMinutes: "120", timeoutCoefficient: "5" }],
   [
     "docker-compose-runtime",
