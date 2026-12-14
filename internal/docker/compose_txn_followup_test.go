@@ -505,11 +505,15 @@ var onePlanRequest = ComposeRequest{
 	ClearEnvFile: true,
 }
 
+// rollbackExtra is how many bytes longer the rolling_back record is than the
+// applying one it replaces.
+const rollbackExtra = int64(len(txnRollingBack) - len(txnApplying))
+
 // L10: the record that commits the update is checked against the journal limit
 // before the first file is staged, not when it is written after the launch.
 func TestCommittedRecordSizeIsCheckedBeforeStaging(t *testing.T) {
-	// The applying record at the point the backups are in place is one byte
-	// shorter than the committed one.
+	// The applying record at the point the backups are in place is shorter than
+	// the committed one, and that one than the rolling_back one.
 	var applying int64
 	probeStacks, probeState := journalFixture(t)
 	setTxnStep(t, func(step, opDir string) {
@@ -556,8 +560,9 @@ func TestCommittedRecordSizeIsCheckedBeforeStaging(t *testing.T) {
 	txn.rollback()
 	requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
 
-	// One byte more room and the same update goes through.
-	txnMaxJournal = applying + 1
+	// Room for the longest record, the rollback's, and the same update goes
+	// through.
+	txnMaxJournal = applying + rollbackExtra
 	stacks, state = journalFixture(t)
 	var ok stackTxn
 	if err := journalManager(stacks, state).updateStackTxn(onePlanRequest, &ok); err != nil {
@@ -704,5 +709,77 @@ func TestLauncherStatusDeadlineIsNotAConfirmation(t *testing.T) {
 	readLauncherStatus(sr2, composeLaunch{started: func() { started = true }}, out)
 	if res := <-out; !res.confirmed || !started {
 		t.Fatalf("result = %+v, started = %v, want a confirmed start", res, started)
+	}
+}
+
+// The rolling_back record is longer than the committed one, and a rollback
+// writes it before it restores a file. An update whose committed record fits
+// but whose rolling_back record doesn't is refused before the first file is
+// staged, instead of being applied and then unable to roll back.
+func TestRollingBackRecordSizeIsCheckedBeforeStaging(t *testing.T) {
+	if len(txnRollingBack) < len(txnCommitted) || len(txnRollingBack) < len(txnApplying) {
+		t.Fatal("rolling_back is no longer the longest state, so the preflight checks the wrong record")
+	}
+	var applying int64
+	probeStacks, probeState := journalFixture(t)
+	setTxnStep(t, func(step, opDir string) {
+		if step == "armed" {
+			info, err := os.Stat(filepath.Join(opDir, txnJournalName))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			applying = info.Size()
+		}
+	})
+	var probe stackTxn
+	if err := journalManager(probeStacks, probeState).updateStackTxn(onePlanRequest, &probe); err != nil {
+		t.Fatal(err)
+	}
+	probe.rollback()
+	setTxnStep(t, func(string, string) {})
+	if applying == 0 {
+		t.Fatal("no armed step seen")
+	}
+	committedExtra := int64(len(txnCommitted) - len(txnApplying))
+
+	orig := txnMaxJournal
+	t.Cleanup(func() { txnMaxJournal = orig })
+
+	// The committed record fits exactly, the rolling_back one doesn't.
+	txnMaxJournal = applying + committedExtra
+	stacks, state := journalFixture(t)
+	before := txnTreeSnapshot(t, stacks)
+	var applied bool
+	setTxnStep(t, func(step, _ string) {
+		if step == "applied" {
+			applied = true
+		}
+	})
+	var refused stackTxn
+	err := journalManager(stacks, state).updateStackTxn(onePlanRequest, &refused)
+	if err == nil || !strings.Contains(err.Error(), "too many files") {
+		t.Fatalf("err = %v, want the update refused for the size of its rolling_back record", err)
+	}
+	if applied {
+		t.Fatal("a file was applied before the rolling_back record was known to fit")
+	}
+	refused.rollback()
+	requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
+
+	// The rolling_back record fits exactly: the update goes through and its
+	// rollback can record itself, restore the files and drop the journal.
+	txnMaxJournal = applying + rollbackExtra
+	setTxnStep(t, func(string, string) {})
+	stacks, state = journalFixture(t)
+	before = txnTreeSnapshot(t, stacks)
+	var txn stackTxn
+	if err := journalManager(stacks, state).updateStackTxn(onePlanRequest, &txn); err != nil {
+		t.Fatalf("an update whose longest record fits was refused: %v", err)
+	}
+	txn.rollback()
+	requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
+	if left := opDirs(t, state); len(left) != 0 {
+		t.Fatalf("the rollback could not record itself and left %v", left)
 	}
 }

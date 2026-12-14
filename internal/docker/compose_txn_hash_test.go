@@ -1,7 +1,6 @@
 package docker
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -159,7 +158,7 @@ func TestRecoveryWithAPartlyChangedStackRestoresNothing(t *testing.T) {
 			requireStackFile(t, stacks, "compose.yaml", wantCompose)
 			requireStackFile(t, stacks, "a/b/c.conf", "created\n")
 			requireNoStackFile(t, stacks, ".env.drydock")
-			requireRetired(t, state, logs, "nothing restored", "stack=app", "conf/keep.txt")
+			requireKept(t, state, logs, "nothing restored", "stack=app", "conf/keep.txt")
 			if strings.Contains(logs.String(), "compose.yaml") {
 				t.Fatalf("an unchanged file is not listed:\n%s", logs)
 			}
@@ -180,7 +179,7 @@ func TestRecoveryLeavesFilesWrittenAfterTheInterruptedUpdate(t *testing.T) {
 	requireStackFile(t, stacks, "a/b/c.conf", "newer created\n")
 	// Restoring nothing includes the file nobody touched.
 	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
-	requireRetired(t, state, logs, "nothing restored", "stack=app", "compose.yaml", ".env.drydock", "a/b/c.conf")
+	requireKept(t, state, logs, "nothing restored", "stack=app", "compose.yaml", ".env.drydock", "a/b/c.conf")
 }
 
 func TestRecoveryHandlesCreatedAndRemovedFilesInEachState(t *testing.T) {
@@ -206,7 +205,7 @@ func TestRecoveryHandlesCreatedAndRemovedFilesInEachState(t *testing.T) {
 		journalManager(stacks, state)
 		requireStackFile(t, stacks, "a/b/c.conf", "other\n")
 		requireStackFile(t, stacks, "compose.yaml", "new compose\n")
-		requireRetired(t, state, logs, "a/b/c.conf")
+		requireKept(t, state, logs, "a/b/c.conf")
 	})
 	t.Run("replaced file deleted since is in neither state", func(t *testing.T) {
 		stacks, state := crashApplied(t)
@@ -217,7 +216,7 @@ func TestRecoveryHandlesCreatedAndRemovedFilesInEachState(t *testing.T) {
 		journalManager(stacks, state)
 		requireNoStackFile(t, stacks, "conf/keep.txt")
 		requireStackFile(t, stacks, "compose.yaml", "new compose\n")
-		requireRetired(t, state, logs, "conf/keep.txt")
+		requireKept(t, state, logs, "conf/keep.txt")
 	})
 	t.Run("removed file rewritten with the original is original", func(t *testing.T) {
 		stacks, state := crashApplied(t)
@@ -234,7 +233,7 @@ func TestRecoveryHandlesCreatedAndRemovedFilesInEachState(t *testing.T) {
 		journalManager(stacks, state)
 		requireStackFile(t, stacks, ".env.drydock", "OTHER=1\n")
 		requireStackFile(t, stacks, "compose.yaml", "new compose\n")
-		requireRetired(t, state, logs, ".env.drydock")
+		requireKept(t, state, logs, ".env.drydock")
 	})
 }
 
@@ -251,30 +250,12 @@ func TestRecoveryTreatsAnOversizeFileAsChanged(t *testing.T) {
 	journalManager(stacks, state)
 	requireStackFile(t, stacks, "compose.yaml", "new compose\n")
 	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
-	requireRetired(t, state, logs, "nothing restored", "compose.yaml")
+	requireKept(t, state, logs, "nothing restored", "compose.yaml")
 }
 
 func TestRecoveryOfAJournalWithoutHashesRestoresNothing(t *testing.T) {
 	stacks, state := crashApplied(t)
-	path := filepath.Join(state, composeTxnDirName, opDirs(t, state)[0], txnJournalName)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var j map[string]any
-	if err := json.Unmarshal(data, &j); err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range j["changes"].([]any) {
-		delete(c.(map[string]any), "hashed")
-		delete(c.(map[string]any), "applied")
-	}
-	if data, err = json.Marshal(j); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	stripJournalFields(t, state, "hashed", "applied")
 	logs := captureWarnings(t)
 	journalManager(stacks, state)
 	requireStackFile(t, stacks, "compose.yaml", "new compose\n")
@@ -284,9 +265,8 @@ func TestRecoveryOfAJournalWithoutHashesRestoresNothing(t *testing.T) {
 	if !strings.Contains(logs.String(), "records no hash") {
 		t.Fatalf("no warning for the old journal:\n%s", logs)
 	}
-	if left := opDirs(t, state); len(left) != 0 {
-		t.Fatalf("op dirs after recovery = %v", left)
-	}
+	// Nothing can be checked, so the backups are kept, not deleted.
+	requireKept(t, state, logs)
 }
 
 // failedRollback applies two replaced files and runs a live rollback whose
@@ -361,5 +341,5 @@ func TestRecoveryOfARollbackLeavesAStackAnotherWriterChanged(t *testing.T) {
 	journalManager(stacks, state)
 	requireStackFile(t, stacks, "conf/keep.txt", "someone else\n")
 	requireStackFile(t, stacks, "compose.yaml", "new compose\n")
-	requireRetired(t, state, logs, "nothing restored", "stack=app", "conf/keep.txt")
+	requireKept(t, state, logs, "nothing restored", "stack=app", "conf/keep.txt")
 }

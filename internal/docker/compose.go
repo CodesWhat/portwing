@@ -1411,7 +1411,7 @@ func (cm *ComposeManager) applyStackTxn(req ComposeRequest, txn *stackTxn, uploa
 		if err != nil {
 			return fmt.Errorf("writing %q: %w", w.rel, err)
 		}
-		files[i] = txnFile{rel: rel, staged: true, data: w.data}
+		files[i] = txnFile{rel: rel, staged: true, data: w.data, mode: w.mode}
 	}
 	if clearEnv {
 		// A stack reached through an alias is rolled back where its files are.
