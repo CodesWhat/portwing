@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"version\":2,\"stacksDir\":\"@STACKS@\",\"own\":\"app\",\"state\":\"rolling_back\"}\n@LEFTOVERS@\n\x03\x00\x00\x00")

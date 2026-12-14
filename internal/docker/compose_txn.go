@@ -1467,7 +1467,21 @@ func (t *stackTxn) commit() error {
 // name back brings back a directory with no journal, which is that same
 // interrupted removal, and the sync would cost one fsync per transaction (and
 // one per leftover directory at startup) for nothing recovery relies on.
+//
+// A directory that holds kept copies (see keepAside) is never removed, whoever
+// asks: they can be the only copy of a file a workload saved, and the journal
+// and backups are the evidence of which file they belong to. Such a directory is
+// retained instead, as recovery retains one it could not settle, so no caller
+// can lose a kept copy. The retained directory is the transaction directory's
+// sibling, the one every other path retains into.
 func retireOpDir(opDir string) error {
+	has, err := opDirHasKeptCopies(opDir)
+	if err != nil {
+		return fmt.Errorf("looking for kept copies before removing an operation directory: %w", err)
+	}
+	if has {
+		return retainKeptOpDir(opDir)
+	}
 	if err := os.Remove(filepath.Join(opDir, txnJournalName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -1475,6 +1489,33 @@ func retireOpDir(opDir string) error {
 		return err
 	}
 	return os.RemoveAll(opDir)
+}
+
+// retainKeptOpDir moves an operation directory that holds kept copies into the
+// retained directory, with a warning naming its stack. An error means it is
+// still where it was.
+func retainKeptOpDir(opDir string) error {
+	op := filepath.Base(opDir)
+	retained := filepath.Join(filepath.Dir(filepath.Dir(opDir)), txnRetainedDirName)
+	stack, stacksDir := "", ""
+	if data, err := txnReadJournal(opDir); err == nil {
+		var j txnJournal
+		if json.Unmarshal(data, &j) == nil {
+			stack, stacksDir = j.Own, j.StacksDir
+		}
+	}
+	if stacksDir != "" {
+		if err := checkRetainedOverlap(retained, stacksDir); err != nil {
+			return err
+		}
+	}
+	dest, err := retainOpDir(opDir, retained)
+	if err != nil {
+		return fmt.Errorf("retaining an operation directory that holds kept copies: %w", err)
+	}
+	slog.Warn("a compose transaction directory holds kept copies of displaced stack files, so it was retained instead of removed",
+		"op", applog.Sanitize(op), "stack", boundLog(stack, logNameBytes), "retained", applog.Sanitize(dest))
+	return nil
 }
 
 // rollback puts every replaced or removed file back, removes the files and

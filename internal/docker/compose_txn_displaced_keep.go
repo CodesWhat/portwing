@@ -225,7 +225,13 @@ func writeKeptCopy(dir, slot string, src io.Reader, mode os.FileMode, size int64
 // from this pass or an earlier one that was cut off before the directory was
 // retained: it must be retained, never retired with the journal.
 func (d *displacer) hasKeptCopies() (bool, error) {
-	entries, err := os.ReadDir(filepath.Join(d.opDir, txnDisplacedKeepDir))
+	return opDirHasKeptCopies(d.opDir)
+}
+
+// opDirHasKeptCopies reports whether opDir holds kept copies, which are the
+// only copy of a workload's save: retireOpDir never removes such a directory.
+func opDirHasKeptCopies(opDir string) (bool, error) {
+	entries, err := os.ReadDir(filepath.Join(opDir, txnDisplacedKeepDir))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}

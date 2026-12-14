@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: MIT
+
+package docker
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// keptOpDir writes an operation directory for journal j under the state
+// directory, with one kept copy in displaced/ and its sidecar, the way a
+// recovery pass that was cut off before the directory was retained leaves it.
+func keptOpDir(t *testing.T, stacks, state string, j txnJournal, content string) (opDir string) {
+	t.Helper()
+	abs, err := filepath.Abs(stacks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Version, j.StacksDir = txnJournalVersion, abs
+	opDir = filepath.Join(state, composeTxnDirName, txnFuzzOp)
+	keptDir := filepath.Join(opDir, txnDisplacedKeepDir)
+	if err := os.MkdirAll(keptDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(&j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(content))
+	side, err := json.Marshal(displacedCopy{Rel: "x.txt", Aside: displacedName(txnFuzzOp, 0), Mode: 0o600, Size: int64(len(content)), SHA256: hex.EncodeToString(sum[:])})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, b := range map[string][]byte{
+		filepath.Join(opDir, txnJournalName):            data,
+		filepath.Join(keptDir, "0"):                     []byte(content),
+		filepath.Join(keptDir, "0"+txnDisplacedSidecar): side,
+	} {
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return opDir
+}
+
+// requireKeptOpRetained checks that recovery retained the operation directory
+// with its kept copy byte for byte and its journal, logged it naming the stack,
+// and holds no stack for it.
+func requireKeptOpRetained(t *testing.T, cm *ComposeManager, state string, logs fmt.Stringer, stack, content string) {
+	t.Helper()
+	out := logs.String()
+	if !strings.Contains(out, "holds kept copies") || !strings.Contains(out, "stack="+stack) {
+		t.Fatalf("the log does not say the directory was retained for its kept copies:\n%s", out)
+	}
+	if left := opDirs(t, state); len(left) != 0 {
+		t.Fatalf("the operation directory is still in the transaction directory: %v", left)
+	}
+	ops := retainedOps(t, state)
+	if len(ops) != 1 || ops[0] != txnFuzzOp {
+		t.Fatalf("retained = %v, want only %s", ops, txnFuzzOp)
+	}
+	retained := filepath.Join(state, txnRetainedDirName, txnFuzzOp)
+	got, err := os.ReadFile(filepath.Join(retained, txnDisplacedKeepDir, "0"))
+	if err != nil || string(got) != content {
+		t.Fatalf("the retained kept copy = %q, %v; want %q", got, err, content)
+	}
+	if _, ok := readRetainedMarker(retained); !ok {
+		t.Fatal("the retained directory has no valid marker")
+	}
+	data, err := os.ReadFile(filepath.Join(retained, txnJournalName))
+	var j txnJournal
+	if err != nil || json.Unmarshal(data, &j) != nil || j.validate() != nil {
+		t.Fatalf("the retained journal does not read as a journal: %q, %v", data, err)
+	}
+	cm.txnMu.Lock()
+	defer cm.txnMu.Unlock()
+	if len(cm.txnPending) != 0 || len(cm.txnUnknown) != 0 {
+		t.Fatalf("the stack is held for a retained directory: pending %v, unknown %v", cm.txnPending, cm.txnUnknown)
+	}
+}
+
+// The stack directory the transaction created is gone and nothing it replaced
+// was ever in it, which discards the journal. A kept copy a recovery pass made
+// before it was cut off is the workload's only copy of a file: the directory is
+// retained with the copy, not removed.
+func TestRecoveryRetainsKeptCopiesWhenTheStackItCreatedIsGone(t *testing.T) {
+	stacks, state := journalFixture(t)
+	keptOpDir(t, stacks, state, txnJournal{
+		Own: "gone", OwnID: &dirID{Dev: 1, Ino: 2}, OwnCreated: true, State: txnRollingBack, Backed: 1,
+		Changes: []stackChange{{Rel: "x.txt", Staged: ".new-x.txt"}},
+	}, "the workload's save\n")
+	logs := captureWarnings(t)
+
+	cm := journalManager(stacks, state)
+
+	requireKeptOpRetained(t, cm, state, logs, "gone", "the workload's save\n")
+}
+
+// A journal that backed up nothing has no stack directory to open, so recovery
+// has no displaced entries to settle and retires the directory. A kept copy in
+// it is retained all the same.
+func TestRecoveryRetainsKeptCopiesOfAJournalThatBackedNothingUp(t *testing.T) {
+	stacks, state := journalFixture(t)
+	keptOpDir(t, stacks, state, txnJournal{Own: "app", State: txnRollingBack}, "a save\n")
+	logs := captureWarnings(t)
+
+	cm := journalManager(stacks, state)
+
+	requireKeptOpRetained(t, cm, state, logs, "app", "a save\n")
+}
+
+// A committed journal is retired with its backups, and the same rule holds:
+// nothing that holds a kept copy is removed.
+func TestRecoveryRetainsKeptCopiesOfACommittedJournal(t *testing.T) {
+	stacks, state := journalFixture(t)
+	keptOpDir(t, stacks, state, txnJournal{Own: "app", State: txnCommitted}, "a save\n")
+	logs := captureWarnings(t)
+
+	cm := journalManager(stacks, state)
+
+	requireKeptOpRetained(t, cm, state, logs, "app", "a save\n")
+}
+
+// retireOpDir refuses to remove a directory with kept copies for every caller,
+// and a directory whose displaced/ is empty is still removed.
+func TestRetireOpDirRetainsKeptCopiesAndRemovesAnEmptyDisplacedDirectory(t *testing.T) {
+	stacks, state := journalFixture(t)
+	opDir := keptOpDir(t, stacks, state, txnJournal{Own: "app", State: txnRollingBack}, "a save\n")
+	logs := captureWarnings(t)
+
+	if err := retireOpDir(opDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(opDir); err == nil {
+		t.Fatal("the operation directory is still in the transaction directory")
+	}
+	if got, err := os.ReadFile(filepath.Join(state, txnRetainedDirName, txnFuzzOp, txnDisplacedKeepDir, "0")); err != nil || string(got) != "a save\n" {
+		t.Fatalf("the retained kept copy = %q, %v", got, err)
+	}
+	if !strings.Contains(logs.String(), "holds kept copies") {
+		t.Fatalf("no warning:\n%s", logs)
+	}
+
+	empty := filepath.Join(state, composeTxnDirName, "fedcba9876543210")
+	if err := os.MkdirAll(filepath.Join(empty, txnDisplacedKeepDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := retireOpDir(empty); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(empty); err == nil {
+		t.Fatal("an operation directory with an empty displaced directory was kept")
+	}
+	if ops := retainedOps(t, state); len(ops) != 1 {
+		t.Fatalf("retained = %v, want only the directory with the copy", ops)
+	}
+}

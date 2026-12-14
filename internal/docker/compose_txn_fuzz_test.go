@@ -617,10 +617,12 @@ func txnFuzzSnapshot(t *testing.T, world, stacks, opDir string) map[string]strin
 //
 // The entry is number change%4 plus slot%3 times the stride, so records collide
 // on a change's name and, with a change past the journal's, on none. A kept
-// copy is only made under a journal that is applying or rolling back and has
-// backed up a change: a v1.11 agent keeps copies only while it undoes an update
-// of a change it backed up, and never touches a committed one. It returns the
-// files made in displaced/, by their path below the operation directory.
+// copy is only made under a journal that is applying or rolling back: a v1.11
+// agent keeps copies only while it undoes an update, and never touches a
+// committed one. Whether the journal backed anything up does not matter, since
+// retireOpDir retains a directory with kept copies for every caller. It
+// returns the files made in displaced/, by their path below the operation
+// directory.
 func txnFuzzV111Leftovers(t *testing.T, app, opDir string, j txnJournal, spec []byte) map[string]string {
 	t.Helper()
 	kept := map[string]string{}
@@ -635,7 +637,7 @@ func txnFuzzV111Leftovers(t *testing.T, app, opDir string, j txnJournal, spec []
 		}
 		content := []byte(txnFuzzLeftoverContent(sel, r))
 		if kind&3 == 3 {
-			if (j.State != txnApplying && j.State != txnRollingBack) || j.Backed == 0 {
+			if j.State != txnApplying && j.State != txnRollingBack {
 				continue
 			}
 			name := strconv.Itoa(n)
