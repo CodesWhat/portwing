@@ -305,6 +305,13 @@ type ComposeManager struct {
 	// location it would use is under STACKS_DIR. Set before the first
 	// subprocess, in NewComposeManager.
 	distrust string
+
+	// sandbox is the COMPOSE_SANDBOX state, resolved once at startup by
+	// WithSandbox. The zero value runs Compose unsandboxed. allowSSHAgent is
+	// COMPOSE_SSH_AGENT=allow: without it a sandboxed Compose gets no
+	// SSH_AUTH_SOCK.
+	sandbox       composeSandbox
+	allowSSHAgent bool
 }
 
 // stackLockEntry is a reader/writer lock that waiters can abandon on context
@@ -652,7 +659,10 @@ func (r ComposeRequest) EffectiveStackDir() string {
 
 // Execute dispatches a compose operation and returns the result.
 func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*ComposeResponse, error) {
-	if err := cm.checkHostVersion(); err != nil {
+	if err := cm.checkExecTrust(); err != nil {
+		return &ComposeResponse{Success: false, Error: err.Error()}, nil
+	}
+	if err := cm.checkSandbox(); err != nil {
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
 	if err := validateComposeOperation(req.Operation); err != nil {
@@ -689,6 +699,13 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	if err := ctx.Err(); err != nil {
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
+	// One Compose executable decides the version check and the launch: its
+	// identity is taken here, after the wait for the lock (an upgrade during the
+	// wait is seen), and runCompose and the sandbox policy refuse another.
+	composeID, err := cm.verifyHostCompose()
+	if err != nil {
+		return &ComposeResponse{Success: false, Error: err.Error()}, nil
+	}
 
 	// The request's file changes land first so the guard validates the stack as
 	// it will run, and are undone if the guard refuses the result: a refused
@@ -711,6 +728,12 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	// project with exactly what the subprocess will get, including the
 	// DOCKER_CONFIG a registry login selects. Nothing here starts a process.
 	env := cm.buildEnv()
+	// SSH_AUTH_SOCK is decided here, before anything depends on whether the
+	// sandbox is in use: under COMPOSE_SSH_AGENT=deny no mode lets a build reach
+	// the agent's SSH agent, and the guard and Compose see the same environment.
+	if !cm.allowSSHAgent {
+		env = withoutSSHAgent(env)
+	}
 	var (
 		login     *RegistryAuth
 		configDir string
@@ -746,10 +769,45 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		return cm.projectNameForFiles(ctx, effectiveStackDir(req), projectDir, files)
 	}
 
+	// Under the sandbox the operation's scratch dir exists before the guard, and
+	// the environment the guard loads the project with is the one the child
+	// runs with (TMPDIR, BUILDX_CONFIG and DOCKER_CONFIG in the scratch dir,
+	// no SSH agent unless allowed), so an interpolation such as ${TMPDIR:-.}
+	// resolves the same way in both. The registry login keeps env: it runs
+	// unsandboxed against the request's own config dir.
+	//
+	// The stack directory is pinned first, before the guard loads anything: the
+	// descriptor names the directory that was validated, and the guard and the
+	// launch both refuse if the stack path reaches a different one.
+	var (
+		op    *composeOp
+		stack *os.File
+	)
+	childEnv := env
+	if cm.sandbox.info.Active {
+		stack, err = cm.pinStackDir(stackDirKey)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				err = refuse("the stack directory does not exist")
+			}
+			return &ComposeResponse{Success: false, Error: err.Error()}, nil
+		}
+		defer func() { _ = stack.Close() }()
+		if err := pinnedDirIs(stack, projectDir); err != nil {
+			return &ComposeResponse{Success: false, Error: err.Error()}, nil
+		}
+		op, err = newComposeOp(cm.stacksDir)
+		if err != nil {
+			return &ComposeResponse{Success: false, Error: err.Error()}, nil
+		}
+		defer op.Close()
+		childEnv = op.env(env, cm.allowSSHAgent)
+	}
+
 	// Refuse stack file references outside the stack directory before any
 	// Compose (or docker login) process starts. Every operation loads the
 	// project, so every operation is checked, after the files are written.
-	plan, err := cm.guardComposeInputs(ctx, req, env, nameFor)
+	plan, err := guardInputs(cm, ctx, req, childEnv, nameFor)
 	if err != nil {
 		var refused *composeInputError
 		if errors.As(err, &refused) {
@@ -778,7 +836,7 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
 
-	cmd.Env = plan.childEnv(env)
+	cmd.Env = plan.childEnv(childEnv)
 
 	// stdout and stderr share one limiter so the combined capture is bounded,
 	// not each stream up to the cap independently.
@@ -791,7 +849,13 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	// The run returns only once the subprocess and its whole process group are
 	// gone, so the per-stack lock stays held until then even when the request
 	// is cancelled.
-	err = runInProcessGroup(cmd)
+	err = cm.runCompose(cmd, composeLaunch{
+		op:           op,
+		stack:        stack,
+		projectDir:   plan.projectDir,
+		dockerConfig: configDir,
+		compose:      composeID,
+	})
 	cancelled := err != nil && ctx.Err() != nil
 
 	output := stdout.buf.String()

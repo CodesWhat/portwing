@@ -27,6 +27,8 @@ import (
 type ComposeHost struct {
 	Version   string `json:"version,omitempty"`
 	ComposeGo string `json:"composeGo,omitempty"`
+	// Sandbox is the COMPOSE_SANDBOX state; nil when it was never configured.
+	Sandbox *ComposeSandboxInfo `json:"sandbox,omitempty"`
 }
 
 // Values of COMPOSE_VERSION_CHECK.
@@ -339,14 +341,19 @@ func composeGoVersion(bi *debug.BuildInfo) string {
 	return ""
 }
 
-// HostInfo returns the host Compose and compose-go versions. They are read from
-// the selected binary and cached by its file identity (path, device, inode,
-// size, mtime), so an upgrade that replaces the executable is picked up on the
-// next call instead of staying approved for the life of the agent.
+// HostInfo returns the host Compose and compose-go versions and the Compose
+// sandbox state. The versions are read from the selected binary and cached by
+// its file identity (path, device, inode, size, mtime), so an upgrade that
+// replaces the executable is picked up on the next call instead of staying
+// approved for the life of the agent.
 func (cm *ComposeManager) HostInfo() ComposeHost {
 	cm.hostMu.Lock()
-	defer cm.hostMu.Unlock()
-	return cm.currentHostLocked()
+	host := cm.currentHostLocked()
+	cm.hostMu.Unlock()
+	if info, ok := cm.SandboxInfo(); ok {
+		host.Sandbox = &info
+	}
+	return host
 }
 
 // currentHostLocked selects the Compose binary and returns its host info. See
