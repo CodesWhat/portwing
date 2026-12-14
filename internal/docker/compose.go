@@ -24,6 +24,8 @@ import (
 	"time"
 
 	applog "github.com/codeswhat/portwing/internal/log"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 // composeStopGrace is how long a cancelled compose subprocess gets to wind down
@@ -484,9 +486,9 @@ func (cm *ComposeManager) detectCompose() {
 }
 
 // lockStack acquires the exclusive per-stack-directory lock and returns a
-// release function. The key must be a canonical directory path. Canceled
-// waiters drop their references immediately without disturbing the holders or
-// other waiters.
+// release function. The key must be a canonical directory path, and is folded
+// (foldStackKey) into the lock's identity. Canceled waiters drop their
+// references immediately without disturbing the holders or other waiters.
 func (cm *ComposeManager) lockStack(ctx context.Context, stackDirKey string) (func(), error) {
 	return cm.acquireStack(ctx, stackDirKey, false)
 }
@@ -501,6 +503,7 @@ func (cm *ComposeManager) acquireStack(ctx context.Context, key string, shared b
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	key = foldStackKey(key)
 	cm.stackLocksMu.Lock()
 	if cm.stackLocks == nil {
 		cm.stackLocks = make(map[string]*stackLockEntry)
@@ -558,20 +561,34 @@ func (cm *ComposeManager) acquireStack(ctx context.Context, key string, shared b
 	return unlock, nil
 }
 
+// foldStackKey is the lock identity of a physical stack path: the path in
+// Unicode NFC with its case folded away (and NFC again, since folding can
+// decompose). Case- and normalization-insensitive volumes (APFS, NTFS, exFAT)
+// give one directory to every spelling that folds to the same string, so the
+// identity is a pure function of the path, with no directory reads and no
+// dependence on how the directory happens to be stored: "team/APP", "team/app"
+// and an NFD "Cafe\u0301" all take the same lock, including before the directory
+// exists. On a case-sensitive volume "App" and "app" are two directories that
+// now serialize against each other, which costs a little parallelism and
+// nothing else. The same fold compares journal owners (unresolvedFor).
+func foldStackKey(path string) string {
+	return norm.NFC.String(cases.Fold().String(norm.NFC.String(path)))
+}
+
 // stackLockChain returns the lock keys for the stack at stackDirKey: every
 // directory from the first one below STACKS_DIR down to the stack itself,
 // root-first, so the stack is the last key. STACKS_DIR is not locked, since
 // that would serialize every stack, and validateRequest refuses a stack that
 // resolves to it. Taking the keys in this one order is what keeps a parent's
-// and a child's requests from deadlocking.
+// and a child's requests from deadlocking. The keys stay physical paths, which
+// pinStackDir opens; acquireStack folds them into lock identities.
 func (cm *ComposeManager) stackLockChain(stackDirKey string) []string {
 	chain := []string{stackDirKey}
 	base, err := canonicalStackLockPath(cm.stacksDir)
-	if err != nil || !pathWithin(base, stackDirKey) {
-		return chain
-	}
-	for dir := filepath.Dir(stackDirKey); dir != base && pathWithin(base, dir) && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		chain = append([]string{dir}, chain...)
+	if err == nil && pathWithin(base, stackDirKey) {
+		for dir := filepath.Dir(stackDirKey); dir != base && pathWithin(base, dir) && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			chain = append([]string{dir}, chain...)
+		}
 	}
 	return chain
 }
@@ -668,12 +685,6 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	if err := ctx.Err(); err != nil {
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
-	// The directory may have been created, under another spelling, while this
-	// request waited.
-	if err := cm.recheckStackSpelling(req); err != nil {
-		return &ComposeResponse{Success: false, Error: err.Error()}, nil
-	}
-
 	// One Compose executable decides the version check and the launch: its
 	// identity is taken here, after the wait for the lock (an upgrade during the
 	// wait is seen), and runCompose and the sandbox policy refuse another.
@@ -1081,9 +1092,6 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 			return "", errStackIsStacksDir
 		}
 	}
-	if err := checkStackSpelling(root, filepath.Clean(stackDir)); err != nil {
-		return "", err
-	}
 	return lockKey, nil
 }
 
@@ -1106,108 +1114,6 @@ func rootedStackLockPath(root *os.Root, base, relative string) (string, error) {
 		current = filepath.Dir(current)
 	}
 	return filepath.Join(base, suffix), nil
-}
-
-// errStackSpelling is the refusal for a stack name that is not spelled the way
-// its directory is. On a case-insensitive volume "team/APP" and "team/app" are
-// one directory, but lock keys, journal owners and file checks compare
-// spellings, so a request for each would not see the other. Refusing the
-// mismatch keeps one spelling per directory without moving any key.
-type errStackSpelling struct{ requested, existing string }
-
-func (e errStackSpelling) Error() string {
-	return fmt.Sprintf("invalid stack path: stack name %q differs from the existing directory %q; use %q", e.requested, e.existing, e.existing)
-}
-
-// recheckStackSpelling repeats the spelling check for a request that has waited
-// for its locks: the directory may have been created, under another spelling,
-// while it waited.
-func (cm *ComposeManager) recheckStackSpelling(req ComposeRequest) error {
-	physicalBase, err := canonicalStackLockPath(cm.stacksDir)
-	if err != nil {
-		return nil
-	}
-	root, err := os.OpenRoot(physicalBase)
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = root.Close() }()
-	return checkStackSpelling(root, filepath.Clean(effectiveStackDir(req)))
-}
-
-// checkStackSpelling refuses a relative stack path when one of its directories
-// exists under a different spelling than the request's. Each existing component
-// is looked up once. A name with no differently-cased twin that is the same
-// file is spelled as stored, so a case-sensitive volume (where "app" and "APP"
-// are two directories) costs one probe per component and no directory read.
-func checkStackSpelling(root *os.Root, relative string) error {
-	parts := strings.Split(relative, string(filepath.Separator))
-	stored := make([]string, 0, len(parts))
-	differs := false
-	parent := "."
-	for i, name := range parts {
-		info, err := root.Lstat(filepath.Join(parent, name))
-		if os.IsNotExist(err) {
-			// Nothing below a missing directory exists yet.
-			stored = append(stored, parts[i:]...)
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("stack path is not accessible within stacks directory")
-		}
-		actual, err := storedName(root, parent, name, info)
-		if err != nil {
-			return fmt.Errorf("stack path is not accessible within stacks directory")
-		}
-		if actual != name {
-			differs = true
-		}
-		stored = append(stored, actual)
-		parent = filepath.Join(parent, actual)
-	}
-	if differs {
-		return errStackSpelling{requested: relative, existing: filepath.Join(stored...)}
-	}
-	return nil
-}
-
-// storedName returns the spelling of the entry name in parent as the volume
-// stores it. info is the entry's own Lstat.
-func storedName(root *os.Root, parent, name string, info os.FileInfo) (string, error) {
-	twin := strings.ToUpper(name)
-	if twin == name {
-		twin = strings.ToLower(name)
-	}
-	if twin == name {
-		return name, nil
-	}
-	twinInfo, err := root.Lstat(filepath.Join(parent, twin))
-	if err != nil || !os.SameFile(info, twinInfo) {
-		return name, nil
-	}
-	dir, err := root.Open(parent)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = dir.Close() }()
-	entries, err := dir.ReadDir(-1)
-	if err != nil {
-		return "", err
-	}
-	for _, e := range entries {
-		if e.Name() == name {
-			return name, nil
-		}
-	}
-	for _, e := range entries {
-		if !strings.EqualFold(e.Name(), name) {
-			continue
-		}
-		if entry, err := root.Lstat(filepath.Join(parent, e.Name())); err == nil && os.SameFile(entry, info) {
-			return e.Name(), nil
-		}
-	}
-	return name, nil
 }
 
 // canonicalStackLockPath resolves a trusted configured root to an absolute

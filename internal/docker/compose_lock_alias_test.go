@@ -6,84 +6,143 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// caseInsensitiveVolume skips the test unless the stacks volume treats "P/C" as
-// the directory "p/c".
-func caseInsensitiveVolume(t *testing.T, cm *ComposeManager) {
+// lockIdentities returns the identities the chain for key locks, as
+// acquireStack folds them.
+func lockIdentities(cm *ComposeManager, key string) []string {
+	chain := cm.stackLockChain(key)
+	for i, k := range chain {
+		chain[i] = foldStackKey(k)
+	}
+	return chain
+}
+
+// lockKeyOf validates the request and returns the lock identity of the stack.
+func lockKeyOf(t *testing.T, cm *ComposeManager, stackDir string) string {
 	t.Helper()
-	if _, err := os.Stat(filepath.Join(cm.stacksDir, "P", "C")); err != nil {
-		t.Skip("the stacks volume is case-sensitive, so a case alias of a stack can't exist here")
-	}
-}
-
-// COMPOSE-GUARD-FOLLOWUP: on a case-insensitive stacks volume "p/c" and "P/C"
-// are one directory, but lock keys, journal owners and file checks keep the
-// spelling a request used, so a request under the other spelling would not wait
-// for the first. A stack name that differs from its directory's spelling is
-// refused, and the one spelling the directory has keeps working.
-func TestStackNameDifferingFromItsDirectorySpellingIsRefused(t *testing.T) {
-	cm := lockChainManager(t)
-	caseInsensitiveVolume(t, cm)
-
-	for _, tc := range []struct{ dir, existing string }{
-		{"P/C", "p/c"},
-		{"p/C", "p/c"},
-		{"P/c", "p/c"},
-		{"P/./C", "p/c"},
-		{"P/C/G", "p/c/g"},
-		{"p/c/G", "p/c/g"},
-		{"OTHER", "other"},
-		// The directory below does not exist, but its parent is spelled wrong.
-		{"P/new", "p/new"},
-	} {
-		_, err := cm.validateRequest(chainReq(tc.dir))
-		if err == nil {
-			t.Errorf("validateRequest(%q) accepted a stack spelled differently from %q", tc.dir, tc.existing)
-			continue
-		}
-		var spelling errStackSpelling
-		if !errors.As(err, &spelling) {
-			t.Errorf("validateRequest(%q) = %v, want the spelling refusal", tc.dir, err)
-			continue
-		}
-		if !strings.Contains(err.Error(), "use \""+tc.existing+"\"") {
-			t.Errorf("validateRequest(%q) = %v, want it to name %q", tc.dir, err, tc.existing)
-		}
-	}
-
-	// The directory's own spelling, and a stack that doesn't exist yet, are fine.
-	for _, dir := range []string{"p/c", "p/./c", "p/c/g", "other", "p/NEW", "fresh/Stack"} {
-		if _, err := cm.validateRequest(chainReq(dir)); err != nil {
-			t.Errorf("validateRequest(%q): %v", dir, err)
-		}
-	}
-
-	// Execute reports it in the validation shape: no error, success false.
-	resp, err := cm.Execute(t.Context(), chainReq("P/C"))
+	key, err := cm.validateRequest(chainReq(stackDir))
 	if err != nil {
-		t.Fatalf("Execute: %v", err)
+		t.Fatalf("validateRequest(%q): %v", stackDir, err)
 	}
-	if resp.Success || !strings.Contains(resp.Error, `use "p/c"`) {
-		t.Errorf("Execute(P/C) = %+v, want a refusal that names p/c", resp)
-	}
+	chain := lockIdentities(cm, key)
+	return chain[len(chain)-1]
 }
 
-// A directory can appear, under another spelling, while a request waits for its
-// locks. The request checks again once it holds them, and refuses.
-func TestSpellingIsCheckedAgainAfterTheLockWait(t *testing.T) {
+// Lock identity is a pure function of the requested path, so every spelling a
+// case- or normalization-insensitive volume could alias takes one lock. These
+// run on any volume: nothing here asks the filesystem which spelling is stored.
+func TestAliasedSpellingsShareOneLock(t *testing.T) {
 	cm := lockChainManager(t)
-	caseInsensitiveVolume(t, cm)
-
-	// Neither spelling exists yet, so both validate and key by their own spelling.
-	key, err := cm.validateRequest(chainReq("team/APP"))
+	base, err := canonicalStackLockPath(cm.stacksDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	unlock, err := cm.lockStackChain(t.Context(), key)
+	nfc, nfd := "Café", "Café"
+	for _, tc := range []struct{ a, b string }{
+		{"p/c", "P/C"},
+		{"p/c", "p/C"},
+		{"p/c/g", "P/c/G"},
+		{"team/APP", "team/app"},
+		{"team/" + nfc, "team/" + nfd},
+		{"team/" + nfc, "TEAM/" + strings.ToUpper(nfd)},
+		// Greek final sigma: a simple lowercase would keep these two apart.
+		{"team/Σ", "team/ς"},
+	} {
+		ka := lockIdentities(cm, filepath.Join(base, tc.a))
+		kb := lockIdentities(cm, filepath.Join(base, tc.b))
+		if !slices.Equal(ka, kb) {
+			t.Errorf("%q and %q take different locks:\n %q\n %q", tc.a, tc.b, ka, kb)
+		}
+	}
+	// Different names are still different locks.
+	if slices.Equal(lockIdentities(cm, filepath.Join(base, "p/c")), lockIdentities(cm, filepath.Join(base, "p/d"))) {
+		t.Error("p/c and p/d share a lock")
+	}
+}
+
+// A symlink's target keeps the spelling it was made with in the resolved key; it
+// folds like every other component.
+func TestSymlinkTargetSpellingFoldsIntoTheLockKey(t *testing.T) {
+	cm := lockChainManager(t)
+	if err := os.MkdirAll(filepath.Join(cm.stacksDir, "Target"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("Target", filepath.Join(cm.stacksDir, "ln")); err != nil {
+		t.Skipf("no symlinks: %v", err)
+	}
+	// "ln/sub" resolves to .../Target/sub; "target/sub" is spelled otherwise (and
+	// on a case-sensitive volume does not exist yet).
+	if a, b := lockKeyOf(t, cm, "ln/sub"), lockKeyOf(t, cm, "target/sub"); a != b {
+		t.Errorf("ln/sub and target/sub take different locks:\n %q\n %q", a, b)
+	}
+}
+
+// The lock path reads no directory: the key comes from the requested path and
+// the symlinks above it, never from listing what a parent stores.
+func TestLockKeyingReadsNoDirectories(t *testing.T) {
+	src, err := os.ReadFile("compose.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(src), "ReadDir(") {
+		t.Error("compose.go reads a directory; the lock key must stay a pure function of the path")
+	}
+}
+
+type executed struct {
+	resp *ComposeResponse
+	err  error
+}
+
+func executeAsync(t *testing.T, cm *ComposeManager, stackDir string) <-chan executed {
+	t.Helper()
+	done := make(chan executed, 1)
+	go func() {
+		resp, err := cm.Execute(t.Context(), chainReq(stackDir))
+		done <- executed{resp, err}
+	}()
+	return done
+}
+
+func requireWaiting(t *testing.T, done <-chan executed, what string) {
+	t.Helper()
+	select {
+	case <-done:
+		t.Fatalf("%s did not wait for the lock", what)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func requireFinished(t *testing.T, done <-chan executed, what string) executed {
+	t.Helper()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("%s: %v", what, r.err)
+		}
+		return r
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s never finished", what)
+	}
+	return executed{}
+}
+
+// The first creation of a stack is the race the old spelling refusal could not
+// see: neither directory exists, so neither request has anything to compare.
+// Both spellings take one lock, so the second waits for the first instead of
+// both making and running in one directory.
+func TestFirstCreationUnderTwoSpellingsSerializes(t *testing.T) {
+	cm := lockChainManager(t)
+	held, err := cm.validateRequest(chainReq("Team/Fresh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := cm.lockStackChain(t.Context(), held)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,48 +153,24 @@ func TestSpellingIsCheckedAgainAfterTheLockWait(t *testing.T) {
 		}
 	}()
 
-	type result struct {
-		resp *ComposeResponse
-		err  error
-	}
-	done := make(chan result, 1)
-	go func() {
-		resp, err := cm.Execute(t.Context(), chainReq("team/APP"))
-		done <- result{resp, err}
-	}()
-	select {
-	case <-done:
-		t.Fatal("the request did not wait for the lock")
-	case <-time.After(200 * time.Millisecond):
-	}
-
-	// Another request creates the stack as team/app while this one waits.
-	mkStack(t, filepath.Join(cm.stacksDir, "team", "app"))
+	done := executeAsync(t, cm, "team/fresh")
+	requireWaiting(t, done, "team/fresh")
 	unlock()
 	released = true
+	requireFinished(t, done, "team/fresh")
 
-	select {
-	case r := <-done:
-		if r.err != nil {
-			t.Fatalf("Execute: %v", r.err)
-		}
-		if r.resp.Success || !strings.Contains(r.resp.Error, `use "team/app"`) {
-			t.Fatalf("Execute(team/APP) = %+v, want a refusal that names team/app", r.resp)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the request never finished")
-	}
-	// The refused request released everything it took.
-	again, err := cm.lockStackChain(t.Context(), key)
+	// Everything it took was released.
+	again, err := cm.lockStackChain(t.Context(), held)
 	if err != nil {
 		t.Fatal(err)
 	}
 	again()
 }
 
-// Where the volume tells "app" and "APP" apart they are two stacks, and keep two
-// locks: the alias handling must not merge directories that differ.
-func TestDirectoriesDifferingOnlyByCaseKeepSeparateLocks(t *testing.T) {
+// Where the volume tells "app" and "APP" apart they are two directories that
+// now share a lock: the over-serialization costs parallelism only, and both
+// requests still complete.
+func TestCaseDistinctDirectoriesSerializeButBothSucceed(t *testing.T) {
 	cm := lockChainManager(t)
 	for _, name := range []string{"app", "APP"} {
 		dir := filepath.Join(cm.stacksDir, name)
@@ -153,18 +188,63 @@ func TestDirectoriesDifferingOnlyByCaseKeepSeparateLocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	if k1 == k2 {
-		t.Fatalf("app and APP are different directories but share the lock key %q", k1)
+		t.Fatalf("app and APP are different directories but share the physical key %q", k1)
 	}
+
 	unlock, err := cm.lockStackChain(t.Context(), k1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unlock()
-	ctx, cancel := contextWithTimeout(t, 2*time.Second)
-	defer cancel()
-	other, err := cm.lockStackChain(ctx, k2)
-	if err != nil {
-		t.Fatalf("APP waited for app: %v", err)
+	released := false
+	defer func() {
+		if !released {
+			unlock()
+		}
+	}()
+	done := executeAsync(t, cm, "APP")
+	requireWaiting(t, done, "APP")
+	unlock()
+	released = true
+	if r := requireFinished(t, done, "APP"); !r.resp.Success {
+		t.Fatalf("APP = %+v, want success", r.resp)
 	}
-	other()
+	resp, err := cm.Execute(t.Context(), chainReq("app"))
+	if err != nil || !resp.Success {
+		t.Fatalf("app = %+v, %v, want success", resp, err)
+	}
+}
+
+// A journal left unresolved for one spelling holds back every spelling that
+// folds equal, including one an earlier build wrote with the spelling stored
+// as-is (the journal's Own is never rewritten).
+func TestPendingJournalIsFoundAcrossSpellings(t *testing.T) {
+	cm := lockChainManager(t)
+	base, err := canonicalStackLockPath(cm.stacksDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, pendingOwn, request string }{
+		{"journal upper request lower", "TEAM/APP", "team/app"},
+		{"journal lower request upper", "team/app", "TEAM/App"},
+		{"old unfolded journal", "Team/APP", "team/app"},
+		{"nfd journal nfc request", "team/Café", "team/Café"},
+		{"parent journal child request", "TEAM", "team/app"},
+		{"child journal parent request", "Team/APP", "TEAM"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cm := &ComposeManager{stacksDir: cm.stacksDir}
+			cm.markTxnPending(tc.pendingOwn, filepath.Join(t.TempDir(), "op"))
+			if err := cm.checkTxnPending(filepath.Join(base, tc.request)); !errors.Is(err, errTxnUnresolved) {
+				t.Fatalf("checkTxnPending(%q) with a journal for %q = %v, want errTxnUnresolved", tc.request, tc.pendingOwn, err)
+			}
+		})
+	}
+
+	t.Run("another stack is not held back", func(t *testing.T) {
+		cm := &ComposeManager{stacksDir: cm.stacksDir}
+		cm.markTxnPending("TEAM/APP", filepath.Join(t.TempDir(), "op"))
+		if err := cm.checkTxnPending(filepath.Join(base, "team/other")); err != nil {
+			t.Fatalf("checkTxnPending(team/other) = %v, want nil", err)
+		}
+	})
 }
