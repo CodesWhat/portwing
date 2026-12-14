@@ -166,7 +166,7 @@ unauthenticated listener on a non-loopback address.
 
 | Variable | Default | Description |
 |---|---|---|
-| `DOCKER_SOCKET` | Auto-detect | Path to the Docker Unix socket. Portwing checks `/var/run/docker.sock`, `~/.docker/run/docker.sock`, `~/.orbstack/run/docker.sock`, and `/run/docker.sock` in that order. Auto-detect picks the first candidate that accepts a connection: those Docker paths first, then the Podman sockets (see [Podman](#podman)). If none accept a connection it falls back to the first path that exists, or `/var/run/docker.sock` if none do. |
+| `DOCKER_SOCKET` | Auto-detect | Path to the Docker or Podman Unix socket. Portwing checks `/var/run/docker.sock`, `~/.docker/run/docker.sock`, `~/.orbstack/run/docker.sock`, and `/run/docker.sock` in that order. Auto-detect picks the first candidate that accepts a connection: those Docker paths first, then the Podman sockets (see [Podman](#podman)). If none accept a connection it falls back to the first path that exists, or `/var/run/docker.sock` if none do. |
 | `STACKS_DIR` | `/data/stacks` | Directory where Compose stack files are stored and managed. |
 
 Compose stack paths use rooted filesystem access. Relative symlinks that remain
@@ -182,10 +182,15 @@ Portwing speaks the Docker-compatible API, which Podman serves. With
 `DOCKER_SOCKET` unset, Portwing picks the first candidate that accepts a connection: the Docker
 paths first, then these Podman paths, so a host running both keeps using
 Docker. If none accept a connection it falls back to the first path that
-exists. A Podman socket only counts if root (rootful) or the agent user (rootless)
-owns it and every directory above it is a real directory owned by root or
-that user and not writable by others (a sticky directory such as `/tmp` is
-fine):
+exists. A Podman socket only counts if it passes an ownership check, and every
+directory above it must be a real directory owned by root or the agent's user
+and not writable by others (a sticky directory such as `/tmp` is fine). The
+rootful socket must be owned by root. A rootless socket, its `podman/`
+directory and the runtime directory must all be owned by the agent's own uid
+and not be group or world writable.
+
+A root agent only considers the rootful path. Any other user considers all
+three:
 
 1. `/run/podman/podman.sock` (rootful)
 2. `$XDG_RUNTIME_DIR/podman/podman.sock` (rootless; skipped unless `XDG_RUNTIME_DIR` is set and absolute)

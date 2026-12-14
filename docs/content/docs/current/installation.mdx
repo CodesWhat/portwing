@@ -227,8 +227,10 @@ privileged on typical Linux hosts. It applies `NoNewPrivileges`,
 `ProtectSystem=strict`, `ProtectHome`, and a narrow writable stacks directory.
 If your host provides a dedicated socket-owning group or a filtered sockguard
 socket, add a systemd drop-in with `User=`, `Group=`, and `DOCKER_SOCKET`
-appropriate for that host. Do not assume that membership in the `docker` group
-is a meaningful privilege boundary.
+appropriate for that host. On a Podman host, see
+[Configuration > Podman](/configuration#podman); a rootless socket needs the
+agent to run as the same user. Do not assume that membership in the `docker`
+group is a meaningful privilege boundary.
 
 ### Compose on native installs
 
