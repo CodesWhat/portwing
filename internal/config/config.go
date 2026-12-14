@@ -606,7 +606,7 @@ func podmanSocketCandidates(xdgRuntimeDir string, uid int) []string {
 	}
 
 	// os.Getuid is -1 on Windows, where there is no such path.
-	if uid > 0 {
+	if uid >= 1 {
 		add("/run/user/" + strconv.Itoa(uid) + "/podman/podman.sock")
 	}
 
@@ -661,7 +661,7 @@ func safeAncestors(path string, uid int, lstat func(string) (fileOwnership, bool
 		if !ok || info.IsSymlink || !info.IsDir {
 			return false
 		}
-		if info.UID != 0 && (uid <= 0 || info.UID != uint32(uid)) {
+		if info.UID != 0 && (uid < 1 || info.UID != uint32(uid)) {
 			return false
 		}
 		if info.WritableByOthers && !info.Sticky {
@@ -674,11 +674,11 @@ func safeAncestors(path string, uid int, lstat func(string) (fileOwnership, bool
 }
 
 // dockerDialTimeout bounds the connect probe used to pick among detected sockets.
-const dockerDialTimeout = 250 * time.Millisecond
+func dockerDialTimeout() time.Duration { return 250 * time.Millisecond }
 
 func dialUnixSocket(path string) bool {
 	// #nosec G704 -- candidates are fixed well-known socket paths plus HOME and XDG_RUNTIME_DIR-derived local paths.
-	conn, err := net.DialTimeout("unix", path, dockerDialTimeout)
+	conn, err := net.DialTimeout("unix", path, dockerDialTimeout())
 	if err != nil {
 		return false
 	}
@@ -721,15 +721,16 @@ func pickDockerSocket(docker, podman []string, exists, dial func(string) bool) (
 	return "/var/run/docker.sock", false, false
 }
 
+func pathExists(path string) bool {
+	// #nosec G703 -- candidates are fixed well-known Docker and Podman socket paths plus HOME and XDG_RUNTIME_DIR-derived local paths.
+	_, err := os.Stat(path)
+	return err == nil
+}
+
 func detectDockerSocket() string {
-	exists := func(path string) bool {
-		// #nosec G703 -- candidates are fixed well-known Docker and Podman socket paths plus HOME and XDG_RUNTIME_DIR-derived local paths.
-		_, err := os.Stat(path)
-		return err == nil
-	}
 	return detectDockerSocketWith(
 		os.Getenv("HOME"), os.Getenv("XDG_RUNTIME_DIR"), os.Getuid(),
-		lstatOwnership, exists, dialUnixSocket,
+		lstatOwnership, pathExists, dialUnixSocket,
 	)
 }
 
