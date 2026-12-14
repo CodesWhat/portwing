@@ -3,6 +3,7 @@
 package docker
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -258,7 +259,9 @@ func txnLeftover(b *testing.B, r *txnBenchRig) string {
 // txnCloneLeftovers makes n operation directories under the transaction
 // directory from a template: the same journal and backups under n names. Each
 // recovers independently, which is the work the scan does per directory.
-func txnCloneLeftovers(b *testing.B, r *txnBenchRig, template string, n int, committed bool) {
+//
+// A state other than "" is written over the journal's state in every copy.
+func txnCloneLeftovers(b *testing.B, r *txnBenchRig, template string, n int, state string) {
 	b.Helper()
 	entries, err := os.ReadDir(template)
 	if err != nil {
@@ -274,12 +277,12 @@ func txnCloneLeftovers(b *testing.B, r *txnBenchRig, template string, n int, com
 		if err != nil {
 			b.Fatal(err)
 		}
-		if e.Name() == txnJournalName && committed {
+		if e.Name() == txnJournalName && state != "" {
 			var j txnJournal
 			if err := json.Unmarshal(data, &j); err != nil {
 				b.Fatal(err)
 			}
-			j.State = txnCommitted
+			j.State = state
 			if data, err = json.Marshal(j); err != nil {
 				b.Fatal(err)
 			}
@@ -305,9 +308,84 @@ func txnCloneLeftovers(b *testing.B, r *txnBenchRig, template string, n int, com
 	}
 }
 
-// BenchmarkTxnRecovery is the startup scan of the transaction directory with 0,
-// 50 and 500 leftover operation directories, each one an interrupted update of
-// a one-file stack that is rolled back (applying) or only removed (committed).
+// txnRecoveryCase is one kind of interrupted update the startup scan finds. The
+// journal records what the update wrote (hashes), and the scan decides from what
+// the stack holds now (planRecovery): every file applied rolls forward, a mix
+// restores the applied files, a journal in rolling_back finishes the rollback.
+type txnRecoveryCase struct {
+	name string
+	// state is the journal state written over each copy ("" keeps applying).
+	state string
+	// files are the stack sizes it runs at.
+	files []int
+	// before and after say whether file i of the stack holds the applied
+	// content (true) or the original (false), before the scan and once it ran.
+	before, after func(i int) bool
+}
+
+var txnRecoveryCases = []txnRecoveryCase{
+	{"roll_forward", "", []int{1, 20},
+		func(int) bool { return true }, func(int) bool { return true }},
+	// The first file is back at its original content, the rest are applied: a
+	// crash between renames. The scan restores the applied ones.
+	{"restore_mixed", "", []int{2, 20},
+		func(i int) bool { return i != 0 }, func(int) bool { return false }},
+	{"rolling_back", txnRollingBack, []int{1, 20},
+		func(int) bool { return true }, func(int) bool { return false }},
+	// Only retired: the stack is not looked at.
+	{"committed", txnCommitted, []int{1},
+		func(int) bool { return true }, func(int) bool { return true }},
+}
+
+// txnSetStack writes each file of the stack with its original or applied
+// content, as the case's before function says.
+func txnSetStack(b *testing.B, r *txnBenchRig, orig map[string][]byte, applied func(int) bool) {
+	b.Helper()
+	for i, f := range r.files {
+		content := orig[f.rel]
+		if applied(i) {
+			content = r.data[f.rel]
+		}
+		if err := os.WriteFile(filepath.Join(r.stacks, "app", f.rel), content, 0o640); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// txnCheckStack fails the benchmark when the stack is not where the case says
+// the scan leaves it, so a benchmark can't drift onto another recovery path
+// and keep reporting numbers for it.
+func txnCheckStack(b *testing.B, r *txnBenchRig, orig map[string][]byte, applied func(int) bool) {
+	b.Helper()
+	for i, f := range r.files {
+		want := orig[f.rel]
+		if applied(i) {
+			want = r.data[f.rel]
+		}
+		got, err := os.ReadFile(filepath.Join(r.stacks, "app", f.rel))
+		if err != nil {
+			b.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			b.Fatalf("%s: the scan left the stack with the wrong content (want applied=%t), so it took another recovery path", f.rel, applied(i))
+		}
+	}
+}
+
+// BenchmarkTxnRecovery is the startup scan of the transaction directory with 1,
+// 50 and 500 leftover operation directories, each an interrupted update of an
+// "app" stack with a journal that hashes what it wrote:
+//
+//	roll_forward   every file already applied: kept as it is, the journal retired
+//	restore_mixed  one file original, the rest applied: the applied ones restored
+//	rolling_back   a rollback that didn't finish, all files applied: all restored
+//	committed      the decision was made: the directory is only retired
+//
+// All the copies in one run belong to the same stack, so the first one restores
+// and later ones find the stack already restored (a restore path with nothing
+// left to undo); leftovers=1 is the cost of one real restore. The stack is
+// reset before each scan, and its content afterwards is checked against the
+// path the case means to take. The 0 leftover cases are the scan's fixed cost.
 func BenchmarkTxnRecovery(b *testing.B) {
 	one := txnBenchCases[0]
 	for _, mode := range benchSyncModes {
@@ -328,25 +406,40 @@ func BenchmarkTxnRecovery(b *testing.B) {
 				r.cm.RecoverComposeTxns()
 			}
 		})
-		for _, state := range []string{"applying", "committed"} {
-			for _, n := range []int{50, 500} {
-				b.Run(fmt.Sprintf("sync=%s/leftovers=%d/%s", mode.name, n, state), func(b *testing.B) {
-					r := newTxnBenchRig(b, one, mode.set)
-					template := txnLeftover(b, r)
-					b.ReportAllocs()
-					for b.Loop() {
-						b.StopTimer()
-						txnCloneLeftovers(b, r, template, n, state == "committed")
-						r.start(b)
-						r.cm.RecoverComposeTxns()
-						r.stop(b)
-						if left, _ := os.ReadDir(r.cm.txnDir); len(left) != 0 {
-							b.Fatalf("%d entries left in the transaction directory", len(left))
+		for _, c := range txnRecoveryCases {
+			for _, files := range c.files {
+				for _, n := range []int{1, 50, 500} {
+					b.Run(fmt.Sprintf("sync=%s/leftovers=%d/%s/files=%d", mode.name, n, c.name, files), func(b *testing.B) {
+						r := newTxnBenchRig(b, txnBenchCase{name: "recovery", n: files}, mode.set)
+						// The update writes content that differs from the original, so the
+						// scan can tell the two apart. The journal hashes the content the
+						// plan is given, so the files carry it.
+						orig := map[string][]byte{}
+						for rel, data := range r.data {
+							orig[rel] = data
+							r.data[rel] = append(append([]byte{}, data...), "# applied\n"...)
 						}
-						b.StartTimer()
-					}
-					r.report(b)
-				})
+						for i := range r.files {
+							r.files[i].data = r.data[r.files[i].rel]
+						}
+						template := txnLeftover(b, r)
+						b.ReportAllocs()
+						for b.Loop() {
+							b.StopTimer()
+							txnSetStack(b, r, orig, c.before)
+							txnCloneLeftovers(b, r, template, n, c.state)
+							r.start(b)
+							r.cm.RecoverComposeTxns()
+							r.stop(b)
+							if left, _ := os.ReadDir(r.cm.txnDir); len(left) != 0 {
+								b.Fatalf("%d entries left in the transaction directory", len(left))
+							}
+							txnCheckStack(b, r, orig, c.after)
+							b.StartTimer()
+						}
+						r.report(b)
+					})
+				}
 			}
 		}
 	}
