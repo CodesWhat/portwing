@@ -1545,6 +1545,19 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool, gate fu
 			if plan.forward {
 				slog.Warn("compose stack files are at the interrupted update's revision, kept as they are; the containers may need a redeploy", "stack", boundLog(j.Own, logNameBytes))
 			}
+			// The first file of an applying journal is about to be restored. The
+			// journal says rolling_back first, durably, so a recovery that is
+			// cut off part-way (or that fails one file and goes on, leaving a
+			// hole) is read as the restore it was and not as an update that
+			// someone else has since rewritten. When it can't be written nothing
+			// is restored and the journal stays pending.
+			if j.State == txnApplying && slices.Contains(plan.undo, true) {
+				if err := persistRollingBack(opDir, j); err != nil {
+					slog.Error("the journal of an interrupted update could not be marked rolling back, nothing is restored and the journal stays pending", "stack", boundLog(j.Own, logNameBytes), "error", applog.Sanitize(err.Error()))
+					return false, false
+				}
+				j.State = txnRollingBack
+			}
 		}
 		for i := j.Backed - 1; i >= 0; i-- {
 			c := j.Changes[i]
@@ -1622,11 +1635,19 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool, gate fu
 //     hold a revision the guard refused; recovery restores that one as rule 3
 //     does, and leaves the journal pending when the guard can't decide.
 //  3. Otherwise, a mix of original and applied files: a crash between renames.
-//     Every file at its applied state is restored.
+//     Every file at its applied state is restored, when the journal's own
+//     sequence explains the mix. An update applies its changes in journal
+//     order, so a crash leaves the applied changes as a prefix of that order.
+//     In an applying journal (no restore has ever run) a mix whose applied
+//     changes are not a prefix cannot have come from the crash: someone wrote
+//     the stack since, and it is treated as rule 1, naming the files that
+//     break the order. A change whose applied state is the file's original
+//     (same content and mode) says nothing about the order and is skipped.
 //
 // A journal with no hashes can't be verified, so nothing is touched. A journal
-// in the rolling_back state (a live rollback that didn't finish) skips rule 2:
-// it restores every applied file unless rule 1 applies.
+// in the rolling_back state (a rollback or recovery that began restoring) skips
+// rule 2 and the prefix check, since a restore that failed on one file and went
+// on can leave a hole: it restores every applied file unless rule 1 applies.
 type recoveryPlan struct {
 	// undo[i] is set for the changes to restore (rule 3).
 	undo    []bool
@@ -1718,6 +1739,11 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 		chains[c.Rel] = append(chains[c.Rel], i)
 	}
 	allApplied := true
+	// applied[i] says whether change i is applied, and ordered[i] whether the
+	// file's state tells that (it doesn't when the change leaves the file as it
+	// was).
+	applied := make([]bool, j.Backed)
+	ordered := make([]bool, j.Backed)
 	for _, rel := range order {
 		chain := chains[rel]
 		cs, err := buildChainStates(opDir, j, chain)
@@ -1740,9 +1766,18 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 				p.undo[i] = true
 			}
 		}
+		if pos >= 0 {
+			for m, i := range chain {
+				applied[i] = m < pos
+				ordered[i] = !sameFileState(states[m], states[m+1])
+			}
+		}
 		if pos != len(chain) {
 			allApplied = false
 		}
+	}
+	if len(p.changed) == 0 && !allApplied && j.State != txnRollingBack {
+		p.changed = outOfOrder(j, applied, ordered)
 	}
 	if len(p.changed) > 0 {
 		p.undo = make([]bool, j.Backed)
@@ -1754,6 +1789,37 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 		p.forward = true
 	}
 	return p, nil
+}
+
+// sameFileState reports whether two states of a file can't be told apart: the
+// same content, and the same permission bits unless one of them isn't known.
+func sameFileState(a, b fileState) bool {
+	if !a.sameContent(b) {
+		return false
+	}
+	return !a.present || !a.modeKnown || !b.modeKnown || a.mode == b.mode
+}
+
+// outOfOrder lists the files that break the order of an applying journal: those
+// of a change that is not applied, though a later change is. A journal's changes
+// are applied in order, so the applied ones are a prefix unless the stack was
+// written since. Changes that don't show whether they are applied are skipped.
+func outOfOrder(j *txnJournal, applied, ordered []bool) []string {
+	last := -1
+	for i := range j.Backed {
+		if ordered[i] && applied[i] {
+			last = i
+		}
+	}
+	var files []string
+	seen := map[string]bool{}
+	for i := range last {
+		if ordered[i] && !applied[i] && !seen[j.Changes[i].Rel] {
+			seen[j.Changes[i].Rel] = true
+			files = append(files, j.Changes[i].Rel)
+		}
+	}
+	return files
 }
 
 // warnChangedSince logs that a stack was changed since the interrupted update:
@@ -2547,6 +2613,21 @@ func persistApplying(opDir string, j *txnJournal) error {
 	}
 	if _, err := writeFileDurably(filepath.Join(opDir, txnJournalName), data, 0o600); err != nil {
 		return fmt.Errorf("making the applying journal durable: %w", err)
+	}
+	return nil
+}
+
+// persistRollingBack writes the journal as rolling_back, durably (see
+// persistApplying).
+func persistRollingBack(opDir string, j *txnJournal) error {
+	rolling := *j
+	rolling.State = txnRollingBack
+	data, err := json.Marshal(&rolling)
+	if err != nil {
+		return err
+	}
+	if _, err := writeFileDurably(filepath.Join(opDir, txnJournalName), data, 0o600); err != nil {
+		return fmt.Errorf("making the rolling_back journal durable: %w", err)
 	}
 	return nil
 }

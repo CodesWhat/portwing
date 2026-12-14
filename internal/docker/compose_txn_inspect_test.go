@@ -72,7 +72,7 @@ func TestRecoveryLeavesTheJournalPendingOnAnUnexpectedInspectionError(t *testing
 	for name, errno := range map[string]error{"ENOMEM": syscall.ENOMEM, "EIO": syscall.EIO, "EINTR": syscall.EINTR} {
 		t.Run(name, func(t *testing.T) {
 			stacks, state := crashApplied(t)
-			revertCompose(t, stacks)
+			revertTail(t, stacks)
 			orig := txnOpenPinned
 			failOpenOf(t, "conf/keep.txt", errno)
 			logs := captureWarnings(t)
@@ -84,7 +84,7 @@ func TestRecoveryLeavesTheJournalPendingOnAnUnexpectedInspectionError(t *testing
 				t.Fatalf("retained ops = %v, want none", ops)
 			}
 			// Nothing was restored or removed while the stack was unreadable.
-			requireStackFile(t, stacks, "compose.yaml", "old compose\n")
+			requireStackFile(t, stacks, "compose.yaml", "new compose\n")
 			requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
 			requireStackFile(t, stacks, "a/b/c.conf", "created\n")
 			if got := strings.Count(logs.String(), "the journal stays pending"); got != 1 {
@@ -268,7 +268,7 @@ func TestRecoveryHashesEveryFileOfAJournalWithoutSizes(t *testing.T) {
 func TestRecoveryOfAJournalWithoutSizesStillRestoresAMix(t *testing.T) {
 	stacks, state := crashApplied(t)
 	stripJournalFields(t, state, "appliedSize", "backupSize")
-	revertCompose(t, stacks)
+	revertTail(t, stacks)
 	logs := captureWarnings(t)
 	journalManager(stacks, state)
 	requireStackFile(t, stacks, "compose.yaml", "old compose\n")
@@ -383,12 +383,12 @@ func TestRecoveryIgnoresThePermissionsOfAFileOnlyOneStateHas(t *testing.T) {
 // onto a fresh inode can leave, is not a change, and the rest is restored.
 func TestRecoveryIgnoresThePermissionsOfAnOriginalFile(t *testing.T) {
 	stacks, state := crashApplied(t)
-	revertCompose(t, stacks)
-	chmodStackFile(t, stacks, "compose.yaml", 0o644)
+	revertTail(t, stacks)
+	chmodStackFile(t, stacks, ".env.drydock", 0o644)
 	logs := captureWarnings(t)
 	journalManager(stacks, state)
 	requireRetired(t, state, logs, "journal retired")
-	if got := stackFileMode(t, stacks, "compose.yaml"); got != 0o644 {
+	if got := stackFileMode(t, stacks, ".env.drydock"); got != 0o644 {
 		t.Fatalf("mode = %04o, the file was touched", got)
 	}
 	requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")

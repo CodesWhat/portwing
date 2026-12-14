@@ -448,7 +448,7 @@ func TestRecoverComposeTxnsRetriesAnIncompleteRollback(t *testing.T) {
 	// Crash after every change was applied, then put one file back as it was:
 	// a stack with every file applied rolls forward, a mix is restored.
 	crashAt(t, journalManager(stacks, state), total-2)
-	revertCompose(t, stacks)
+	revertTail(t, stacks)
 
 	// A restore that fails keeps the op dir for the next start.
 	setTxnStep(t, func(string, string) {})

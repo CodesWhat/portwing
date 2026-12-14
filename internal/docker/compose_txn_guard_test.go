@@ -185,7 +185,9 @@ func TestRecoveryTreatsAGuardTimeoutAsPending(t *testing.T) {
 // restored without asking the guard: neither needs it.
 func TestRecoveryAsksTheGuardOnlyBeforeRollingForward(t *testing.T) {
 	_, stacks, state := crashAppliedCompose(t, guardNewCompose, false)
-	writeStackFile(t, stacks, "compose.yaml", guardOldCompose)
+	// The update applies compose.yaml, conf/extra.txt and conf/keep.txt in that
+	// order, so a crash leaves a prefix of them applied.
+	writeStackFile(t, stacks, "conf/keep.txt", "old keep\n")
 	calls := setRecoveryGuard(t, func() error { return nil })
 	recoverGuardStacks(stacks, state)
 	if *calls != 0 {

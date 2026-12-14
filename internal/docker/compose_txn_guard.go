@@ -39,7 +39,7 @@ var recoveryGuard = (*ComposeManager).guardInterrupted
 // without the confinement the operator asked for.
 func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
 	if err := cm.checkSandbox(); err != nil {
-		return fmt.Errorf("the compose input guard could not decide: %s", err)
+		return errors.New("the compose input guard could not decide: " + err.Error())
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), recoveryGuardTimeout)
 	defer cancel()
@@ -86,7 +86,7 @@ func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
 		var refused *composeInputError
 		var failed *composeLoaderError
 		if errors.As(err, &failed) {
-			return fmt.Errorf("the compose input guard could not decide: the compose loader failed: %v", failed.cause)
+			return errors.New("the compose input guard could not decide: the compose loader failed: " + failed.cause.Error())
 		}
 		if !errors.As(err, &refused) {
 			return fmt.Errorf("the compose input guard could not decide: %w", err)

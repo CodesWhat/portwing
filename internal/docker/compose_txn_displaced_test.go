@@ -87,7 +87,7 @@ func requireDisplaced(t *testing.T, stack string, wantDir map[string]string) {
 // restore replaces it: the restored file is in place and the save is beside it.
 func TestRecoveryKeepsAFileSavedBetweenClassifyAndRestore(t *testing.T) {
 	stacks, state := crashApplied(t)
-	revertCompose(t, stacks)
+	revertTail(t, stacks)
 	app := filepath.Join(stacks, "app")
 	workloadSaves(t, app, map[string]string{
 		// A file the update replaced, and one it added and recovery removes.
@@ -140,7 +140,7 @@ func TestRollbackKeepsAFileSavedBeforeItIsReplaced(t *testing.T) {
 func TestRestoreLeavesNoDisplacedEntryWhenNothingChanged(t *testing.T) {
 	t.Run("recovery", func(t *testing.T) {
 		stacks, state := crashApplied(t)
-		revertCompose(t, stacks)
+		revertTail(t, stacks)
 		logs := captureWarnings(t)
 		journalManager(stacks, state)
 		requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
@@ -177,7 +177,7 @@ func TestRestoreLeavesNoDisplacedEntryWhenNothingChanged(t *testing.T) {
 // the restore writes anyway) costs nothing, so nothing is kept.
 func TestRestoreDropsADisplacedEntryHoldingAKnownState(t *testing.T) {
 	stacks, state := crashApplied(t)
-	revertCompose(t, stacks)
+	revertTail(t, stacks)
 	workloadSaves(t, filepath.Join(stacks, "app"), map[string]string{"conf/keep.txt": "old keep\n"})
 	logs := captureWarnings(t)
 	journalManager(stacks, state)
@@ -191,7 +191,7 @@ func TestRestoreDropsADisplacedEntryHoldingAKnownState(t *testing.T) {
 // A directory where a restored file belongs is moved aside too, and kept.
 func TestRestoreKeepsADirectoryThatTookTheFilesName(t *testing.T) {
 	stacks, state := crashApplied(t)
-	revertCompose(t, stacks)
+	revertTail(t, stacks)
 	app := filepath.Join(stacks, "app")
 	setBeforeDisplace(t, func(rel string) {
 		if rel != "conf/keep.txt" {
@@ -269,7 +269,7 @@ func TestRecoveryFinishesAFileMovedAsideBeforeACrash(t *testing.T) {
 
 	t.Run("a replaced file, unchanged", func(t *testing.T) {
 		stacks, state := crashApplied(t)
-		revertCompose(t, stacks)
+		revertTail(t, stacks)
 		crashAfterAside(t, stacks, state, "conf/keep.txt", "")
 		requireNoStackFile(t, stacks, "conf/keep.txt")
 		logs := captureWarnings(t)
@@ -284,7 +284,7 @@ func TestRecoveryFinishesAFileMovedAsideBeforeACrash(t *testing.T) {
 	})
 	t.Run("a replaced file, changed", func(t *testing.T) {
 		stacks, state := crashApplied(t)
-		revertCompose(t, stacks)
+		revertTail(t, stacks)
 		crashAfterAside(t, stacks, state, "conf/keep.txt", "workload save\n")
 		requireNoStackFile(t, stacks, "conf/keep.txt")
 		logs := captureWarnings(t)
@@ -299,7 +299,7 @@ func TestRecoveryFinishesAFileMovedAsideBeforeACrash(t *testing.T) {
 	})
 	t.Run("a removed file, unchanged", func(t *testing.T) {
 		stacks, state := crashApplied(t)
-		revertCompose(t, stacks)
+		revertTail(t, stacks)
 		crashAfterAside(t, stacks, state, "a/b/c.conf", "")
 		logs := captureWarnings(t)
 		journalManager(stacks, state)
@@ -312,7 +312,7 @@ func TestRecoveryFinishesAFileMovedAsideBeforeACrash(t *testing.T) {
 	})
 	t.Run("a removed file, changed", func(t *testing.T) {
 		stacks, state := crashApplied(t)
-		revertCompose(t, stacks)
+		revertTail(t, stacks)
 		crashAfterAside(t, stacks, state, "a/b/c.conf", "workload created\n")
 		logs := captureWarnings(t)
 		journalManager(stacks, state)
@@ -328,7 +328,7 @@ func TestRecoveryFinishesAFileMovedAsideBeforeACrash(t *testing.T) {
 // lists.
 func TestRecoveryLeavesOtherDisplacedLookingNamesAlone(t *testing.T) {
 	stacks, state := crashApplied(t)
-	revertCompose(t, stacks)
+	revertTail(t, stacks)
 	app := filepath.Join(stacks, "app")
 	others := map[string]string{
 		filepath.Join(app, displacedPrefix+"ffffffffffffffff-0"): "another operation\n",
@@ -381,7 +381,7 @@ func setLinkat(t *testing.T, fn func(olddirfd int, oldpath string, newdirfd int,
 // the move aside, and still keeps the save.
 func TestRestoreWithoutHardLinksStillKeepsTheSave(t *testing.T) {
 	stacks, state := crashApplied(t)
-	revertCompose(t, stacks)
+	revertTail(t, stacks)
 	setLinkat(t, func(int, string, int, string, int) error { return unix.EPERM })
 	workloadSaves(t, filepath.Join(stacks, "app"), map[string]string{"conf/keep.txt": "workload save\n"})
 	logs := captureWarnings(t)
@@ -396,7 +396,7 @@ func TestRestoreWithoutHardLinksStillKeepsTheSave(t *testing.T) {
 // back, and leaves the journal for another attempt.
 func TestRestoreThatCantTakeTheNamePutsTheFileBack(t *testing.T) {
 	stacks, state := crashApplied(t)
-	revertCompose(t, stacks)
+	revertTail(t, stacks)
 	calls := 0
 	setLinkat(t, func(od int, op string, nd int, np string, flags int) error {
 		// The first link of the restore finds the name taken, the second fails.
@@ -435,7 +435,7 @@ func TestRestoreThatCantTakeTheNamePutsTheFileBack(t *testing.T) {
 // A name that is taken again each time the file is moved aside is given up on.
 func TestRestoreGivesUpOnAFileThatKeepsComingBack(t *testing.T) {
 	stacks, state := crashApplied(t)
-	revertCompose(t, stacks)
+	revertTail(t, stacks)
 	setLinkat(t, func(od int, op string, nd int, np string, flags int) error {
 		if np == "keep.txt" {
 			return unix.EEXIST
@@ -457,7 +457,7 @@ func TestRestoreGivesUpOnAFileThatKeepsComingBack(t *testing.T) {
 // as "unchanged": the retry puts it back, and the restore then goes through.
 func TestRestoreThatCantPutTheFileBackKeepsTheDisplacedEntry(t *testing.T) {
 	stacks, state := crashApplied(t)
-	revertCompose(t, stacks)
+	revertTail(t, stacks)
 	app := filepath.Join(stacks, "app")
 	calls := 0
 	setLinkat(t, func(od int, op string, nd int, np string, flags int) error {
@@ -502,16 +502,15 @@ func TestRestoreThatCantPutTheFileBackKeepsTheDisplacedEntry(t *testing.T) {
 // not get the applied copy back from the entry.
 func TestRecoveryDoesNotPutBackAnEntryOverAFileDeletedAfterItsRestore(t *testing.T) {
 	stacks, state := crashApplied(t)
-	revertCompose(t, stacks)
-	app := filepath.Join(stacks, "app")
+	revertTail(t, stacks)
 	var order []string
 	setBeforeDisplace(t, func(rel string) { order = append(order, rel) })
 	journalManager(stacks, state)
 	// Run it again from the start, crashing as the restore reaches the file
 	// after conf/keep.txt, which has by then been restored and not settled.
 	stacks, state = crashApplied(t)
-	revertCompose(t, stacks)
-	app = filepath.Join(stacks, "app")
+	revertTail(t, stacks)
+	app := filepath.Join(stacks, "app")
 	after := ""
 	for k, rel := range order {
 		if rel == "conf/keep.txt" && k+1 < len(order) {

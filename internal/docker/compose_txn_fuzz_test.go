@@ -4,6 +4,7 @@ package docker
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,6 +117,11 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 			txnFuzzStackFiles(t, world, stacks, outside, opDir)
 		}
 
+		hole := txnFuzzHasHole(journal, filepath.Join(stacks, "app"))
+		var stackBefore map[string]string
+		if hole {
+			stackBefore = txnFuzzStackTree(t, stacks)
+		}
 		before := txnFuzzSnapshot(t, world, stacks, opDir)
 		cm := &ComposeManager{stacksDir: stacks, txnDir: txnDir}
 		var logs strings.Builder
@@ -125,6 +131,11 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 		slog.SetDefault(prevLog)
 		after := txnFuzzSnapshot(t, world, stacks, opDir)
 		displaced := txnFuzzDisplaced(t, stacks, logs.String(), journal)
+		if hole {
+			if stackAfter := txnFuzzStackTree(t, stacks); !maps.Equal(stackBefore, stackAfter) {
+				t.Fatalf("an applying journal whose applied changes are not a prefix of its order restored files: %v -> %v\njournal: %q", stackBefore, stackAfter, journal)
+			}
+		}
 
 		for path, want := range before {
 			if got, ok := after[path]; !ok {
@@ -194,6 +205,98 @@ func txnFuzzStackFiles(t *testing.T, world, stacks, outside, opDir string) {
 	if err := os.Symlink(outside, filepath.Join(stacks, "app", "escape")); err != nil {
 		t.Skipf("symlinks are not available: %v", err)
 	}
+}
+
+// txnFuzzHasHole reports whether journal is an applying journal that the files
+// below app put in a state its own order can't explain: every file is at its
+// original or its applied content (read here from the bytes the fuzz world
+// stages, not through recovery), and a change that is not applied comes before
+// one that is. Recovery must restore nothing for it. A journal this can't read
+// that way (another owner, a change listed twice, a file in neither state, a
+// backup the world doesn't stage) is not judged.
+func txnFuzzHasHole(journal []byte, app string) bool {
+	var j txnJournal
+	if json.Unmarshal(journal, &j) != nil || j.validate() != nil || j.State != txnApplying || j.Own != "app" || j.Backed == 0 {
+		return false
+	}
+	backups := map[string]string{backupName(1): "old compose\n", backupName(2): "OLD=1\n"}
+	seen := map[string]bool{}
+	notApplied, hole := false, false
+	for _, c := range j.Changes[:j.Backed] {
+		if !c.Hashed || seen[c.Rel] {
+			return false
+		}
+		seen[c.Rel] = true
+		info, err := os.Lstat(filepath.Join(app, filepath.FromSlash(c.Rel)))
+		absent := errors.Is(err, fs.ErrNotExist)
+		if !absent && (err != nil || !info.Mode().IsRegular()) {
+			return false
+		}
+		sum := ""
+		if !absent {
+			data, err := os.ReadFile(filepath.Join(app, filepath.FromSlash(c.Rel)))
+			if err != nil {
+				return false
+			}
+			sum = fmt.Sprintf("%x", sha256.Sum256(data))
+		}
+		isApplied := (c.Staged == "" && absent) || (c.Staged != "" && !absent && sum == c.Applied)
+		isOriginal := false
+		if c.Backup == "" {
+			isOriginal = absent
+		} else if content, ok := backups[c.Backup]; ok {
+			isOriginal = !absent && sum == fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+		} else {
+			return false
+		}
+		switch {
+		case isApplied == isOriginal:
+			if !isApplied {
+				return false
+			}
+			// Both: the change leaves the file as it was and shows nothing.
+		case isApplied:
+			if notApplied {
+				hole = true
+			}
+		default:
+			notApplied = true
+		}
+	}
+	return hole
+}
+
+// txnFuzzStackTree lists the stacks directory without following links: each
+// regular file with its content, each link with its target, each directory.
+func txnFuzzStackTree(t *testing.T, stacks string) map[string]string {
+	t.Helper()
+	got := map[string]string{}
+	err := filepath.WalkDir(stacks, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		switch {
+		case d.IsDir():
+			got[path] = "dir"
+		case d.Type()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			got[path] = "link " + target
+		default:
+			data, err := os.ReadFile(path) //nolint:gosec // G122: the fuzz world is private to the test and nothing writes it while this runs.
+			if err != nil {
+				return err
+			}
+			got[path] = string(data)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
 }
 
 // txnFuzzDisplaced lists the displaced entries below the stacks directory, by
