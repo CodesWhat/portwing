@@ -800,8 +800,7 @@ func (t *stackTxn) plan(files []txnFile) error {
 			c.Applied = hex.EncodeToString(sum[:])
 		}
 		info, err := t.root.Lstat(filepath.Join(t.own, f.rel))
-		switch {
-		case err == nil:
+		if err == nil {
 			if info.IsDir() {
 				return fmt.Errorf("%q is a directory, not a file", f.rel)
 			}
@@ -812,11 +811,11 @@ func (t *stackTxn) plan(files []txnFile) error {
 			if c.Restore, err = t.tempName(f.rel, "r"); err != nil {
 				return err
 			}
-		case errors.Is(err, fs.ErrNotExist):
+		} else if errors.Is(err, fs.ErrNotExist) {
 			if !f.staged {
 				continue
 			}
-		default:
+		} else {
 			return fmt.Errorf("checking %q: %w", f.rel, err)
 		}
 		if f.staged {
@@ -1341,10 +1340,9 @@ func undoTxn(pin *os.File, opDir string, j *txnJournal, verify bool) bool {
 				slog.Error("reading a compose stack file before restoring it failed", "error", applog.Sanitize(err.Error()))
 				return false
 			}
-			switch {
-			case len(plan.changed) > 0:
+			if len(plan.changed) > 0 {
 				warnChangedSince(j.Own, plan.changed)
-			case plan.forward:
+			} else if plan.forward {
 				slog.Warn("compose stack files are at the interrupted update's revision, kept as they are; the containers may need a redeploy", "stack", applog.Sanitize(j.Own))
 			}
 		}
@@ -1480,10 +1478,9 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 				break
 			}
 		}
-		switch {
-		case pos < 0:
+		if pos < 0 {
 			p.changed = append(p.changed, rel)
-		case pos > 0:
+		} else if pos > 0 {
 			// Undoing the first pos changes of the chain leads back to the original.
 			for _, i := range chain[:pos] {
 				p.undo[i] = true
@@ -1493,10 +1490,9 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 			allApplied = false
 		}
 	}
-	switch {
-	case len(p.changed) > 0:
+	if len(p.changed) > 0 {
 		p.undo = make([]bool, j.Backed)
-	case allApplied && j.State != txnRollingBack:
+	} else if allApplied && j.State != txnRollingBack {
 		// A rollback in progress means to restore, so only an update that
 		// may have completed rolls forward.
 		p.undo = make([]bool, j.Backed)
@@ -1997,8 +1993,7 @@ func readJournal(opDir string) ([]byte, error) {
 func (cm *ComposeManager) recoverTxn(opDir string) bool {
 	op := applog.Sanitize(filepath.Base(opDir))
 	lock, err := lockOpDir(opDir)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	if errors.Is(err, fs.ErrNotExist) {
 		cm.clearTxn(opDir)
 		// A temporary name that is gone may have been published under its
 		// final one, by a holder that is still using it.
@@ -2006,14 +2001,16 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 			return cm.recoverTxn(published)
 		}
 		return true
-	case errors.Is(err, errTxnBusy):
+	}
+	if errors.Is(err, errTxnBusy) {
 		slog.Info("compose transaction belongs to a running update, left alone", "op", op)
 		// Its journal can be read without the lock, which tells which stack it
 		// holds, so an update of an overlapping stack waits for it if the
 		// holder is gone by then.
 		cm.noteUnlocked(opDir)
 		return false
-	case err != nil:
+	}
+	if err != nil {
 		slog.Error("compose transaction can't be locked, left alone", "op", op, "error", applog.Sanitize(err.Error()))
 		cm.markTxnUnknown(opDir)
 		return false
@@ -2082,12 +2079,11 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 // journal read without the lock.
 func (cm *ComposeManager) noteUnlocked(opDir string) {
 	j, err := cm.readOwnedJournal(opDir)
-	switch {
-	case err != nil:
+	if err != nil {
 		cm.markTxnUnknown(opDir)
-	case j == nil:
+	} else if j == nil {
 		cm.clearTxn(opDir)
-	default:
+	} else {
 		cm.markTxnPending(j.Own, opDir)
 	}
 }
@@ -2111,15 +2107,15 @@ func publishedOpDir(opDir string) (string, bool) {
 // turned up, and the caller reads it.
 func (cm *ComposeManager) settleJournalless(opDir string) bool {
 	lock, err := lockOpDir(opDir)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	if errors.Is(err, fs.ErrNotExist) {
 		cm.clearTxn(opDir)
 		if published, ok := publishedOpDir(opDir); ok {
 			cm.markTxnUnknown(published)
 			return cm.settleJournalless(published)
 		}
 		return true
-	case err != nil:
+	}
+	if err != nil {
 		return true
 	}
 	defer func() { _ = lock.Close() }()
