@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1058,6 +1059,131 @@ func TestComposeSandbox(t *testing.T) {
 				}
 			})
 		}
+	})
+
+	t.Run("recovery_guard", func(t *testing.T) {
+		// A crash leaves an update's files all applied with the journal still
+		// applying. Recovery runs the compose input guard before it keeps them,
+		// and with COMPOSE_SANDBOX=required that guard loads the project in the
+		// confined child. The manager that recovers is built with the sandbox
+		// active, so the loader is the real Landlock-confined one.
+		const (
+			newYAML = "services:\n  app:\n    image: " + testImage + "\n    labels: [\"rev=new\"]\n" + sandboxStackYAMLTail
+			ctrlOld = "# original\n" + sandboxService
+		)
+		// interrupted leaves an applying journal over a stack whose compose.yaml
+		// is newCompose, and returns the stack, its directory, the stacks
+		// directory and the state directory.
+		interrupted := func(t *testing.T, newCompose func(outside string) string) (c *sandboxCase, rel, dir, state, outside string) {
+			t.Helper()
+			c = w.newCase(t)
+			outside = filepath.Join(c.stacks, c.h.prefix+"-recovery-outside.yaml")
+			writeTestFile(t, outside, "services:\n  x:\n    image: "+testImage+"\n"+sandboxStackYAMLTail)
+			rel, dir = c.stack("recovery", ctrlOld, nil, nil, "")
+			state = t.TempDir()
+			writer := c.h.manager(c.stacks).WithTxnDir(state)
+			files := map[string]string{"compose.yaml": newCompose(filepath.Base(outside)), "conf/extra.txt": "created\n"}
+			if err := docker.InterruptComposeUpdateForTest(writer, rel, files); err != nil {
+				t.Fatalf("applying the update: %v", err)
+			}
+			if got, err := docker.ComposeTxnJournalStateForTest(state); err != nil || got != "applying" {
+				t.Fatalf("journal state = %q, %v, want applying", got, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "conf", "extra.txt")); err != nil {
+				t.Fatalf("the update was not applied: %v", err)
+			}
+			return c, rel, dir, state, outside
+		}
+		// recover is a manager with the sandbox required and active, as the
+		// agent runs, scanning the state directory. Its logs are captured.
+		recoverWith := func(t *testing.T, c *sandboxCase, state string) (*docker.ComposeManager, *bytes.Buffer) {
+			t.Helper()
+			var logs bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+			cm := c.h.manager(c.stacks).WithSandbox(docker.ComposeSandboxRequired)
+			if info, _ := cm.SandboxInfo(); !info.Active {
+				t.Fatalf("the Compose sandbox is not active under COMPOSE_SANDBOX=required: %+v", info)
+			}
+			return cm.WithTxnDir(state), &logs
+		}
+		readFile := func(t *testing.T, path string) string {
+			t.Helper()
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return "<missing>"
+			}
+			return string(b)
+		}
+
+		t.Run("accepted_rolls_forward", func(t *testing.T) {
+			c, _, dir, state, _ := interrupted(t, func(string) string { return newYAML })
+			_, logs := recoverWith(t, c, state)
+			if got := readFile(t, filepath.Join(dir, "compose.yaml")); got != newYAML {
+				t.Fatalf("compose.yaml = %q, want the applied revision kept\n%s", got, logs)
+			}
+			if got := readFile(t, filepath.Join(dir, "conf", "extra.txt")); got != "created\n" {
+				t.Fatalf("conf/extra.txt = %q, want it kept\n%s", got, logs)
+			}
+			if got, err := docker.ComposeTxnJournalStateForTest(state); err != nil || got != "" {
+				t.Fatalf("journal state = %q, %v, want the journal resolved\n%s", got, err, logs)
+			}
+			if !strings.Contains(logs.String(), "kept as they are") || strings.Contains(logs.String(), "refused by the compose input guard") {
+				t.Fatalf("want the revision reported as kept:\n%s", logs)
+			}
+		})
+
+		t.Run("refused_restores", func(t *testing.T) {
+			c, _, dir, state, outside := interrupted(t, func(base string) string {
+				return "include:\n  - ../" + base + "\n" + sandboxService
+			})
+			watch := watchOpens(t, outside)
+			_, logs := recoverWith(t, c, state)
+			if got := readFile(t, filepath.Join(dir, "compose.yaml")); got != ctrlOld {
+				t.Fatalf("compose.yaml = %q, want the original restored\n%s", got, logs)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "conf", "extra.txt")); err == nil {
+				t.Fatalf("conf/extra.txt still exists, want the created file removed\n%s", logs)
+			}
+			if got, err := docker.ComposeTxnJournalStateForTest(state); err != nil || got != "" {
+				t.Fatalf("journal state = %q, %v, want the journal resolved\n%s", got, err, logs)
+			}
+			if !strings.Contains(logs.String(), "refused by the compose input guard") || !strings.Contains(logs.String(), "outside the stack directory") {
+				t.Fatalf("want the refusal logged:\n%s", logs)
+			}
+			// The refusal came from the confined child: the kernel denied the
+			// include before the agent side opened it.
+			if got := watch.drain(); got.opens != 0 || got.accesses != 0 {
+				t.Errorf("the agent side opened or read %s (%d IN_OPEN, %d IN_ACCESS): the confined loader must refuse first", outside, got.opens, got.accesses)
+			}
+		})
+
+		t.Run("loader_failure_stays_pending", func(t *testing.T) {
+			c, _, dir, state, _ := interrupted(t, func(string) string { return newYAML })
+			// The sandbox launches this in place of portwing, and it exits 1 for
+			// compose-load: the loader fails without judging the files.
+			failing, err := exec.LookPath("false")
+			if err != nil {
+				t.Fatalf("no false(1) to stand in for a failing loader: %v", err)
+			}
+			failing, err = filepath.Abs(failing)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restore := docker.SetComposeSandboxExecutableForTest(failing)
+			_, logs := recoverWith(t, c, state)
+			restore()
+			if got, err := docker.ComposeTxnJournalStateForTest(state); err != nil || got != "applying" {
+				t.Fatalf("journal state = %q, %v, want it still applying\n%s", got, err, logs)
+			}
+			if got := readFile(t, filepath.Join(dir, "compose.yaml")); got != newYAML {
+				t.Fatalf("compose.yaml = %q, want the files left as they are\n%s", got, logs)
+			}
+			if strings.Contains(logs.String(), "refused by the compose input guard") {
+				t.Fatalf("a failed loader was reported as a refusal:\n%s", logs)
+			}
+		})
 	})
 
 	t.Run("proc_environ", func(t *testing.T) {
