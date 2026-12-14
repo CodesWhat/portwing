@@ -68,6 +68,9 @@ func outputValue(output, key string) string {
 
 func TestLabelModeRunsARefusedStackByItsLabels(t *testing.T) {
 	cm, stack := refusedStack(t)
+	cm.lister = fakeLister{containers: []ContainerJSON{
+		{Labels: map[string]string{composeProjectLabel: "legacy-app", composeWorkingDirLabel: stack}},
+	}}
 	// Variables that would make Compose load a file or switch project, set on the
 	// agent: none may reach the child.
 	t.Setenv("COMPOSE_FILE", "/tmp/decoy.yaml")
@@ -76,13 +79,12 @@ func TestLabelModeRunsARefusedStackByItsLabels(t *testing.T) {
 	t.Setenv("COMPOSE_PROFILES", "decoy")
 	t.Setenv("COMPOSE_PROJECT_NAME", "decoy")
 
-	want := deriveProjectName("app")
+	want := "legacy-app"
 	cases := []struct {
 		req  ComposeRequest
 		args []string
 	}{
 		{ComposeRequest{Operation: "down"}, []string{"-p", want, "down", "--remove-orphans"}},
-		{ComposeRequest{Operation: "down", RemoveVolumes: true}, []string{"-p", want, "down", "--remove-orphans", "--volumes"}},
 		{ComposeRequest{Operation: "stop", Services: []string{"web"}}, []string{"-p", want, "stop", "web"}},
 		{ComposeRequest{Operation: "start"}, []string{"-p", want, "start"}},
 		{ComposeRequest{Operation: "restart"}, []string{"-p", want, "restart"}},
@@ -259,11 +261,14 @@ func TestLabelModeRefusesAnAmbiguousOrCollidingProject(t *testing.T) {
 			containers: func(string) []ContainerJSON {
 				return []ContainerJSON{{Labels: map[string]string{composeProjectLabel: derived, composeWorkingDirLabel: "/srv/other"}}}
 			},
-			message: "used by another stack",
+			message: "no containers of this stack",
 		},
 		"a project container with no working directory": {
-			containers: func(string) []ContainerJSON {
-				return []ContainerJSON{{Labels: map[string]string{composeProjectLabel: derived}}}
+			containers: func(stack string) []ContainerJSON {
+				return []ContainerJSON{
+					{Labels: map[string]string{composeProjectLabel: derived, composeWorkingDirLabel: stack}},
+					{Labels: map[string]string{composeProjectLabel: derived}},
+				}
 			},
 			message: "used by another stack",
 		},
@@ -306,21 +311,22 @@ func TestLabelProjectName(t *testing.T) {
 		want       string
 		wantErr    string
 	}{
-		{"none gives the derived name", nil, deriveProjectName("team/app"), ""},
-		{"unlabelled containers are ignored", []ContainerJSON{{Labels: nil}, {Labels: map[string]string{"x": "y"}}}, deriveProjectName("team/app"), ""},
+		{"none refuses, no derived name", nil, "", "no containers of this stack"},
+		{"unlabelled containers are ignored", []ContainerJSON{{Labels: nil}, {Labels: map[string]string{"x": "y"}}}, "", "no containers of this stack"},
+		{"the derived name's project in another directory is not picked", []ContainerJSON{labelled(deriveProjectName("team/app"), "/elsewhere")}, "", "no containers of this stack"},
 		{"exact working dir", []ContainerJSON{labelled("proj", real)}, "proj", ""},
 		{"trailing slash", []ContainerJSON{labelled("proj", real+"/")}, "proj", ""},
 		{"dot-dot", []ContainerJSON{labelled("proj", filepath.Join(real, "..", "app"))}, "proj", ""},
 		{"through a symlink", []ContainerJSON{labelled("proj", filepath.Join(link, "app"))}, "proj", ""},
 		{"several containers of one project", []ContainerJSON{labelled("proj", real), labelled("proj", real)}, "proj", ""},
-		{"a sibling with the same basename is not this stack", []ContainerJSON{labelled("app", filepath.Join(root, "real", "other", "app"))}, deriveProjectName("team/app"), ""},
+		{"a sibling with the same basename is not this stack", []ContainerJSON{labelled("app", filepath.Join(root, "real", "other", "app"))}, "", "no containers of this stack"},
 		{"two projects", []ContainerJSON{labelled("a", real), labelled("b", real)}, "", "2 Compose projects"},
 		{"collision", []ContainerJSON{labelled("proj", real), labelled("proj", "/elsewhere")}, "", "used by another stack"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cm := &ComposeManager{lister: fakeLister{containers: tt.containers}}
-			got, err := cm.labelProjectName(t.Context(), "team/app", real)
+			got, err := cm.labelProjectName(t.Context(), real)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tt.wantErr)
@@ -336,18 +342,18 @@ func TestLabelProjectName(t *testing.T) {
 	t.Run("a stack directory that is gone still resolves", func(t *testing.T) {
 		gone := filepath.Join(root, "gone", "app")
 		cm := &ComposeManager{lister: fakeLister{containers: []ContainerJSON{labelled("proj", gone)}}}
-		if got, err := cm.labelProjectName(t.Context(), "gone/app", gone); err != nil || got != "proj" {
+		if got, err := cm.labelProjectName(t.Context(), gone); err != nil || got != "proj" {
 			t.Fatalf("got %q, %v", got, err)
 		}
 	})
 	t.Run("no lister", func(t *testing.T) {
-		if _, err := (&ComposeManager{}).labelProjectName(t.Context(), "team/app", real); err == nil {
+		if _, err := (&ComposeManager{}).labelProjectName(t.Context(), real); err == nil {
 			t.Fatal("a manager that can't list containers must refuse")
 		}
 	})
 	t.Run("lister error", func(t *testing.T) {
 		cm := &ComposeManager{lister: fakeLister{err: errors.New("boom")}}
-		if _, err := cm.labelProjectName(t.Context(), "team/app", real); err == nil {
+		if _, err := cm.labelProjectName(t.Context(), real); err == nil {
 			t.Fatal("expected the listing error")
 		}
 	})
@@ -355,10 +361,10 @@ func TestLabelProjectName(t *testing.T) {
 
 func TestLabelModeEnvAndEligibility(t *testing.T) {
 	env := labelModeEnv([]string{
-		"PATH=/bin", "COMPOSE_FILE=a", "COMPOSE_PATH_SEPARATOR=;", "COMPOSE_ENV_FILES=b",
+		"PATH=/bin", "DOCKER_HOST=unix:///agent.sock", "DOCKER_CONTEXT=agent", "COMPOSE_FILE=a", "COMPOSE_PATH_SEPARATOR=;", "COMPOSE_ENV_FILES=b",
 		"COMPOSE_PROFILES=c", "COMPOSE_PROJECT_NAME=d", "COMPOSE_DISABLE_ENV_FILE=false", "COMPOSE_PARALLEL_LIMIT=2",
 	})
-	if got, want := strings.Join(env, " "), "PATH=/bin COMPOSE_PARALLEL_LIMIT=2 COMPOSE_DISABLE_ENV_FILE=true"; got != want {
+	if got, want := strings.Join(env, " "), "PATH=/bin DOCKER_HOST=unix:///agent.sock DOCKER_CONTEXT=agent COMPOSE_PARALLEL_LIMIT=2 COMPOSE_DISABLE_ENV_FILE=true"; got != want {
 		t.Fatalf("env = %q, want %q", got, want)
 	}
 
@@ -380,6 +386,9 @@ func TestLabelModeEnvAndEligibility(t *testing.T) {
 	}
 	if _, err := cm.commandFor(t.Context(), ComposeRequest{Operation: "down", StackName: "app"}, &composePlan{labelMode: true}); err == nil {
 		t.Fatal("commandFor built a label-mode command with no project")
+	}
+	if _, err := cm.commandFor(t.Context(), ComposeRequest{Operation: "down", StackName: "app", RemoveVolumes: true}, &composePlan{labelMode: true, projectName: "p"}); err == nil {
+		t.Fatal("commandFor built a label-mode down --volumes")
 	}
 }
 
@@ -404,4 +413,106 @@ func TestLabelCwdUnderTheSandboxLivesInTheOperationDir(t *testing.T) {
 	if info, err := os.Stat(cwd); err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("cwd mode = %v, %v", info, err)
 	}
+}
+
+// countingCompose installs a compose binary that records each invocation in a
+// file, returned so a test can prove no process started.
+func countingCompose(t *testing.T, cm *ComposeManager) string {
+	t.Helper()
+	marker := filepath.Join(t.TempDir(), "ran")
+	bin := filepath.Join(t.TempDir(), "counting-compose")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"$@\" >> '"+marker+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cm.composeBin, cm.isV2 = bin, false
+	return marker
+}
+
+// A legacy basename project name shared by two stack directories, where the
+// other stack's containers are gone but its named volumes remain: the container
+// collision check passes, so down --volumes would delete the other stack's
+// volumes. Label mode refuses it before Compose starts.
+func TestLabelModeNeverRemovesVolumes(t *testing.T) {
+	cm, stack := refusedStack(t)
+	// Only this stack has containers in the shared project; the other stack's
+	// volumes carry the same project label but no container lists them.
+	cm.lister = fakeLister{containers: []ContainerJSON{
+		{Labels: map[string]string{composeProjectLabel: "app", composeWorkingDirLabel: stack}},
+	}}
+	marker := countingCompose(t, cm)
+
+	resp, err := cm.Execute(t.Context(), ComposeRequest{Operation: "down", StackName: "app", RemoveVolumes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Success || resp.LabelMode || !strings.Contains(resp.Error, "refusing compose input") || !strings.Contains(resp.Error, "never removes volumes") {
+		t.Fatalf("resp = %+v", resp)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("compose started for a label-mode down --volumes")
+	}
+
+	// Without --volumes the same request runs: down leaves volumes alone.
+	resp, err = cm.Execute(t.Context(), ComposeRequest{Operation: "down", StackName: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Success || !resp.LabelMode {
+		t.Fatalf("down without volumes: resp = %+v", resp)
+	}
+	if out, err := os.ReadFile(marker); err != nil || strings.Contains(string(out), "--volumes") || !strings.Contains(string(out), "-p app down --remove-orphans") {
+		t.Fatalf("compose ran %q, %v", out, err)
+	}
+}
+
+// A refused stack deployed under a top-level name: has containers labelled with
+// that name. With none left there is nothing to find it by, and the name
+// Portwing would derive for the directory is a guess that is either wrong or
+// another project's. Label mode refuses instead of running under it.
+func TestLabelModeDoesNotGuessTheProjectName(t *testing.T) {
+	t.Run("no containers refuses even when the derived name is free", func(t *testing.T) {
+		cm, _ := refusedStack(t)
+		marker := countingCompose(t, cm)
+		resp, err := cm.Execute(t.Context(), ComposeRequest{Operation: "down", StackName: "app"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Success || resp.LabelMode || !strings.Contains(resp.Error, "no containers of this stack were found") {
+			t.Fatalf("resp = %+v", resp)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatal("compose started with no containers to act on")
+		}
+	})
+	t.Run("an unrelated project with the derived name is not touched", func(t *testing.T) {
+		cm, _ := refusedStack(t)
+		cm.lister = fakeLister{containers: []ContainerJSON{
+			{Labels: map[string]string{composeProjectLabel: deriveProjectName("app"), composeWorkingDirLabel: "/srv/unrelated"}},
+		}}
+		marker := countingCompose(t, cm)
+		resp, err := cm.Execute(t.Context(), ComposeRequest{Operation: "down", StackName: "app"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Success || resp.LabelMode || !strings.Contains(resp.Error, "no containers of this stack were found") {
+			t.Fatalf("resp = %+v", resp)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatal("compose started against another stack's project")
+		}
+	})
+	t.Run("a custom top-level name comes from the labels", func(t *testing.T) {
+		cm, stack := refusedStack(t)
+		cm.lister = fakeLister{containers: []ContainerJSON{
+			{Labels: map[string]string{composeProjectLabel: "custom-name", composeWorkingDirLabel: stack}},
+		}}
+		resp, err := cm.Execute(t.Context(), ComposeRequest{Operation: "ps", StackName: "app"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := argLines(resp.Output)
+		if !resp.Success || !resp.LabelMode || len(got) < 2 || got[0] != "-p" || got[1] != "custom-name" || got[1] == deriveProjectName("app") {
+			t.Fatalf("resp = %+v, argv %q", resp, got)
+		}
+	})
 }

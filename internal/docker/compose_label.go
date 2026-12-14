@@ -90,12 +90,13 @@ func workingDirIs(label, want, wantResolved string) bool {
 
 // labelProjectName works out the -p value for a stack by what the daemon
 // knows, never by reading the stack's files. It is the project of the containers
-// whose working_dir label is the stack directory; with none, the name Portwing
-// derives for the stack, which still finds leftover networks and volumes by
-// label. It refuses when the stack's containers belong to more than one project,
-// and when any container of the chosen project belongs to a different directory,
-// so a request can't act on another stack's project.
-func (cm *ComposeManager) labelProjectName(ctx context.Context, stackDir, projectDir string) (string, error) {
+// whose working_dir label is the stack directory. With none it refuses: a name
+// derived from the directory is only a guess, wrong for a stack deployed under a
+// top-level `name:` and possibly another project's, so there is nothing safe to act
+// on. It also refuses when the stack's containers belong to more than one
+// project, and when any container of the chosen project belongs to a different
+// directory, so a request can't act on another stack's project.
+func (cm *ComposeManager) labelProjectName(ctx context.Context, projectDir string) (string, error) {
 	if cm.lister == nil {
 		return "", errors.New("the stack's containers can't be listed to check the project name")
 	}
@@ -116,7 +117,7 @@ func (cm *ComposeManager) labelProjectName(ctx context.Context, stackDir, projec
 	var name string
 	switch len(projects) {
 	case 0:
-		name = deriveProjectName(stackDir)
+		return "", errors.New("no containers of this stack were found, so there is nothing to act on by label")
 	case 1:
 		for p := range projects {
 			name = p
@@ -140,7 +141,15 @@ func (cm *ComposeManager) labelProjectName(ctx context.Context, stackDir, projec
 // private directory the child runs in, so there is no compose.yaml or .env for it
 // to find. refused is the guard's refusal that this stands in for.
 func (cm *ComposeManager) labelModePlan(ctx context.Context, req ComposeRequest, refused *composeInputError, projectDir, cwd string) (*composePlan, error) {
-	name, err := cm.labelProjectName(ctx, effectiveStackDir(req), projectDir)
+	// Label mode never removes volumes. down --volumes deletes every volume
+	// labelled with the project, and a project name shared with another stack
+	// directory would take that stack's data. The collision check below only sees
+	// containers, so volumes the other stack kept after its containers went are
+	// invisible to it. Without --volumes down leaves volumes alone.
+	if req.RemoveVolumes {
+		return nil, errors.New("label mode never removes volumes; fix the compose file the guard refused and run down with volumes again")
+	}
+	name, err := cm.labelProjectName(ctx, projectDir)
 	if err != nil {
 		return nil, err
 	}
