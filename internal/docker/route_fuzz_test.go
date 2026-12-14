@@ -13,7 +13,7 @@ import (
 // name, and (?s) so the name may span a newline, which IsResourceRoute
 // over-matches in the safe direction.
 func resourceRouteRef(resource, action string) *regexp.Regexp {
-	return regexp.MustCompile(`(?s)^(?:/v[0-9.]+)?/` + regexp.QuoteMeta(resource) + `/.+/` + regexp.QuoteMeta(action) + `$`)
+	return regexp.MustCompile(`(?s)^(?:/v[0-9.]+|/v[0-9][0-9A-Za-z.-]*)?/` + regexp.QuoteMeta(resource) + `/.+/` + regexp.QuoteMeta(action) + `$`)
 }
 
 // FuzzIsResourceRoute checks IsResourceRoute and Route.Name against the
