@@ -451,3 +451,107 @@ func TestRestoreGivesUpOnAFileThatKeepsComingBack(t *testing.T) {
 		t.Fatalf("op dirs = %v, want the pending one", opDirs(t, state))
 	}
 }
+
+// A restore that can't take the name, whose put-back fails too, leaves the
+// file's only copy as the displaced entry. Settling the pass must not delete it
+// as "unchanged": the retry puts it back, and the restore then goes through.
+func TestRestoreThatCantPutTheFileBackKeepsTheDisplacedEntry(t *testing.T) {
+	stacks, state := crashApplied(t)
+	revertCompose(t, stacks)
+	app := filepath.Join(stacks, "app")
+	calls := 0
+	setLinkat(t, func(od int, op string, nd int, np string, flags int) error {
+		// The restore finds the name taken, then every link of keep.txt fails,
+		// the put-back included.
+		if np == "keep.txt" {
+			calls++
+			if calls == 1 {
+				return unix.EEXIST
+			}
+			return unix.EIO
+		}
+		return unix.Linkat(od, op, nd, np, flags)
+	})
+	logs := captureWarnings(t)
+	journalManager(stacks, state)
+	if !strings.Contains(logs.String(), "restoring a compose stack file failed") {
+		t.Fatalf("no failure logged:\n%s", logs)
+	}
+	if len(opDirs(t, state)) != 1 {
+		t.Fatalf("op dirs = %v, want the pending one", opDirs(t, state))
+	}
+	// The applied copy is the displaced entry, and nothing else holds it.
+	requireNoStackFile(t, stacks, "conf/keep.txt")
+	requireDisplaced(t, app, map[string]string{"conf": "new keep\n"})
+
+	// With links working again the retry finds the entry, puts it back, and
+	// restores the file.
+	setLinkat(t, unix.Linkat)
+	logs = captureWarnings(t)
+	journalManager(stacks, state)
+	requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
+	requireStackFile(t, stacks, "compose.yaml", "old compose\n")
+	if got := displacedIn(t, app); len(got) != 0 {
+		t.Fatalf("displaced entries = %v", got)
+	}
+	requireRetired(t, state, logs)
+}
+
+// A crash after the restored file was linked in, before the displaced entry
+// was settled, and then the workload deletes the restored file: the stack must
+// not get the applied copy back from the entry.
+func TestRecoveryDoesNotPutBackAnEntryOverAFileDeletedAfterItsRestore(t *testing.T) {
+	stacks, state := crashApplied(t)
+	revertCompose(t, stacks)
+	app := filepath.Join(stacks, "app")
+	var order []string
+	setBeforeDisplace(t, func(rel string) { order = append(order, rel) })
+	journalManager(stacks, state)
+	// Run it again from the start, crashing as the restore reaches the file
+	// after conf/keep.txt, which has by then been restored and not settled.
+	stacks, state = crashApplied(t)
+	revertCompose(t, stacks)
+	app = filepath.Join(stacks, "app")
+	after := ""
+	for k, rel := range order {
+		if rel == "conf/keep.txt" && k+1 < len(order) {
+			after = order[k+1]
+		}
+	}
+	if after == "" {
+		t.Skipf("nothing is restored after conf/keep.txt: %v", order)
+	}
+	setBeforeDisplace(t, func(rel string) {
+		if rel == after {
+			panic(txnCrash{})
+		}
+	})
+	func() {
+		defer func() {
+			if _, ok := recover().(txnCrash); !ok {
+				t.Fatal("recovery did not reach the next file")
+			}
+		}()
+		journalManager(stacks, state)
+	}()
+	setBeforeDisplace(t, func(string) {})
+	requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
+	kept := false
+	for rel, data := range displacedIn(t, app) {
+		kept = kept || (filepath.Dir(rel) == "conf" && data == "new keep\n")
+	}
+	if !kept {
+		t.Fatalf("no displaced entry holds the applied conf/keep.txt: %v", displacedIn(t, app))
+	}
+
+	// The workload removes the restored file.
+	if err := os.Remove(filepath.Join(app, "conf", "keep.txt")); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureWarnings(t)
+	journalManager(stacks, state)
+	requireNoStackFile(t, stacks, "conf/keep.txt")
+	if strings.Contains(logs.String(), "kept as they are") {
+		t.Fatalf("the stack was rolled forward:\n%s", logs)
+	}
+}

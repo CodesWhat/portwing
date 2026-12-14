@@ -53,6 +53,13 @@ var txnBeforeDisplace = func(rel string) {}
 // fail it the way a filesystem without hard links does.
 var txnLinkat = unix.Linkat
 
+// errDisplacedStranded marks a failed restore that left the file's displaced
+// entry beside an absent name: neither the restored file nor the put-back could
+// take the name. The restore temp file then stays, because recovery uses it as
+// the evidence that the restored file was never put in place (see
+// restoreStranded).
+var errDisplacedStranded = errors.New("the displaced entry could not be put back")
+
 func displacedName(opID string, n int) string {
 	return displacedPrefix + opID + "-" + strconv.Itoa(n)
 }
@@ -132,12 +139,17 @@ type displacer struct {
 	chains map[string]chainStates
 	// dirs are the directories (below the stack) something was displaced into.
 	dirs map[string]bool
+	// failed are the changes whose restore or removal failed in this pass. An
+	// entry displaced for one of them can be the only copy of the file (the
+	// restore took the name away and neither the restored file nor the put-back
+	// could take it), so settle keeps it, for the retry to put back.
+	failed map[int]bool
 }
 
 func newDisplacer(pin *os.File, opDir string, j *txnJournal) *displacer {
 	return &displacer{
 		pin: pin, opDir: opDir, opID: filepath.Base(opDir), j: j,
-		chains: map[string]chainStates{}, dirs: map[string]bool{},
+		chains: map[string]chainStates{}, dirs: map[string]bool{}, failed: map[int]bool{},
 	}
 }
 
@@ -229,7 +241,9 @@ func (d *displacer) place(rdir dirRef, rname string, tdir dirRef, dirRel, tname 
 	last := ""
 	fail := func(err error) error {
 		if last != "" {
-			_ = undisplace(tdir, last, tname)
+			if uerr := undisplace(tdir, last, tname); uerr != nil {
+				return fmt.Errorf("%w (%w): %w", errDisplacedStranded, uerr, err)
+			}
 		}
 		return err
 	}
@@ -340,6 +354,13 @@ func (d *displacer) listDisplaced(dirRel string) ([]string, error) {
 // is still beside it. Recovery then classifies the file as it was before the
 // move. A file the update removed is meant to be absent, and its displaced
 // entry is only settled.
+//
+// The restored file is linked in and only then is its restore temp file
+// unlinked, and a failed restore that left an entry stranded keeps the temp
+// file. So an absent temp file means the restored file was put in place and
+// the name was emptied afterwards, by the workload: the entry is not put back,
+// which would bring back the applied copy the operator or workload deleted.
+// What is left is the two system calls between the link and the unlink.
 func (d *displacer) restoreStranded() bool {
 	ok := true
 	for _, dirRel := range d.changeDirs() {
@@ -366,12 +387,41 @@ func (d *displacer) restoreStranded() bool {
 			if c.Backup == "" {
 				continue
 			}
+			placed, err := d.restoreTempGone(c)
+			if err != nil {
+				slog.Error("checking a compose restore temp file failed, the journal stays pending", "file", boundLog(c.Rel, logNameBytes), "error", applog.Sanitize(err.Error()))
+				ok = false
+				continue
+			}
+			if placed {
+				// Settled with the rest: unchanged and it goes, changed and it
+				// stays beside the file, named in a warning.
+				continue
+			}
 			if !d.putBack(dirRel, name, filepath.Base(c.Rel)) {
 				ok = false
 			}
 		}
 	}
 	return ok
+}
+
+// restoreTempGone reports whether the change's restore temp file is absent.
+func (d *displacer) restoreTempGone(c stackChange) (bool, error) {
+	ref, err := walkDir(d.pin, filepath.Dir(c.Restore), false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer ref.close()
+	var st unix.Stat_t
+	err = unix.Fstatat(ref.fd, filepath.Base(c.Restore), &st, unix.AT_SYMLINK_NOFOLLOW)
+	if errors.Is(err, unix.ENOENT) {
+		return true, nil
+	}
+	return false, err
 }
 
 // putBack moves a displaced entry back to name when name is absent.
@@ -436,11 +486,16 @@ func (d *displacer) settle(all bool) bool {
 }
 
 // settleOne removes a displaced entry that still holds one of the states the
-// journal knows for its file, and keeps and reports any other.
+// journal knows for its file, and keeps and reports any other. An entry of a
+// change whose restore failed in this pass stays whatever it holds: the file
+// may be missing, and the next recovery puts the entry back (restoreStranded).
 func (d *displacer) settleOne(dirRel, name string) bool {
 	n, _ := parseDisplaced(d.opID, name)
 	i := n % displacedStride
 	if i >= d.j.Backed || filepath.Dir(d.j.Changes[i].Rel) != dirRel {
+		return true
+	}
+	if d.failed[i] {
 		return true
 	}
 	rel := d.j.Changes[i].Rel

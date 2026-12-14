@@ -1554,13 +1554,13 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool, gate fu
 			if c.Backup == "" {
 				if err := d.remove(i, c); !gone(err) {
 					slog.Error("removing a compose stack file failed", "file", applog.Sanitize(c.Rel), "error", applog.Sanitize(err.Error()))
-					ok = false
+					ok, d.failed[i] = false, true
 				}
 				continue
 			}
 			if err := restoreBackupVia(pin, opDir, c, d, i); err != nil {
 				slog.Error("restoring a compose stack file failed", "file", applog.Sanitize(c.Rel), "error", applog.Sanitize(err.Error()))
-				ok = false
+				ok, d.failed[i] = false, true
 			}
 		}
 		// What the restore moved aside is compared now, before the temp files
@@ -1569,9 +1569,11 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool, gate fu
 		if !d.settle(verify) {
 			ok = false
 		}
-		for _, c := range j.Changes {
+		for i, c := range j.Changes {
 			for _, tmp := range []string{c.Staged, c.Restore} {
-				if tmp == "" {
+				// The restore temp file of a change whose restore failed stays: it
+				// says the restored file was never put in place.
+				if tmp == "" || (tmp == c.Restore && d.failed[i]) {
 					continue
 				}
 				if err := unlinkPinned(pin, tmp); !gone(err) {
@@ -1985,7 +1987,9 @@ func restoreBackupVia(pin *os.File, opDir string, c stackChange, d *displacer, i
 	}
 	if d != nil {
 		if err := d.place(rdir, rname, tdir, filepath.Dir(c.Rel), filepath.Base(c.Rel), i); err != nil {
-			_ = unix.Unlinkat(rdir.fd, rname, 0)
+			if !errors.Is(err, errDisplacedStranded) {
+				_ = unix.Unlinkat(rdir.fd, rname, 0)
+			}
 			return err
 		}
 		return nil
