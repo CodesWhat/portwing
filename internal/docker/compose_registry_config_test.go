@@ -67,7 +67,7 @@ func TestNewRegistryConfigDir_KeepsOtherHelpersAndDropsSuppliedRegistry(t *testi
 	opDir := writeOperatorConfig(t, operatorConfigFixture)
 	before := mustReadFile(t, filepath.Join(opDir, "config.json"))
 
-	dir, cleanup, err := newRegistryConfigDir(opDir, "https://reg.example.com")
+	dir, cleanup, err := newRegistryConfigDir(t.TempDir(), opDir, "https://reg.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestNewRegistryConfigDir_DockerHubAliasesAreOneRegistry(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	opDir := writeOperatorConfig(t, `{"credHelpers":{"https://index.docker.io/v1/":"hub-helper","ghcr.io":"gh-helper"}}`)
 
-	dir, cleanup, err := newRegistryConfigDir(opDir, "docker.io")
+	dir, cleanup, err := newRegistryConfigDir(t.TempDir(), opDir, "docker.io")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestNewRegistryConfigDir_NullCredHelpersWithCredsStore(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	opDir := writeOperatorConfig(t, `{"credsStore":"operator-store","credHelpers":null,"auths":null}`)
 
-	dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com")
+	dir, cleanup, err := newRegistryConfigDir(t.TempDir(), opDir, "reg.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestNewRegistryConfigDir_NullCredHelpersWithCredsStore(t *testing.T) {
 func TestNewRegistryConfigDir_NoOperatorConfig(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	t.Setenv("PATH", t.TempDir()) // no host credential helper to auto-detect
-	dir, cleanup, err := newRegistryConfigDir(filepath.Join(t.TempDir(), "absent"), "reg.example.com")
+	dir, cleanup, err := newRegistryConfigDir(t.TempDir(), filepath.Join(t.TempDir(), "absent"), "reg.example.com")
 	if err != nil {
 		t.Fatalf("missing operator config must not be an error: %v", err)
 	}
@@ -195,7 +195,7 @@ func TestNewRegistryConfigDir_FileStoreOverrideWithoutCredsStore(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			opDir := writeOperatorConfig(t, body)
-			dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com")
+			dir, cleanup, err := newRegistryConfigDir(t.TempDir(), opDir, "reg.example.com")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -221,7 +221,7 @@ func TestNewRegistryConfigDir_MalformedOperatorConfigLeavesNothingBehind(t *test
 	t.Setenv("TMPDIR", tmp)
 	opDir := writeOperatorConfig(t, `{"credHelpers": [`)
 
-	if _, _, err := newRegistryConfigDir(opDir, "reg.example.com"); err == nil {
+	if _, _, err := newRegistryConfigDir(t.TempDir(), opDir, "reg.example.com"); err == nil {
 		t.Fatal("expected an error for a malformed operator config")
 	}
 	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
@@ -235,7 +235,7 @@ func TestNewRegistryConfigDir_LinksOperatorCLIPlugins(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(opDir, "cli-plugins"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com")
+	dir, cleanup, err := newRegistryConfigDir(t.TempDir(), opDir, "reg.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +373,7 @@ func TestExecute_ConcurrentRegistryLoginsAreIsolated(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(opDir, "logins")); !os.IsNotExist(err) {
 		t.Errorf("a login was written into the operator's config dir (err %v)", err)
 	}
-	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+	if entries := scratchLeftovers(tmp); len(entries) != 0 {
 		t.Errorf("request config dirs left behind: %v", entries)
 	}
 }
@@ -404,7 +404,7 @@ func TestExecute_RegistryConfigRemovedOnEveryExit(t *testing.T) {
 			if wantOK := tc.loginExit == "0" && tc.composeExit == "0"; resp.Success != wantOK {
 				t.Fatalf("response = %+v, want success=%v", resp, wantOK)
 			}
-			if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+			if entries := scratchLeftovers(tmp); len(entries) != 0 {
 				t.Errorf("request config dir left behind: %v", entries)
 			}
 		})
@@ -434,7 +434,7 @@ func TestExecute_RegistryConfigRemovedOnCancel(t *testing.T) {
 	if resp.Success {
 		t.Fatalf("response = %+v, want a cancelled request to fail", resp)
 	}
-	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+	if entries := scratchLeftovers(tmp); len(entries) != 0 {
 		t.Errorf("request config dir left behind: %v", entries)
 	}
 }
@@ -489,7 +489,7 @@ func TestExecute_NoCredsStoreStillForcesFileStore(t *testing.T) {
 	if got, ok := cfg.CredHelpers["reg.example.com"]; !ok || got != "" {
 		t.Errorf("credHelpers[reg.example.com] = %q (present %v), want an empty file-store override", got, ok)
 	}
-	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+	if entries := scratchLeftovers(tmp); len(entries) != 0 {
 		t.Errorf("request config dir left behind: %v", entries)
 	}
 }
@@ -549,7 +549,7 @@ func TestNewRegistryConfigDir_OverrideKeysComeFromNormalizedServer(t *testing.T)
 	} {
 		t.Run(tc.server, func(t *testing.T) {
 			opDir := writeOperatorConfig(t, tc.operatorBody)
-			dir, cleanup, err := newRegistryConfigDir(opDir, tc.server)
+			dir, cleanup, err := newRegistryConfigDir(t.TempDir(), opDir, tc.server)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -769,7 +769,7 @@ func TestNewRegistryConfigDir_CredentialFieldVariantsAreMergedAndCanonical(t *te
   "Proxies": {"default": {"httpProxy": "http://proxy.internal:3128"}}
 }`)
 
-	dir, cleanup, err := newRegistryConfigDir(opDir, "reg.example.com")
+	dir, cleanup, err := newRegistryConfigDir(t.TempDir(), opDir, "reg.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -863,7 +863,7 @@ func TestNewRegistryConfigDir_HubLoginWritesNoPreloadedAuth(t *testing.T) {
   "credHelpers": {"registry-1.docker.io": "operator-helper"}
 }`)
 
-	dir, cleanup, err := newRegistryConfigDir(opDir, "registry-1.docker.io")
+	dir, cleanup, err := newRegistryConfigDir(t.TempDir(), opDir, "registry-1.docker.io")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -885,7 +885,7 @@ func TestNewRegistryConfigDir_HubLoginWritesNoPreloadedAuth(t *testing.T) {
 
 func TestNewRegistryConfigDir_NonHubLoginWritesNoPreloadedAuth(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
-	dir, cleanup, err := newRegistryConfigDir(writeOperatorConfig(t, `{}`), "reg.example.com")
+	dir, cleanup, err := newRegistryConfigDir(t.TempDir(), writeOperatorConfig(t, `{}`), "reg.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1055,7 +1055,7 @@ func TestNewRegistryConfigDir_KeepsDetectedHostCredentialHelper(t *testing.T) {
 			want := wantDetectedStore(t, withPass)
 			fakeCredHelperPath(t, platformHelperBinary(withPass)...)
 
-			dir, cleanup, err := newRegistryConfigDir(writeOperatorConfig(t, `{}`), "reg.example.com")
+			dir, cleanup, err := newRegistryConfigDir(t.TempDir(), writeOperatorConfig(t, `{}`), "reg.example.com")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1091,7 +1091,7 @@ func TestNewRegistryConfigDir_NoDetectedStoreWhenHelperMissingOrConfigured(t *te
 	} {
 		t.Run(name, func(t *testing.T) {
 			fakeCredHelperPath(t, tc.binaries...)
-			dir, cleanup, err := newRegistryConfigDir(writeOperatorConfig(t, tc.body), "reg.example.com")
+			dir, cleanup, err := newRegistryConfigDir(t.TempDir(), writeOperatorConfig(t, tc.body), "reg.example.com")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1398,7 +1398,7 @@ func TestRegistryHostSpellings(t *testing.T) {
 
 func TestNewRegistryConfigDir_HostSpellingsGetThePin(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
-	dir, cleanup, err := newRegistryConfigDir(writeOperatorConfig(t, `{"credsStore":"s"}`), "reg.example.com", "Reg.Example.COM", "Other.Example.COM")
+	dir, cleanup, err := newRegistryConfigDir(t.TempDir(), writeOperatorConfig(t, `{"credsStore":"s"}`), "reg.example.com", "Reg.Example.COM", "Other.Example.COM")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1519,4 +1519,12 @@ func TestStackRegistryTexts(t *testing.T) {
 			t.Fatalf("texts = %q, want %q", joined, want)
 		}
 	})
+}
+
+// scratchLeftovers lists what is left in the private scratch root under the
+// temp dir tmp once a request is done. The root itself stays, empty: request
+// registry configs are created inside it.
+func scratchLeftovers(tmp string) []os.DirEntry {
+	entries, _ := os.ReadDir(filepath.Join(tmp, composeScratchDir))
+	return entries
 }

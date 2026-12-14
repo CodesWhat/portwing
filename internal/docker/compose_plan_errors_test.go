@@ -57,7 +57,8 @@ func TestComposeGuardRejectsInvalidDirectories(t *testing.T) {
 
 func TestComposeGuardProjectNameFailure(t *testing.T) {
 	cm, stack, _ := guardFixture(t, "services: {}\n", nil)
-	plan, err := cm.guardComposeInputs(t.Context(), guardReq(), cm.buildEnv(), func(dir string, files []string) (string, error) {
+	plan, err := cm.guardComposeInputsPinned(t.Context(), guardReq(), cm.buildEnv(), nil, func(g *composeGuard, files []string) (string, error) {
+		dir := g.real
 		if dir != stack || len(files) != 1 {
 			t.Fatalf("unexpected project inputs %q, %v", dir, files)
 		}

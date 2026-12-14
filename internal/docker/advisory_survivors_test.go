@@ -185,7 +185,7 @@ func TestResponseLogFormatRejectsOverflowedVersionParts(t *testing.T) {
 // compose_registry_config.go:441:4, which stops at the first unrelated one.
 func TestNewRegistryConfigDir_SpellingsAfterAnUnrelatedOneStillGetThePin(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
-	dir, cleanup, err := newRegistryConfigDir(writeOperatorConfig(t, `{"credsStore":"s"}`), "reg.example.com", "Other.Example.COM", "Reg.Example.COM")
+	dir, cleanup, err := newRegistryConfigDir(t.TempDir(), writeOperatorConfig(t, `{"credsStore":"s"}`), "reg.example.com", "Other.Example.COM", "Reg.Example.COM")
 	if err != nil {
 		t.Fatal(err)
 	}

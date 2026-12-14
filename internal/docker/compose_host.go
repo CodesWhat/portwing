@@ -65,11 +65,12 @@ const maxDockerConfigBytes = 1 << 20
 // version after the executable was replaced.
 const composeVersionProbeTimeout = 10 * time.Second
 
-// composeVersionProbe runs the Compose version subcommand. A variable so
-// tests can stub it.
-var composeVersionProbe = func(ctx context.Context, executable string, args ...string) (string, error) {
+// composeVersionProbe runs a trusted Compose version command in the child environment.
+var composeVersionProbe = func(ctx context.Context, executable string, env []string, args ...string) (string, error) {
 	// #nosec G204 -- the caller checks local executable trust and passes fixed version arguments.
-	out, err := exec.CommandContext(ctx, executable, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
 
@@ -127,17 +128,25 @@ var composeSystemPluginDirs = []string{
 // extra dir is relative (the CLI would resolve it against its working
 // directory). Callers treat that as unknown rather than guess.
 func composePluginDirs(configDir string) (dirs []string, ok bool) {
+	dirs, err := composePluginDirsFor(configDir)
+	return dirs, err == nil
+}
+
+// composePluginDirsFor is composePluginDirs with the reason the order is
+// unknown, an error wrapping errPluginOrderUnknown.
+func composePluginDirsFor(configDir string) ([]string, error) {
+	var dirs []string
 	if configDir == "" {
 		configDir = operatorDockerConfigDir()
 	}
 	if configDir != "" {
 		extras, err := cliPluginsExtraDirs(configDir)
 		if err != nil {
-			return nil, false
+			return nil, fmt.Errorf("%w: %s can't be read: %w", errPluginOrderUnknown, filepath.Join(configDir, "config.json"), err)
 		}
 		for _, d := range extras {
 			if !filepath.IsAbs(d) {
-				return nil, false
+				return nil, fmt.Errorf("%w: cliPluginsExtraDirs entry %q is relative", errPluginOrderUnknown, d)
 			}
 			dirs = append(dirs, d)
 		}
@@ -146,7 +155,7 @@ func composePluginDirs(configDir string) (dirs []string, ok bool) {
 	for _, d := range composeSystemPluginDirs {
 		dirs = append(dirs, onSystemRoot(d))
 	}
-	return dirs, true
+	return dirs, nil
 }
 
 // openRegularFile opens path for reading without blocking and checks the
@@ -227,9 +236,10 @@ func cliPluginsExtraDirs(configDir string) ([]string, error) {
 }
 
 // composePluginPaths lists where the docker CLI looks for the compose plugin,
-// in its search order. It is empty when the order is unknown.
-func composePluginPaths() []string {
-	dirs, ok := composePluginDirs("")
+// in its search order, for the Docker config dir configDir ("" for the
+// environment's). It is empty when the order is unknown.
+func composePluginPaths(configDir string) []string {
+	dirs, ok := composePluginDirs(configDir)
 	if !ok {
 		return nil
 	}
@@ -287,24 +297,25 @@ func openComposeBinary(path string) (*composeBinary, error) {
 func (cm *ComposeManager) selectComposeBinary() *composeBinary {
 	var candidates []string
 	if cm.composeBin == "docker" {
-		candidates = composePluginPaths()
+		candidates = composePluginPaths(cm.dockerConfigDir())
 	} else if p, err := exec.LookPath(cm.composeBin); err == nil {
 		candidates = []string{p}
 	}
 	for _, c := range candidates {
 		resolved, err := filepath.EvalSymlinks(c)
 		if err != nil {
-			// Not there (or a dangling link): docker moves to the next dir. Any
-			// other failure (a link loop, a denied directory) leaves it unknown
-			// what docker would pick, so the selection is ambiguous.
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			// Not there (or a dangling link): docker moves to the next dir, and
+			// only for that error. Any other failure (a link loop, a denied
+			// directory, a path through a file) leaves it unknown what docker
+			// would pick, so the selection is ambiguous.
+			if os.IsNotExist(err) {
 				continue
 			}
 			return nil
 		}
 		bin, err := openComposeBinary(resolved)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
+			if os.IsNotExist(err) {
 				continue
 			}
 			return nil
@@ -391,15 +402,23 @@ func (cm *ComposeManager) hostForLocked(bin *composeBinary) ComposeHost {
 	if cm.versionIDSet && cm.versionID != id {
 		cm.composeVersion = ""
 		if bin != nil && cm.checkExecTrust() == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), composeVersionProbeTimeout)
 			executable, args := bin.id.path, []string{"version"}
+			var launchErr error
 			if cm.composeBin == "docker" {
-				executable, args = "docker", []string{"compose", "version"}
+				executable, _, launchErr = cm.dockerLaunchPath()
+				if executable == "" {
+					executable = "docker"
+				}
+				args = []string{"compose", "version"}
 			}
-			if out, err := composeVersionProbe(ctx, executable, args...); err == nil {
-				cm.composeVersion = parseComposeVersion(out)
+			if launchErr == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), composeVersionProbeTimeout)
+				out, err := composeVersionProbe(ctx, executable, cm.probeEnv(), args...)
+				cancel()
+				if err == nil {
+					cm.composeVersion = parseComposeVersion(out)
+				}
 			}
-			cancel()
 		}
 		cm.versionID = id
 	}
@@ -549,20 +568,30 @@ func (cm *ComposeManager) stackControlled(path string) bool {
 // and cli-plugins), every cliPluginsExtraDirs entry, and each docker-compose or
 // docker-buildx plugin candidate those directories name. Each is checked as
 // written and after its links are followed. It returns why one is
-// stack-controlled, or "" when none is. It runs before the first subprocess so
-// an executable a stack can replace never runs.
+// stack-controlled, or why the plugin search order can't be determined (a
+// relative cliPluginsExtraDirs entry, a config.json that can't be read or
+// parsed, a relative PATH entry for docker): an order nobody can vouch for is a
+// refusal too. It returns "" when none is. It runs before the first subprocess
+// so an executable a stack can replace never runs.
 func (cm *ComposeManager) execTrustProblem() string {
 	for _, name := range []string{"docker", "docker-compose"} {
-		if p, err := exec.LookPath(name); err == nil && cm.stackControlled(p) {
+		p, err := exec.LookPath(name)
+		if err != nil {
+			if errors.Is(err, exec.ErrDot) {
+				return fmt.Sprintf("%s resolves through a relative PATH entry (%s)", name, p)
+			}
+			continue
+		}
+		if cm.stackControlled(p) {
 			return fmt.Sprintf("%s resolves under STACKS_DIR (%s)", name, p)
 		}
 	}
-	if cfg := operatorDockerConfigDir(); cfg != "" && cm.stackControlled(cfg) {
-		return fmt.Sprintf("the Docker config dir %s is under STACKS_DIR", cfg)
+	if reason := cm.configTrustProblem(); reason != "" {
+		return reason
 	}
-	dirs, ok := composePluginDirs("")
+	dirs, ok := composePluginDirs(cm.dockerConfigDir())
 	if !ok {
-		return ""
+		return "the Docker plugin search order can't be determined"
 	}
 	for _, d := range dirs {
 		if cm.stackControlled(d) {
@@ -579,7 +608,9 @@ func (cm *ComposeManager) execTrustProblem() string {
 
 // checkExecTrust returns the refusal for a compose operation when an
 // executable Compose would run is stack-controlled. It applies in every sandbox
-// mode: the sandbox can't make a file the stack wrote trustworthy.
+// mode: the sandbox can't make a file the stack wrote trustworthy. The Docker
+// config (its dir, config.json and the plugin order it names) is checked again
+// on every operation: it is read by the registry config and by every child.
 func (cm *ComposeManager) checkExecTrust() error {
 	if cm.distrust != "" {
 		return refuse("Compose is refused: " + cm.distrust)

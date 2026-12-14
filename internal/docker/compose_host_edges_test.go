@@ -44,7 +44,7 @@ func TestComposeHostProbeAndUnknownPluginOrder(t *testing.T) {
 	bin := t.TempDir()
 	mkfile(t, filepath.Join(bin, "docker"), []byte("#!/bin/sh\necho \"$@\"\n"), 0o755)
 	t.Setenv("PATH", bin)
-	got, err := composeVersionProbe(t.Context(), "docker", "compose", "version")
+	got, err := composeVersionProbe(t.Context(), "docker", nil, "compose", "version")
 	if err != nil || strings.TrimSpace(got) != "compose version" {
 		t.Fatalf("probe = %q, %v", got, err)
 	}
@@ -54,8 +54,8 @@ func TestComposeHostProbeAndUnknownPluginOrder(t *testing.T) {
 	}
 	t.Setenv("DOCKER_CONFIG", bin)
 	mkfile(t, filepath.Join(bin, "config.json"), []byte("{"), 0o600)
-	if got := cm.execTrustProblem(); got != "" {
-		t.Fatalf("malformed config classified as a stack path: %s", got)
+	if got := cm.execTrustProblem(); !strings.Contains(got, "config.json can't be read") {
+		t.Fatalf("malformed config should fail trust checks: %s", got)
 	}
 }
 
@@ -121,7 +121,7 @@ func TestChangedComposeIsCheckedForTrustBeforeVersionProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	orig := composeVersionProbe
-	composeVersionProbe = func(context.Context, string, ...string) (string, error) {
+	composeVersionProbe = func(context.Context, string, []string, ...string) (string, error) {
 		t.Fatal("probed a stack-controlled executable")
 		return "", nil
 	}

@@ -136,7 +136,7 @@ func TestGuardHandlesLoadPreparationFailures(t *testing.T) {
 	})
 	t.Run("load preparation panic returns a generic refusal", func(t *testing.T) {
 		cm, _, _ := guardFixture(t, "services: {}\n", nil)
-		plan, err := cm.guardComposeInputs(t.Context(), guardReq(), cm.buildEnv(), func(string, []string) (string, error) {
+		plan, err := cm.guardComposeInputs(t.Context(), guardReq(), cm.buildEnv(), func([]string) (string, error) {
 			panic("private parser state")
 		})
 		if plan != nil || err == nil || err.Error() != "refusing compose input: the compose project could not be loaded" {

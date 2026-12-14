@@ -371,7 +371,7 @@ func TestSandboxBuildxLookupFailures(t *testing.T) {
 		if err := os.Symlink(buildx, buildx); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := cm.resolveSandboxExecs(nil); !errors.Is(err, sandbox.ErrUnavailable) || !strings.Contains(err.Error(), "buildx plugin") {
+		if _, err := cm.resolveSandboxExecs(nil, nil); !errors.Is(err, sandbox.ErrUnavailable) || !strings.Contains(err.Error(), "buildx plugin") {
 			t.Fatalf("resolveSandboxExecs error = %v, want an unavailable buildx plugin", err)
 		}
 	})
@@ -379,7 +379,7 @@ func TestSandboxBuildxLookupFailures(t *testing.T) {
 		e := newPolicyEnv(t)
 		cm, _, _ := e.pluginManager(t)
 		t.Setenv("PATH", t.TempDir())
-		if _, err := cm.resolveSandboxExecs(nil); !errors.Is(err, sandbox.ErrUnavailable) || !strings.Contains(err.Error(), "docker CLI") {
+		if _, err := cm.resolveSandboxExecs(nil, nil); !errors.Is(err, sandbox.ErrUnavailable) || !strings.Contains(err.Error(), "docker CLI") {
 			t.Fatalf("resolveSandboxExecs error = %v, want an unavailable docker CLI", err)
 		}
 	})
@@ -650,7 +650,7 @@ func TestComposeSandboxExecutableIOFailures(t *testing.T) {
 		replaceScratchCall(t, &composeSandboxResolveDocker, func(string) (string, error) {
 			return "", os.ErrNotExist
 		})
-		if _, err := cm.resolveSandboxExecs(nil); !errors.Is(err, sandbox.ErrUnavailable) || !strings.Contains(err.Error(), "docker CLI") {
+		if _, err := cm.resolveSandboxExecs(nil, nil); !errors.Is(err, sandbox.ErrUnavailable) || !strings.Contains(err.Error(), "docker CLI") {
 			t.Fatalf("resolveSandboxExecs error = %v, want an unavailable docker CLI", err)
 		}
 	})
@@ -687,5 +687,70 @@ func TestSweepLeavesForeignOperationDirectory(t *testing.T) {
 	}
 	if _, err := os.Stat(op); err != nil {
 		t.Fatalf("foreign directory changed: %v", err)
+	}
+}
+
+func TestOpenHostBuildxUnknownOrder(t *testing.T) {
+	e := newPolicyEnv(t)
+	mkfile(t, filepath.Join(e.cfg, "config.json"), []byte(`{"cliPluginsExtraDirs":["relative"]}`), 0o600)
+	cm := &ComposeManager{composeBin: "docker"}
+	bin, err := cm.openHostBuildx()
+	if bin != nil || err != nil {
+		t.Fatalf("openHostBuildx = %v, %v, want none and no error", bin, err)
+	}
+}
+
+func TestResolveSandboxExecsRefusals(t *testing.T) {
+	t.Run("a buildx plugin that isn't a regular file", func(t *testing.T) {
+		e := newPolicyEnv(t)
+		mkfile(t, e.sys("/usr/libexec/docker/cli-plugins/docker-compose"), fakeELF(""), 0o755)
+		if err := os.MkdirAll(e.sys("/usr/lib/docker/cli-plugins/docker-buildx"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cm := &ComposeManager{composeBin: "docker"}
+		if _, err := cm.resolveSandboxExecs(nil, nil); !errors.Is(err, sandbox.ErrUnavailable) {
+			t.Fatalf("err = %v, want ErrUnavailable for the buildx plugin", err)
+		}
+	})
+	t.Run("a decided docker under STACKS_DIR", func(t *testing.T) {
+		f := newDockerTrustFixture(t)
+		mkfile(t, filepath.Join(systemRoot, "/usr/libexec/docker/cli-plugins/docker-compose"), fakeELF(""), 0o755)
+		cm := f.manager(t)
+		inside := filepath.Join(f.stacks, "docker")
+		mkfile(t, inside, fakeELF(""), 0o755)
+		bin, err := openComposeBinary(inside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := bin.id
+		_ = bin.file.Close()
+		if _, err := cm.resolveSandboxExecs(nil, &id); !errors.Is(err, errStackControlled) {
+			t.Fatalf("err = %v, want a stack-controlled refusal", err)
+		}
+	})
+}
+
+func TestExistingChainAndBackingDirsErrors(t *testing.T) {
+	skipIfRoot(t)
+	parent := t.TempDir()
+	locked := filepath.Join(parent, "locked")
+	if err := os.MkdirAll(filepath.Join(locked, "inner"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) }) //nolint:gosec // restoring a test-owned temp dir
+	denied := filepath.Join(locked, "inner")
+	ok := t.TempDir()
+
+	if _, _, err := existingChain(denied); err == nil {
+		t.Error("existingChain walked through a directory it can't search")
+	}
+	if _, err := backingDirsOverlap(denied, ok); err == nil {
+		t.Error("backingDirsOverlap ignored an unreadable first path")
+	}
+	if _, err := backingDirsOverlap(ok, denied); err == nil {
+		t.Error("backingDirsOverlap ignored an unreadable second path")
 	}
 }
