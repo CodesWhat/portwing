@@ -44,29 +44,27 @@ func StripAPIVersion(path string) string {
 }
 
 // isVersionSegment reports whether seg, the text between "/v" and the next
-// "/", matches Docker's [0-9.]+ or Podman's [0-9][0-9A-Za-z.-]*.
+// "/", matches Docker's [0-9.]+ or Podman's [0-9][0-9A-Za-z.-]*. One pass
+// tracks both shapes: dockerShape stays true while every byte is a digit or
+// dot, and any other byte is only valid in the Podman shape.
 func isVersionSegment(seg string) bool {
+	if seg == "" {
+		return false
+	}
 	dockerShape := true
 	for i := 0; i < len(seg); i++ {
 		c := seg[i]
-		if !isVersionByte(c) {
+		switch {
+		case isVersionByte(c):
+		case c == '-' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'):
 			dockerShape = false
-			break
-		}
-	}
-	if dockerShape {
-		return true
-	}
-	if seg[0] < '0' || seg[0] > '9' {
-		return false
-	}
-	for i := 1; i < len(seg); i++ {
-		c := seg[i]
-		if !isVersionByte(c) && c != '-' && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
+		default:
 			return false
 		}
 	}
-	return true
+	// Podman's shape must start with a digit; a leading dot only fits
+	// Docker's.
+	return dockerShape || (seg[0] >= '0' && seg[0] <= '9')
 }
 
 // IsResourceRoute reports whether path, after an optional API version prefix,
@@ -142,10 +140,29 @@ func IsExecRoute(path string) bool {
 // segments and doubled slashes can't hide the segment from a backend that
 // normalises them.
 func IsLibpodRoute(p string) bool {
-	if p == "" {
+	if !containsFoldLibpod(p) {
+		// Clean only drops or collapses segments and never builds text,
+		// so a path without the letters can't yield a libpod segment.
 		return false
 	}
 	rest := strings.TrimPrefix(StripAPIVersion(path.Clean("/"+p)), "/")
 	first, _, _ := strings.Cut(rest, "/")
 	return strings.EqualFold(first, "libpod")
+}
+
+// containsFoldLibpod reports whether p contains "libpod" in any letter case,
+// without allocating. p is the same decoded string the cleaning path sees, and
+// IsLibpodRoute never decodes it, so a percent-encoded name isn't a match
+// either way.
+func containsFoldLibpod(p string) bool {
+	const name = "libpod"
+	for i := 0; i+len(name) <= len(p); i++ {
+		if p[i]|0x20 != 'l' {
+			continue
+		}
+		if strings.EqualFold(p[i:i+len(name)], name) {
+			return true
+		}
+	}
+	return false
 }
