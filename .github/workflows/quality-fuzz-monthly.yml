@@ -54,7 +54,7 @@ run-name: >-
 # so a failing input from an older monthly run stays recoverable long enough
 # to turn into a committed regression test.
 #
-# Only 48 of the repo's 50 fuzz targets appear in the matrix below (PW-7.37).
+# Only 50 of the repo's 52 fuzz targets appear in the matrix below (PW-7.37).
 # FuzzParseImageRef and FuzzParseLabels are saturated — 5.5M/6.8M executions
 # with zero new interesting inputs, and path derivation was verified correct
 # — so a monthly hour finds nothing for either. They still run every night in
@@ -134,6 +134,8 @@ jobs:
           - { name: FuzzGenericFilterLabels, pkg: ./internal/generic/ }
           - { name: FuzzGenericContainerLogsQuery, pkg: ./internal/generic/ }
           - { name: FuzzIsExecRoute, pkg: ./internal/docker/ }
+          - { name: FuzzIsLibpodRoute, pkg: ./internal/docker/ }
+          - { name: FuzzStripAPIVersion, pkg: ./internal/docker/ }
           - { name: FuzzReadonlyAllowed, pkg: ./internal/server/ }
           - { name: FuzzExecDemuxer, pkg: ./internal/edge/ }
           - { name: FuzzParseHostAllowlist, pkg: ./internal/config/ }
@@ -490,6 +492,8 @@ jobs:
           - { name: FuzzGenericFilterLabels, pkg: ./internal/generic/ }
           - { name: FuzzGenericContainerLogsQuery, pkg: ./internal/generic/ }
           - { name: FuzzIsExecRoute, pkg: ./internal/docker/ }
+          - { name: FuzzIsLibpodRoute, pkg: ./internal/docker/ }
+          - { name: FuzzStripAPIVersion, pkg: ./internal/docker/ }
           - { name: FuzzReadonlyAllowed, pkg: ./internal/server/ }
           - { name: FuzzExecDemuxer, pkg: ./internal/edge/ }
           - { name: FuzzParseHostAllowlist, pkg: ./internal/config/ }

@@ -619,6 +619,8 @@ Any path not matched by a named Portwing route is transparently proxied to the l
 `v1.44` is the fallback API version. The agent negotiates the actual version with the Docker daemon on startup (e.g. `v1.47`). Clients may also omit the version prefix — the agent prepends it automatically.
 </Callout>
 
+Only the Docker-compatible API is proxied. When `DOCKER_SOCKET` points at Podman, its native `/libpod` paths, with or without a version prefix, return `403` with `code: "unsupported_api"` and are audited as denied. See [Security model](/security-model#docker-compatible-api-only).
+
 Streaming endpoints include logs, attach, exec start, events, builds, image
 creation, named image pushes (`POST /images/{name}/push`) and container stats
 (`GET /containers/{id}/stats`). These responses use streaming transport and

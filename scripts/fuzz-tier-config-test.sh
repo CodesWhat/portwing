@@ -40,6 +40,8 @@ fuzzers=(
 	"FuzzGenericFilterLabels|./internal/generic/"
 	"FuzzGenericContainerLogsQuery|./internal/generic/"
 	"FuzzIsExecRoute|./internal/docker/"
+	"FuzzIsLibpodRoute|./internal/docker/"
+	"FuzzStripAPIVersion|./internal/docker/"
 	"FuzzReadonlyAllowed|./internal/server/"
 	"FuzzExecDemuxer|./internal/edge/"
 	"FuzzParseHostAllowlist|./internal/config/"

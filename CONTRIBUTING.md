@@ -83,6 +83,8 @@ go test -run=^$ -fuzz=^FuzzSourceAllowlistAdmits$ -fuzztime=5s ./internal/config
 go test -run=^$ -fuzz=^FuzzGenericFilterLabels$ -fuzztime=5s ./internal/generic/
 go test -run=^$ -fuzz=^FuzzGenericContainerLogsQuery$ -fuzztime=5s ./internal/generic/
 go test -run=^$ -fuzz=^FuzzIsExecRoute$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzIsLibpodRoute$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzStripAPIVersion$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzReadonlyAllowed$ -fuzztime=5s ./internal/server/
 go test -run=^$ -fuzz=^FuzzExecDemuxer$ -fuzztime=5s ./internal/edge/
 go test -run=^$ -fuzz=^FuzzParseHostAllowlist$ -fuzztime=5s ./internal/config/
