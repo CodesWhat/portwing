@@ -37,7 +37,7 @@ func (r Route) IsStreaming(method string) bool {
 	if push {
 		return method == http.MethodPost
 	}
-	if strings.Contains(r.Path, "/containers/") && strings.HasSuffix(r.Path, "/archive") {
+	if r.Is("containers", "archive") {
 		return method == http.MethodGet
 	}
 	return r.streamsByPath()
@@ -51,45 +51,39 @@ func IsStreamingPath(path string) bool {
 }
 
 // streamsByPath classifies the route by its path alone, whatever the method.
+// It matches the daemon's real streaming routes by resource and action, so a
+// volume or network that happens to be named "logs" or "events" is not taken
+// for a stream.
 func (r Route) streamsByPath() bool {
-	path := r.Path
 	if stats, push := r.streamingFamily(); stats || push {
 		return true
 	}
+	switch {
+	case r.isBare("events"), r.isBare("build"):
+		// GET /events, POST /build.
+		return true
+	case r.isUnder("images", "create"), r.isUnder("images", "get"):
+		// POST /images/create, and GET /images/get (docker save, multi-image).
+		return true
+	}
+	return r.Is("containers", "logs") ||
+		r.Is("containers", "attach") ||
+		r.Is("containers", "attach/ws") || // a websocket stream
+		r.Is("containers", "export") || // container filesystem tar, routinely large
+		r.Is("containers", "archive") || // filesystem tar; IsStreaming narrows it to GET
+		r.Is("images", "get") || // docker save of one image, a tar of layers
+		r.Is("exec", "start")
+}
 
-	streamSuffixes := []string{
-		"/logs",
-		"/attach",
-		"/attach/ws", // GET /containers/{id}/attach/ws, a websocket stream
-		"/events",
-		"/build",
-		"/images/create",
-		"/export", // GET /containers/{id}/export — container filesystem tar, routinely large
-	}
-	for _, suffix := range streamSuffixes {
-		if strings.HasSuffix(path, suffix) {
-			return true
-		}
-	}
-	if strings.Contains(path, "/exec/") && strings.HasSuffix(path, "/start") {
-		return true
-	}
-	// GET /containers/{id}/archive streams a filesystem tar. Match it within
-	// the container namespace so unrelated endpoints ending in /archive do not
-	// inherit streaming behavior.
-	if strings.Contains(path, "/containers/") && strings.HasSuffix(path, "/archive") {
-		return true
-	}
-	// GET /images/get (docker save, multi-image) and GET /images/{name}/get
-	// (docker save, single image) both stream a tar of image layers,
-	// routinely >100MB. The image name segment is arbitrary — and may itself
-	// contain slashes for a namespaced repo — so it can't be matched as a
-	// literal suffix the way the endpoints above are. Anchor on "/images/"
-	// so this doesn't overmatch unrelated paths that happen to end in "/get".
-	if strings.Contains(path, "/images/") && strings.HasSuffix(path, "/get") {
-		return true
-	}
-	return false
+// isBare reports whether the route is exactly /{resource} with nothing after it.
+func (r Route) isBare(resource string) bool {
+	return r.Resource == resource && !r.hasRest
+}
+
+// isUnder reports whether the route is exactly /{resource}/{action}, a route
+// with no name segment such as /images/create.
+func (r Route) isUnder(resource, action string) bool {
+	return r.Resource == resource && r.hasRest && r.rest == action
 }
 
 // streamingFamily matches the stats and named-image push routes. Container and
