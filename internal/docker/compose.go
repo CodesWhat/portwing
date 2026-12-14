@@ -668,6 +668,11 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	if err := ctx.Err(); err != nil {
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
+	// The directory may have been created, under another spelling, while this
+	// request waited.
+	if err := cm.recheckStackSpelling(req); err != nil {
+		return &ComposeResponse{Success: false, Error: err.Error()}, nil
+	}
 
 	// One Compose executable decides the version check and the launch: its
 	// identity is taken here, after the wait for the lock (an upgrade during the
@@ -1076,6 +1081,9 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 			return "", errStackIsStacksDir
 		}
 	}
+	if err := checkStackSpelling(root, filepath.Clean(stackDir)); err != nil {
+		return "", err
+	}
 	return lockKey, nil
 }
 
@@ -1090,7 +1098,7 @@ func rootedStackLockPath(root *os.Root, base, relative string) (string, error) {
 			}
 			// The rooted lookup has bounded every link before canonicalization.
 			resolved, err := filepath.EvalSymlinks(filepath.Join(base, current))
-			return filepath.Join(onDiskSpelling(base, resolved), suffix), err
+			return filepath.Join(resolved, suffix), err
 		} else if !os.IsNotExist(err) {
 			return "", err
 		}
@@ -1100,66 +1108,106 @@ func rootedStackLockPath(root *os.Root, base, relative string) (string, error) {
 	return filepath.Join(base, suffix), nil
 }
 
-// onDiskSpelling returns resolved with each directory below base spelled the
-// way the volume stores it. EvalSymlinks keeps the spelling it was given, so on
-// a case-insensitive volume "team/APP" and "team/app" are one directory with two
-// lock keys, and two requests for it would not wait for each other. A path
-// outside base is returned as it is.
-//
-// Only a name that has a differently-cased twin in the same directory costs a
-// directory read, and the twin has to be the same file (os.SameFile): on a
-// case-sensitive volume the probe finds nothing, and two directories that differ
-// only by case keep their own spellings.
-func onDiskSpelling(base, resolved string) string {
-	rel, err := filepath.Rel(base, resolved)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return resolved
-	}
-	parts := strings.Split(rel, string(filepath.Separator))
-	dir := base
-	for i, name := range parts {
-		parts[i] = onDiskName(dir, name)
-		dir = filepath.Join(dir, parts[i])
-	}
-	return filepath.Join(base, filepath.Join(parts...))
+// errStackSpelling is the refusal for a stack name that is not spelled the way
+// its directory is. On a case-insensitive volume "team/APP" and "team/app" are
+// one directory, but lock keys, journal owners and file checks compare
+// spellings, so a request for each would not see the other. Refusing the
+// mismatch keeps one spelling per directory without moving any key.
+type errStackSpelling struct{ requested, existing string }
+
+func (e errStackSpelling) Error() string {
+	return fmt.Sprintf("invalid stack path: stack name %q differs from the existing directory %q; use %q", e.requested, e.existing, e.existing)
 }
 
-// onDiskName returns the spelling of the entry name in dir as the volume stores
-// it, or name when it has no case twin or the spelling can't be read.
-func onDiskName(dir, name string) string {
+// recheckStackSpelling repeats the spelling check for a request that has waited
+// for its locks: the directory may have been created, under another spelling,
+// while it waited.
+func (cm *ComposeManager) recheckStackSpelling(req ComposeRequest) error {
+	physicalBase, err := canonicalStackLockPath(cm.stacksDir)
+	if err != nil {
+		return nil
+	}
+	root, err := os.OpenRoot(physicalBase)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+	return checkStackSpelling(root, filepath.Clean(effectiveStackDir(req)))
+}
+
+// checkStackSpelling refuses a relative stack path when one of its directories
+// exists under a different spelling than the request's. Each existing component
+// is looked up once. A name with no differently-cased twin that is the same
+// file is spelled as stored, so a case-sensitive volume (where "app" and "APP"
+// are two directories) costs one probe per component and no directory read.
+func checkStackSpelling(root *os.Root, relative string) error {
+	parts := strings.Split(relative, string(filepath.Separator))
+	stored := make([]string, 0, len(parts))
+	differs := false
+	parent := "."
+	for i, name := range parts {
+		info, err := root.Lstat(filepath.Join(parent, name))
+		if os.IsNotExist(err) {
+			// Nothing below a missing directory exists yet.
+			stored = append(stored, parts[i:]...)
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("stack path is not accessible within stacks directory")
+		}
+		actual, err := storedName(root, parent, name, info)
+		if err != nil {
+			return fmt.Errorf("stack path is not accessible within stacks directory")
+		}
+		if actual != name {
+			differs = true
+		}
+		stored = append(stored, actual)
+		parent = filepath.Join(parent, actual)
+	}
+	if differs {
+		return errStackSpelling{requested: relative, existing: filepath.Join(stored...)}
+	}
+	return nil
+}
+
+// storedName returns the spelling of the entry name in parent as the volume
+// stores it. info is the entry's own Lstat.
+func storedName(root *os.Root, parent, name string, info os.FileInfo) (string, error) {
 	twin := strings.ToUpper(name)
 	if twin == name {
 		twin = strings.ToLower(name)
 	}
 	if twin == name {
-		return name
+		return name, nil
 	}
-	twinInfo, err := os.Lstat(filepath.Join(dir, twin))
-	if err != nil {
-		return name
-	}
-	info, err := os.Lstat(filepath.Join(dir, name))
+	twinInfo, err := root.Lstat(filepath.Join(parent, twin))
 	if err != nil || !os.SameFile(info, twinInfo) {
-		return name
+		return name, nil
 	}
-	entries, err := os.ReadDir(dir)
+	dir, err := root.Open(parent)
 	if err != nil {
-		return name
+		return "", err
+	}
+	defer func() { _ = dir.Close() }()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return "", err
 	}
 	for _, e := range entries {
 		if e.Name() == name {
-			return name
+			return name, nil
 		}
 	}
 	for _, e := range entries {
 		if !strings.EqualFold(e.Name(), name) {
 			continue
 		}
-		if stored, err := e.Info(); err == nil && os.SameFile(stored, info) {
-			return e.Name()
+		if entry, err := root.Lstat(filepath.Join(parent, e.Name())); err == nil && os.SameFile(entry, info) {
+			return e.Name(), nil
 		}
 	}
-	return name
+	return name, nil
 }
 
 // canonicalStackLockPath resolves a trusted configured root to an absolute
