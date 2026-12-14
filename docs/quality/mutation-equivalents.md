@@ -282,3 +282,25 @@ Run 49159242871 also listed compose_sandbox_run.go:441, 517, compose_sandbox.go:
 compose_guard.go:605. None is an equivalent: `compose_survivors_mutation_test.go`
 kills each one, and the map capacity hints at compose.go:988 and
 compose_registry_config.go:339 are recorded in the docker table above.
+
+## docker-compose-runtime, run 49259991448 (rehearsal f97818ee)
+
+The leg measured 95.43% mutator coverage against a 95.59 floor: 559 killed, 5
+lived, 27 not covered. Fourteen of the not-covered mutants were `case`
+conditions of tagless switches in `compose_txn.go` (the `Lstat` result in the
+stack-file staging, `planRecovery`, `recoverTxn`, `noteUnlocked` and
+`settleJournalless`). Go's coverage has no block for a `case` line, so those
+read as not covered whatever the tests do. The switches are now `if` / `else
+if` chains or early-return `if`s with the same behaviour, and the conditions
+sit in covered blocks. The other 13 are the ones recorded above: initializers,
+the non-Linux process group, and the `case` lines in `compose_sandbox.go` and
+`compose_sandbox_run.go`.
+
+The five survivors: `compose_txn.go` `hashPinnedFile` (`+1` on the read limit,
+`>` against `>=`), `hashBackup` (`+1` on the read limit) and `persistApplying`
+(`State != txnRollingBack`) are killed by `compose_txn_boundary_mutation_test.go`.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| compose_txn.go `planRecovery`, `make([]fileState, 0, len(chain)+1)` | ARITHMETIC_BASE | Capacity hint. A chain always has at least one change, so `len(chain)-1` is never negative, and the slice grows by `append` either way |
+| compose_txn.go `planRecovery`, `else if pos > 0` | CONDITIONALS_BOUNDARY | `pos > 0` against `>= 0`. At `pos == 0` the loop over `chain[:0]` has nothing to mark, so the plan is the same |
