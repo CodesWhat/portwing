@@ -488,11 +488,9 @@ func (rb *ring) recordsAfterLocked(after uint64, limit int) ([]Record, uint64, u
 		n = limit
 	}
 	out := make([]Record, 0, n)
-	for slot := start; slot >= 0; slot = rb.next[slot] {
+	// n bounds the walk, so a corrupt next link can't grow out without limit.
+	for slot := start; slot >= 0 && len(out) < n; slot = rb.next[slot] {
 		out = append(out, rb.buf[slot])
-		if limit > 0 && len(out) >= limit {
-			break
-		}
 	}
 	return out, oldestCursor, latestCursor
 }

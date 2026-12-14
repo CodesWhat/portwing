@@ -90,7 +90,7 @@ func (m *refWatermarkRing) export(after uint64, limit int) {
 func checkIndex(t *testing.T, rb *ring, label string) {
 	t.Helper()
 	want := map[denialKey]int{}
-	for slot := rb.first; slot >= 0; slot = rb.next[slot] {
+	for i, slot := 0, rb.first; i < rb.size && slot >= 0; i, slot = i+1, rb.next[slot] {
 		if isPreAuthDenial(rb.buf[slot]) {
 			want[keyOf(&rb.buf[slot])] = slot
 		}
