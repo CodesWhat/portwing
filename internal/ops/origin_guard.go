@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-package audit
+package ops
 
 import (
 	"log/slog"
@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/config"
 	applog "github.com/codeswhat/portwing/internal/log"
 )
@@ -73,7 +74,7 @@ type OriginGuard struct {
 	Hosts     *config.HostAllowlist
 	// Auditor receives a denied api_request record per rejection. Leave it nil
 	// on a listener whose records would evict the audit ring's real history.
-	Auditor  *Logger
+	Auditor  *audit.Logger
 	Requests RequestCounter
 	// Denials counts each refusal under a fixed reason, before the audit ring
 	// is asked to keep the record.
@@ -125,7 +126,7 @@ func (g OriginGuard) reject(w http.ResponseWriter, r *http.Request, kind, reason
 	if g.Auditor != nil {
 		// The path is attacker-controlled and the ring keeps it verbatim, so
 		// it is bounded like the Origin and Host values.
-		g.Auditor.APIRequest(actor, r.Method, boundedOrigin(r.URL.Path), OutcomeDenied, http.StatusForbidden, elapsedMs(start), WithReason(reason))
+		g.Auditor.APIRequest(actor, r.Method, boundedOrigin(r.URL.Path), audit.OutcomeDenied, http.StatusForbidden, elapsedMs(start), audit.WithReason(reason))
 	}
 	if g.Requests != nil {
 		g.Requests.IncRequest(r.Method, http.StatusForbidden)
