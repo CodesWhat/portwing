@@ -572,6 +572,7 @@ The agent applies these checks before running any Compose command:
 - Service names must not start with `-` (flag-injection prevention).
 - Registry credentials are passed via `--password-stdin` and never appear in the process argument list.
 - Files written into the stack directory are path-resolved and verified to remain within the stacks directory.
+- A compose update is applied as one journaled transaction, so it is bounded: at most 2048 changed files (the uploads plus the removal of `.env.drydock` when `clearEnvFile` is set), at most 2048 created directories and a 4 MiB journal. The files it replaces or removes are backed up first, up to 64 MiB for any one file and 256 MiB in all, counted on what is already on disk rather than on the upload. A request over a limit is refused before any file changes. An empty `files` object with no `envVars` changes nothing.
 
 ### curl example
 

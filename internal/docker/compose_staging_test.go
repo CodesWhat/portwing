@@ -222,7 +222,7 @@ func TestWriteStackFilesRenameFailureCleansUp(t *testing.T) {
 			}
 			entries, _ := os.ReadDir(appDir)
 			for _, e := range entries {
-				if strings.HasPrefix(e.Name(), ".one.yml.portwing-") {
+				if strings.HasPrefix(e.Name(), ".portwing-") {
 					_ = os.Remove(filepath.Join(appDir, e.Name()))
 				}
 			}

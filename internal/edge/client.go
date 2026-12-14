@@ -362,7 +362,7 @@ func NewClient(cfg *config.Config, dockerClient *docker.Client, a adapter.EdgeAd
 		dockerClient:    dockerClient,
 		rawDockerClient: dockerClient,
 		adapter:         a,
-		compose:         docker.NewComposeManagerWithLister(cfg.StacksDir, dockerClient.GetAPIVersion(), cfg.DockerSocket, dockerClient).WithVersionCheck(cfg.ComposeVersionCheck).WithSandbox(cfg.ComposeSandbox).WithSSHAgent(cfg.ComposeSSHAgent),
+		compose:         docker.NewComposeManagerWithLister(cfg.StacksDir, dockerClient.GetAPIVersion(), cfg.DockerSocket, dockerClient).WithVersionCheck(cfg.ComposeVersionCheck).WithSandbox(cfg.ComposeSandbox).WithSSHAgent(cfg.ComposeSSHAgent).WithTxnDir(docker.TxnStateDir(cfg.StateDir, cfg.StateDirExplicit)),
 		collector:       metrics.NewDaemonCollector(dockerClient, cfg.SkipDFCollection),
 		metrics:         registry,
 		auditor:         auditor,

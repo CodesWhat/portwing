@@ -3,6 +3,10 @@
 package docker
 
 import (
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"slices"
@@ -84,12 +88,62 @@ func TestSymlinkTargetSpellingFoldsIntoTheLockKey(t *testing.T) {
 // The lock path reads no directory: the key comes from the requested path and
 // the symlinks above it, never from listing what a parent stores.
 func TestLockKeyingReadsNoDirectories(t *testing.T) {
-	src, err := os.ReadFile("compose.go")
-	if err != nil {
-		t.Fatal(err)
+	// Recovery scans legitimately read the transaction state directory, so the
+	// check is per function: nothing on the lock-keying and journal-matching
+	// path may list a directory, whatever helper it goes through in these files.
+	roots := []string{
+		"foldStackKey", "acquireStack", "lockStackChain", "stackLockChain",
+		"rootedStackLockPath", "unresolvedFor", "checkTxnPending",
 	}
-	if strings.Contains(string(src), "ReadDir(") {
-		t.Error("compose.go reads a directory; the lock key must stay a pure function of the path")
+	readers := map[string]bool{"ReadDir": true, "Readdirnames": true, "Readdir": true}
+
+	fset := token.NewFileSet()
+	funcs := map[string]*ast.FuncDecl{}
+	for _, file := range []string{"compose.go", "compose_txn.go"} {
+		f, err := parser.ParseFile(fset, file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
+				funcs[fd.Name.Name] = fd
+			}
+		}
+	}
+	seen := map[string]bool{}
+	queue := slices.Clone(roots)
+	for len(queue) > 0 {
+		name := queue[0]
+		queue = queue[1:]
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		fd, ok := funcs[name]
+		if !ok {
+			continue
+		}
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			switch fn := call.Fun.(type) {
+			case *ast.SelectorExpr:
+				if readers[fn.Sel.Name] {
+					t.Errorf("%s reads a directory (%s); the lock key must stay a pure function of the path", name, fn.Sel.Name)
+				}
+				queue = append(queue, fn.Sel.Name)
+			case *ast.Ident:
+				queue = append(queue, fn.Name)
+			}
+			return true
+		})
+	}
+	for _, r := range roots {
+		if _, ok := funcs[r]; !ok {
+			t.Errorf("%s not found in compose.go or compose_txn.go; update the root list", r)
+		}
 	}
 }
 
@@ -211,4 +265,39 @@ func TestCaseDistinctDirectoriesSerializeButBothSucceed(t *testing.T) {
 	if err != nil || !resp.Success {
 		t.Fatalf("app = %+v, %v, want success", resp, err)
 	}
+}
+
+// A journal left unresolved for one spelling holds back every spelling that
+// folds equal, including one an earlier build wrote with the spelling stored
+// as-is (the journal's Own is never rewritten).
+func TestPendingJournalIsFoundAcrossSpellings(t *testing.T) {
+	cm := lockChainManager(t)
+	base, err := canonicalStackLockPath(cm.stacksDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, pendingOwn, request string }{
+		{"journal upper request lower", "TEAM/APP", "team/app"},
+		{"journal lower request upper", "team/app", "TEAM/App"},
+		{"old unfolded journal", "Team/APP", "team/app"},
+		{"nfd journal nfc request", "team/Café", "team/Café"},
+		{"parent journal child request", "TEAM", "team/app"},
+		{"child journal parent request", "Team/APP", "TEAM"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cm := &ComposeManager{stacksDir: cm.stacksDir}
+			cm.markTxnPending(tc.pendingOwn, filepath.Join(t.TempDir(), "op"))
+			if err := cm.checkTxnPending(filepath.Join(base, tc.request)); !errors.Is(err, errTxnUnresolved) {
+				t.Fatalf("checkTxnPending(%q) with a journal for %q = %v, want errTxnUnresolved", tc.request, tc.pendingOwn, err)
+			}
+		})
+	}
+
+	t.Run("another stack is not held back", func(t *testing.T) {
+		cm := &ComposeManager{stacksDir: cm.stacksDir}
+		cm.markTxnPending("TEAM/APP", filepath.Join(t.TempDir(), "op"))
+		if err := cm.checkTxnPending(filepath.Join(base, "team/other")); err != nil {
+			t.Fatalf("checkTxnPending(team/other) = %v, want nil", err)
+		}
+	})
 }

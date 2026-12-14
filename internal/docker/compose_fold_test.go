@@ -125,3 +125,16 @@ func TestFoldStackKeyBoundaryByteTakesFullFold(t *testing.T) {
 		t.Errorf("isASCII boundary wrong: 0x80 = %v, 0x7f = %v", isASCII("\x80"), isASCII("\x7f"))
 	}
 }
+
+// With nothing pending, unresolvedFor must skip the fold of its own path
+// instead of paying for it on every request.
+func TestUnresolvedForSkipsFoldWhenNothingPending(t *testing.T) {
+	cm := &ComposeManager{txnPending: map[string]string{}}
+	if n := testing.AllocsPerRun(100, func() { _, _ = cm.unresolvedFor("Team/APP") }); n != 0 {
+		t.Fatalf("unresolvedFor allocates %v times with nothing pending, want 0", n)
+	}
+	cm.txnPending["op"] = "TEAM/app"
+	if overlapping, _ := cm.unresolvedFor("team/App"); len(overlapping) != 1 {
+		t.Fatalf("pending owner not matched through the fold: %v", overlapping)
+	}
+}

@@ -385,6 +385,16 @@ components:
             with `base64:`, or an object carrying `content` and an optional
             `mode`. Paths are resolved and verified within the
             stacks directory (path-traversal protected).
+            The update is applied as one journaled transaction, so it is
+            bounded. It may change at most 2048 files (the uploads plus the
+            removal of `.env.drydock` when `clearEnvFile` is set) and create
+            at most 2048 directories, and its journal may not exceed 4 MiB.
+            The files it replaces or removes are backed up first, up to
+            64 MiB for any one file and 256 MiB in all; these count the files
+            already on disk, not the upload, so a small upload can be refused
+            for the size of what it replaces. A request over a limit is
+            refused before any file changes. An empty `files` object with no
+            `envVars` changes nothing.
           example:
             "docker-compose.yml": "version: '3'\nservices:\n  web:\n    image: nginx\n"
         registryAuth:

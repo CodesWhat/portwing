@@ -50,7 +50,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	if len(args) >= 2 && args[1] == "compose-exec" {
-		return runComposeExec(args[2:], composeExecPolicyFile, stderr)
+		return runComposeExec(args[2:], composeExecPolicyFile, composeExecStatusFD, stderr)
 	}
 
 	if len(args) >= 2 && args[1] == "compose-load" {

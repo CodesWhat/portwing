@@ -50,6 +50,14 @@ type Policy struct {
 	// same way ReadFDs are built from the descriptor itself: no execute, no
 	// device nodes. Each is closed before exec.
 	ReadWriteFDs []int `json:"read_write_fds,omitempty"`
+	// StatusFD is an inherited descriptor, the write end of a pipe the caller
+	// reads, on which the launcher reports a failure to set up or exec instead
+	// of only exiting non-zero: it writes the error's errno and a short message,
+	// and nothing when the exec goes through. The launcher marks it
+	// close-on-exec, so a successful exec closes it and the caller reads end of
+	// file. Zero is none. It is not closed before the exec and is not granted
+	// any access.
+	StatusFD int `json:"status_fd,omitempty"`
 	// Debug makes the launcher report the policy paths it skipped for not
 	// existing. The caller sets it here, out of band, instead of through the
 	// environment: an environment variable would also reach the program the
@@ -62,8 +70,16 @@ type Policy struct {
 // the program it execs.
 const DebugEnv = "PORTWING_COMPOSE_EXEC_DEBUG"
 
-// validate rejects empty and relative paths. A relative path would resolve
-// against whatever the launcher's working directory happens to be.
+// Validate reports whether the policy is well formed: no empty or relative
+// path, no descriptor below 3, and no descriptor named twice across status_fd,
+// read_exec_fds, read_fds and read_write_fds. RestrictAndExecReport runs it first, and the
+// launcher runs it on the policy it decodes, so a bad policy never reaches the
+// kernel.
+func (p Policy) Validate() error { return p.validate() }
+
+// validate rejects empty and relative paths, a descriptor below 3 and a
+// descriptor named twice. A relative path would resolve against whatever the
+// launcher's working directory happens to be.
 func (p Policy) validate() error {
 	for _, group := range []struct {
 		name  string
@@ -78,6 +94,16 @@ func (p Policy) validate() error {
 			}
 		}
 	}
+	// Each descriptor names one thing: closing one that is also another group's
+	// would take that group's rule away, and a status descriptor that is also a
+	// rule's would be closed before the exec.
+	owner := map[int]string{}
+	if p.StatusFD != 0 {
+		if p.StatusFD < 3 {
+			return fmt.Errorf("sandbox: status_fd descriptor %d is not an inherited descriptor", p.StatusFD)
+		}
+		owner[p.StatusFD] = "status_fd"
+	}
 	for _, group := range []struct {
 		name string
 		fds  []int
@@ -87,6 +113,16 @@ func (p Policy) validate() error {
 			if _, ok := landlockFD(fd); !ok || fd < 3 {
 				return fmt.Errorf("sandbox: %s descriptor %d is not an inherited descriptor", group.name, fd)
 			}
+			if prev, ok := owner[fd]; ok {
+				if prev == "status_fd" {
+					return fmt.Errorf("sandbox: %s descriptor %d is the status descriptor", group.name, fd)
+				}
+				if prev == group.name {
+					return fmt.Errorf("sandbox: %s names descriptor %d twice", group.name, fd)
+				}
+				return fmt.Errorf("sandbox: descriptor %d is in both %s and %s", fd, prev, group.name)
+			}
+			owner[fd] = group.name
 		}
 	}
 	return nil
