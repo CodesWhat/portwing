@@ -34,5 +34,6 @@
   { "name": "FuzzServerKeyRotation", "pkg": "./internal/server/" },
   { "name": "FuzzEdgeKeyRotationRequest", "pkg": "./internal/edge/" },
   { "name": "FuzzIsResourceRoute", "pkg": "./internal/docker/" },
-  { "name": "FuzzParseRoute", "pkg": "./internal/docker/" }
+  { "name": "FuzzParseRoute", "pkg": "./internal/docker/" },
+  { "name": "FuzzDecodeContainerLogTail", "pkg": "./internal/mcp/" }
 ]

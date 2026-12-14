@@ -50,6 +50,7 @@ fuzzers=(
 	"FuzzEdgeKeyRotationRequest|./internal/edge/"
 	"FuzzIsResourceRoute|./internal/docker/"
 	"FuzzParseRoute|./internal/docker/"
+	"FuzzDecodeContainerLogTail|./internal/mcp/"
 )
 
 # --- seed-replay tier (PW-7.37) ----------------------------------------------
