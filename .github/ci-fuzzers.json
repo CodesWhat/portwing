@@ -36,5 +36,7 @@
   { "name": "FuzzProxyConnectExchange", "pkg": "./internal/edge/" },
   { "name": "FuzzEventStreamDecode", "pkg": "./internal/docker/" },
   { "name": "FuzzRegistryServer", "pkg": "./internal/docker/" },
-  { "name": "FuzzLoadOrCreateAgentID", "pkg": "./internal/auth/" }
+  { "name": "FuzzLoadOrCreateAgentID", "pkg": "./internal/auth/" },
+  { "name": "FuzzServeExportQuery", "pkg": "./internal/audit/" },
+  { "name": "FuzzValidateEnrollCode", "pkg": "./internal/config/" }
 ]

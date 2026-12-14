@@ -1,0 +1,2 @@
+go test fuzz v1
+string("  Zx9-test_enroll-CODE-0123456789\n")
