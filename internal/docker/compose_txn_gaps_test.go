@@ -1283,3 +1283,38 @@ func TestRemoveOwnedDirEdges(t *testing.T) {
 		}
 	})
 }
+
+// An unsynced directory is found by any spelling the stack lock treats as the
+// same, so a request that aliases a directory another spelling made still syncs
+// its entry. Nothing here asks the filesystem which spelling is stored.
+func TestUnsyncedDirectoryIsFoundByAliasedSpelling(t *testing.T) {
+	root := t.TempDir()
+	made := filepath.Join(root, "App")
+	if err := os.Mkdir(made, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	noteUnsynced(made)
+	t.Cleanup(func() { clearUnsynced(made) })
+
+	alias := filepath.Join(root, "app")
+	if got := unsyncedWithin(filepath.Join(alias, "sub")); !slices.Equal(got, []string{made}) {
+		t.Fatalf("unsyncedWithin(alias) = %v, want [%s]", got, made)
+	}
+
+	var syncedDirs int
+	setTxnFsync(t, func(f *os.File) error {
+		if isDirFile(f) {
+			syncedDirs++
+		}
+		return nil
+	})
+	if err := mkdirAllDurable(alias, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if syncedDirs == 0 {
+		t.Fatal("the alias request never synced the parent")
+	}
+	if got := unsyncedWithin(made); len(got) != 0 {
+		t.Fatalf("still unsynced after the alias request synced it: %v", got)
+	}
+}
