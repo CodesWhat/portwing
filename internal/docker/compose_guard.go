@@ -70,6 +70,12 @@ type composePlan struct {
 	// files and envFiles as given, including an empty envFiles, instead of
 	// looking for .env.drydock itself.
 	explicit bool
+	// labelMode marks the plan label mode produced for a refused stack (see
+	// compose_label.go): Compose gets only -p, runs in cwd, and reads no file.
+	// note is the line put before its output.
+	labelMode bool
+	cwd       string
+	note      string
 }
 
 // childEnv is the environment the subprocess gets for this plan. A plan with
@@ -77,6 +83,9 @@ type composePlan struct {
 // the project directory's .env, which the guard never validated, so default env
 // file discovery is switched off for the child.
 func (p *composePlan) childEnv(env []string) []string {
+	if p.labelMode {
+		return labelModeEnv(env)
+	}
 	if !p.explicit || len(p.envFiles) > 0 {
 		return env
 	}
