@@ -120,6 +120,13 @@ corpus. The command above runs a real 5-second `-fuzz` smoke for them locally.
 go test -run='^$' -bench=. -benchmem -count=5 -timeout=20m ./...
 ```
 
+The slow Compose variants (real disk syncs, large stacks, many interrupted
+updates) only run when you ask for them, and take over an hour:
+
+```bash
+PORTWING_BENCH_FULL=1 go test -run='^$' -bench=. -benchmem -count=5 -timeout=3h ./internal/docker
+```
+
 Methodology, hardware/Go version baseline, and what the monthly benchmark
 gate does and doesn't measure: [`BENCHMARKS.md`](BENCHMARKS.md).
 
