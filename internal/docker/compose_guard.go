@@ -850,6 +850,13 @@ func (g *composeGuard) checkBuild(what, name string, b *types.BuildConfig) error
 			if err := g.checkPath("build.dockerfile", what, name, filepath.Join(ctxRef.path, df)); err != nil {
 				return err
 			}
+		case ctxRef.path == "" && strings.HasPrefix(df, "cwd://"):
+			// A remote context leaves a relative Dockerfile to the remote, but
+			// Compose forwards a cwd:// one and Buildx reads it from the working
+			// directory.
+			if err := g.checkPath("build.dockerfile", what, name, g.absFromProject(strings.TrimPrefix(df, "cwd://"))); err != nil {
+				return err
+			}
 		}
 	}
 	for _, k := range sortedKeys(b.AdditionalContexts) {
@@ -896,8 +903,12 @@ func (g *composeGuard) checkBuild(what, name string, b *types.BuildConfig) error
 }
 
 var (
-	ociDigestSuffix = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*:[0-9a-fA-F]{32,}$`)
-	ociTagSuffix    = regexp.MustCompile(`^[\w][\w.-]{0,127}$`)
+	// Unanchored on purpose: Buildx and Compose test the text after the last
+	// separator with the unanchored reference.DigestRegexp and TagRegexp, so a
+	// suffix that merely contains a tag ("v1!", "two words") is stripped, and the
+	// directory they open is the shorter one.
+	ociDigestSuffix = regexp.MustCompile(`[A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*:[0-9a-fA-F]{32,}`)
+	ociTagSuffix    = regexp.MustCompile(`[\w][\w.-]{0,127}`)
 )
 
 // ociLayoutPath strips the optional ":tag" and "@digest" from an oci-layout://
@@ -931,15 +942,23 @@ func localCacheEntry(entry, attr string) bool {
 	if err != nil {
 		fields = strings.Split(entry, ",")
 	}
-	attrs := make(map[string]string, len(fields))
+	// Every occurrence counts: Buildx keeps a space-prefixed " type" as an
+	// attribute of its own, so a later one must not replace the real backend.
+	var local, hasAttr bool
 	for _, f := range fields {
 		k, v, ok := strings.Cut(f, "=")
 		if !ok {
 			continue
 		}
-		attrs[strings.ToLower(strings.Trim(k, "\" \t"))] = strings.Trim(v, "\" \t")
+		v = strings.Trim(v, "\" \t")
+		switch strings.ToLower(strings.Trim(k, "\" \t")) {
+		case "type":
+			local = local || strings.EqualFold(v, "local")
+		case attr:
+			hasAttr = hasAttr || v != ""
+		}
 	}
-	return strings.EqualFold(attrs["type"], "local") && attrs[attr] != ""
+	return local && hasAttr
 }
 
 // isRemoteRef reports whether v names something Compose fetches rather than

@@ -21,7 +21,7 @@ func TestOCILayoutPathStripsDigestAndTagAtTheEdges(t *testing.T) {
 		{":v1", ""},
 		{"/lay", "/lay"},
 		{"/lay:@" + mutDigest, "/lay:"},
-		{"/lay:two words", "/lay:two words"},
+		{"/lay:two words", "/lay"},
 		{"/lay@notadigest", "/lay@notadigest"},
 	} {
 		if got := ociLayoutPath(tc.in); got != tc.want {
