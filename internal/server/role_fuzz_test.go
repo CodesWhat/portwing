@@ -14,10 +14,13 @@ import (
 
 // readonlyDockerRef is an independent statement of the Docker half of the
 // readonly allowlist documented above readonlyAllowed: an optional
-// "/v{version:[0-9.]+}" prefix, then one of the listed routes. Names may
+// version prefix, then one of the listed routes. The prefix is one segment,
+// either Docker's "/v{version:[0-9.]+}" or Podman's
+// "/v{version:[0-9][0-9A-Za-z.-]*}", which is the set docker.StripAPIVersion
+// accepts ("/v./" is a Docker version, "/v/" is not). Names may
 // contain slashes and must be non-empty. (?s) lets a name span a newline, as
 // the implementation does.
-var readonlyDockerRef = regexp.MustCompile(`(?s)^(?:/v[0-9.]+)?(?:` +
+var readonlyDockerRef = regexp.MustCompile(`(?s)^(?:/v(?:[0-9.]+|[0-9][0-9A-Za-z.-]*))?(?:` +
 	`/_ping|/version|/info|/events|/system/df` +
 	`|/containers/json|/containers/.+/(?:json|logs|stats|top)` +
 	`|/images/json|/images/.+/json` +
@@ -31,11 +34,11 @@ var readonlyUncleanRef = regexp.MustCompile(`(?s)(?:^|/)\.\.?(?:/|$)|//`)
 
 // readonlyTopRef matches the container top route, with or without a version
 // prefix.
-var readonlyTopRef = regexp.MustCompile(`(?s)^(?:/v[0-9.]+)?/containers/.+/top$`)
+var readonlyTopRef = regexp.MustCompile(`(?s)^(?:/v(?:[0-9.]+|[0-9][0-9A-Za-z.-]*))?/containers/.+/top$`)
 
 // readonlyVersionedRef matches a path that already carries a version prefix
 // the daemon strips. The daemon strips one, so a second in front of it is a 404.
-var readonlyVersionedRef = regexp.MustCompile(`(?s)^/v[0-9.]+/`)
+var readonlyVersionedRef = regexp.MustCompile(`(?s)^/v(?:[0-9.]+|[0-9][0-9A-Za-z.-]*)/`)
 
 // readonlyPortwingRefs are the unversioned routes matched exactly.
 var readonlyPortwingRefs = map[string]bool{
@@ -119,6 +122,10 @@ func FuzzReadonlyAllowed(f *testing.F) {
 		{"GET", "/v1.47.0/containers/web/db/top?ps_args=eww"},
 		{"HEAD", "/containers/abc/top?ps_args=eww"},
 		{"GET", "/containers/abc/logs?ps_args=eww"},
+		// Podman version prefixes, one strip only.
+		{"GET", "/v5.0.0-dev/containers/x/top?ps_args=aux"},
+		{"GET", "/v0A/_ping"}, {"GET", "/v./_ping"}, {"GET", "/v/_ping"},
+		{"GET", "/v1.41/v1.41/_ping"}, {"GET", "/v5.0.0-dev/v1.41/containers/json"},
 	} {
 		path, query, _ := strings.Cut(tc.target, "?")
 		f.Add(tc.method, path, query)
