@@ -1337,11 +1337,6 @@ func isExecStartPath(path string) bool {
 	return isDockerResourceAction(path, "exec", "start")
 }
 
-func isContainerAttachPath(path string) bool {
-	return isDockerResourceAction(path, "containers", "attach") ||
-		isDockerResourceAction(path, "containers", "attach/ws")
-}
-
 // isDockerResourceAction reports whether path, as the daemon would route it,
 // is /{resource}/{name}/{action} under an optional API version prefix. The name
 // may contain slashes, as it does in the daemon's route. The path must be the
