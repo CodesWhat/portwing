@@ -238,7 +238,7 @@ func TestStackTxnClearEnvFileThroughAnAliasRoundTrips(t *testing.T) {
 // J4: a symlinked env file is refused, and one swapped in after the check is
 // not followed: the sibling's bytes never reach a backup.
 func TestStackTxnBackupDoesNotFollowALinkOrBlockOnAFIFO(t *testing.T) {
-	secret := "SIBLING_SECRET=1\n"
+	siblingEnv := "SIBLING_MARKER=1\n"
 	t.Run("a link at the planning check", func(t *testing.T) {
 		stacks, state := journalFixture(t)
 		cm := journalManager(stacks, state)
@@ -246,7 +246,7 @@ func TestStackTxnBackupDoesNotFollowALinkOrBlockOnAFIFO(t *testing.T) {
 		if err := os.Remove(env); err != nil {
 			t.Fatal(err)
 		}
-		writeTestFile(t, filepath.Join(stacks, "sibling", ".env"), secret, 0o600)
+		writeTestFile(t, filepath.Join(stacks, "sibling", ".env"), siblingEnv, 0o600)
 		if err := os.Symlink("../sibling/.env", env); err != nil {
 			t.Fatal(err)
 		}
@@ -256,7 +256,7 @@ func TestStackTxnBackupDoesNotFollowALinkOrBlockOnAFIFO(t *testing.T) {
 			t.Fatalf("err = %v, want the link refused", err)
 		}
 		txn.rollback()
-		if got := readText(t, filepath.Join(stacks, "sibling", ".env")); got != secret {
+		if got := readText(t, filepath.Join(stacks, "sibling", ".env")); got != siblingEnv {
 			t.Fatalf("the sibling's file changed: %q", got)
 		}
 	})
@@ -264,7 +264,7 @@ func TestStackTxnBackupDoesNotFollowALinkOrBlockOnAFIFO(t *testing.T) {
 	swap := func(t *testing.T, replace func(env string)) (opDir string, err error) {
 		stacks, state := journalFixture(t)
 		cm := journalManager(stacks, state)
-		writeTestFile(t, filepath.Join(stacks, "sibling", ".env"), secret, 0o600)
+		writeTestFile(t, filepath.Join(stacks, "sibling", ".env"), siblingEnv, 0o600)
 		env := filepath.Join(stacks, "app", ".env.drydock")
 		setTxnStep(t, func(step, dir string) {
 			if step == "journal" {
@@ -283,7 +283,7 @@ func TestStackTxnBackupDoesNotFollowALinkOrBlockOnAFIFO(t *testing.T) {
 		}
 		backups, _ := filepath.Glob(filepath.Join(opDir, "*"))
 		for _, b := range backups {
-			if data, readErr := os.ReadFile(b); readErr == nil && strings.Contains(string(data), "SIBLING_SECRET") {
+			if data, readErr := os.ReadFile(b); readErr == nil && strings.Contains(string(data), "SIBLING_MARKER") {
 				t.Errorf("%s holds the sibling's bytes", b)
 			}
 		}
