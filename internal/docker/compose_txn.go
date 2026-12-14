@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -1815,7 +1816,7 @@ func inspectPinnedFile(pin *os.File, rel string, plausible func(size int64) bool
 		return other, nil
 	}
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(txnHashRead(f), txnMaxBackupFile+1))
+	n, err := copyToHash(h, io.LimitReader(txnHashRead(f), txnMaxBackupFile+1))
 	if err != nil {
 		return fileState{}, err
 	}
@@ -1823,6 +1824,18 @@ func inspectPinnedFile(pin *os.File, rel string, plausible func(size int64) bool
 		return other, nil
 	}
 	return fileState{present: true, sum: hex.EncodeToString(h.Sum(nil)), mode: uint32(info.Mode().Perm()), modeKnown: true}, nil
+}
+
+// hashBufs holds the copy buffers of the recovery hashes. A hash has no
+// ReadFrom, so io.Copy would allocate a 32 KiB buffer for every file hashed,
+// which was most of what a recovery scan allocated.
+var hashBufs = sync.Pool{New: func() any { b := make([]byte, 32<<10); return &b }}
+
+// copyToHash is io.Copy into a hash with a pooled buffer.
+func copyToHash(h hash.Hash, r io.Reader) (int64, error) {
+	buf := hashBufs.Get().(*[]byte)
+	defer hashBufs.Put(buf)
+	return io.CopyBuffer(h, r, *buf)
 }
 
 // checkBackupSize refuses a backup whose length is not the one the journal
@@ -1858,7 +1871,7 @@ func hashBackup(opDir, name string, size *int64) (string, error) {
 		return "", err
 	}
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, txnMaxBackupFile+1))
+	n, err := copyToHash(h, io.LimitReader(f, txnMaxBackupFile+1))
 	if err != nil {
 		return "", err
 	}
