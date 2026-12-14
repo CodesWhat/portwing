@@ -24,6 +24,8 @@ import (
 	"time"
 
 	applog "github.com/codeswhat/portwing/internal/log"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 // composeStopGrace is how long a cancelled compose subprocess gets to wind down
@@ -484,9 +486,9 @@ func (cm *ComposeManager) detectCompose() {
 }
 
 // lockStack acquires the exclusive per-stack-directory lock and returns a
-// release function. The key must be a canonical directory path. Canceled
-// waiters drop their references immediately without disturbing the holders or
-// other waiters.
+// release function. The key must be a canonical directory path, and is folded
+// (foldStackKey) into the lock's identity. Canceled waiters drop their
+// references immediately without disturbing the holders or other waiters.
 func (cm *ComposeManager) lockStack(ctx context.Context, stackDirKey string) (func(), error) {
 	return cm.acquireStack(ctx, stackDirKey, false)
 }
@@ -501,6 +503,7 @@ func (cm *ComposeManager) acquireStack(ctx context.Context, key string, shared b
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	key = foldStackKey(key)
 	cm.stackLocksMu.Lock()
 	if cm.stackLocks == nil {
 		cm.stackLocks = make(map[string]*stackLockEntry)
@@ -558,20 +561,34 @@ func (cm *ComposeManager) acquireStack(ctx context.Context, key string, shared b
 	return unlock, nil
 }
 
+// foldStackKey is the lock identity of a physical stack path: the path in
+// Unicode NFC with its case folded away (and NFC again, since folding can
+// decompose). Case- and normalization-insensitive volumes (APFS, NTFS, exFAT)
+// give one directory to every spelling that folds to the same string, so the
+// identity is a pure function of the path, with no directory reads and no
+// dependence on how the directory happens to be stored: "team/APP", "team/app"
+// and an NFD "Cafe\u0301" all take the same lock, including before the directory
+// exists. On a case-sensitive volume "App" and "app" are two directories that
+// now serialize against each other, which costs a little parallelism and
+// nothing else. The same fold compares journal owners (unresolvedFor).
+func foldStackKey(path string) string {
+	return norm.NFC.String(cases.Fold().String(norm.NFC.String(path)))
+}
+
 // stackLockChain returns the lock keys for the stack at stackDirKey: every
 // directory from the first one below STACKS_DIR down to the stack itself,
 // root-first, so the stack is the last key. STACKS_DIR is not locked, since
 // that would serialize every stack, and validateRequest refuses a stack that
 // resolves to it. Taking the keys in this one order is what keeps a parent's
-// and a child's requests from deadlocking.
+// and a child's requests from deadlocking. The keys stay physical paths, which
+// pinStackDir opens; acquireStack folds them into lock identities.
 func (cm *ComposeManager) stackLockChain(stackDirKey string) []string {
 	chain := []string{stackDirKey}
 	base, err := canonicalStackLockPath(cm.stacksDir)
-	if err != nil || !pathWithin(base, stackDirKey) {
-		return chain
-	}
-	for dir := filepath.Dir(stackDirKey); dir != base && pathWithin(base, dir) && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		chain = append([]string{dir}, chain...)
+	if err == nil && pathWithin(base, stackDirKey) {
+		for dir := filepath.Dir(stackDirKey); dir != base && pathWithin(base, dir) && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			chain = append([]string{dir}, chain...)
+		}
 	}
 	return chain
 }
@@ -668,7 +685,6 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	if err := ctx.Err(); err != nil {
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
-
 	// One Compose executable decides the version check and the launch: its
 	// identity is taken here, after the wait for the lock (an upgrade during the
 	// wait is seen), and runCompose and the sandbox policy refuse another.
@@ -1068,6 +1084,13 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 	// A symlink inside the stacks directory can point back at it.
 	if lockKey == physicalBase {
 		return "", errStackIsStacksDir
+	}
+	// So can a bind mount of it, which resolves to another path. The directory
+	// is the same one, so compare identity, not spelling.
+	if target, err := root.Stat(filepath.Clean(stackDir)); err == nil {
+		if rootInfo, err := os.Stat(physicalBase); err == nil && os.SameFile(target, rootInfo) {
+			return "", errStackIsStacksDir
+		}
 	}
 	return lockKey, nil
 }

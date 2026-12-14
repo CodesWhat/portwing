@@ -14,7 +14,7 @@ import (
 func queuedOn(cm *ComposeManager, lockKey string) int {
 	cm.stackLocksMu.Lock()
 	defer cm.stackLocksMu.Unlock()
-	if e := cm.stackLocks[lockKey]; e != nil {
+	if e := cm.stackLocks[foldStackKey(lockKey)]; e != nil {
 		return len(e.queue)
 	}
 	return 0

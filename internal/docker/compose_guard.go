@@ -193,6 +193,7 @@ func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock strin
 		}
 	}
 	g := &composeGuard{projectDir: loadDir, root: evalSymlinksOrSelf(loadDir), real: stackAbs}
+	g.classic = classicBuilder(env)
 	if guardLoadHook != nil {
 		guardLoadHook()
 	}
@@ -300,6 +301,11 @@ type composeGuard struct {
 	real string
 	// root is projectDir with symlinks resolved: the containment boundary.
 	root string
+
+	// classic is set when the docker CLI will build with the classic builder
+	// (DOCKER_BUILDKIT=0) instead of BuildKit. Buildx's own inputs, such as a
+	// cwd:// Dockerfile, are not read then.
+	classic bool
 
 	// violation is the first out-of-bounds declaration seen while loading.
 	violation error
@@ -850,6 +856,13 @@ func (g *composeGuard) checkBuild(what, name string, b *types.BuildConfig) error
 			if err := g.checkPath("build.dockerfile", what, name, filepath.Join(ctxRef.path, df)); err != nil {
 				return err
 			}
+		case ctxRef.path == "" && !g.classic && strings.HasPrefix(df, "cwd://"):
+			// A remote context leaves a relative Dockerfile to the remote, but
+			// Compose forwards a cwd:// one and Buildx reads it from the working
+			// directory. The classic builder has no such scheme.
+			if err := g.checkPath("build.dockerfile", what, name, g.absFromProject(strings.TrimPrefix(df, "cwd://"))); err != nil {
+				return err
+			}
 		}
 	}
 	for _, k := range sortedKeys(b.AdditionalContexts) {
@@ -896,8 +909,12 @@ func (g *composeGuard) checkBuild(what, name string, b *types.BuildConfig) error
 }
 
 var (
-	ociDigestSuffix = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*:[0-9a-fA-F]{32,}$`)
-	ociTagSuffix    = regexp.MustCompile(`^[\w][\w.-]{0,127}$`)
+	// Unanchored on purpose: Buildx and Compose test the text after the last
+	// separator with the unanchored reference.DigestRegexp and TagRegexp, so a
+	// suffix that merely contains a tag ("v1!", "two words") is stripped, and the
+	// directory they open is the shorter one.
+	ociDigestSuffix = regexp.MustCompile(`[A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*:[0-9a-fA-F]{32,}`)
+	ociTagSuffix    = regexp.MustCompile(`[\w][\w.-]{0,127}`)
 )
 
 // ociLayoutPath strips the optional ":tag" and "@digest" from an oci-layout://
@@ -920,10 +937,30 @@ func isWindowsDrivePath(p string, colon int) bool {
 	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }
 
+// classicBuilder reports whether env makes the docker CLI build with the
+// classic builder. The CLI uses the classic builder only when DOCKER_BUILDKIT
+// is set to a value strconv.ParseBool reads as false. An unset, empty or
+// unparsable value leaves BuildKit (an unparsable one fails the build), so
+// those keep Buildx's inputs checked.
+func classicBuilder(env []string) bool {
+	v := envMapOf(env)["DOCKER_BUILDKIT"]
+	if v == "" {
+		return false
+	}
+	enabled, err := strconv.ParseBool(v)
+	return err == nil && !enabled
+}
+
 // localCacheEntry reports whether a cache_from or cache_to entry is a local
 // cache with the given attribute (src for imports, dest for exports). Entries
 // are CSV like Buildx reads them. An entry that doesn't parse is treated as
 // local when it says so, rather than trusted.
+//
+// Buildx keeps the last "type", so "type=local,dest=cache,type=registry,ref=x"
+// is a registry cache and the dest is never used. The type is read twice, as
+// written and with the padding Buildx's older parsers trimmed (" type"), and
+// either reading that ends up local counts. Any non-empty occurrence of the
+// attribute counts, so a repeated "dest=" can't hide an earlier one.
 func localCacheEntry(entry, attr string) bool {
 	r := csv.NewReader(strings.NewReader(entry))
 	r.LazyQuotes = true
@@ -931,15 +968,25 @@ func localCacheEntry(entry, attr string) bool {
 	if err != nil {
 		fields = strings.Split(entry, ",")
 	}
-	attrs := make(map[string]string, len(fields))
+	var exactType, trimmedType string
+	var hasAttr bool
 	for _, f := range fields {
 		k, v, ok := strings.Cut(f, "=")
 		if !ok {
 			continue
 		}
-		attrs[strings.ToLower(strings.Trim(k, "\" \t"))] = strings.Trim(v, "\" \t")
+		v = strings.Trim(v, "\" \t")
+		if strings.ToLower(k) == "type" {
+			exactType = v
+		}
+		switch strings.ToLower(strings.Trim(k, "\" \t")) {
+		case "type":
+			trimmedType = v
+		case attr:
+			hasAttr = hasAttr || v != ""
+		}
 	}
-	return strings.EqualFold(attrs["type"], "local") && attrs[attr] != ""
+	return hasAttr && (strings.EqualFold(exactType, "local") || strings.EqualFold(trimmedType, "local"))
 }
 
 // isRemoteRef reports whether v names something Compose fetches rather than
