@@ -21,6 +21,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 
@@ -164,6 +165,11 @@ const (
 	txnRetainedDirName = "compose-txn-retained"
 	// txnReadBatch is how many operation directories recovery lists at a time.
 	txnReadBatch = 128
+	// logSampleNames is how many changed files a recovery warning names, each
+	// at most logNameBytes long, and the whole list at most logSampleBytes.
+	logSampleNames = 8
+	logNameBytes   = 256
+	logSampleBytes = 2048
 )
 
 // The limits are variables so tests can lower them.
@@ -1453,14 +1459,14 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool) (ok, ke
 		if verify {
 			var err error
 			if plan, err = planRecovery(pin, opDir, j); err != nil {
-				slog.Error("reading a compose stack file before restoring it failed, the journal stays pending", "stack", applog.Sanitize(j.Own), "error", applog.Sanitize(err.Error()))
+				slog.Error("reading a compose stack file before restoring it failed, the journal stays pending", "stack", boundLog(j.Own, logNameBytes), "error", applog.Sanitize(err.Error()))
 				return false, false
 			}
 			keep = plan.unverified || len(plan.changed) > 0
 			if len(plan.changed) > 0 {
 				warnChangedSince(j.Own, plan.changed)
 			} else if plan.forward {
-				slog.Warn("compose stack files are at the interrupted update's revision, kept as they are; the containers may need a redeploy", "stack", applog.Sanitize(j.Own))
+				slog.Warn("compose stack files are at the interrupted update's revision, kept as they are; the containers may need a redeploy", "stack", boundLog(j.Own, logNameBytes))
 			}
 		}
 		for i := j.Backed - 1; i >= 0; i-- {
@@ -1560,7 +1566,7 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 	var order []string
 	for i, c := range j.Changes[:j.Backed] {
 		if !c.Hashed {
-			slog.Warn("compose stack files left as they are: the interrupted update's journal records no hash of what it wrote, so it can't be checked", "stack", applog.Sanitize(j.Own))
+			slog.Warn("compose stack files left as they are: the interrupted update's journal records no hash of what it wrote, so it can't be checked", "stack", boundLog(j.Own, logNameBytes))
 			p.unverified = true
 			return p, nil
 		}
@@ -1637,8 +1643,32 @@ func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, erro
 	return p, nil
 }
 
+// warnChangedSince logs that a stack was changed since the interrupted update:
+// how many files, and a sample of their names, bounded in count and in bytes
+// (a journal can list thousands of paths, each up to a path's length) and with
+// control characters stripped, since the names come from the stack.
 func warnChangedSince(own string, files []string) {
-	slog.Warn("compose stack changed after an interrupted update, nothing restored", "stack", applog.Sanitize(own), "files", applog.Sanitize(strings.Join(files, ", ")))
+	sample := make([]string, 0, logSampleNames)
+	for _, f := range files[:min(len(files), logSampleNames)] {
+		sample = append(sample, boundLog(f, logNameBytes))
+	}
+	slog.Warn("compose stack changed after an interrupted update, nothing restored",
+		"stack", boundLog(own, logNameBytes), "changed", len(files), "files", boundLog(strings.Join(sample, ", "), logSampleBytes))
+}
+
+// boundLog makes a value from disk fit a log field: control characters are
+// dropped, and what is longer than limit bytes is cut on a character boundary
+// with "..." in place of the rest, so the result is at most limit bytes.
+func boundLog(value string, limit int) string {
+	value = applog.StripControl(value)
+	if len(value) <= limit {
+		return value
+	}
+	cut := limit - len("...")
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut] + "..."
 }
 
 // classifyOpenError says what a failed open of a journaled stack file means. A

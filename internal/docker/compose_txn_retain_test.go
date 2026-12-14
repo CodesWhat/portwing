@@ -263,3 +263,95 @@ func TestRetainedDirectoryIsBounded(t *testing.T) {
 		t.Fatalf("op dirs = %v", opDirs(t, state))
 	}
 }
+
+func TestBoundLog(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in    string
+		limit int
+		want  string
+	}{
+		"short":          {"app", 8, "app"},
+		"exact":          {"12345678", 8, "12345678"},
+		"cut":            {"123456789", 8, "12345..."},
+		"controls":       {"a\nb\r\x00c\x1b[31m", 64, "abc[31m"},
+		"multibyte cut":  {"ééééé", 8, "éé..."},
+		"multibyte fits": {"ééé", 8, "ééé"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := boundLog(tc.in, tc.limit)
+			if got != tc.want || len(got) > tc.limit {
+				t.Fatalf("boundLog(%q, %d) = %q, want %q", tc.in, tc.limit, got, tc.want)
+			}
+		})
+	}
+}
+
+// A journal can list thousands of long paths. The warning names how many
+// changed and a bounded sample, whatever the names hold.
+func TestChangedFilesWarningIsBounded(t *testing.T) {
+	logs := captureWarnings(t)
+	files := make([]string, 1000)
+	for i := range files {
+		files[i] = fmt.Sprintf("dir/%04d-%s\nforged line", i, strings.Repeat("n", 1000))
+	}
+	warnChangedSince(strings.Repeat("s", 5000), files)
+	out := logs.String()
+	if len(out) > 4096 {
+		t.Fatalf("the warning is %d bytes:\n%s", len(out), out)
+	}
+	if !strings.Contains(out, "changed=1000") {
+		t.Fatalf("no count:\n%s", out)
+	}
+	if strings.Count(out, "dir/") != logSampleNames {
+		t.Fatalf("sampled %d names, want %d:\n%s", strings.Count(out, "dir/"), logSampleNames, out)
+	}
+	if strings.Contains(out, "dir/0008") || strings.Contains(out, "forged line") {
+		t.Fatalf("the sample runs past its bound or keeps a line break:\n%s", out)
+	}
+	if strings.Count(out, "\n") != 1 {
+		t.Fatalf("a name split the log line:\n%s", out)
+	}
+	if strings.Contains(out, strings.Repeat("s", 300)) {
+		t.Fatalf("the stack is not bounded:\n%s", out)
+	}
+}
+
+// The sample as a whole is bounded even when every name is at its own limit.
+func TestChangedFilesSampleTotalIsBounded(t *testing.T) {
+	logs := captureWarnings(t)
+	files := make([]string, 8)
+	for i := range files {
+		files[i] = strings.Repeat(string(rune('a'+i)), logNameBytes+100)
+	}
+	warnChangedSince("app", files)
+	if out := logs.String(); !strings.Contains(out, "...") || len(out) > 2*logSampleBytes {
+		t.Fatalf("sample not bounded (%d bytes):\n%s", len(out), out)
+	}
+}
+
+// The retired wording is for a retirement that happened. A restore that
+// finished but whose directory couldn't be removed says the journal stays
+// pending, and does not say it was retired.
+func TestRecoveryDoesNotClaimRetirementItDidNotDo(t *testing.T) {
+	stacks, state := crashApplied(t)
+	revertCompose(t, stacks)
+	opDir := filepath.Join(state, composeTxnDirName, opDirs(t, state)[0])
+	setTxnFsync(t, func(f *os.File) error {
+		// retireOpDir syncs the operation directory once the journal is gone.
+		if f.Name() == opDir {
+			if _, err := os.Stat(filepath.Join(opDir, txnJournalName)); os.IsNotExist(err) {
+				return syscall.EIO
+			}
+		}
+		return f.Sync()
+	})
+	logs := captureWarnings(t)
+	journalManager(stacks, state)
+	out := logs.String()
+	if !strings.Contains(out, "the journal stays pending") {
+		t.Fatalf("no pending line:\n%s", out)
+	}
+	if strings.Contains(out, "journal retired") {
+		t.Fatalf("claimed a retirement that failed:\n%s", out)
+	}
+}
