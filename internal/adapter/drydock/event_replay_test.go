@@ -657,7 +657,7 @@ func TestSendLiveEventSkipsEventTheReplayAlreadySent(t *testing.T) {
 	if err := a.OnConnect(ctx, sink); err != nil {
 		t.Fatal(err)
 	}
-	entry, ok := a.recordEvent(replayEvent("die", "web", 1_700_000_000_000_000_001))
+	entry, ok := a.recordEvent(context.Background(), replayEvent("die", "web", 1_700_000_000_000_000_001))
 	if !ok {
 		t.Fatal("event not recorded")
 	}

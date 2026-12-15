@@ -181,12 +181,40 @@ func (a *Adapter) eventRing() *eventRing {
 
 // recordEvent maps a Docker event and stores it in the ring. It returns false
 // for an event Drydock doesn't consume and for one already held.
-func (a *Adapter) recordEvent(event docker.DockerEvent) (replayEntry, bool) {
+func (a *Adapter) recordEvent(ctx context.Context, event docker.DockerEvent) (replayEntry, bool) {
 	msg, ok := ContainerEventFromDocker(event)
 	if !ok {
 		return replayEntry{}, false
 	}
+	if msg.Action == "die" && !event.Replayed {
+		a.applyInspectedExitCode(ctx, &msg)
+	}
 	return a.eventRing().add(msg, event.TimeNano != 0)
+}
+
+// dieInspectTimeout bounds the inspect behind one die event, so a slow daemon
+// can't stall the event stream.
+const dieInspectTimeout = 3 * time.Second
+
+// applyInspectedExitCode replaces a die event's exit code with the container's
+// State.ExitCode. The event attributes aren't reliable: Docker copies container
+// labels into them after exitCode, so a label named exitCode wins, and Podman's
+// compat stream overwrites the attribute. The attribute stays when inspect
+// fails (an auto-removed container is already gone) or when the container is
+// running again, whose State.ExitCode was reset by the new start. A replayed die
+// is skipped by the caller, since inspect describes the container now, not then.
+func (a *Adapter) applyInspectedExitCode(ctx context.Context, msg *protocol.DDContainerEventMessage) {
+	if a.dockerClient == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, dieInspectTimeout)
+	defer cancel()
+	info, err := a.dockerClient.InspectContainer(ctx, msg.ContainerID)
+	if err != nil || (info.State.Running && !info.State.Restarting) {
+		return
+	}
+	code := info.State.ExitCode
+	msg.ExitCode = &code
 }
 
 // RecordDockerEvent holds an event that fired while no controller was connected,
@@ -195,7 +223,7 @@ func (a *Adapter) recordEvent(event docker.DockerEvent) (replayEntry, bool) {
 // between. It is then put back into catch-up so the replay loop sends this event
 // before any newer live one, and the delivery watermark can't pass it.
 func (a *Adapter) RecordDockerEvent(event docker.DockerEvent) {
-	if _, ok := a.recordEvent(event); !ok {
+	if _, ok := a.recordEvent(context.Background(), event); !ok {
 		return
 	}
 	a.sessMu.Lock()

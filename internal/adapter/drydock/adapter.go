@@ -257,8 +257,8 @@ func (a *Adapter) OnContainerRefresh(ctx context.Context, sender adapter.Message
 // it over SSE. Neither path blocks. The forwarded set matches the inventory:
 // BuildInventory and Refresh apply no filter, so neither does this. Every
 // forwarded event is also kept in the replay ring (see replay.go).
-func (a *Adapter) OnDockerEvent(_ context.Context, sender adapter.MessageSender, event docker.DockerEvent) {
-	entry, ok := a.recordEvent(event)
+func (a *Adapter) OnDockerEvent(ctx context.Context, sender adapter.MessageSender, event docker.DockerEvent) {
+	entry, ok := a.recordEvent(ctx, event)
 	if !ok {
 		return
 	}
