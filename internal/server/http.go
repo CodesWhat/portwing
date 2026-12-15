@@ -1329,8 +1329,7 @@ func (s *Server) acquireExecSlot(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func isDockerHijackPath(path string) bool {
-	r := docker.RouteFromDecoded(path)
-	return r.Is("exec", "start") || r.Is("containers", "attach") || r.Is("containers", "attach/ws")
+	return docker.IsHijackRoute(path)
 }
 
 func isExecStartPath(path string) bool {

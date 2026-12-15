@@ -76,16 +76,20 @@ func readonlyAllowed(method, path string) bool {
 		"/networks", "/volumes", "/events", "/system/df":
 		return true
 	}
-	route := docker.RouteFromDecoded(path)
-	// The route strips one version prefix, as the daemon does, so
+	// One version prefix is stripped, as the daemon does, so
 	// "/v1.47/v1.47/containers/abc/json" is not a route here and the daemon
 	// answers it 404.
-	for _, rt := range [...]struct{ resource, action string }{
-		{"containers", "json"}, {"containers", "logs"}, {"containers", "stats"}, {"containers", "top"},
-		{"images", "json"},
-	} {
-		if route.Is(rt.resource, rt.action) {
-			return true
+	if resource, rest, ok := docker.SplitResource(p); ok {
+		switch resource {
+		case "containers":
+			if docker.HasAction(rest, "json") || docker.HasAction(rest, "logs") ||
+				docker.HasAction(rest, "stats") || docker.HasAction(rest, "top") {
+				return true
+			}
+		case "images":
+			if docker.HasAction(rest, "json") {
+				return true
+			}
 		}
 	}
 	// /networks/{id} and /volumes/{name}: the daemon takes any non-empty name.
