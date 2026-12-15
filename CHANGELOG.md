@@ -75,6 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Evicting the oldest pre-auth audit record no longer walks and shifts the whole ring under its lock. It is a constant-time queue pop now, so the cost no longer grows with `AUDIT_BUFFER_SIZE`. Which record goes, and the cursors and counts the audit API returns, are unchanged.
 - A compose request now gets a `400` when a stack file path, or the stack directory or stack name, has a path component over 255 bytes (`NAME_MAX`), counted in bytes, so a multibyte name hits it sooner. It used to pass validation and fail when the file was written, with `ENAMETOOLONG`.
 - A controller whose clock runs ahead of the agent no longer causes a replay-marks file write every second. The crash-protection write is rounded up 10 seconds, and a graceful shutdown still writes exact marks, so there's no refusal window after a clean restart.
+- Compose stack locks treat the capital and small spellings of a Cherokee name as one stack. The case fold swapped the case of Cherokee letters instead of folding them, so a path and its case variant took two locks and a journal owner compared as another build's, on a case-insensitive volume where they are one directory. Every Cherokee letter now folds to its capital, as Unicode's case folding table has it.
 
 ### Security
 
