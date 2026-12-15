@@ -153,10 +153,20 @@ func resolveOptions(opts []Option) options {
 	for _, f := range opts {
 		f(&o)
 	}
-	o.keyID = boundField(o.keyID, maxIDBytes)
-	o.role = boundField(o.role, maxRoleBytes)
-	o.reason = boundField(o.reason, maxTextBytes)
-	o.stackDir = boundField(o.stackDir, maxTextBytes)
+	// Most records set one or two of these, and an empty field has nothing to
+	// bound, so it skips the call.
+	if o.keyID != "" {
+		o.keyID = boundField(o.keyID, maxIDBytes)
+	}
+	if o.role != "" {
+		o.role = boundField(o.role, maxRoleBytes)
+	}
+	if o.reason != "" {
+		o.reason = boundField(o.reason, maxTextBytes)
+	}
+	if o.stackDir != "" {
+		o.stackDir = boundField(o.stackDir, maxTextBytes)
+	}
 	return o
 }
 
