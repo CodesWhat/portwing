@@ -249,5 +249,6 @@ The last five are unkillable and recorded here, and the `limit < n` in
 
 | Location | Mutant | Why |
 | --- | --- | --- |
-| audit audit.go:362 | CONDITIONALS_NEGATION | `outcome == OutcomeDenied` and `keyID == ""` in `APIRequest`, which pick `boundPreAuthSink` for the sink fields. The fields were already cut by `boundField` at the same limits (256, 64 and 4096) a few lines above, and `retainedDisplay` returns a value that fits its limit unchanged, so both branches write the same text. The call is a no-op after `boundField`, so no test can tell them apart |
 | audit ring.go:147 | INVERT_NEGATIVES, ARITHMETIC_BASE | `first: -1` in `newRing`. `first` is only read when `size > 0` or the ring is full, and `linkNewest` sets it whenever `last < 0`, so the starting value is never read |
+| server http.go:103, 105 | CONDITIONALS_BOUNDARY, CONDITIONALS_NEGATION | `case limit <= 0` and `case limit == 1` in `readonlyStreamShare`. Go's coverage profile has no block for a tagless `switch` case expression (only for the case bodies), so Gremlins reports them NOT COVERED although `TestReadonlyStreamShare` drives both limits and pins the result |
+| server http.go:1238 | ARITHMETIC_BASE | `var hijackHandshakeTimeout = defaultHijackHandshakeTimeout`, a package-level var initializer (NC). Tests override the var for their own timing, but the initializer has no coverage block, so Gremlins reports it NOT COVERED |
