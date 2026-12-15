@@ -154,6 +154,7 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 		}
 
 		retained := filepath.Join(world, "state", txnRetainedDirName)
+		txnFuzzCheckModes(t, stacks, parsed, journal)
 		txnFuzzRequireCopies(t, onlyCopies, stacks, opDir, retained, input)
 		kept := txnFuzzCheckRetained(t, retained, map[string]string{
 			backupName(1): "old compose\n",
@@ -535,7 +536,7 @@ func txnFuzzFingerprints(t *testing.T, dir string, keptDir bool) (copies, others
 			}
 			fp = "link " + target
 		default:
-			data, err := root.ReadFile(rel)
+			data, err := txnFuzzReadFile(root, rel)
 			if err != nil {
 				return err
 			}
@@ -559,6 +560,67 @@ func txnFuzzFingerprints(t *testing.T, dir string, keptDir bool) (copies, others
 		t.Fatal(err)
 	}
 	return copies, others
+}
+
+// txnFuzzReadFile reads a file below root whatever its permission bits are. A
+// restore puts the previous file back with the mode the journal recorded for
+// it, and a journal can record a mode the reader has no read bit in (0 is what
+// a missing "mode" decodes to), so a file recovery restored correctly can be
+// one the harness, running as a plain user, can't open. The read bit is added
+// for the read and the mode put back, so nothing the check looks at changes.
+func txnFuzzReadFile(root *os.Root, rel string) ([]byte, error) {
+	data, err := root.ReadFile(rel)
+	if !errors.Is(err, fs.ErrPermission) {
+		return data, err
+	}
+	info, statErr := root.Lstat(rel)
+	if statErr != nil {
+		return nil, err
+	}
+	perm := info.Mode().Perm()
+	if chmodErr := root.Chmod(rel, perm|0o400); chmodErr != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Chmod(rel, perm) }()
+	return root.ReadFile(rel)
+}
+
+// txnFuzzCheckModes checks the permission bits of what recovery left in the
+// stacks directory that its owner can't read. Reading such a file is not the
+// check: recovery restores the mode a journal records, so the only unreadable
+// files it may leave are ones a recorded mode (a change's Mode for the file it
+// replaced, its AppliedMode for the one it wrote) makes unreadable. Any other
+// file without a read bit was given the wrong mode.
+func txnFuzzCheckModes(t *testing.T, stacks string, j txnJournal, journal []byte) {
+	t.Helper()
+	recorded := map[fs.FileMode]bool{}
+	for _, c := range j.Changes {
+		if c.Backup != "" {
+			recorded[fs.FileMode(c.Mode)&fs.ModePerm] = true
+		}
+		if c.AppliedMode != nil {
+			recorded[fs.FileMode(*c.AppliedMode)&fs.ModePerm] = true
+		}
+	}
+	err := filepath.WalkDir(stacks, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0o400 != 0 {
+			return nil
+		}
+		if !recorded[info.Mode().Perm()] {
+			t.Errorf("recovery left %s with mode %v, which no change of the journal records\njournal: %q", path, info.Mode().Perm(), journal)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // txnFuzzOnlyCopies returns the bytes and link targets that are held only by a
