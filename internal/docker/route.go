@@ -81,6 +81,43 @@ func (r Route) Name(resource, action string) (string, bool) {
 	return r.rest[:i], true
 }
 
+// SplitResource cuts a version-stripped path into its first segment and what
+// follows "{resource}/". ok is false when the path has no segment after the
+// resource. It is RouteFromDecoded's split without the Route value, for the
+// callers that only ask yes/no questions of one path.
+func SplitResource(stripped string) (resource, rest string, ok bool) {
+	p, found := strings.CutPrefix(stripped, "/")
+	if !found {
+		return "", "", false
+	}
+	return strings.Cut(p, "/")
+}
+
+// HasAction reports whether rest, the part of a route after "{resource}/", is
+// "{name}/{action}" with a non-empty name; it is Route.Is for a split path.
+func HasAction(rest, action string) bool {
+	i := len(rest) - len(action) - 1
+	return i >= 1 && rest[i] == '/' && rest[i+1:] == action
+}
+
+// IsHijackRoute reports whether path, after an optional API version prefix, is
+// a route the daemon answers by hijacking the connection: /exec/{id}/start,
+// /containers/{id}/attach and /containers/{id}/attach/ws. The path must be
+// decoded.
+func IsHijackRoute(path string) bool {
+	resource, rest, ok := SplitResource(StripAPIVersion(path))
+	if !ok {
+		return false
+	}
+	switch resource {
+	case "containers":
+		return HasAction(rest, "attach") || HasAction(rest, "attach/ws")
+	case "exec":
+		return HasAction(rest, "start")
+	}
+	return false
+}
+
 // IsExec reports whether the route creates, drives or attaches to an exec or
 // container session: /containers/{id}/exec, /exec/{id}/start,
 // /exec/{id}/resize, /exec/{id}/json, /containers/{id}/attach and

@@ -119,7 +119,17 @@ func ValidateAPIPath(path string) error {
 // daemon route that creates, drives or attaches to an exec or container
 // session; see Route.IsExec. The path must be decoded.
 func IsExecRoute(path string) bool {
-	return RouteFromDecoded(path).IsExec()
+	resource, rest, ok := SplitResource(StripAPIVersion(path))
+	if !ok {
+		return false
+	}
+	switch resource {
+	case "containers":
+		return HasAction(rest, "exec") || HasAction(rest, "attach") || HasAction(rest, "attach/ws")
+	case "exec":
+		return HasAction(rest, "start") || HasAction(rest, "resize") || HasAction(rest, "json")
+	}
+	return false
 }
 
 // IsLibpodRoute reports whether the decoded request path addresses Podman's
