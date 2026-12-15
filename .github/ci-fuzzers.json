@@ -52,4 +52,6 @@
   { "name": "FuzzServeExportQuery", "pkg": "./internal/audit/" },
   { "name": "FuzzValidateEnrollCode", "pkg": "./internal/config/" },
   { "name": "FuzzLabelProjectName", "pkg": "./internal/docker/" }
+  { "name": "FuzzParsePrivateKeyPEM", "pkg": "./internal/auth/" },
+  { "name": "FuzzParseProcStat", "pkg": "./internal/docker/" }
 ]

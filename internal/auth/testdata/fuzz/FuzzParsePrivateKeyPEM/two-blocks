@@ -1,0 +1,6 @@
+go test fuzz v1
+[]byte("-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIHBvcnR3aW5nLWF1dGgtZnV6ei1wZW1rZXktc2VlZDAx\n-----END PRIVATE KEY-----\n-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIHBvcnR3aW5nLWF1dGgtZnV6ei1wZW1rZXktc2VlZDAx\n-----END PRIVATE KEY-----\n")
+[]byte("portwing-auth-fuzz-pemkey-seed01")
+string("ED25519 PRIVATE KEY")
+[]byte("")
+uint8(200)

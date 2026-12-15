@@ -110,6 +110,8 @@ go test -run=^$ -fuzz=^FuzzLoadOrCreateAgentID$ -fuzztime=5s ./internal/auth/
 go test -run=^$ -fuzz=^FuzzServeExportQuery$ -fuzztime=5s ./internal/audit/
 go test -run=^$ -fuzz=^FuzzValidateEnrollCode$ -fuzztime=5s ./internal/config/
 go test -run=^$ -fuzz=^FuzzLabelProjectName$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzParsePrivateKeyPEM$ -fuzztime=5s ./internal/auth/
+go test -run=^$ -fuzz=^FuzzParseProcStat$ -fuzztime=5s ./internal/docker/
 ```
 
 Every target ships a committed seed corpus under
