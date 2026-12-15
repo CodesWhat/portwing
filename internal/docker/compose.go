@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	applog "github.com/codeswhat/portwing/internal/log"
 	"golang.org/x/text/cases"
@@ -575,8 +576,32 @@ func (cm *ComposeManager) acquireStack(ctx context.Context, key string, shared b
 // exists. On a case-sensitive volume "App" and "app" are two directories that
 // now serialize against each other, which costs a little parallelism and
 // nothing else. The same fold compares journal owners (unresolvedFor).
+//
+// It runs for every lock key and every journal owner a request compares, so
+// the ASCII path (every name Drydock generates) is just a lowercase: NFC leaves
+// ASCII alone and Unicode's full case fold of ASCII is the lowercase. Other
+// names borrow a pooled Caser, which isn't safe for concurrent use.
 func foldStackKey(path string) string {
-	return norm.NFC.String(cases.Fold().String(norm.NFC.String(path)))
+	if isASCII(path) {
+		return strings.ToLower(path)
+	}
+	c := foldCasers.Get().(*cases.Caser)
+	defer foldCasers.Put(c)
+	return norm.NFC.String(c.String(norm.NFC.String(path)))
+}
+
+var foldCasers = sync.Pool{New: func() any {
+	c := cases.Fold()
+	return &c
+}}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // stackLockChain returns the lock keys for the stack at stackDirKey: every

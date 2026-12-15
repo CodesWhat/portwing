@@ -496,6 +496,9 @@ func unsyncedWithin(path string) []string {
 	txnUnsynced.Lock()
 	defer txnUnsynced.Unlock()
 	var out []string
+	if len(txnUnsynced.dirs) == 0 {
+		return out
+	}
 	folded := foldStackKey(path)
 	for d := range txnUnsynced.dirs {
 		// Folded like the stack lock, so a spelling the lock treats as the same
@@ -2315,7 +2318,10 @@ func (cm *ComposeManager) unresolvedFor(own string) (overlapping map[string]stri
 	// Owners compare folded (foldStackKey), so a journal written for "APP" holds
 	// "app" back, and one written by an earlier build with its spelling stored
 	// as-is still matches.
-	foldedOwn := foldStackKey(own)
+	var foldedOwn string
+	if len(cm.txnPending) > 0 {
+		foldedOwn = foldStackKey(own)
+	}
 	for opDir, o := range cm.txnPending {
 		foldedO := foldStackKey(o)
 		if foldedO == foldedOwn || pathWithin(foldedO, foldedOwn) || pathWithin(foldedOwn, foldedO) {
