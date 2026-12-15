@@ -569,3 +569,25 @@ func TestComposeExecReportsAPolicyReadFailureOnTheFixedStatusDescriptor(t *testi
 		})
 	}
 }
+
+// A long, multi-line failure is flattened to one line and cut to the status
+// bound, so the caller reads it whole from a single pipe write.
+func TestComposeExecTruncatesALongFailureOnTheStatusDescriptor(t *testing.T) {
+	fd, r := statusPipe(t)
+	long := strings.Repeat("x", 2*maxComposeExecStatus)
+	stubComposeExecRestrict(t, errors.New("first line\n"+long))
+	var stderr bytes.Buffer
+	if code := runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), fd, &stderr); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	got := readStatus(t, r)
+	if !strings.HasPrefix(got, "0 first line xxx") {
+		t.Fatalf("status = %.40q, want the newline flattened and no errno", got)
+	}
+	if !strings.HasSuffix(got, "x\n") || len(got) > maxComposeExecStatus {
+		t.Fatalf("status is %d bytes, want at most %d ending in one newline", len(got), maxComposeExecStatus)
+	}
+	if strings.Count(got, "\n") != 1 {
+		t.Fatalf("status = %q, want exactly one line", got)
+	}
+}
