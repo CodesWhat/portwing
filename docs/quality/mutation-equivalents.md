@@ -159,7 +159,7 @@ Source: run 47454012585 (7 lived). Two are killed in `mutation_survivors_test.go
 | --- | --- | --- |
 | http_export.go:35 | CONDITIONALS_BOUNDARY | `len(rawCursor) > 0` against `>= 0`. A `cursor` key parsed from a URL always carries at least one value, so the empty-slice branch is unreachable |
 | http_export.go:124 | CONDITIONALS_BOUNDARY | `i >= 0` against `> 0` in `parseCursor`. A dot at index 0 either fails the empty-epoch check or, with the mutant, fails `ParseUint` on the whole string, so both return an error |
-| ring.go:411 | CONDITIONALS_BOUNDARY | `limit < n` against `<=` in `records`. At equality `n = limit` assigns the same value |
+| ring.go:411 | CONDITIONALS_BOUNDARY | `limit < n` against `<=` in `records` and in `recordsAfterLocked`. At equality `n = limit` assigns the same value |
 | ring.go:355 | CONDITIONALS_BOUNDARY | `out[n-1].Cursor > rb.exported` against `>=` in `exportAfterChecked`. At equality the watermark is assigned the value it already holds |
 
 ## Advisory mutators: edge, adapter, docker
@@ -232,3 +232,22 @@ now). The one new survivor was `unix.WEXITED|unix.WNOWAIT` in `waitLeaderExit`,
 killed by `TestWaitLeaderExitBlocksWhileTheLeaderRuns`: the mutant passes no
 `WEXITED`, so `Waitid` fails with `EINVAL` and the leader looks gone while it
 runs.
+
+## Rehearsal run 49438700006 (rehearsal/v110-1213 at 9e0effe8)
+
+Source: the 2026-12-15 Gremlins run over `internal/edge`, `internal/ops`,
+`internal/audit` and `internal/server`. 28 LIVED mutants, none in `ops`. Line
+numbers are from that run; match by code. Twenty-one were already recorded above
+and only moved: `http_export.go:35`, `ring.go` `exportAfterChecked` and
+`records` (audit); `argon2.go:145`, `preAuthBodyWant`, `preAuthBodyFits`,
+`beginPreAuthBody`, `grow`, the `Bearer` length check and the `redactEnv` and
+`readRedactBody` size hints (server); `controllerWebSocketURL`, the `connect`
+teardown, `appendJSONString`, `execDemuxer` and `execSlotsFullLocked` (edge).
+Two more sit in the `boundField` cut loop, which is not on this branch yet.
+The last five are unkillable and recorded here, and the `limit < n` in
+`recordsAfterLocked` joined the `records` row in the audit table.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| audit audit.go:362 | CONDITIONALS_NEGATION | `outcome == OutcomeDenied` and `keyID == ""` in `APIRequest`, which pick `boundPreAuthSink` for the sink fields. The fields were already cut by `boundField` at the same limits (256, 64 and 4096) a few lines above, and `retainedDisplay` returns a value that fits its limit unchanged, so both branches write the same text. The call is a no-op after `boundField`, so no test can tell them apart |
+| audit ring.go:147 | INVERT_NEGATIVES, ARITHMETIC_BASE | `first: -1` in `newRing`. `first` is only read when `size > 0` or the ring is full, and `linkNewest` sets it whenever `last < 0`, so the starting value is never read |
