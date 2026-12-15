@@ -1103,10 +1103,16 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 		if err := checkNameMax(relPath); err != nil {
 			return "", fmt.Errorf("invalid stack file path %q: %w", relPath, err)
 		}
-		if _, err := cm.resolvePath(stackDir, relPath); err != nil {
+		// Key the target by where it lands inside the stack, not by how it is
+		// spelled: "../app/a.txt" in stack "app" is "a.txt", and the writer
+		// keys its own duplicate and conflict checks by the same location.
+		clean, err := cm.stackFileRel(stackDir, relPath)
+		if err != nil {
 			return "", fmt.Errorf("invalid stack file path %q: %w", relPath, err)
 		}
-		clean := filepath.Clean(relPath)
+		if req.ClearEnvFile && clean == ".env.drydock" {
+			return "", fmt.Errorf("clearEnvFile conflicts with files[%q]", relPath)
+		}
 		if other, dup := targets[clean]; dup {
 			return "", fmt.Errorf("invalid stack file path: %q and %q resolve to the same file", other, relPath)
 		}
@@ -1344,6 +1350,9 @@ func (cm *ComposeManager) prepareStackWrites(req ComposeRequest) ([]stackWrite, 
 
 	for _, relPath := range relPaths {
 		content := req.Files[relPath]
+		if _, err := cm.stackFileRel(stackDir, relPath); err != nil {
+			return nil, fmt.Errorf("resolving path %q: %w", relPath, err)
+		}
 		rootedPath, err := cm.rootedPath(stackDir, relPath)
 		if err != nil {
 			return nil, fmt.Errorf("resolving path %q: %w", relPath, err)
@@ -1976,6 +1985,26 @@ func (cm *ComposeManager) resolvePath(stackDir, path string) (string, error) {
 		return "", fmt.Errorf("path %q escapes stack directory", path)
 	}
 	return full, nil
+}
+
+// stackFileRel resolves path to a file inside the stack and returns it relative
+// to the stack directory. A path that climbs out and back in ("../app/a.txt")
+// resolves to the same file as its plain spelling, and one that lands on the
+// stack directory itself ("../app") names no file at all, however it is spelled.
+func (cm *ComposeManager) stackFileRel(stackDir, path string) (string, error) {
+	base, err := cm.resolveStackRoot(stackDir)
+	if err != nil {
+		return "", err
+	}
+	full, err := cm.resolvePath(stackDir, path)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(base, full)
+	if err != nil || rel == "." {
+		return "", fmt.Errorf("path %q names the stack directory, not a file", path)
+	}
+	return rel, nil
 }
 
 func (cm *ComposeManager) resolveStackRoot(stackDir string) (string, error) {
