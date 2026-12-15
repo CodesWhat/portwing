@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	applog "github.com/codeswhat/portwing/internal/log"
@@ -577,13 +578,43 @@ func (cm *ComposeManager) acquireStack(ctx context.Context, key string, shared b
 // the ASCII path (every name Drydock generates) is just a lowercase: NFC leaves
 // ASCII alone and Unicode's full case fold of ASCII is the lowercase. Other
 // names borrow a pooled Caser, which isn't safe for concurrent use.
+//
+// cases.Fold swaps the case of Cherokee letters instead of folding them (U+13A0
+// gives U+AB70 and U+AB70 gives U+13A0), so U+13A0 and U+AB70, one directory on an
+// APFS or NTFS volume, would take two locks. Unicode folds Cherokee to the
+// capital, so foldCherokee puts every Cherokee letter there.
 func foldStackKey(path string) string {
 	if isASCII(path) {
 		return strings.ToLower(path)
 	}
 	c := foldCasers.Get().(*cases.Caser)
 	defer foldCasers.Put(c)
-	return norm.NFC.String(c.String(norm.NFC.String(path)))
+	return norm.NFC.String(foldCherokee(c.String(norm.NFC.String(path))))
+}
+
+// foldCherokee maps each Cherokee letter in s to its capital form, the one
+// Unicode's case folding table gives, and leaves every other byte alone,
+// invalid UTF-8 included.
+func foldCherokee(s string) string {
+	if strings.IndexFunc(s, isCherokee) < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if isCherokee(r) {
+			b.WriteRune(unicode.ToUpper(r))
+		} else {
+			b.WriteString(s[i : i+w])
+		}
+		i += w
+	}
+	return b.String()
+}
+
+func isCherokee(r rune) bool {
+	return r >= 0x13A0 && unicode.Is(unicode.Cherokee, r)
 }
 
 var foldCasers = sync.Pool{New: func() any {
