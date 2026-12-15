@@ -1309,6 +1309,11 @@ paths:
         - Service names must not start with `-` (flag-injection prevention).
         - No component of a stack file path, `stackDir` or `stackName` may
           be longer than 255 bytes (`NAME_MAX`, counted in bytes).
+        - Each `files` key is judged by where it lands inside the stack
+          directory. A key that lands on the stack directory itself (empty,
+          `.` or `../<stack>`) is refused, as are two keys that resolve to
+          the same file and a key that resolves to `.env.drydock` when
+          `envVars` is set or `clearEnvFile` is true.
         - Registry auth passed via `--password-stdin` (never in argv).
       tags: [Compose]
       security:
