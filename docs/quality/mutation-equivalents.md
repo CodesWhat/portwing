@@ -330,3 +330,34 @@ Re-keyed rows that still hold, same expression as recorded: `compose.go:701`
 (was 694), `compose.go:1024` (map hint, was 988), `compose.go:1247` (was 1211),
 `compose_guard.go:747` (was 738), `compose_registry_config.go:154` (was 151) and
 `:342` (was 338), `events.go:181` and `:235`, `health_probe.go:48`.
+
+## Run 49422013012 (rehearsal f956a596, feat/compose-stack at bce29975)
+
+All three docker legs passed. The compose files are identical on both refs
+except `compose_registry_config.go` (the rehearsal has one more `TrimSpace`,
+which moves the rows below it by three lines), so the compose line numbers here
+are bce29975's. 23 lived: 3 are new and killed (`sameDirectoryAsRoot` in
+`compose.go`, `retainKeptOpDir`'s `stacksDir != ""` in `compose_txn.go`, and
+the `streaming.go` `isBare` negation, which only exists on the rehearsal), and
+the other 20 are rows recorded above that only moved.
+
+The `docker-compose` leg listed `case` expressions as not covered at new lines.
+Each one was flipped by hand and a test failed, except four that survived and
+are now pinned by `TestGuardOpenedFilesGrowTheBaseSet` (`compose_guard.go:610`
+and `:612`'s `refExtendsFile` operand), `TestLoadRefusalKeepsAMessageAtTheSizeLimit`
+(`compose_load.go:252`'s `<=`) and `TestOpenComposeBinaryAcceptsAFileAtTheSizeLimit`
+(`compose_host.go:282`'s `>`). They stay NC in the report whatever the tests do.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| compose_guard.go:435, 437, 482, 484, 609, 610, 612, 830, 855, 859; compose_host.go:279, 282; compose_load.go:105, 250, 252; compose.go:1446, 1448 | CONDITIONALS_NEGATION, CONDITIONALS_BOUNDARY | `case` expressions (NC), moved from the lines in the run 49140069713 table. 859 is the `cwd://` Dockerfile case in `checkBuild` (`ctxRef.path == "" && !g.classic`), new in this line |
+| apipath.go:59 | CONDITIONALS_NEGATION, CONDITIONALS_BOUNDARY | The character-class `case` in `isVersionSegment`, on the rehearsal only. Case expression (NC) |
+| handshake.go:16 | ARITHMETIC_BASE | `HandshakeStageDeadline HandshakeStage = iota + 1` constant initializer, on the rehearsal only |
+
+Re-keyed rows that still hold, same expression as recorded: `compose.go:717`
+(was 701), `:1040` (was 1024) and `:1270` (was 1247), `compose_guard.go:753`
+(was 747), `compose_registry_config.go:154` and `:342` (the rehearsal's lines for
+151 and 338 above), `compose_txn.go:1734`, `:1736`, `:1774` and `:1817` (the
+`planRecovery` and `boundLog` rows, moved 54 lines by the guard follow-up),
+`compose_txn_compat.go:168` (boundary only), `compose_txn_retain.go:94` and
+`:203`, `events.go:181` and `:235`, `health_probe.go:48`, and `apipath.go:40`.
