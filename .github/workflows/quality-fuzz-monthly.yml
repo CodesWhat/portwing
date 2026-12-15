@@ -54,7 +54,7 @@ run-name: >-
 # so a failing input from an older monthly run stays recoverable long enough
 # to turn into a committed regression test.
 #
-# Only 38 of the repo's 40 fuzz targets appear in the matrix below (PW-7.37).
+# Only 40 of the repo's 42 fuzz targets appear in the matrix below (PW-7.37).
 # FuzzParseImageRef and FuzzParseLabels are saturated — 5.5M/6.8M executions
 # with zero new interesting inputs, and path derivation was verified correct
 # — so a monthly hour finds nothing for either. They still run every night in
@@ -148,6 +148,8 @@ jobs:
           - { name: FuzzLoadOrCreateAgentID, pkg: ./internal/auth/ }
           - { name: FuzzServeExportQuery, pkg: ./internal/audit/ }
           - { name: FuzzValidateEnrollCode, pkg: ./internal/config/ }
+          - { name: FuzzParsePrivateKeyPEM, pkg: ./internal/auth/ }
+          - { name: FuzzParseProcStat, pkg: ./internal/docker/ }
         # 6 legs × 10 minutes = the same 60 CPU-minute budget one 60-minute
         # job used to spend, split so no single leg is a shutdown-signal
         # candidate. No `matrix.fuzzer` × `matrix.chunk` combination writes
@@ -494,6 +496,8 @@ jobs:
           - { name: FuzzLoadOrCreateAgentID, pkg: ./internal/auth/ }
           - { name: FuzzServeExportQuery, pkg: ./internal/audit/ }
           - { name: FuzzValidateEnrollCode, pkg: ./internal/config/ }
+          - { name: FuzzParsePrivateKeyPEM, pkg: ./internal/auth/ }
+          - { name: FuzzParseProcStat, pkg: ./internal/docker/ }
 
     steps:
       - name: Harden Runner

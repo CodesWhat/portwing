@@ -54,6 +54,8 @@ fuzzers=(
 	"FuzzLoadOrCreateAgentID|./internal/auth/"
 	"FuzzServeExportQuery|./internal/audit/"
 	"FuzzValidateEnrollCode|./internal/config/"
+	"FuzzParsePrivateKeyPEM|./internal/auth/"
+	"FuzzParseProcStat|./internal/docker/"
 )
 
 # --- seed-replay tier (PW-7.37) ----------------------------------------------

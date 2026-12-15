@@ -67,6 +67,8 @@ const FUZZERS = [
   ["FuzzLoadOrCreateAgentID", "./internal/auth/"],
   ["FuzzServeExportQuery", "./internal/audit/"],
   ["FuzzValidateEnrollCode", "./internal/config/"],
+  ["FuzzParsePrivateKeyPEM", "./internal/auth/"],
+  ["FuzzParseProcStat", "./internal/docker/"],
 ];
 
 // The X1 canary promoted; branch protection now requires only the reusable
