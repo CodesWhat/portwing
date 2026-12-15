@@ -269,7 +269,7 @@ func txnFuzzHasHole(journal []byte, app string) bool {
 		}
 		sum := ""
 		if !absent {
-			data, err := os.ReadFile(filepath.Join(app, filepath.FromSlash(c.Rel)))
+			data, err := txnFuzzReadPath(filepath.Join(app, filepath.FromSlash(c.Rel)))
 			if err != nil {
 				return false
 			}
@@ -320,7 +320,7 @@ func txnFuzzStackTree(t *testing.T, stacks string) map[string]string {
 			}
 			got[path] = "link " + target
 		default:
-			data, err := os.ReadFile(path) //nolint:gosec // G122: the fuzz world is private to the test and nothing writes it while this runs.
+			data, err := txnFuzzReadPath(path)
 			if err != nil {
 				return err
 			}
@@ -363,7 +363,7 @@ func txnFuzzDisplaced(t *testing.T, stacks string) map[string]string {
 			}
 			got[path] = "link " + target
 		default:
-			data, err := fs.ReadFile(root.FS(), path)
+			data, err := txnFuzzReadFile(root, path)
 			if err != nil {
 				return err
 			}
@@ -436,7 +436,7 @@ func txnFuzzTree(t *testing.T, dir string) map[string]string {
 			got[path+"/"] = "dir"
 			return nil
 		}
-		data, err := fs.ReadFile(root.FS(), path)
+		data, err := txnFuzzReadFile(root, path)
 		if err != nil {
 			return err
 		}
@@ -470,7 +470,7 @@ func txnFuzzCheckRetained(t *testing.T, retained string, backups, keptCopies map
 	want := map[string]bool{txnJournalName: true, txnRetainedMarkerName: true}
 	for name, content := range backups {
 		want[name] = true
-		got, err := os.ReadFile(filepath.Join(op, name))
+		got, err := txnFuzzReadPath(filepath.Join(op, name))
 		if err != nil || string(got) != content {
 			t.Fatalf("retained backup %s = %q, %v; want %q\njournal: %q", name, got, err, content, journal)
 		}
@@ -494,7 +494,7 @@ func txnFuzzCheckRetained(t *testing.T, retained string, backups, keptCopies map
 	// A copy a v1.11 undo kept stays where it is, byte for byte, with its
 	// sidecar, in the displaced/ directory that moved with the operation.
 	for rel, content := range keptCopies {
-		got, err := os.ReadFile(filepath.Join(op, rel))
+		got, err := txnFuzzReadPath(filepath.Join(op, rel))
 		if err != nil || string(got) != content {
 			t.Fatalf("retained kept copy %s = %q, %v; want %q\njournal: %q", rel, got, err, content, journal)
 		}
@@ -540,11 +540,11 @@ func txnFuzzCheckKept(t *testing.T, dir string, journal []byte) {
 			continue
 		}
 		var meta displacedCopy
-		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		data, err := txnFuzzReadPath(filepath.Join(dir, e.Name()))
 		if err != nil || json.Unmarshal(data, &meta) != nil {
 			t.Fatalf("the sidecar %s is not readable: %v %q\njournal: %q", e.Name(), err, data, journal)
 		}
-		body, err := os.ReadFile(filepath.Join(dir, slot))
+		body, err := txnFuzzReadPath(filepath.Join(dir, slot))
 		sum := sha256.Sum256(body)
 		if err != nil || meta.Size != int64(len(body)) || meta.SHA256 != hex.EncodeToString(sum[:]) {
 			t.Fatalf("the kept copy %s does not match its sidecar %+v: %v\njournal: %q", slot, meta, err, journal)
@@ -827,6 +827,18 @@ func txnFuzzReadFile(root *os.Root, rel string) ([]byte, error) {
 	}
 	defer func() { _ = root.Chmod(rel, perm) }()
 	return root.ReadFile(rel)
+}
+
+// txnFuzzReadPath is txnFuzzReadFile for a path: it reads the file through a
+// root on its directory, so every reader in the harness that looks at a file
+// recovery may have restored tolerates a recorded mode with no read bit.
+func txnFuzzReadPath(path string) ([]byte, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return txnFuzzReadFile(root, filepath.Base(path))
 }
 
 // txnFuzzCheckModes checks the permission bits of what recovery left in the
