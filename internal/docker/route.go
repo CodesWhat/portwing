@@ -41,7 +41,7 @@ type Route struct {
 // percent-encoding is kept as is; a real server never delivers one.
 func ParseRoute(target string) Route {
 	escaped, query, _ := strings.Cut(target, "?")
-	r := routeFromDecoded(decodePath(escaped))
+	r := RouteFromDecoded(decodePath(escaped))
 	r.Escaped = escaped
 	r.Query = query
 	return r
@@ -51,13 +51,7 @@ func ParseRoute(target string) Route {
 // server's URL.Path. It does not cut at "?" or decode again: a decoded "%3F" is
 // part of a name, and a second decode would turn "%2541" into "A".
 func RouteFromDecoded(path string) Route {
-	r := routeFromDecoded(path)
-	r.Escaped = path
-	return r
-}
-
-func routeFromDecoded(path string) Route {
-	r := Route{Path: path, Stripped: StripAPIVersion(path)}
+	r := Route{Escaped: path, Path: path, Stripped: StripAPIVersion(path)}
 	if rest, ok := strings.CutPrefix(r.Stripped, "/"); ok {
 		r.Resource, r.rest, r.hasRest = strings.Cut(rest, "/")
 	}
@@ -93,20 +87,34 @@ func (r Route) Name(resource, action string) (string, bool) {
 // /containers/{id}/attach/ws. It is what DISABLE_EXEC refuses, whatever the
 // method.
 func (r Route) IsExec() bool {
-	return r.Is("containers", "exec") ||
-		r.Is("exec", "start") ||
-		r.Is("exec", "resize") ||
-		r.Is("exec", "json") ||
-		r.Is("containers", "attach") ||
-		r.Is("containers", "attach/ws")
+	// Only two resources have an exec or attach route, so every other path
+	// (nearly all of them) is out after one compare instead of six.
+	if !r.hasRest {
+		return false
+	}
+	switch r.Resource {
+	case "containers":
+		return r.Is("containers", "exec") ||
+			r.Is("containers", "attach") ||
+			r.Is("containers", "attach/ws")
+	case "exec":
+		return r.Is("exec", "start") ||
+			r.Is("exec", "resize") ||
+			r.Is("exec", "json")
+	}
+	return false
 }
 
-// Unclean reports whether Path has a "." or ".." segment or an empty segment.
-// Path is decoded, so an escaped slash or dot has already been turned into the
-// byte it names. Only "" and "/" are root exceptions, so "//" is unclean, and
-// one trailing slash is allowed.
-func (r Route) Unclean() bool {
-	path := r.Path
+// Unclean reports whether Path has a "." or ".." segment or an empty segment;
+// see UncleanPath.
+func (r Route) Unclean() bool { return UncleanPath(r.Path) }
+
+// UncleanPath reports whether the decoded path has a "." or ".." segment or an
+// empty segment. The path is decoded, so an escaped slash or dot has already
+// been turned into the byte it names. Only "" and "/" are root exceptions, so
+// "//" is unclean, and one trailing slash is allowed. It is the check a caller
+// that has no other use for a Route makes without building one.
+func UncleanPath(path string) bool {
 	if path == "" || path == "/" {
 		return false
 	}
@@ -115,10 +123,26 @@ func (r Route) Unclean() bool {
 	if rest == "" {
 		return true
 	}
-	for seg := range strings.SplitSeq(rest, "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return true
+	// One pass over the bytes: a segment is empty, ".", or ".." only when it is
+	// zero, one or two bytes long, so nothing else needs a look.
+	start := 0
+	for i := 0; i <= len(rest); i++ {
+		if i < len(rest) && rest[i] != '/' {
+			continue
 		}
+		switch i - start {
+		case 0:
+			return true
+		case 1:
+			if rest[start] == '.' {
+				return true
+			}
+		case 2:
+			if rest[start] == '.' && rest[start+1] == '.' {
+				return true
+			}
+		}
+		start = i + 1
 	}
 	return false
 }
