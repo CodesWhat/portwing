@@ -56,6 +56,7 @@ fuzzers=(
 	"FuzzParseProcStartTime|./internal/docker/"
 	"FuzzParseComposeVersion|./internal/docker/"
 	"FuzzLabelProjectName|./internal/docker/"
+	"FuzzFoldStackKey|./internal/docker/"
 )
 
 # --- seed-replay tier (PW-7.37) ----------------------------------------------
