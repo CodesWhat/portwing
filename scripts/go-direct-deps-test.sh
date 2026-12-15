@@ -15,7 +15,8 @@ github.com/google/uuid
 github.com/gorilla/websocket
 go.yaml.in/yaml/v4
 golang.org/x/crypto
-golang.org/x/sys"
+golang.org/x/sys
+golang.org/x/text"
 
 failures=0
 fail() {
