@@ -70,3 +70,30 @@ func TestFoldStackKeyLowercaseASCIIDoesNotAllocate(t *testing.T) {
 		t.Fatalf("foldStackKey allocates %v times, want 0", n)
 	}
 }
+
+// A lone 0x80 byte is the first non-ASCII value: it must take the full fold,
+// which does not treat it as ASCII, rather than the lowercase shortcut.
+func TestFoldStackKeyBoundaryByteTakesFullFold(t *testing.T) {
+	t.Parallel()
+	for _, p := range []string{"\x80", "a\x80B", "\x7f", "A\x7fB", "\xc2\x80X", "\xff"} {
+		if got, want := foldStackKey(p), slowFoldStackKey(p); got != want {
+			t.Errorf("foldStackKey(%q) = %q, want %q", p, got, want)
+		}
+	}
+	if isASCII("\x80") || !isASCII("\x7f") {
+		t.Errorf("isASCII boundary wrong: 0x80 = %v, 0x7f = %v", isASCII("\x80"), isASCII("\x7f"))
+	}
+}
+
+// With nothing pending, unresolvedFor must skip the fold of its own path
+// instead of paying for it on every request.
+func TestUnresolvedForSkipsFoldWhenNothingPending(t *testing.T) {
+	cm := &ComposeManager{txnPending: map[string]string{}}
+	if n := testing.AllocsPerRun(100, func() { _, _ = cm.unresolvedFor("Team/APP") }); n != 0 {
+		t.Fatalf("unresolvedFor allocates %v times with nothing pending, want 0", n)
+	}
+	cm.txnPending["op"] = "TEAM/app"
+	if overlapping, _ := cm.unresolvedFor("team/App"); len(overlapping) != 1 {
+		t.Fatalf("pending owner not matched through the fold: %v", overlapping)
+	}
+}
