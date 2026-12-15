@@ -1,0 +1,2 @@
+go test fuzz v1
+string("team/Cafe\u0301/APP")
