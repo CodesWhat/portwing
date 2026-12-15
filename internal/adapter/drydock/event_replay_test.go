@@ -80,7 +80,11 @@ func replayAdapter(t *testing.T) *Adapter {
 	t.Helper()
 	client, _, shutdown := newRouteTestDockerClient(t)
 	t.Cleanup(shutdown)
-	return NewAdapter(client, "agent", AgentInfo{})
+	a := NewAdapter(client, "agent", AgentInfo{})
+	// These tests assert after each call, so a die is recorded before it
+	// returns. The ordered pipeline is covered in events_burst_test.go.
+	a.pipe.inline = true
+	return a
 }
 
 func TestAdapterAdvertisesEventReplay(t *testing.T) {

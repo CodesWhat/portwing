@@ -65,6 +65,7 @@ func newInspectFakeDaemon(t *testing.T, state map[string]docker.ContainerState) 
 func recordedExitCode(t *testing.T, a *Adapter, ev docker.DockerEvent) *int {
 	t.Helper()
 	a.RecordDockerEvent(ev)
+	waitEventsIdle(t, a)
 	entries := a.eventRing().after(0)
 	if len(entries) != 1 {
 		t.Fatalf("ring holds %d entries, want 1", len(entries))

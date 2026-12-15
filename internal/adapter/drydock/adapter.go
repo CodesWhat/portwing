@@ -90,8 +90,10 @@ type Adapter struct {
 	// replay state, guarded by sessMu. See replay.go.
 	ring     *eventRing
 	ringOnce sync.Once
-	sessMu   sync.Mutex
-	sess     *replaySession
+	// pipe takes a die event's inspect off the event loop and keeps order.
+	pipe   eventPipeline
+	sessMu sync.Mutex
+	sess   *replaySession
 	// directSeq is the newest seq sent while no session existed; sessMu guards it.
 	directSeq uint64
 
@@ -258,15 +260,13 @@ func (a *Adapter) OnContainerRefresh(ctx context.Context, sender adapter.Message
 // BuildInventory and Refresh apply no filter, so neither does this. Every
 // forwarded event is also kept in the replay ring (see replay.go).
 func (a *Adapter) OnDockerEvent(ctx context.Context, sender adapter.MessageSender, event docker.DockerEvent) {
-	entry, ok := a.recordEvent(ctx, event)
-	if !ok {
-		return
-	}
-	if sender != nil {
-		a.sendLiveEvent(sender, entry)
-		return
-	}
-	a.sse.broadcastContainerEvent(entry.seq, entry.msg)
+	a.dispatchEvent(ctx, event, func(entry replayEntry) {
+		if sender != nil {
+			a.sendLiveEvent(sender, entry)
+			return
+		}
+		a.sse.broadcastContainerEvent(entry.seq, entry.msg)
+	})
 }
 
 // HandleMessage handles Drydock-specific WebSocket message types.
