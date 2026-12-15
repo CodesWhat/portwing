@@ -134,7 +134,7 @@ gate does and doesn't measure: [`BENCHMARKS.md`](BENCHMARKS.md).
 - **Linter**: [golangci-lint](https://golangci-lint.run/)
 - Follow [Effective Go](https://go.dev/doc/effective_go) conventions
 - Line length: no hard limit; use judgment
-- **Zero new dependencies**: stdlib + `golang.org/x/crypto` + `github.com/google/uuid` + `github.com/gorilla/websocket`. PRs adding deps require a strong justification.
+- **Zero new dependencies**: stdlib plus the seven direct modules listed in the dependency policy in `AGENTS.md` (pinned by `scripts/go-direct-deps-test.sh`). PRs adding deps require a strong justification.
 
 ## Knip
 
