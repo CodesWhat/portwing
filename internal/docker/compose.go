@@ -1029,6 +1029,9 @@ func checkNameMax(p string) error {
 	return nil
 }
 
+// envDrydockKey is the folded key of the generated env file.
+const envDrydockKey = ".env.drydock"
+
 // validateRequest checks the request for invalid or dangerous inputs. On
 // success it also returns the physical stack lock identity. File operations
 // retain their original paths and the existing os.Root checks.
@@ -1114,21 +1117,26 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("invalid stack file path %q: %w", relPath, err)
 		}
-		if req.ClearEnvFile && clean == ".env.drydock" {
+		// Compare by the stack lock's fold, not the exact spelling: on a
+		// case- or normalization-insensitive volume (APFS, NTFS) "a.txt" and
+		// "A.txt" are one file and the later write would replace the earlier.
+		// The writer still keeps the caller's spelling.
+		folded := foldStackKey(clean)
+		if req.ClearEnvFile && folded == envDrydockKey {
 			return "", fmt.Errorf("clearEnvFile conflicts with files[%q]", relPath)
 		}
-		if other, dup := targets[clean]; dup {
+		if other, dup := targets[folded]; dup {
 			return "", fmt.Errorf("invalid stack file path: %q and %q resolve to the same file", other, relPath)
 		}
-		targets[clean] = relPath
-		cleaned = append(cleaned, clean)
+		targets[folded] = relPath
+		cleaned = append(cleaned, folded)
 	}
 	if len(req.EnvVars) > 0 {
-		if other, dup := targets[".env.drydock"]; dup {
+		if other, dup := targets[envDrydockKey]; dup {
 			return "", fmt.Errorf("invalid stack file path: %q and the envVars file resolve to the same file", other)
 		}
-		targets[".env.drydock"] = ".env.drydock"
-		cleaned = append(cleaned, ".env.drydock")
+		targets[envDrydockKey] = ".env.drydock"
+		cleaned = append(cleaned, envDrydockKey)
 	}
 	if err := checkStackPathConflicts(targets, cleaned); err != nil {
 		return "", fmt.Errorf("invalid stack file path: %w", err)
