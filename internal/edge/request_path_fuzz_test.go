@@ -32,6 +32,7 @@ func FuzzEdgeRequestPath(f *testing.F) {
 		{"POST", "/exec//start"},
 		{"POST", "/%zz/exec/a/start"},
 		{"", "/"},
+		{"POST", "/exec/%3F/start?x=1"},
 	} {
 		f.Add(seed.method, seed.path)
 	}
@@ -53,8 +54,11 @@ func FuzzEdgeRequestPath(f *testing.F) {
 			if !strings.HasSuffix(routePath, "/start") || !strings.Contains(routePath, "/exec/") {
 				t.Fatalf("rawExecStart(%q, %q) matched route %q, which is not an exec start", method, path, routePath)
 			}
-			if strings.Contains(routePath, "?") {
-				t.Fatalf("rawExecStart(%q, %q) route %q still carries a query", method, path, routePath)
+			// The route is percent-decoded, so a '?' is fine when the path itself
+			// held an escaped %3F. Any other '?' means the raw query leaked in.
+			rawPath, _, _ := strings.Cut(path, "?")
+			if strings.Contains(routePath, "?") && !strings.Contains(strings.ToLower(rawPath), "%3f") {
+				t.Fatalf("rawExecStart(%q, %q) route %q carries a query that was not an escaped %%3F in the path", method, path, routePath)
 			}
 		}
 
