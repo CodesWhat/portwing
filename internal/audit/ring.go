@@ -355,7 +355,7 @@ const truncationMarker = "[truncated]"
 // limit must exceed len(truncationMarker).
 func boundField(value string, limit int) string {
 	if len(value) <= limit {
-		if !strings.ContainsAny(value, "\n\r") {
+		if indexLineBreak(value) < 0 {
 			return value
 		}
 		escaped := applog.Sanitize(value)
@@ -364,37 +364,92 @@ func boundField(value string, limit int) string {
 		}
 	}
 	budget := limit - len(truncationMarker)
-	out := make([]byte, 0, limit)
-	lastStart := 0 // out length before the most recent item that began on a rune start
-	i := 0
+	var out strings.Builder
+	out.Grow(limit)
+	// The part of the value before the first line break and well short of the
+	// cut costs one byte per byte and can't be where the cut lands, so it goes
+	// in whole. Only the tail is walked rune by rune.
+	i := cleanPrefixLen(value, budget)
+	out.WriteString(value[:i])
+	lastStart := out.Len() // out length before the most recent item that began on a rune start
 	for i < len(value) {
 		r, size := utf8.DecodeRuneInString(value[i:])
 		cost := size
 		if r == '\n' || r == '\r' {
 			cost = 2
 		}
-		if len(out)+cost > budget {
+		if out.Len()+cost > budget {
 			break
 		}
 		if utf8.RuneStart(value[i]) {
-			lastStart = len(out)
+			lastStart = out.Len()
 		}
 		switch r {
 		case '\n':
-			out = append(out, `\n`...)
+			out.WriteString(`\n`)
 		case '\r':
-			out = append(out, `\r`...)
+			out.WriteString(`\r`)
 		default:
-			out = append(out, value[i:i+size]...)
+			out.WriteString(value[i : i+size])
 		}
 		i += size
 	}
 	// A cut that lands on a stray continuation byte backs up to the rune start
 	// before it, so a malformed tail never survives next to the marker.
 	if i < len(value) && !utf8.RuneStart(value[i]) {
-		out = out[:lastStart]
+		return out.String()[:lastStart] + truncationMarker
 	}
-	return string(out) + truncationMarker
+	out.WriteString(truncationMarker)
+	return out.String()
+}
+
+// indexLineBreak returns the index of the first LF or CR in s, or -1. Most
+// fields are a few bytes to a few dozen, where a plain loop beats the call
+// overhead of a vectorised search, and the long ones are where the search wins.
+func indexLineBreak(s string) int {
+	if len(s) <= shortFieldLen {
+		for i := 0; i < len(s); i++ {
+			if c := s[i]; c == '\n' || c == '\r' {
+				return i
+			}
+		}
+		return -1
+	}
+	lf := strings.IndexByte(s, '\n')
+	if lf == 0 {
+		return 0
+	}
+	if lf > 0 {
+		s = s[:lf]
+	}
+	if cr := strings.IndexByte(s, '\r'); cr >= 0 {
+		return cr
+	}
+	return lf
+}
+
+// shortFieldLen is the length up to which indexLineBreak walks the bytes
+// itself.
+const shortFieldLen = 16
+
+// cleanPrefixLen returns how many leading bytes of value boundField can copy
+// without looking at them: no line break among them, every one of them at least
+// utf8.UTFMax short of the budget so the cut can't fall inside, and ending on a
+// rune start so no sequence is split. A rune start is always the first byte of
+// a decoded item, so the per-rune walk resumes exactly where it would have
+// been.
+func cleanPrefixLen(value string, budget int) int {
+	end := min(len(value), budget-utf8.UTFMax)
+	if end <= 0 {
+		return 0
+	}
+	if lb := indexLineBreak(value[:end]); lb >= 0 {
+		end = lb
+	}
+	for end > 0 && end < len(value) && !utf8.RuneStart(value[end]) {
+		end--
+	}
+	return end
 }
 
 // retainedDisplay owns its storage so even a short request-line substring cannot
