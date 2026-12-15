@@ -4,15 +4,31 @@ package docker
 
 import (
 	"math/rand/v2"
+	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )
 
 // slowFoldStackKey is the fold as specified, without the ASCII shortcut.
+// cases.Fold swaps the case of Cherokee letters, so each one is then mapped to
+// its capital, the form Unicode's case folding gives.
 func slowFoldStackKey(path string) string {
-	return norm.NFC.String(cases.Fold().String(norm.NFC.String(path)))
+	folded := cases.Fold().String(norm.NFC.String(path))
+	var b strings.Builder
+	for i := 0; i < len(folded); {
+		r, w := utf8.DecodeRuneInString(folded[i:])
+		if unicode.Is(unicode.Cherokee, r) {
+			b.WriteRune(unicode.ToUpper(r))
+		} else {
+			b.WriteString(folded[i : i+w])
+		}
+		i += w
+	}
+	return norm.NFC.String(b.String())
 }
 
 func TestFoldStackKeyMatchesFullFold(t *testing.T) {
@@ -40,6 +56,31 @@ func TestFoldStackKeyMatchesFullFold(t *testing.T) {
 		}
 		if got, want := foldStackKey(string(b)), slowFoldStackKey(string(b)); got != want {
 			t.Fatalf("foldStackKey(%q) = %q, want %q", b, got, want)
+		}
+	}
+}
+
+// cases.Fold swaps the case of Cherokee letters instead of folding them, so
+// without foldCherokee the capital and small spellings of one name, a single
+// directory on a case-insensitive volume, took two locks.
+func TestFoldStackKeyCherokeeCaseVariantsShareOneKey(t *testing.T) {
+	t.Parallel()
+	for _, pair := range [][2]string{
+		{"\u13a0", "\uab70"},
+		{"\u13d5", "\uaba5"},
+		{"\u13f0", "\u13f8"},
+		{"/s/\u13a0\u13d5/App", "/s/\uab70\uaba5/APP"},
+		{"/s/\u13a0\uaba5", "/s/\uab70\u13d5"},
+	} {
+		a, b := foldStackKey(pair[0]), foldStackKey(pair[1])
+		if a != b {
+			t.Errorf("foldStackKey(%q) = %q but foldStackKey(%q) = %q", pair[0], a, pair[1], b)
+		}
+		if again := foldStackKey(a); again != a {
+			t.Errorf("foldStackKey(%q) = %q is not stable, it folds again to %q", pair[0], a, again)
+		}
+		if want := slowFoldStackKey(pair[0]); a != want {
+			t.Errorf("foldStackKey(%q) = %q, want %q", pair[0], a, want)
 		}
 	}
 }
