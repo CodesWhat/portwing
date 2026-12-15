@@ -209,7 +209,10 @@ unauthenticated listener on a non-loopback address.
 | `STACKS_DIR` | `/data/stacks` | Directory where Compose stack files are stored and managed. |
 
 Compose stack paths use rooted filesystem access. Relative symlinks that remain
-inside `STACKS_DIR` share the same physical stack lock. Absolute symlinks and
+inside `STACKS_DIR` share the same physical stack lock. Stack locks also fold case and
+Unicode normalization (NFC), so `App` and `app` serialize against each other even on a
+case-sensitive volume. A stack directory that is a bind mount of `STACKS_DIR` is refused.
+Absolute symlinks and
 links that escape the root are rejected. File writes continue to reject symlink
 directory components. Errors for rejected request paths omit symlink targets.
 
