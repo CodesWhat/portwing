@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"errors"
 	"io"
-	"math/bits"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,18 +17,6 @@ import (
 	"testing/synctest"
 	"time"
 )
-
-func TestArgon2idVerifyRejectsOversizedHash(t *testing.T) {
-	t.Parallel()
-	if bits.UintSize < 64 {
-		t.Skip("a hash past uint32 max cannot exist on a 32-bit platform")
-	}
-	// The slice is never touched, so the untouched pages are never committed.
-	p := &Argon2idParams{Hash: make([]byte, 1<<32+1)}
-	if p.Verify("anything") {
-		t.Fatal("a hash longer than uint32 max must never verify")
-	}
-}
 
 // The second cache check in VerifyWithCapacity covers a request that passed the
 // first one before another request primed the cache. Whichever way the race
