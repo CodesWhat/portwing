@@ -1087,12 +1087,21 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 	}
 	// So can a bind mount of it, which resolves to another path. The directory
 	// is the same one, so compare identity, not spelling.
-	if target, err := root.Stat(filepath.Clean(stackDir)); err == nil {
-		if rootInfo, err := os.Stat(physicalBase); err == nil && os.SameFile(target, rootInfo) {
-			return "", errStackIsStacksDir
-		}
+	if sameDirectoryAsRoot(root, physicalBase, filepath.Clean(stackDir)) {
+		return "", errStackIsStacksDir
 	}
 	return lockKey, nil
+}
+
+// sameDirectoryAsRoot reports whether relative, looked up inside root, is the
+// directory at base itself, however it is spelled or reached.
+func sameDirectoryAsRoot(root *os.Root, base, relative string) bool {
+	target, err := root.Stat(relative)
+	if err != nil {
+		return false
+	}
+	rootInfo, err := os.Stat(base)
+	return err == nil && os.SameFile(target, rootInfo)
 }
 
 var errStackIsStacksDir = fmt.Errorf("invalid stack path: the stack directory is the stacks directory itself")
