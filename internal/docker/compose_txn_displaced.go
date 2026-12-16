@@ -317,7 +317,19 @@ func (d *displacer) place(rdir dirRef, rname string, tdir dirRef, dirRel, tname 
 func undisplace(dir dirRef, dname, name string) error {
 	err := txnLinkat(dir.fd, dname, dir.fd, name, 0)
 	if err == nil {
-		return unix.Unlinkat(dir.fd, dname, 0)
+		// name now holds the inode dname held at the link. Remove dname only if
+		// it still does: a workload may have put another entry there since.
+		var st unix.Stat_t
+		if err := unix.Fstatat(dir.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return err
+		}
+		swapped, err := unlinkInspectedAt(dir.fd, dname, dname, fileIDOf(&st), false)
+		if swapped {
+			slog.Warn("a displaced compose stack file was replaced while it was put back, the new entry was left where it is",
+				"displaced", boundLog(dname, logNameBytes))
+			return nil
+		}
+		return err
 	}
 	if !noHardLinks(err) {
 		return err
@@ -554,7 +566,7 @@ func (d *displacer) settleOne(dirRel, name string) bool {
 	}
 	rel := d.j.Changes[i].Rel
 	dispRel := filepath.Join(dirRel, name)
-	unchanged, err := d.unchanged(rel, dispRel)
+	unchanged, id, err := d.unchanged(rel, dispRel)
 	if unchanged {
 		// An entry is only a duplicate when the file it displaced is back under
 		// its name. With the name absent and a file the undo meant to restore,
@@ -573,7 +585,13 @@ func (d *displacer) settleOne(dirRel, name string) bool {
 					"a compose stack file is absent after the update was undone, its displaced copy was kept in its place", "", true)
 			}
 		}
-		if err := unlinkPinned(d.pin, dispRel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		swapped, err := unlinkInspected(d.pin, dispRel, id)
+		if swapped {
+			slog.Warn("a displaced compose stack file was replaced after it was checked, the new entry was left beside the restored file",
+				"stack", boundLog(d.j.Own, logNameBytes), "displaced", boundLog(dispRel, logNameBytes))
+			return true
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			slog.Error("removing a displaced compose stack file failed", "file", boundLog(dispRel, logNameBytes), "error", applog.Sanitize(err.Error()))
 			return false
 		}
@@ -619,6 +637,11 @@ func (d *displacer) keepOrStay(dispRel, rel string, n int, msg, stayMsg, why str
 	case keepMoved:
 		d.kept = true
 		slog.Warn(msg, append(args, "retained", boundLog(d.retainedCopyPath(slot), logNameBytes))...)
+	case keepSwapped:
+		// The copy is in the operation directory and the new entry was left.
+		d.kept = true
+		slog.Warn("a displaced compose stack file was replaced after its copy was made, the copy was kept in the retained operation directory and the new entry was left beside the restored file",
+			append(args, "displaced", boundLog(dispRel, logNameBytes), "retained", boundLog(d.retainedCopyPath(slot), logNameBytes))...)
 	case keepOverBudget:
 		// Counted, and logged once for the settle.
 		d.overBudget++
@@ -652,14 +675,16 @@ func (d *displacer) liveName(dirRel, name string) (bool, error) {
 }
 
 // unchanged reports whether the displaced entry holds one of the states of rel.
-func (d *displacer) unchanged(rel, dispRel string) (bool, error) {
+// It also returns the identity of the file it read, for removing it only if
+// the name still refers to it.
+func (d *displacer) unchanged(rel, dispRel string) (bool, fileID, error) {
 	cs, err := d.chain(rel)
 	if err != nil {
-		return false, err
+		return false, fileID{}, err
 	}
-	cur, err := inspectPinnedFile(d.pin, dispRel, cs.plausible)
+	cur, id, err := inspectPinnedFileID(d.pin, dispRel, cs.plausible)
 	if err != nil {
-		return false, err
+		return false, fileID{}, err
 	}
-	return position(cs.states, cur) >= 0, nil
+	return position(cs.states, cur) >= 0, id, nil
 }

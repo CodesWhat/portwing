@@ -689,7 +689,7 @@ func TestRestoreTempGoneAndUnchangedReportWhatTheyCantRead(t *testing.T) {
 		orig := txnOpenPinned
 		txnOpenPinned = func(*os.File, string) (*os.File, error) { return nil, syscall.EIO }
 		t.Cleanup(func() { txnOpenPinned = orig })
-		if _, err := d.unchanged("a", "d"); !errors.Is(err, syscall.EIO) {
+		if _, _, err := d.unchanged("a", "d"); !errors.Is(err, syscall.EIO) {
 			t.Fatalf("err = %v", err)
 		}
 	})

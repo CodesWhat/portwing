@@ -2042,29 +2042,42 @@ func hashPinnedFile(pin *os.File, rel string) (sum string, present bool, err err
 // being read, so a large file someone else wrote costs a stat, not a hash. A
 // nil plausible hashes every file.
 func inspectPinnedFile(pin *os.File, rel string, plausible func(size int64) bool) (fileState, error) {
+	cur, _, err := inspectPinnedFileID(pin, rel, plausible)
+	return cur, err
+}
+
+// inspectPinnedFileID is inspectPinnedFile that also returns the identity of
+// the file it read, from its descriptor, so a caller that goes on to remove it
+// can check the name still refers to the same inode (unlinkInspected). The
+// identity is only set when a file was opened.
+func inspectPinnedFileID(pin *os.File, rel string, plausible func(size int64) bool) (fileState, fileID, error) {
 	other := fileState{present: true, sum: "other"}
 	f, err := txnOpenPinned(pin, rel)
 	if err != nil {
 		sum, present, err := classifyOpenError(err)
-		return fileState{present: present, sum: sum}, err
+		return fileState{present: present, sum: sum}, fileID{}, err
 	}
 	defer func() { _ = f.Close() }()
 	info, err := txnFstat(f)
 	if err != nil {
-		return fileState{}, err
+		return fileState{}, fileID{}, err
+	}
+	id, err := fileIDOfFd(int(f.Fd())) // #nosec G115 -- a descriptor fits an int.
+	if err != nil {
+		return fileState{}, fileID{}, err
 	}
 	if size := info.Size(); size > txnMaxBackupFile || (plausible != nil && !plausible(size)) {
-		return other, nil
+		return other, id, nil
 	}
 	h := sha256.New()
 	n, err := copyToHash(h, io.LimitReader(txnHashRead(f), txnMaxBackupFile+1))
 	if err != nil {
-		return fileState{}, err
+		return fileState{}, fileID{}, err
 	}
 	if n > txnMaxBackupFile {
-		return other, nil
+		return other, id, nil
 	}
-	return fileState{present: true, sum: hex.EncodeToString(h.Sum(nil)), mode: uint32(info.Mode().Perm()), modeKnown: true}, nil
+	return fileState{present: true, sum: hex.EncodeToString(h.Sum(nil)), mode: uint32(info.Mode().Perm()), modeKnown: true}, id, nil
 }
 
 // hashBufs holds the copy buffers of the recovery hashes. A hash has no

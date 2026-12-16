@@ -338,7 +338,7 @@ func TestV111UnchangedCountsTheOriginalState(t *testing.T) {
 	}{{"orig", true}, {"new", true}, {"other", false}} {
 		disp := displacedName(d.opID, 0)
 		covWrite(t, filepath.Join(dir, disp), tc.content)
-		got, err := d.unchanged("a", disp)
+		got, _, err := d.unchanged("a", disp)
 		if err != nil {
 			t.Fatal(err)
 		}

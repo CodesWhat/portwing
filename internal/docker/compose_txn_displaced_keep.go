@@ -70,6 +70,9 @@ const (
 	// keepStays: the aside can't be copied (it isn't a regular file, or it is
 	// larger than a backup may be), so it stays in the stack.
 	keepStays
+	// keepSwapped: the aside was copied, but the name holds another entry by
+	// the time it would be removed. The copy is kept and the new entry stays.
+	keepSwapped
 	// keepGone: the aside was not there.
 	keepGone
 	// keepOverBudget: the operation has already kept as much as it may (see
@@ -124,6 +127,10 @@ func (d *displacer) keepAside(dispRel, rel string, n int) (keepResult, string, e
 	if err != nil {
 		return keepStays, "", err
 	}
+	id, err := fileIDOfFd(int(f.Fd())) // #nosec G115 -- a descriptor fits an int.
+	if err != nil {
+		return keepStays, "", err
+	}
 	if info.Size() > txnMaxBackupFile {
 		return keepStays, "", nil
 	}
@@ -170,8 +177,14 @@ func (d *displacer) keepAside(dispRel, rel string, n int) (keepResult, string, e
 		return keepStays, "", fmt.Errorf("recording a kept copy: %w", err)
 	}
 	txnStep("kept-copied", d.opDir)
-	if err := unlinkPinned(d.pin, dispRel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	swapped, err := unlinkInspected(d.pin, dispRel, id)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return keepStays, "", fmt.Errorf("removing the displaced entry after its copy was kept: %w", err)
+	}
+	if swapped {
+		// Another entry holds the name now. The copy and its sidecar are kept
+		// and the entry stays, as one the undo doesn't own.
+		return keepSwapped, slot, nil
 	}
 	// The unlink only needs to be durable so the entry doesn't come back after a
 	// power loss, and if it does the next settle finds the copy and unlinks it
