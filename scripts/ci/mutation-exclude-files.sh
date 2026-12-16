@@ -7,16 +7,21 @@
 # Gremlins reruns the whole package's tests for every mutant, so the compose
 # stack's ~9,000 production lines turned one leg into a 2 hour job that the
 # 120 minute timeout cancelled (run 48967838968: 1,463 mutants decided, still
-# running). The package is measured in three legs instead. All three run the
+# running). The package is measured in four legs instead (the runtime leg was split again
+# after it ran 1h53m, then hit the timeout, in runs 49667656380 and 49729467065). All three run the
 # same tests; they differ in which files get mutants.
 #
 #   docker                  everything that isn't compose*.go
 #   docker-compose          compose.go and the files that decide what a request
 #                           may do: guard, host, load, project, registry config,
 #                           trust and the integration hooks
-#   docker-compose-runtime  the files that run it: the transaction journal
-#                           (compose_txn*), the sandbox, the process group and
-#                           the pinned stack directory
+#   docker-compose-txn      the transaction journal's core: compose_txn.go,
+#                           compose_txn_fd.go and compose_txn_guard.go
+#   docker-compose-runtime  the rest of what runs it: the displaced-entry and
+#                           retained-operation halves of the journal
+#                           (compose_txn_displaced*, compose_txn_retain), the
+#                           sandbox, the process group, the pinned stack
+#                           directory and the no-replace rename
 #
 # The legs are defined here, by file, rather than by a pattern in the workflow,
 # so the gating matrix and the advisory matrix can't drift apart. A production
@@ -37,9 +42,9 @@ leg="${1:-}"
 dir="${2:-internal/docker}"
 
 case "${leg}" in
-docker | docker-compose | docker-compose-runtime) ;;
+docker | docker-compose | docker-compose-txn | docker-compose-runtime) ;;
 *)
-	echo "mutation-exclude-files: unknown leg '${leg}' (want docker, docker-compose or docker-compose-runtime)" >&2
+	echo "mutation-exclude-files: unknown leg '${leg}' (want docker, docker-compose, docker-compose-txn or docker-compose-runtime)" >&2
 	exit 1
 	;;
 esac
@@ -55,6 +60,9 @@ leg_of() {
 	compose.go | compose_guard.go | compose_host.go | compose_integration_hooks.go | \
 		compose_label.go | compose_load.go | compose_project.go | compose_registry_config.go | compose_trust.go)
 		echo docker-compose
+		;;
+	compose_txn.go | compose_txn_fd.go | compose_txn_guard.go)
+		echo docker-compose-txn
 		;;
 	compose_txn*.go | compose_sandbox*.go | compose_procgroup*.go | compose_pin*.go | compose_rename_noreplace*.go)
 		echo docker-compose-runtime
