@@ -159,6 +159,13 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 		after := txnFuzzSnapshot(t, world, stacks, opDir)
 		displaced := txnFuzzDisplaced(t, stacks)
 		txnFuzzCheckDisplaced(t, displaced, seeded, logs.String(), journal)
+		// An entry recovery doesn't own is left exactly as the input made it:
+		// not copied into the state directory and not removed.
+		for path, was := range seeded {
+			if !txnFuzzOwnsAside(parsed, path) && displaced[path] != was {
+				t.Fatalf("recovery touched the displaced entry %s that is not an aside of this operation's undo: %q -> %q\njournal: %q", path, was, displaced[path], journal)
+			}
+		}
 		if hole {
 			if stackAfter := txnFuzzStackTree(t, stacks); !maps.Equal(stackBefore, stackAfter) {
 				t.Fatalf("an applying journal whose applied changes are not a prefix of its order restored files: %v -> %v\njournal: %q", stackBefore, stackAfter, journal)
@@ -379,9 +386,12 @@ func txnFuzzDisplaced(t *testing.T, stacks string) map[string]string {
 
 // txnFuzzOwnsAside reports whether recovery acts on the displaced entry at path
 // (below the stacks directory) of the journal: an entry of this operation, of a
-// change the journal backed up, in that change's directory, while the journal
-// is applying or rolling back. Any other entry is not recovery's, and it stays
-// as the input left it.
+// change the journal backed up, in one of the displacedSlots slots an undo uses,
+// in that change's directory, while the journal is applying or rolling back.
+// Any other entry is not recovery's, and it stays as the input left it. The
+// slot bound is the v1.11 keep bound: a workload can plant any number in a name
+// that carries the operation id, and recovery must not copy those into the
+// state directory.
 func txnFuzzOwnsAside(j txnJournal, path string) bool {
 	if j.State != txnApplying && j.State != txnRollingBack {
 		return false
@@ -391,7 +401,7 @@ func txnFuzzOwnsAside(j txnJournal, path string) bool {
 		return false
 	}
 	i := n % displacedStride
-	return i < j.Backed && i < len(j.Changes) && filepath.Dir(path) == filepath.Join("app", filepath.Dir(j.Changes[i].Rel))
+	return n/displacedStride < displacedSlots && i < j.Backed && i < len(j.Changes) && filepath.Dir(path) == filepath.Join("app", filepath.Dir(j.Changes[i].Rel))
 }
 
 // txnFuzzCheckDisplaced checks the displaced entries that are there after a
@@ -610,6 +620,9 @@ func txnFuzzSnapshot(t *testing.T, world, stacks, opDir string) map[string]strin
 //	kind&3 == 2  a directory with a file in it
 //	kind&3 == 3  a copy a v1.11 undo kept in displaced/ of the operation
 //	             directory, with its sidecar
+//	kind&0x20    the slot is displacedSlots+slot, past any an undo uses: a name
+//	             a workload planted, which recovery must leave alone (not a kept
+//	             copy, and the entry is never the change's live file)
 //	kind&4       the entry is the change's live file moved aside: the file is
 //	             renamed to it, so the name is absent
 //	kind&8       the change's restore temp file exists, holding its backup
@@ -629,6 +642,9 @@ func txnFuzzV111Leftovers(t *testing.T, app, opDir string, j txnJournal, spec []
 	kept := map[string]string{}
 	for r := 0; r+4 <= len(spec) && r/4 < txnFuzzMaxLeftovers; r += 4 {
 		kind, idx, slot, sel := spec[r], int(spec[r+1]%4), int(spec[r+2]%3), spec[r+3]
+		if kind&0x20 != 0 && kind&3 != 3 {
+			slot += displacedSlots
+		}
 		n := idx + slot*displacedStride
 		var c *stackChange
 		dir := "."
@@ -681,7 +697,7 @@ func txnFuzzV111Leftovers(t *testing.T, app, opDir string, j txnJournal, spec []
 			continue
 		}
 		made := false
-		if kind&4 != 0 && kind&3 == 0 && c != nil {
+		if kind&4 != 0 && kind&3 == 0 && kind&0x20 == 0 && c != nil {
 			if live, ok := txnFuzzPlainDir(app, filepath.Dir(c.Rel)); ok {
 				made = os.Rename(filepath.Join(live, filepath.Base(c.Rel)), aside) == nil
 			}

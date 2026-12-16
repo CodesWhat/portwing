@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"golang.org/x/sys/unix"
 
@@ -44,6 +45,21 @@ const (
 // tests can fail the write the way a full disk does.
 var txnKeepWriter = func(f *os.File) io.Writer { return f }
 
+// What one operation may keep. A name only the agent could have made is still
+// not a bound on how many of them a workload can fill with content: the stack
+// directory is writable by the workload, the state directory isn't, and the
+// copies go into the state directory. So an operation keeps at most
+// txnMaxKeptCopies copies and txnMaxKeptBytes bytes. The bytes are the size of
+// the backups' own bound, so with them an operation stays within the retained
+// directory's txnMaxRetainedBytes. The count is well above what an update
+// that changes a stack's files and a workload saving a few of them makes. Past
+// either, the entry stays in the stack as an entry that can't be copied does.
+// Variables so tests can lower them.
+var (
+	txnMaxKeptCopies int64 = 256
+	txnMaxKeptBytes        = txnMaxBackupTotal
+)
+
 // keepResult is what keepAside did with an aside.
 type keepResult int
 
@@ -56,6 +72,9 @@ const (
 	keepStays
 	// keepGone: the aside was not there.
 	keepGone
+	// keepOverBudget: the operation has already kept as much as it may (see
+	// txnMaxKeptCopies), so the aside stays in the stack.
+	keepOverBudget
 )
 
 // displacedCopy is the sidecar of a kept copy: which stack file the bytes were
@@ -128,12 +147,20 @@ func (d *displacer) keepAside(dispRel, rel string, n int) (keepResult, string, e
 		return keepStays, "", err
 	}
 	if !found {
+		if err := d.loadKept(dir); err != nil {
+			return keepStays, "", err
+		}
+		if d.keptCount >= txnMaxKeptCopies || d.keptBytes+size > txnMaxKeptBytes {
+			return keepOverBudget, "", nil
+		}
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return keepStays, "", err
 		}
 		if err := writeKeptCopy(dir, slot, f, mode, size, sum); err != nil {
 			return keepStays, "", err
 		}
+		d.keptCount++
+		d.keptBytes += size
 	}
 	meta, err := json.Marshal(displacedCopy{Rel: rel, Aside: dispRel, Mode: uint32(mode), Size: size, SHA256: sum})
 	if err != nil {
@@ -153,6 +180,35 @@ func (d *displacer) keepAside(dispRel, rel string, n int) (keepResult, string, e
 		slog.Warn("syncing a compose stack directory after a displaced copy was moved out failed", "dir", boundLog(filepath.Dir(dispRel), logNameBytes), "error", applog.Sanitize(err.Error()))
 	}
 	return keepMoved, slot, nil
+}
+
+// loadKept reads how many copies and bytes dir already holds, once. A copy is
+// a regular file that is not a sidecar or a temp file.
+func (d *displacer) loadKept(dir string) error {
+	if d.keptLoaded {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("counting the kept copies: %w", err)
+	}
+	var count, total int64
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasSuffix(name, txnDisplacedSidecar) || strings.HasSuffix(name, txnDisplacedTmp) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			return fmt.Errorf("counting the kept copies: %w", err)
+		}
+		if info.Mode().IsRegular() {
+			count++
+			total += info.Size()
+		}
+	}
+	d.keptCount, d.keptBytes, d.keptLoaded = count, total, true
+	return nil
 }
 
 // keepSlot finds the slot for a copy with this hash and mode: the first slot of

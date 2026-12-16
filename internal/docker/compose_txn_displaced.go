@@ -60,6 +60,16 @@ var txnLinkat = unix.Linkat
 // restoreStranded).
 var errDisplacedStranded = errors.New("the displaced entry could not be put back")
 
+// asideInRange reports whether n is a name this operation's undo could have
+// made: the index of a change the journal backed up, in one of the
+// displacedSlots slots aside() tries. A workload that can write its stack
+// directory reads the operation id from the first aside and can plant any
+// other number, so a name outside this set is not the agent's: settle and
+// recovery leave it where it is, like any unrelated file.
+func (d *displacer) asideInRange(n int) bool {
+	return n/displacedStride < displacedSlots && n%displacedStride < d.j.Backed
+}
+
 func displacedName(opID string, n int) string {
 	return displacedPrefix + opID + "-" + strconv.Itoa(n)
 }
@@ -152,6 +162,13 @@ type displacer struct {
 	// retainable is set when the operation directory is kept (it is in the state
 	// directory), so a kept entry can be moved into it. See undoTxnKeep.
 	retainable bool
+	// keptCount and keptBytes are the copies in displaced/ of the operation
+	// directory, read from it on first use (an earlier pass may have made some)
+	// and added to as copies are made. overBudget counts the entries left in
+	// the stack because those totals were full. See keepAside.
+	keptCount, keptBytes int64
+	keptLoaded           bool
+	overBudget           int
 }
 
 func newDisplacer(pin *os.File, opDir string, j *txnJournal) *displacer {
@@ -324,35 +341,41 @@ func (d *displacer) changeDirs() []string {
 }
 
 // listDisplaced returns the names in dirRel that are displaced entries of this
-// operation. A directory that isn't there has none.
-func (d *displacer) listDisplaced(dirRel string) ([]string, error) {
+// operation, and how many names that look like one were left out because the
+// undo can't have made them (see asideInRange). A directory that isn't there
+// has none.
+func (d *displacer) listDisplaced(dirRel string) (names []string, skipped int, err error) {
 	ref, err := walkDir(d.pin, dirRel, false)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer ref.close()
 	fd, err := unix.Openat(ref.fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	f := os.NewFile(uintptr(fd), dirRel) // #nosec G115 -- a descriptor is not negative here.
 	defer func() { _ = f.Close() }()
-	var names []string
 	for {
 		entries, err := f.ReadDir(txnReadBatch)
 		for _, e := range entries {
-			if _, ok := parseDisplaced(d.opID, e.Name()); ok {
+			n, ok := parseDisplaced(d.opID, e.Name())
+			switch {
+			case !ok:
+			case d.asideInRange(n):
 				names = append(names, e.Name())
+			default:
+				skipped++
 			}
 		}
 		if errors.Is(err, io.EOF) {
-			return names, nil
+			return names, skipped, nil
 		}
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 }
@@ -372,7 +395,7 @@ func (d *displacer) listDisplaced(dirRel string) ([]string, error) {
 func (d *displacer) restoreStranded() bool {
 	ok := true
 	for _, dirRel := range d.changeDirs() {
-		names, err := d.listDisplaced(dirRel)
+		names, _, err := d.listDisplaced(dirRel)
 		if err != nil {
 			slog.Error("listing displaced compose stack files failed, the journal stays pending", "stack", boundLog(d.j.Own, logNameBytes), "error", applog.Sanitize(err.Error()))
 			return false
@@ -383,7 +406,7 @@ func (d *displacer) restoreStranded() bool {
 		for _, name := range names {
 			n, _ := parseDisplaced(d.opID, name)
 			i := n % displacedStride
-			if i >= d.j.Backed || filepath.Dir(d.j.Changes[i].Rel) != dirRel {
+			if !d.asideInRange(n) || filepath.Dir(d.j.Changes[i].Rel) != dirRel {
 				continue
 			}
 			if cur, seen := top[i]; !seen || n > cur {
@@ -476,8 +499,10 @@ func (d *displacer) settle(all bool) bool {
 	}
 	slices.Sort(sorted)
 	ok := true
+	skipped := 0
 	for _, dirRel := range sorted {
-		names, err := d.listDisplaced(dirRel)
+		names, skip, err := d.listDisplaced(dirRel)
+		skipped += skip
 		if err != nil {
 			slog.Error("listing displaced compose stack files failed, the journal stays pending", "stack", boundLog(d.j.Own, logNameBytes), "error", applog.Sanitize(err.Error()))
 			ok = false
@@ -489,6 +514,14 @@ func (d *displacer) settle(all bool) bool {
 				ok = false
 			}
 		}
+	}
+	if skipped > 0 {
+		slog.Warn("names that look like this update's displaced compose stack files were left where they are, they were not made by the undo",
+			"stack", boundLog(d.j.Own, logNameBytes), "skipped", skipped)
+	}
+	if d.overBudget > 0 {
+		slog.Warn("displaced compose stack files past the per-operation bound on kept copies stay beside the restored files",
+			"stack", boundLog(d.j.Own, logNameBytes), "over_budget", d.overBudget, "max_copies", txnMaxKeptCopies, "max_bytes", txnMaxKeptBytes)
 	}
 	// Copies an earlier pass made also keep the operation directory: a crash
 	// after the last aside left the stack and before the directory was retained
@@ -509,7 +542,7 @@ func (d *displacer) settle(all bool) bool {
 func (d *displacer) settleOne(dirRel, name string) bool {
 	n, _ := parseDisplaced(d.opID, name)
 	i := n % displacedStride
-	if i >= d.j.Backed || filepath.Dir(d.j.Changes[i].Rel) != dirRel {
+	if !d.asideInRange(n) || filepath.Dir(d.j.Changes[i].Rel) != dirRel {
 		return true
 	}
 	if d.failed[i] {
@@ -582,6 +615,10 @@ func (d *displacer) keepOrStay(dispRel, rel string, n int, msg, stayMsg, why str
 	case keepMoved:
 		d.kept = true
 		slog.Warn(msg, append(args, "retained", boundLog(d.retainedCopyPath(slot), logNameBytes))...)
+	case keepOverBudget:
+		// Counted, and logged once for the settle.
+		d.overBudget++
+		d.kept = d.kept || onlyCopy
 	case keepStays:
 		// Nothing was copied, so this entry doesn't need the operation
 		// directory, and the stack file that matters is the one it displaced.
