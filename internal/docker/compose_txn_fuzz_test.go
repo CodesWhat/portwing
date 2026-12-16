@@ -150,6 +150,7 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 		before := txnFuzzSnapshot(t, world, stacks, opDir)
 		onlyCopies := txnFuzzOnlyCopies(t, stacks, opDir, parsed)
 		seeded := txnFuzzDisplaced(t, stacks)
+		ownsApp := txnFuzzOwnIsApp(stacks, parsed)
 		cm := &ComposeManager{stacksDir: stacks, txnDir: txnDir}
 		var logs strings.Builder
 		prevLog := slog.Default()
@@ -162,7 +163,7 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 		// An entry recovery doesn't own is left exactly as the input made it:
 		// not copied into the state directory and not removed.
 		for path, was := range seeded {
-			if !txnFuzzOwnsAside(parsed, path) && displaced[path] != was {
+			if !txnFuzzOwnsAside(parsed, ownsApp, path) && displaced[path] != was {
 				t.Fatalf("recovery touched the displaced entry %s that is not an aside of this operation's undo: %q -> %q\njournal: %q", path, was, displaced[path], journal)
 			}
 		}
@@ -196,7 +197,7 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 			return
 		}
 		for path, content := range displaced {
-			if strings.HasPrefix(content, "file ") && (txnFuzzOwnsAside(parsed, path) || seeded[path] != content) {
+			if strings.HasPrefix(content, "file ") && (txnFuzzOwnsAside(parsed, ownsApp, path) || seeded[path] != content) {
 				t.Fatalf("a regular displaced file %s stayed in the stack of a settled operation\njournal: %q", path, journal)
 			}
 		}
@@ -384,6 +385,28 @@ func txnFuzzDisplaced(t *testing.T, stacks string) map[string]string {
 	return got
 }
 
+// txnFuzzOwnIsApp reports whether recovery resolves the journal's stack to the
+// app directory, where the leftovers are planted: the name opens a directory
+// (not a link) that is app itself, with the identity the journal recorded. That
+// is the check recovery makes before it touches a stack, so a journal naming
+// another stack, or app by a case variant on a case-sensitive volume, owns no
+// aside in app.
+func txnFuzzOwnIsApp(stacks string, j txnJournal) bool {
+	if j.OwnID == nil || !validRel(j.Own) {
+		return false
+	}
+	app, err := os.Lstat(filepath.Join(stacks, "app"))
+	if err != nil {
+		return false
+	}
+	own, err := os.Lstat(filepath.Join(stacks, j.Own))
+	if err != nil || !own.IsDir() || !os.SameFile(app, own) {
+		return false
+	}
+	id, ok := dirIDOf(app)
+	return ok && id == *j.OwnID
+}
+
 // txnFuzzOwnsAside reports whether recovery acts on the displaced entry at path
 // (below the stacks directory) of the journal: an entry of this operation, of a
 // change the journal backed up, in one of the displacedSlots slots an undo uses,
@@ -392,8 +415,9 @@ func txnFuzzDisplaced(t *testing.T, stacks string) map[string]string {
 // slot bound is the v1.11 keep bound: a workload can plant any number in a name
 // that carries the operation id, and recovery must not copy those into the
 // state directory.
-func txnFuzzOwnsAside(j txnJournal, path string) bool {
-	if j.State != txnApplying && j.State != txnRollingBack {
+// ownsApp is txnFuzzOwnIsApp's answer for the journal.
+func txnFuzzOwnsAside(j txnJournal, ownsApp bool, path string) bool {
+	if !ownsApp || (j.State != txnApplying && j.State != txnRollingBack) {
 		return false
 	}
 	n, ok := parseDisplaced(txnFuzzOp, filepath.Base(path))
