@@ -363,3 +363,17 @@ Re-keyed rows that still hold, same expression as recorded: `compose.go:717`
 `planRecovery` and `boundLog` rows, moved 54 lines by the guard follow-up),
 `compose_txn_compat.go:168` (boundary only), `compose_txn_retain.go:94` and
 `:203`, `events.go:181` and `:235`, `health_probe.go:48`, and `apipath.go:40`.
+
+## Run 49613262669 (rehearsal/v110-1213 at 97804eb8)
+
+The docker, docker-compose and docker-compose-runtime legs listed 20 LIVED and
+63 NOT COVERED. Every one is a row recorded above that only moved, except the
+two below. The compose files are identical on 97804eb8 and feat/compose-stack.
+`apipath.go`, `client.go`, `deadline.go`, `handshake.go` and `streaming.go` differ
+(the rehearsal carries the route perf work), and their rows are the ones
+already recorded for the rehearsal.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| compose.go:617 `isCherokee`, `r >= 0x13A0` | CONDITIONALS_BOUNDARY | `>=` against `>`. U+13A0 is the first Cherokee code point and `unicode.ToUpper(0x13A0)` is `0x13A0`, so the mutant sends it down the copy branch and writes the same bytes. The bound is only a cheap pre-filter in front of `unicode.Is` |
+| compose_txn_retain.go:41 `txnRetainedLockWait = 10 * time.Second` | ARITHMETIC_BASE | Var initializer inside a `var` block, no coverage block (NC). The tests set the variable through `setDuration`, so none depends on the initial value |
