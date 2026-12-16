@@ -205,7 +205,8 @@ var (
 	txnMaxJournal int64 = 4 << 20
 	// txnMaxRetained and txnMaxRetainedBytes bound the retained operation
 	// directories, by count and by the bytes of the files in them. Past either
-	// the one retained longest ago is removed.
+	// the oldest is removed, a stack's own older ones before another stack's
+	// newest (see pruneRetained).
 	txnMaxRetained            = 16
 	txnMaxRetainedBytes int64 = 512 << 20
 )

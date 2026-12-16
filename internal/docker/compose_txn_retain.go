@@ -230,7 +230,8 @@ func syncRetrying(dir string) error {
 // stamps the directory with a marker holding the next sequence number and the
 // time, so the directory has its place in the order the moment it appears. It
 // returns where the directory is now. Past txnMaxRetained directories or
-// txnMaxRetainedBytes bytes the oldest retained directories are removed.
+// txnMaxRetainedBytes bytes older retained directories are removed, a stack's
+// own first (see pruneRetained).
 //
 // An error means nothing moved, and the operation directory is where it was. Once
 // the rename has happened the directory is retained: a parent that can't be
@@ -278,10 +279,89 @@ func retainOpDir(opDir, retained string) (string, error) {
 	return dest, nil
 }
 
-// pruneRetained removes the oldest retained operation directories until at most
+// retainedStack is the stack a retained operation directory belongs to: the
+// journal's Own inside it, folded the way the stack locks are, so names that are
+// one directory on a case-insensitive volume are one stack. The read is bounded
+// by txnMaxJournal and takes a plain file only. It returns "" for a directory
+// whose journal is missing, is not a plain file, is too large, doesn't parse or
+// doesn't name a stack inside the stacks directory: such a directory has no
+// stack to protect.
+func retainedStack(retained, name string) string {
+	f, err := os.OpenFile(filepath.Join(retained, name, txnJournalName), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0) // #nosec G304 -- inside a retained operation directory.
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(f, txnMaxJournal+1))
+	if err != nil || int64(len(data)) > txnMaxJournal {
+		return ""
+	}
+	var j struct {
+		Version int    `json:"version"`
+		Own     string `json:"own"`
+	}
+	if json.Unmarshal(data, &j) != nil || j.Version != txnJournalVersion || !validRel(j.Own) {
+		return ""
+	}
+	return foldStackKey(j.Own)
+}
+
+// Prune states of a retained directory.
+const (
+	pruneHeld   = iota // still there and a candidate
+	pruneGone          // removed
+	pruneFailed        // still there, removal failed, not tried again
+)
+
+// nextPrune picks the retained directory to remove next, an index into ops
+// (oldest first), or -1 when nothing may go. keep is never picked. Directories
+// with no stack go first, oldest first. Then the oldest one whose stack has
+// another retained directory after it, so a stack's newest is never taken while
+// some other stack has more than one. Only when every stack is down to one is
+// the oldest of those taken, which is what keeps the global bounds hard.
+func nextPrune(ops []retainedOp, stacks []string, state []int, keep string) int {
+	perStack := map[string]int{}
+	for i := range ops {
+		if state[i] != pruneGone && stacks[i] != "" {
+			perStack[stacks[i]]++
+		}
+	}
+	oldest := -1
+	surplus := -1
+	for i, o := range ops {
+		if state[i] != pruneHeld || o.name == keep {
+			continue
+		}
+		if stacks[i] == "" {
+			return i
+		}
+		if oldest < 0 {
+			oldest = i
+		}
+		if surplus < 0 && perStack[stacks[i]] > 1 {
+			surplus = i
+		}
+	}
+	if surplus >= 0 {
+		return surplus
+	}
+	return oldest
+}
+
+// pruneRetained removes retained operation directories until at most
 // txnMaxRetained are left holding at most txnMaxRetainedBytes bytes. keep, the
 // one just retained, is never chosen, even when it alone is over the byte
 // budget, which is logged. Only a directory with a valid marker is a candidate.
+//
+// The order is per stack, so one stack's churn can't evict another's: a
+// directory with no readable stack goes first, then the oldest directory of a
+// stack that has another one retained after it, and only when every stack is
+// down to its newest does the oldest of those go. The directory a stack keeps
+// last can be the only copy of its files that an interrupted update replaced.
+//
 // The caller holds the retained directory's lock. A failure only logs: what is
 // retained is already safe.
 func pruneRetained(retained, keep string) {
@@ -300,23 +380,33 @@ func pruneRetained(retained, keep string) {
 	for _, o := range ops {
 		total += o.bytes
 	}
-	for _, o := range ops {
-		if count <= txnMaxRetained && total <= txnMaxRetainedBytes {
+	var stacks []string
+	state := make([]int, len(ops))
+	for count > txnMaxRetained || total > txnMaxRetainedBytes {
+		if stacks == nil {
+			// Only a pass over a bound reads the journals.
+			stacks = make([]string, len(ops))
+			for i, o := range ops {
+				stacks[i] = retainedStack(retained, o.name)
+			}
+		}
+		i := nextPrune(ops, stacks, state, keep)
+		if i < 0 {
 			break
 		}
-		if o.name == keep {
-			continue
-		}
+		o := ops[i]
 		if err := removeRetained(retained, o.name); err != nil {
+			state[i] = pruneFailed
 			slog.Error("could not remove an old retained compose transaction", "op", o.name, "error", applog.Sanitize(err.Error()))
 			continue
 		}
+		state[i] = pruneGone
 		count--
 		total -= o.bytes
-		slog.Info("removed the oldest retained compose transaction", "op", o.name, "kept", count, "bytes", total)
+		slog.Info("removed an old retained compose transaction", "op", o.name, "kept", count, "bytes", total)
 	}
 	if total > txnMaxRetainedBytes {
-		slog.Warn("the retained compose transaction directories are over their size bound, only the newest is left and is kept", "op", keep, "bytes", total, "limit", txnMaxRetainedBytes)
+		slog.Warn("the retained compose transaction directories are over their size bound, only the newest of each stack is left and the one just retained is kept", "op", keep, "bytes", total, "limit", txnMaxRetainedBytes)
 	}
 }
 
