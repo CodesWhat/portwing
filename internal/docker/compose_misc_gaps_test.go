@@ -118,6 +118,7 @@ func TestRunComposeSandboxDockerConfigRefusals(t *testing.T) {
 // A failure to record the owner is logged and the build goes on.
 func TestRecordOwnerFailuresAreLogged(t *testing.T) {
 	useTmpBase(t)
+	pid := ownerTestPID(t)
 	var logs bytes.Buffer
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
@@ -130,7 +131,7 @@ func TestRecordOwnerFailuresAreLogged(t *testing.T) {
 		}
 		defer op.Close()
 		mkfile(t, filepath.Join(op.dir, composeOwnerFile, "keep"), []byte("x"), 0o600)
-		op.recordOwner(os.Getpid())
+		op.recordOwner(pid)
 		if !strings.Contains(logs.String(), "recording the build's owner failed") {
 			t.Errorf("logs = %q", logs.String())
 		}
@@ -148,7 +149,7 @@ func TestRecordOwnerFailuresAreLogged(t *testing.T) {
 		if err := os.Mkdir(filepath.Join(op.dir, composeOwnerFile+".tmp"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		op.recordOwner(os.Getpid())
+		op.recordOwner(pid)
 		if !strings.Contains(logs.String(), "recording the build's owner failed") {
 			t.Errorf("logs = %q", logs.String())
 		}
