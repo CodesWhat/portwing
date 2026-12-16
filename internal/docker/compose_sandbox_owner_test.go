@@ -86,6 +86,11 @@ func waitGroupGone(t *testing.T, pgid int) {
 		if err := syscall.Kill(-pgid, 0); errors.Is(err, syscall.ESRCH) {
 			return
 		}
+		// A zombie keeps the group visible to kill until its parent reaps it,
+		// which a container's PID 1 may never do.
+		if live, known := groupHasLiveMember(pgid); known && !live {
+			return
+		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("process group %d still has members", pgid)

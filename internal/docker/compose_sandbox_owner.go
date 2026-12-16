@@ -59,17 +59,27 @@ func (op *composeOp) recordOwner(pid int) {
 // or a pgid of 1 or less, reports false, so the sweep's other rules apply.
 //
 // The group is alive when kill(-pgid, 0) succeeds or fails with EPERM, which
-// includes a group whose leader has exited but whose members remain. The one
-// exception is a leader pid that was reused: on Linux, when /proc/<pgid>/stat
-// exists and its start time differs from the recorded one, the recorded
+// includes a group whose leader has exited but whose members remain. A group
+// whose every remaining member is a zombie is finished, and on Linux counts as
+// gone. The one other exception is a leader pid that was reused: on Linux,
+// when /proc/<pgid>/stat exists and its start time differs from the recorded one, the recorded
 // leader is gone and the group is a stranger's.
 func composeOwnerAlive(root *os.Root, name string) (int, bool) {
 	owner, ok := readComposeOwner(root, name)
 	if !ok {
 		return 0, false
 	}
-	if err := syscall.Kill(-owner.PGID, 0); err != nil && !errors.Is(err, syscall.EPERM) {
+	err := syscall.Kill(-owner.PGID, 0)
+	if err != nil && !errors.Is(err, syscall.EPERM) {
 		return owner.PGID, false
+	}
+	// A group of nothing but zombies is finished. Only when the signal check
+	// succeeded: on EPERM the members are another user's, and /proc may hide
+	// them.
+	if err == nil {
+		if live, known := groupHasLiveMember(owner.PGID); known && !live {
+			return owner.PGID, false
+		}
 	}
 	if owner.LeaderStart != 0 {
 		if now, ok := procStartTime(owner.PGID); ok && now != owner.LeaderStart {
