@@ -210,24 +210,23 @@ func (d *displacer) aside(dir dirRef, dirRel string, i int, name string) (string
 	dname := ""
 	for k := range displacedSlots {
 		cand := displacedName(d.opID, i+k*displacedStride)
-		var st unix.Stat_t
-		err := unix.Fstatat(dir.fd, cand, &st, unix.AT_SYMLINK_NOFOLLOW)
+		// The rename refuses a taken name itself, so a workload that creates
+		// cand after a free check can't have its file replaced.
+		err := txnRenameNoReplace(dir.fd, name, dir.fd, cand)
+		if errors.Is(err, unix.EEXIST) {
+			continue
+		}
 		if errors.Is(err, unix.ENOENT) {
-			dname = cand
-			break
+			return "", nil
 		}
 		if err != nil {
 			return "", err
 		}
+		dname = cand
+		break
 	}
 	if dname == "" {
 		return "", fmt.Errorf("%q has been displaced more than %d times", name, displacedSlots)
-	}
-	if err := unix.Renameat(dir.fd, name, dir.fd, dname); err != nil {
-		if errors.Is(err, unix.ENOENT) {
-			return "", nil
-		}
-		return "", err
 	}
 	d.dirs[dirRel] = true
 	txnStep("displaced", d.opDir)
@@ -259,7 +258,7 @@ func noHardLinks(err error) bool {
 // change's file, without replacing an entry that is there: the name is taken
 // with a link, which fails when it exists, and whatever holds it is moved aside
 // first. A filesystem without hard links gets a rename after the move aside,
-// which leaves a window for a workload that creates the name in between.
+// which refuses a name a workload created in between and moves that aside too.
 func (d *displacer) place(rdir dirRef, rname string, tdir dirRef, dirRel, tname string, i int) error {
 	txnBeforeDisplace(filepath.Join(dirRel, tname))
 	linking := true
@@ -297,7 +296,13 @@ func (d *displacer) place(rdir dirRef, rname string, tdir dirRef, dirRel, tname 
 			last = dname
 		}
 		if !linking {
-			if err := unix.Renameat(rdir.fd, rname, tdir.fd, tname); err != nil {
+			err := txnRenameNoReplace(rdir.fd, rname, tdir.fd, tname)
+			if errors.Is(err, unix.EEXIST) {
+				// A workload created the name after it was moved aside: the
+				// next pass moves that aside too.
+				continue
+			}
+			if err != nil {
 				return fail(err)
 			}
 			return nil
@@ -318,12 +323,11 @@ func undisplace(dir dirRef, dname, name string) error {
 		return err
 	}
 	// A directory or a filesystem without hard links: rename, when the name is
-	// still free.
-	var st unix.Stat_t
-	if unix.Fstatat(dir.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil {
-		return nil
+	// still free. The rename refuses a taken name itself.
+	if err := txnRenameNoReplace(dir.fd, dname, dir.fd, name); err != nil && !errors.Is(err, unix.EEXIST) {
+		return err
 	}
-	return unix.Renameat(dir.fd, dname, dir.fd, name)
+	return nil
 }
 
 // changeDirs lists the directories of the journaled files, below the stack.
