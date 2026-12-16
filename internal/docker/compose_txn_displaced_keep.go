@@ -123,7 +123,7 @@ func (d *displacer) keepAside(dispRel, rel string, n int) (keepResult, string, e
 	if err := mkdirAllDurable(dir, 0o700); err != nil {
 		return keepStays, "", fmt.Errorf("creating the directory for kept copies: %w", err)
 	}
-	slot, found, err := d.keepSlot(dir, n, sum)
+	slot, found, err := d.keepSlot(dir, n, sum, mode)
 	if err != nil {
 		return keepStays, "", err
 	}
@@ -155,18 +155,23 @@ func (d *displacer) keepAside(dispRel, rel string, n int) (keepResult, string, e
 	return keepMoved, slot, nil
 }
 
-// keepSlot finds the slot for a copy with this hash: the first slot of aside n
-// that holds identical bytes (found), or else the first free one. A slot with
-// other bytes is never reused.
-func (d *displacer) keepSlot(dir string, n int, sum string) (slot string, found bool, err error) {
+// keepSlot finds the slot for a copy with this hash and mode: the first slot of
+// aside n that holds identical bytes with the same permission bits (found), or
+// else the first free one. A slot with other bytes or another mode is never
+// reused, since its sidecar would be rewritten to describe an entry it does not
+// hold.
+func (d *displacer) keepSlot(dir string, n int, sum string, mode os.FileMode) (slot string, found bool, err error) {
 	for k := range displacedSlots {
 		slot = keepSlotName(n, k)
-		_, err := os.Lstat(filepath.Join(dir, slot))
+		info, err := os.Lstat(filepath.Join(dir, slot))
 		if errors.Is(err, fs.ErrNotExist) {
 			return slot, false, nil
 		}
 		if err != nil {
 			return "", false, err
+		}
+		if info.Mode().IsRegular() && info.Mode().Perm() != mode.Perm() {
+			continue
 		}
 		have, err := hashBackup(d.opDir, filepath.Join(txnDisplacedKeepDir, slot), nil)
 		if err != nil {

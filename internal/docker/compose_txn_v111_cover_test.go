@@ -3,6 +3,8 @@
 package docker
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"io/fs"
@@ -486,7 +488,7 @@ func TestKeepSlotEdges(t *testing.T) {
 	t.Run("a directory that can't be looked at", func(t *testing.T) {
 		d, _, opDir := covDisplacer(t, nil, 0)
 		covWrite(t, filepath.Join(opDir, "file"), "f")
-		if _, _, err := d.keepSlot(filepath.Join(opDir, "file"), 1, "sum"); err == nil {
+		if _, _, err := d.keepSlot(filepath.Join(opDir, "file"), 1, "sum", 0o600); err == nil {
 			t.Fatal("keepSlot looked below a file")
 		}
 	})
@@ -496,8 +498,25 @@ func TestKeepSlotEdges(t *testing.T) {
 		for k := range displacedSlots {
 			covWrite(t, filepath.Join(dir, keepSlotName(2, k)), "other")
 		}
-		if _, _, err := d.keepSlot(dir, 2, "sum"); err == nil || !strings.Contains(err.Error(), "different copies") {
+		if _, _, err := d.keepSlot(dir, 2, "sum", 0o600); err == nil || !strings.Contains(err.Error(), "different copies") {
 			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("same bytes reuse a slot only with the same mode", func(t *testing.T) {
+		d, _, opDir := covDisplacer(t, nil, 0)
+		dir := filepath.Join(opDir, txnDisplacedKeepDir)
+		covWrite(t, filepath.Join(dir, keepSlotName(3, 0)), "same\n")
+		sum := sha256.Sum256([]byte("same\n"))
+		hexSum := hex.EncodeToString(sum[:])
+		slot, found, err := d.keepSlot(dir, 3, hexSum, 0o600)
+		if err != nil || !found || slot != keepSlotName(3, 0) {
+			t.Fatalf("same mode: slot %q found %v err %v", slot, found, err)
+		}
+		// A copy kept with other permission bits is a different entry: its
+		// sidecar must not be rewritten to the new mode.
+		slot, found, err = d.keepSlot(dir, 3, hexSum, 0o640)
+		if err != nil || found || slot != keepSlotName(3, 1) {
+			t.Fatalf("other mode: slot %q found %v err %v", slot, found, err)
 		}
 	})
 }
