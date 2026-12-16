@@ -31,3 +31,12 @@ func TestParseProcGroupState(t *testing.T) {
 		}
 	}
 }
+
+// A stat line that starts with ')' has its fields counted from index zero of
+// the text after it.
+func TestParseProcGroupStateAcceptsALeadingParenthesis(t *testing.T) {
+	state, pgrp, ok := parseProcGroupState([]byte(") S 1 777"))
+	if !ok || state != 'S' || pgrp != 777 {
+		t.Fatalf("parseProcGroupState = %c, %d, %v, want S, 777, true", state, pgrp, ok)
+	}
+}
