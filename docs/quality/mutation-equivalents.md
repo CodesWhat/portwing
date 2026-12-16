@@ -375,3 +375,39 @@ already recorded for the rehearsal.
 | --- | --- | --- |
 | compose.go:617 `isCherokee`, `r >= 0x13A0` | CONDITIONALS_BOUNDARY | `>=` against `>`. U+13A0 is the first Cherokee code point and `unicode.ToUpper(0x13A0)` is `0x13A0`, so the mutant sends it down the copy branch and writes the same bytes. The bound is only a cheap pre-filter in front of `unicode.Is` |
 | compose_txn_retain.go:41 `txnRetainedLockWait = 10 * time.Second` | ARITHMETIC_BASE | Var initializer inside a `var` block, no coverage block (NC). The tests set the variable through `setDuration`, so none depends on the initial value |
+
+## docker-compose-runtime, run 49758112759 (feat/txn-prevalidation-state at bc17a81f)
+
+The leg measured 97.14% efficacy against its 97.81 floor: 475 killed, 14 lived,
+15 not covered, 0 timed out (mutator coverage 97.02%). Nine of the 14 are on the
+code of the 12-16 security fixes (f49822e4, 7aefd808, bfa935b8, f433a1d8);
+the other five are in `compose_sandbox_owner_linux.go`, which 765d6208 changed
+the same day. Five are killed by `compose_txn_runtime_survivors_test.go`, each
+confirmed by applying the mutant by hand and watching the test fail:
+
+- `compose_txn_displaced_keep.go:160`, `keptBytes+size > txnMaxKeptBytes`:
+  `TestSettleKeepsACopyThatExactlyFillsTheByteBudget`.
+- `compose_txn_displaced_keep.go:219`, `count++` in `loadKept`:
+  `TestSettleCountsTheCopiesAnEarlierPassKept`.
+- `compose_txn_retain.go:298` and `:299`, the `txnMaxJournal+1` read limit and
+  the `>` against it in `retainedStack`:
+  `TestRetainedStackReadsAJournalOfExactlyTheLimit`.
+- `compose_txn_retain.go:344`, `surplus < 0` in `nextPrune`:
+  `TestNextPruneTakesTheFirstOfSeveralStacksWithASurplus`.
+
+The four in `compose_sandbox_owner_linux.go` (`i < 0` at 48, `len(fields) < 3`
+at 52, the two digit bounds at 74) are on `parseProcGroupState` and
+`groupHasLiveMember` as they were at bc17a81f. 7ba0e299 rewrote both. At the
+tip the `)` and field-count bounds are pinned by
+`TestParseProcGroupStateAcceptsALeadingParenthesis` and the `> '9'` bound by
+`TestGroupHasLiveMemberInFindsAMemberPastTheFirstBatch` (pid 9999999). Only the
+`< '0'` bound stays, in the table. Those tests are Linux-only and weren't run
+here, so the next runtime leg is their measure.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| compose_txn_displaced.go:115, 116 `make(..., 0, len(chain)+1)` in `buildChainStates` | ARITHMETIC_BASE | Capacity hints. A chain has at least one change, so `len(chain)-1` is never negative, and both slices grow by `append` either way |
+| compose_txn_displaced.go:428 `restoreStranded`, `n > cur` | CONDITIONALS_BOUNDARY | `>` against `>=` choosing the newest aside of one change. Two names only share an `n` when one is zero-padded (`7` and `07`), and the undo writes `strconv.Itoa`. Same reason as the `compose_txn_compat.go` `n > cur` row above |
+| compose_txn_retain.go:348 `nextPrune`, `surplus >= 0` | CONDITIONALS_BOUNDARY | `>=` against `>`. `surplus` is only 0 when index 0 was the first candidate seen, and then `oldest` is also 0, so falling through to `oldest` returns the same index |
+| compose_txn_retain.go:203 `slices.SortFunc`, `a.seq < b.seq` | CONDITIONALS_BOUNDARY | The row recorded for run 49376094857, moved. It sits inside `if a.seq != b.seq` |
+| compose_sandbox_owner_linux.go `groupHasLiveMemberIn`, `name[0] < '0'` (was 74:28) | CONDITIONALS_BOUNDARY | `<` against `<=`. `/proc` lists no entry whose name starts with `0`, so the filter never sees one; it only keeps non-numeric names away from the `ReadFile` |
