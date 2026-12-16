@@ -377,3 +377,17 @@ already recorded for the rehearsal.
 | --- | --- | --- |
 | compose.go:617 `isCherokee`, `r >= 0x13A0` | CONDITIONALS_BOUNDARY | `>=` against `>`. U+13A0 is the first Cherokee code point and `unicode.ToUpper(0x13A0)` is `0x13A0`, so the mutant sends it down the copy branch and writes the same bytes. The bound is only a cheap pre-filter in front of `unicode.Is` |
 | compose_txn_retain.go:41 `txnRetainedLockWait = 10 * time.Second` | ARITHMETIC_BASE | Var initializer inside a `var` block, no coverage block (NC). The tests set the variable through `setDuration`, so none depends on the initial value |
+
+## Run 49758112759 (v1.11 bc17a81f), sandbox owner
+
+Four survivors sat in `compose_sandbox_owner_linux.go` (`i < 0` at 48,
+`len(fields) < 3` at 52, the two digit bounds at 74), on `parseProcGroupState`
+and `groupHasLiveMember`. The `)` and field-count bounds are pinned by
+`TestParseProcGroupStateAcceptsALeadingParenthesis` and the `> '9'` bound by
+`TestGroupHasLiveMemberInFindsAMemberPastTheFirstBatch` (pid 9999999). Only the
+`< '0'` bound stays, in the table. Those tests are Linux-only and weren't run
+on a Linux runner here, so the next runtime leg is their measure.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| compose_sandbox_owner_linux.go `groupHasLiveMemberIn`, `name[0] < '0'` (was 74:28) | CONDITIONALS_BOUNDARY | `<` against `<=`. `/proc` lists no entry whose name starts with `0`, so the filter never sees one; it only keeps non-numeric names away from the `ReadFile` |
