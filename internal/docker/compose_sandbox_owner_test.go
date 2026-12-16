@@ -15,6 +15,26 @@ import (
 	"time"
 )
 
+// ownerTestPID returns a pid that recordOwner will accept. The test binary's
+// own pid does, except when it is PID 1 (a container whose entrypoint runs the
+// compiled tests directly), where recordOwner correctly refuses it. Then a
+// short-lived child stands in for the build's process group leader.
+func ownerTestPID(t *testing.T) int {
+	t.Helper()
+	if pid := os.Getpid(); pid > 1 {
+		return pid
+	}
+	cmd := exec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting a stand-in leader: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	return cmd.Process.Pid
+}
+
 // ownerScratchRoot creates the private scratch root under a temp base.
 func ownerScratchRoot(t *testing.T) string {
 	t.Helper()
@@ -215,7 +235,8 @@ func TestRecordOwnerWritesAtomically(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer op.Close()
-	op.recordOwner(os.Getpid())
+	pid := ownerTestPID(t)
+	op.recordOwner(pid)
 
 	b, err := os.ReadFile(filepath.Join(op.dir, composeOwnerFile))
 	if err != nil {
@@ -225,14 +246,14 @@ func TestRecordOwnerWritesAtomically(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
 	}
-	start, _ := procStartTime(os.Getpid())
-	if got.PGID != os.Getpid() || got.LeaderStart != start {
-		t.Fatalf("owner = %+v, want pgid %d start %d", got, os.Getpid(), start)
+	start, _ := procStartTime(pid)
+	if got.PGID != pid || got.LeaderStart != start {
+		t.Fatalf("owner = %+v, want pgid %d start %d", got, pid, start)
 	}
 	if exists(filepath.Join(op.dir, composeOwnerFile+".tmp")) {
 		t.Error("the temp file was left behind")
 	}
-	(*composeOp)(nil).recordOwner(os.Getpid()) // a nil op is a no-op
+	(*composeOp)(nil).recordOwner(pid) // a nil op is a no-op
 	op.recordOwner(1)
 }
 
