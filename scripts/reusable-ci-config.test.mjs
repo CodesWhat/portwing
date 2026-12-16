@@ -69,6 +69,8 @@ const FUZZERS = [
   ["FuzzParseProcStartTime", "./internal/docker/"],
   ["FuzzParseComposeVersion", "./internal/docker/"],
   ["FuzzLabelProjectName", "./internal/docker/"],
+  ["FuzzRetainedStack", "./internal/docker/"],
+  ["FuzzParseDisplaced", "./internal/docker/"],
 ];
 
 // The X1 canary promoted; branch protection now requires only the reusable

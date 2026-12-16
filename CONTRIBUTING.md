@@ -99,6 +99,8 @@ go test -run=^$ -fuzz=^FuzzReadComposeOwner$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzParseProcStartTime$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzParseComposeVersion$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzLabelProjectName$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzRetainedStack$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzParseDisplaced$ -fuzztime=5s ./internal/docker/
 ```
 
 Every target ships a committed seed corpus under

@@ -1,0 +1,5 @@
+go test fuzz v1
+string("0123456789abcdef")
+string(".portwing-displaced-0123456789abcdef-3")
+uint32(3)
+uint16(4)

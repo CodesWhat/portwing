@@ -178,7 +178,8 @@ func isWriteStackFilesRejection(err error) bool {
 // writeStackFiles carry the path-traversal defense and credential handling
 // that make StackDir/Files/RegistryAuth safe to act on — so the properties
 // under test are: never panic; never let a request validateRequest accepted
-// carry an empty stack name; never let writeStackFiles fail for a reason that
+// carry an empty stack name; never accept a file key that lands in the
+// transaction's reserved .portwing- namespace; never let writeStackFiles fail for a reason that
 // contradicts validateRequest; and never let writeStackFiles put a file
 // outside the manager's stacksDir, by any route including a symlinked path
 // component.
@@ -246,6 +247,15 @@ func FuzzComposeRequestValidate(f *testing.F) {
 	f.Add([]byte(`{"stackName":".","files":{".":"x"}}`))
 	// Seed: an empty file key next to envVars (fuzz crash, 2026-11-21).
 	f.Add([]byte(`{"stackName":"0","envVars":{"A":""},"files":{"":""}}`))
+	// Seeds: keys in the agent's reserved temp and aside namespace, spelled
+	// plainly, in another case, below a directory, through the stack's own
+	// name, and the near misses that are not reserved.
+	f.Add([]byte(`{"stackName":"myapp","files":{".portwing-0123456789ab":"x"}}`))
+	f.Add([]byte(`{"stackName":"myapp","files":{".PortWing-r0123456789ab":"x"}}`))
+	f.Add([]byte(`{"stackName":"myapp","files":{"sub/.portwing-displaced-0123456789abcdef-1":"x"}}`))
+	f.Add([]byte(`{"stackName":"myapp","files":{".portwing-d/ok.yml":"x"}}`))
+	f.Add([]byte(`{"stackName":"myapp","files":{"../myapp/.portwing-x":"x"}}`))
+	f.Add([]byte(`{"stackName":"myapp","files":{".portwing-d/../ok.yml":"x",".portwing":"y","x.portwing-a":"z"}}`))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var req ComposeRequest
@@ -266,6 +276,21 @@ func FuzzComposeRequestValidate(f *testing.F) {
 		// derived from it.
 		if req.StackName == "" {
 			t.Fatalf("validateRequest accepted a request with an empty stack name: %q", data)
+		}
+
+		// No accepted file key lands in the namespace the transaction keeps
+		// for its own temp files and asides (".portwing-" at the start of any
+		// segment, in any case): a file there could be taken for one of them.
+		for key := range req.Files {
+			rel, err := cm.stackFileRel(effectiveStackDir(req), key)
+			if err != nil {
+				t.Fatalf("validateRequest accepted the file key %q but stackFileRel refuses it: %v\nrequest: %q", key, err, data)
+			}
+			for seg := range strings.SplitSeq(filepath.ToSlash(foldStackKey(rel)), "/") {
+				if strings.HasPrefix(seg, ".portwing-") {
+					t.Fatalf("validateRequest accepted the file key %q, which lands on %q in the reserved .portwing- namespace\nrequest: %q", key, rel, data)
+				}
+			}
 		}
 
 		if err := cm.writeStackFiles(req); err != nil && !isWriteStackFilesRejection(err) {

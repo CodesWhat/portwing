@@ -40,5 +40,7 @@
   { "name": "FuzzReadComposeOwner", "pkg": "./internal/docker/" },
   { "name": "FuzzParseProcStartTime", "pkg": "./internal/docker/" },
   { "name": "FuzzParseComposeVersion", "pkg": "./internal/docker/" },
-  { "name": "FuzzLabelProjectName", "pkg": "./internal/docker/" }
+  { "name": "FuzzLabelProjectName", "pkg": "./internal/docker/" },
+  { "name": "FuzzRetainedStack", "pkg": "./internal/docker/" },
+  { "name": "FuzzParseDisplaced", "pkg": "./internal/docker/" }
 ]
