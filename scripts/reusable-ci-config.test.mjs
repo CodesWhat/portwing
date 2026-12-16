@@ -83,6 +83,7 @@ const FUZZERS = [
   ["FuzzParsePrivateKeyPEM", "./internal/auth/"],
   ["FuzzParseProcStat", "./internal/docker/"],
   ["FuzzFoldStackKey", "./internal/docker/"],
+  ["FuzzParseProcGroupState", "./internal/docker/"],
 ];
 
 // The X1 canary promoted; branch protection now requires only the reusable

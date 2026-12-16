@@ -54,5 +54,6 @@
   { "name": "FuzzLabelProjectName", "pkg": "./internal/docker/" },
   { "name": "FuzzParsePrivateKeyPEM", "pkg": "./internal/auth/" },
   { "name": "FuzzParseProcStat", "pkg": "./internal/docker/" },
-  { "name": "FuzzFoldStackKey", "pkg": "./internal/docker/" }
+  { "name": "FuzzFoldStackKey", "pkg": "./internal/docker/" },
+  { "name": "FuzzParseProcGroupState", "pkg": "./internal/docker/" }
 ]
