@@ -42,5 +42,6 @@
   { "name": "FuzzParseComposeVersion", "pkg": "./internal/docker/" },
   { "name": "FuzzLabelProjectName", "pkg": "./internal/docker/" },
   { "name": "FuzzRetainedStack", "pkg": "./internal/docker/" },
-  { "name": "FuzzParseDisplaced", "pkg": "./internal/docker/" }
+  { "name": "FuzzParseDisplaced", "pkg": "./internal/docker/" },
+  { "name": "FuzzParseProcGroupState", "pkg": "./internal/docker/" }
 ]
