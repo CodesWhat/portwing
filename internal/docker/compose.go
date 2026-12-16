@@ -1122,6 +1122,9 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 		// "A.txt" are one file and the later write would replace the earlier.
 		// The writer still keeps the caller's spelling.
 		folded := foldStackKey(clean)
+		if name, bad := reservedTxnSegment(folded); bad {
+			return "", fmt.Errorf("invalid stack file path %q: %q is reserved for the agent's own temp files and asides", relPath, name)
+		}
 		if req.ClearEnvFile && folded == envDrydockKey {
 			return "", fmt.Errorf("clearEnvFile conflicts with files[%q]", relPath)
 		}
@@ -1165,6 +1168,27 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 		return "", errStackIsStacksDir
 	}
 	return lockKey, nil
+}
+
+// reservedTxnPrefix starts every name the stack transaction creates beside a
+// stack file: the asides (displacedPrefix, ".portwing-displaced-<op>-<n>") and
+// the staging and restore temp files (tempName, ".portwing-<12 hex>" and
+// ".portwing-r<12 hex>"). None is derived from the target's name, so the whole
+// namespace is the agent's. A caller key with a segment in it, as a file or as
+// a directory the transaction would have to create beside a temp name, could
+// land on one of them.
+const reservedTxnPrefix = ".portwing-"
+
+// reservedTxnSegment reports the first segment of folded, a key already run
+// through foldStackKey, that starts in the reserved namespace. Folding means a
+// case-insensitive volume's spelling of the name is caught too.
+func reservedTxnSegment(folded string) (string, bool) {
+	for seg := range strings.SplitSeq(filepath.ToSlash(folded), "/") {
+		if strings.HasPrefix(seg, reservedTxnPrefix) {
+			return seg, true
+		}
+	}
+	return "", false
 }
 
 // sameDirectoryAsRoot reports whether relative, looked up inside root, is the

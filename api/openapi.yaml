@@ -1313,7 +1313,9 @@ paths:
           directory. A key that lands on the stack directory itself (empty,
           `.` or `../<stack>`) is refused, as are two keys that resolve to
           the same file and a key that resolves to `.env.drydock` when
-          `envVars` is set or `clearEnvFile` is true.
+          `envVars` is set or `clearEnvFile` is true. A key with a path
+          segment that starts with `.portwing-` (any case) is refused too:
+          the agent names its own temp files and asides that way.
         - Registry auth passed via `--password-stdin` (never in argv).
       tags: [Compose]
       security:
