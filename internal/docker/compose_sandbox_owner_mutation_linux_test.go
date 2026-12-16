@@ -19,3 +19,15 @@ func TestParseProcStartTimeAcceptsALeadingParenthesis(t *testing.T) {
 		t.Fatal("a stat line with no ')' was parsed")
 	}
 }
+
+func TestParseProcGroupState(t *testing.T) {
+	state, pgrp, ok := parseProcGroupState([]byte("42 (a) b)) Z 1 777 777 0 -1"))
+	if !ok || state != 'Z' || pgrp != 777 {
+		t.Fatalf("parseProcGroupState = %c, %d, %v, want Z, 777, true", state, pgrp, ok)
+	}
+	for _, bad := range []string{"no parenthesis", "1 (a) S 1", "1 (a) SS 1 2", "1 (a) S 1 x"} {
+		if _, _, ok := parseProcGroupState([]byte(bad)); ok {
+			t.Errorf("parseProcGroupState(%q) ok, want false", bad)
+		}
+	}
+}
