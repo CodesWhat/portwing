@@ -161,6 +161,8 @@ Source: run 47454012585 (7 lived). Two are killed in `mutation_survivors_test.go
 | http_export.go:124 | CONDITIONALS_BOUNDARY | `i >= 0` against `> 0` in `parseCursor`. A dot at index 0 either fails the empty-epoch check or, with the mutant, fails `ParseUint` on the whole string, so both return an error |
 | ring.go:411 | CONDITIONALS_BOUNDARY | `limit < n` against `<=` in `records`. At equality `n = limit` assigns the same value |
 | ring.go:355 | CONDITIONALS_BOUNDARY | `out[n-1].Cursor > rb.exported` against `>=` in `exportAfterChecked`. At equality the watermark is assigned the value it already holds |
+| ring.go:370 | CONDITIONALS_BOUNDARY | `i < len(value)` against `<=` in `boundField`'s cut loop. The loop only runs when the escaped value is over `limit` (either `len(value) > limit`, or the escaped form is), and its per-byte cost matches `applog.Sanitize`, so the total cost is over `budget` and the loop always leaves by `break` before `i` reaches `len(value)` |
+| ring.go:394 | CONDITIONALS_BOUNDARY | `i < len(value)` against `<=` in the stray-continuation-byte check after the loop. The loop always breaks with `i < len(value)`, so the guard is always true and `i <= len(value)` takes the same path |
 
 ## Advisory mutators: edge, adapter, docker
 
