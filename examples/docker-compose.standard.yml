@@ -17,7 +17,7 @@
 
 services:
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.8.0
+    image: ghcr.io/codeswhat/portwing:1.9.0
     restart: unless-stopped
     read_only: true
     cap_drop:

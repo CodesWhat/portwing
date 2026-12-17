@@ -1,4 +1,4 @@
-# Full v0.9 operations topology. Start one mode at a time:
+# Full operations topology. Start one mode at a time:
 #
 #   docker compose --profile standard up -d
 #   DRYDOCK_URL=https://drydock.example.com docker compose --profile edge up -d
@@ -7,7 +7,7 @@
 name: portwing-observability
 
 x-portwing-runtime: &portwing-runtime
-  image: ghcr.io/codeswhat/portwing:1.8.0
+  image: ghcr.io/codeswhat/portwing:1.9.0
   restart: unless-stopped
   read_only: true
   cap_drop: [ALL]
