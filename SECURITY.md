@@ -8,6 +8,8 @@ or through a trusted proxy reporting HTTPS; `ALLOW_INSECURE_ENROLLMENT=true`
 opts in to plaintext for trusted local testing. Review
 [COMPATIBILITY.md](COMPATIBILITY.md) before upgrading.
 
+The support table takes effect when [GitHub Releases](https://github.com/CodesWhat/portwing/releases) publishes v1.9.0. The v1.8 line stays supported until then.
+
 | Version | Supported |
 | --- | --- |
 | 1.9.x (latest stable) | :white_check_mark: |
