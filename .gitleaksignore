@@ -4,3 +4,8 @@ df9d93bb140676540cc83421424ebc21704c5582:docs/content/docs/api-reference.mdx:gen
 df9d93bb140676540cc83421424ebc21704c5582:docs/content/docs/observability.mdx:curl-auth-header:154
 eb2177fbdbc3426741e01a03d0396ba3bf6c48be:internal/auth/siglock_state_test.go:generic-api-key:62
 a2f8f449a80192c5b7f7fc8a9f9b717b1c651ef5:internal/docker/compose_txn_pass1b_test.go:generic-api-key:236
+# Deterministic Ed25519 fixtures, a P-256 parser fixture and a malformed PEM literal.
+b717b0a6bb30fb210a0ae39c51491dd98550b68d:internal/auth/testdata/fuzz/FuzzParsePrivateKeyPEM/crlf-valid-key:private-key:2
+b717b0a6bb30fb210a0ae39c51491dd98550b68d:internal/auth/testdata/fuzz/FuzzParsePrivateKeyPEM/p256-pkcs8:private-key:2
+b717b0a6bb30fb210a0ae39c51491dd98550b68d:internal/auth/testdata/fuzz/FuzzParsePrivateKeyPEM/two-blocks:private-key:2
+b717b0a6bb30fb210a0ae39c51491dd98550b68d:internal/auth/private_key_pem_fuzz_test.go:private-key:54
