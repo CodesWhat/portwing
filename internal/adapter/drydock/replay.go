@@ -179,14 +179,44 @@ func (a *Adapter) eventRing() *eventRing {
 	return a.ring
 }
 
-// recordEvent maps a Docker event and stores it in the ring. It returns false
-// for an event Drydock doesn't consume and for one already held.
-func (a *Adapter) recordEvent(event docker.DockerEvent) (replayEntry, bool) {
+// recordEvent maps a Docker event and stores it in the ring, waiting for a die
+// event's inspect. It returns false for an event Drydock doesn't consume and for
+// one already held. The event loop uses dispatchEvent instead, which does not
+// wait.
+func (a *Adapter) recordEvent(ctx context.Context, event docker.DockerEvent) (replayEntry, bool) {
 	msg, ok := ContainerEventFromDocker(event)
 	if !ok {
 		return replayEntry{}, false
 	}
+	if a.needsInspect(msg, event) {
+		msg.ExitCode = pickExitCode(msg.ExitCode, a.inspectedExitCode(ctx, msg.ContainerID))
+	}
 	return a.eventRing().add(msg, event.TimeNano != 0)
+}
+
+// dieInspectTimeout bounds the inspect behind one die event, so a slow daemon
+// can't hold one event's slot for long.
+const dieInspectTimeout = 3 * time.Second
+
+// inspectedExitCode returns the container's State.ExitCode, to replace a die
+// event's exit code. The event attributes aren't reliable: Docker copies
+// container labels into them after exitCode, so a label named exitCode wins, and
+// Podman's compat stream overwrites the attribute. It returns nil, keeping the
+// attribute, when inspect fails (an auto-removed container is already gone) or
+// when the container is running again, whose State.ExitCode was reset by the
+// new start.
+func (a *Adapter) inspectedExitCode(ctx context.Context, containerID string) *int {
+	if a.dockerClient == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, dieInspectTimeout)
+	defer cancel()
+	info, err := a.dockerClient.InspectContainer(ctx, containerID)
+	if err != nil || (info.State.Running && !info.State.Restarting) {
+		return nil
+	}
+	code := info.State.ExitCode
+	return &code
 }
 
 // RecordDockerEvent holds an event that fired while no controller was connected,
@@ -195,15 +225,14 @@ func (a *Adapter) recordEvent(event docker.DockerEvent) (replayEntry, bool) {
 // between. It is then put back into catch-up so the replay loop sends this event
 // before any newer live one, and the delivery watermark can't pass it.
 func (a *Adapter) RecordDockerEvent(event docker.DockerEvent) {
-	if _, ok := a.recordEvent(event); !ok {
-		return
-	}
-	a.sessMu.Lock()
-	defer a.sessMu.Unlock()
-	if s := a.sess; s != nil && s.ctx.Err() == nil && s.live {
-		s.live = false
-		a.kickReplayLocked(s)
-	}
+	a.dispatchEvent(context.Background(), event, func(replayEntry) {
+		a.sessMu.Lock()
+		defer a.sessMu.Unlock()
+		if s := a.sess; s != nil && s.ctx.Err() == nil && s.live {
+			s.live = false
+			a.kickReplayLocked(s)
+		}
+	})
 }
 
 // ContainerEventDelivered advances the replay watermark once the edge send pump

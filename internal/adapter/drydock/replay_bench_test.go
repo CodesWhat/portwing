@@ -74,7 +74,7 @@ func BenchmarkRecordEvent(b *testing.B) {
 	i := int64(0)
 	for b.Loop() {
 		ev.TimeNano = 1765320000000000000 + i
-		a.recordEvent(ev)
+		a.recordEvent(context.Background(), ev)
 		i++
 	}
 }

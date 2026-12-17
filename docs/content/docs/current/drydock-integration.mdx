@@ -143,7 +143,7 @@ One raw Docker container lifecycle event per message, for controller-side state 
 | Field | Notes |
 |---|---|
 | `action` | Docker's own name: `die`, `oom`, `stop`, `start` or `restart`. Everything else, including `kill`, is not forwarded. |
-| `exitCode` | Only on `die`, from the event's `exitCode` attribute. Omitted when absent. |
+| `exitCode` | Only on `die`. The container's exit code from `docker inspect`, because Docker copies container labels into the event attributes after `exitCode` and a label of that name would win. The event's `exitCode` attribute is used instead when the container is already gone (as with `--rm`), the inspect fails or takes longer than 3 seconds, the container is running again, or the event is a replayed one. Omitted when neither has one. |
 | `oomKilled` | `true`, only on `oom`. |
 | `actorAttributes` | Only on `die`, and only when the daemon sends a `restarting` attribute (Docker Engine API 1.57 and later). Holds `{"restarting": "true"}` or `{"restarting": "false"}`, the daemon's own string, unchanged. Omitted on older daemons; Portwing never fills it in. |
 | `time` | Unix milliseconds. |
@@ -151,7 +151,7 @@ One raw Docker container lifecycle event per message, for controller-side state 
 | `dedupeKey` | `<containerId>:<timeNano>:<action>`. Drop an event whose key you already hold. |
 | `replayed` | `true` only on a catch-up event. Omitted on a live one. |
 
-A user stop emits `kill`, `die`, `stop`. Portwing forwards the `die` and the following `stop` as separate messages and never drops a `stop` after a `die`.
+A user stop emits `kill`, `die`, `stop`. Portwing forwards the `die` and the following `stop` as separate messages and never drops a `stop` after a `die`. A `die` is sent once its inspect has finished, and events behind it wait their turn, so order is still the daemon's. Up to 1024 events can queue this way; past that the agent waits for room instead of dropping one.
 
 #### Event replay
 
