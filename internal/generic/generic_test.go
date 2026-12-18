@@ -298,66 +298,6 @@ func TestVersionRoute(t *testing.T) {
 	}
 }
 
-// newTestDockerClientWithEvents creates a stub that additionally streams a
-// single Docker event then closes the connection.
-func newTestDockerClientWithEvents(t *testing.T) (*docker.Client, func()) {
-	t.Helper()
-
-	socketPath := shortSocketPath(t)
-	listener, err := net.Listen("unix", socketPath)
-	if err != nil {
-		t.Fatalf("listen on unix socket: %v", err)
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(docker.VersionResponse{
-			Version:    "26.0.0",
-			APIVersion: "1.44",
-		})
-	})
-	mux.HandleFunc("/v1.44/events", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		// Write one container start event, then close.
-		event := docker.DockerEvent{
-			Type:   "container",
-			Action: "start",
-			Actor: docker.Actor{
-				ID: "abc123",
-				Attributes: map[string]string{
-					"name":  "my-container",
-					"image": "nginx:latest",
-				},
-			},
-			Time: time.Now().Unix(),
-		}
-		_ = json.NewEncoder(w).Encode(event)
-	})
-
-	server := &http.Server{Handler: mux}
-	serverDone := make(chan struct{})
-	go func() {
-		defer close(serverDone)
-		_ = server.Serve(listener)
-	}()
-
-	client, err := docker.NewClient(socketPath, 2)
-	if err != nil {
-		t.Fatalf("new docker client: %v", err)
-	}
-
-	shutdown := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		_ = server.Shutdown(ctx)
-		_ = listener.Close()
-		<-serverDone
-	}
-
-	return client, shutdown
-}
-
 // syncRecorder wraps httptest.ResponseRecorder so the test can read the body
 // while ServeHTTP is still writing from another goroutine.
 type syncRecorder struct {
@@ -648,7 +588,8 @@ func TestHandleContainerLogsDecodesRawAndMultiplexedStreams(t *testing.T) {
 		minFlush int
 	}{
 		{name: "short raw TTY", body: []byte("tty\n"), want: "tty\n", minFlush: 1},
-		{name: "multiplexed stdout and stderr", body: append(stdout, stderr...), want: "stdout line\nstderr line\n", minFlush: 2},
+		// Both frames fit in one 32 KiB batch, so the log writer flushes them together.
+		{name: "multiplexed stdout and stderr", body: append(stdout, stderr...), want: "stdout line\nstderr line\n", minFlush: 1},
 	}
 
 	for _, tt := range tests {
@@ -733,6 +674,27 @@ func TestFilterLabelsAllSynthetic(t *testing.T) {
 	}
 }
 
+// The daemon's die-event restarting attribute is not a container label.
+func TestFilterLabelsDropsRestartingAttribute(t *testing.T) {
+	t.Parallel()
+
+	got := filterLabels(map[string]string{
+		"name":            "my-container",
+		"exitCode":        "1",
+		"restarting":      "true",
+		"com.example.app": "backend",
+	})
+	if _, found := got["restarting"]; found {
+		t.Fatalf("restarting leaked into labels: %v", got)
+	}
+	if got["com.example.app"] != "backend" || len(got) != 1 {
+		t.Fatalf("labels = %v, want only com.example.app", got)
+	}
+	if got := filterLabels(map[string]string{"restarting": "false"}); got != nil {
+		t.Fatalf("restarting alone: expected nil, got %v", got)
+	}
+}
+
 func TestFilterLabelsMixed(t *testing.T) {
 	t.Parallel()
 
@@ -776,6 +738,64 @@ func TestFilterLabelsOCIKeys(t *testing.T) {
 	}
 }
 
+// The synthetic key set is pinned literally so removing a key (a daemon
+// attribute would leak into labels) or adding a real label (it would vanish)
+// fails here instead of passing through the production map.
+func TestFilterLabelsSyntheticKeysLiteral(t *testing.T) {
+	t.Parallel()
+
+	synthetic := []string{
+		"name",
+		"image",
+		"exitCode",
+		"signal",
+		"restarting",
+		"execID",
+		"maintainer",
+		"org.opencontainers.image.created",
+		"org.opencontainers.image.revision",
+		"org.opencontainers.image.source",
+		"org.opencontainers.image.title",
+		"org.opencontainers.image.url",
+		"org.opencontainers.image.version",
+	}
+
+	if len(syntheticKeys) != len(synthetic) {
+		t.Fatalf("syntheticKeys has %d keys, literal list has %d", len(syntheticKeys), len(synthetic))
+	}
+	for _, k := range synthetic {
+		if !syntheticKeys[k] {
+			t.Errorf("syntheticKeys is missing %q", k)
+		}
+	}
+
+	attrs := map[string]string{
+		"com.example.x":                        "1",
+		"com.docker.compose.project":           "app",
+		"org.opencontainers.image.vendor":      "kept",
+		"org.opencontainers.image.description": "kept",
+	}
+	for _, k := range synthetic {
+		attrs[k] = "synthetic"
+	}
+
+	got := filterLabels(attrs)
+	want := map[string]string{
+		"com.example.x":                        "1",
+		"com.docker.compose.project":           "app",
+		"org.opencontainers.image.vendor":      "kept",
+		"org.opencontainers.image.description": "kept",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("labels = %v, want exactly %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("label %q = %q, want %q", k, got[k], v)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // ServeHTTP — non-flusher path (exercises "streaming not supported" branch)
 // ---------------------------------------------------------------------------
@@ -806,10 +826,7 @@ func (r *strictNonFlusher) WriteHeader(code int) {
 func TestServeHTTPNonFlusher(t *testing.T) {
 	t.Parallel()
 
-	client, _, shutdown := newTestDockerClient(t)
-	defer shutdown()
-
-	b := NewEventBroadcaster(client)
+	b := NewEventBroadcaster()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil)
 	w := &strictNonFlusher{}
@@ -828,10 +845,7 @@ func TestServeHTTPNonFlusher(t *testing.T) {
 func TestEventSSESendsNoStoreCacheControl(t *testing.T) {
 	t.Parallel()
 
-	client, shutdown := newTestDockerClientWithEvents(t)
-	defer shutdown()
-
-	b := NewEventBroadcaster(client)
+	b := NewEventBroadcaster()
 	ctx, cancel := context.WithCancel(context.Background())
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil).WithContext(ctx)
 	rec := &syncRecorder{rec: httptest.NewRecorder()}
@@ -853,10 +867,7 @@ func TestEventSSESendsNoStoreCacheControl(t *testing.T) {
 func TestEventSSEWritesWellFormedEvent(t *testing.T) {
 	t.Parallel()
 
-	client, shutdown := newTestDockerClientWithEvents(t)
-	defer shutdown()
-
-	b := NewEventBroadcaster(client)
+	b := NewEventBroadcaster()
 
 	// Use a context that the test can cancel after receiving the event.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -871,6 +882,14 @@ func TestEventSSEWritesWellFormedEvent(t *testing.T) {
 		defer close(done)
 		b.ServeHTTP(rec, req)
 	}()
+
+	waitForClients(t, b, 1)
+	b.Publish(docker.DockerEvent{
+		Type:   "container",
+		Action: "start",
+		Actor:  docker.Actor{ID: "abc123", Attributes: map[string]string{"name": "my-container", "image": "nginx:latest"}},
+		Time:   time.Now().Unix(),
+	})
 
 	// Poll until the response body contains a "data:" line or the context expires.
 	deadline := time.Now().Add(4 * time.Second)

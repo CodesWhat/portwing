@@ -39,8 +39,14 @@ run-name: >-
 #   different CPU model produces no comparison at all rather than a bogus one.
 #   GitHub-hosted runners rotate between AMD and Intel SKUs, so the lane walks
 #   back through recent completed runs and uses the newest one whose hardware
-#   matches. If none matches it warns and does not gate, because a
-#   cross-hardware delta measures Azure's fleet, not this repository.
+#   matches. If none matches, it falls back to the newest usable baseline with
+#   the `cpu:` line normalized in both files and gates memory only (B/op;
+#   allocs/op is reported), because B/op and allocs/op don't depend on the CPU.
+#   Timing (sec/op) is never compared across CPUs, since a cross-hardware delta
+#   measures Azure's fleet, not this repository. The comparison summary says
+#   which mode ran ("memory-only, cross-CPU" or "full (same CPU)"). Before this
+#   fallback, three December runs each landed on a different EPYC model and the
+#   gate was inert.
 #
 # * Noise. Two guards, deliberately different in kind. benchstat's significance
 #   test comes first: with -count=5 on both sides the two sample sets have to
@@ -117,7 +123,7 @@ jobs:
       contents: read
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           # sum.golang.org is for `go install benchstat`; the Azure blob
@@ -139,7 +145,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
 

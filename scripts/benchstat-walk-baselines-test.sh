@@ -30,6 +30,8 @@ echo "current run" >"${fixture}/current.txt"
 echo "other-cpu baseline" >"${fixture}/results/othercpu-results.txt"
 echo "same-cpu baseline" >"${fixture}/results/samecpu-results.txt"
 echo "slower baseline" >"${fixture}/results/slower-results.txt"
+echo "memory-regressed cross-cpu baseline" >"${fixture}/results/xcpumem-results.txt"
+echo "memory-clean cross-cpu baseline" >"${fixture}/results/xcpuok-results.txt"
 
 # Stub scripts/benchstat-gate.sh: its exit code and summary are driven by the
 # basename of the --baseline file, so a fixture file's name is also its
@@ -42,6 +44,7 @@ set -euo pipefail
 baseline=""
 current=""
 summary_file=""
+memory_only="false"
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--baseline)
@@ -56,12 +59,40 @@ while [ "$#" -gt 0 ]; do
 		summary_file="$2"
 		shift 2
 		;;
+	--memory-only-cross-cpu)
+		memory_only="true"
+		shift
+		;;
 	*)
 		shift
 		;;
 	esac
 done
-echo "${baseline}" >>"${GATE_LOG}"
+if [ "${memory_only}" = "true" ]; then
+	echo "${baseline} memory_only" >>"${GATE_LOG}"
+else
+	echo "${baseline}" >>"${GATE_LOG}"
+fi
+# Without the flag every other-CPU baseline is "no comparison" (exit 3), as the
+# real gate reports it. With the flag the CPU is ignored and memory is gated.
+case "${baseline}" in
+*xcpumem*)
+	if [ "${memory_only}" = "true" ]; then
+		echo "**Regression.** memory-only, cross-CPU ${baseline}" >"${summary_file}"
+		exit 1
+	fi
+	echo "no comparison for ${baseline}" >"${summary_file}"
+	exit 3
+	;;
+*xcpuok*)
+	if [ "${memory_only}" = "true" ]; then
+		echo "**No regression.** memory-only, cross-CPU ${baseline}" >"${summary_file}"
+		exit 0
+	fi
+	echo "no comparison for ${baseline}" >"${summary_file}"
+	exit 3
+	;;
+esac
 case "${baseline}" in
 *othercpu*)
 	echo "no comparison for ${baseline}" >"${summary_file}"
@@ -164,7 +195,35 @@ CANDIDATES
 run_walk "${fixture}/candidates-all-othercpu.txt"
 expect_status 0 "${status}" "all mismatch"
 expect_contains "$(cat "${fixture}/stdout.txt")" "::warning::" "all mismatch"
-expect_line_count "${gate_log}" 1 "all mismatch"
+expect_line_count "${gate_log}" 2 "all mismatch: one full attempt, one memory-only fallback"
+
+# No candidate shares this run's CPU: the walk tries each one in full mode,
+# then falls back to memory-only against the newest. A B/op regression there
+# fails the job; a clean result passes. Only the newest candidate is retried.
+cat >"${fixture}/candidates-xcpu-regress.txt" <<CANDIDATES
+111	${fixture}/results/xcpumem-results.txt	run 111 (cross cpu)
+222	${fixture}/results/othercpu-results.txt	run 222 (other cpu)
+CANDIDATES
+run_walk "${fixture}/candidates-xcpu-regress.txt"
+expect_status 1 "${status}" "cross-CPU memory regression"
+expect_contains "${summary}" "memory-only, cross-CPU" "cross-CPU memory regression"
+expect_line_count "${gate_log}" 3 "cross-CPU memory regression: two full attempts, then one memory-only"
+[ "$(sed -n '3p' <<<"${gate_log}")" = "${fixture}/results/xcpumem-results.txt memory_only" ] ||
+	fail "cross-CPU memory regression: fallback must use the newest candidate in memory-only mode"
+grep -Fq "memory_only" <<<"$(sed -n '1,2p' <<<"${gate_log}")" &&
+	fail "cross-CPU memory regression: full-mode attempts must not pass the memory-only flag"
+
+cat >"${fixture}/candidates-xcpu-ok.txt" <<CANDIDATES
+111	${fixture}/results/xcpuok-results.txt	run 111 (cross cpu)
+CANDIDATES
+run_walk "${fixture}/candidates-xcpu-ok.txt"
+expect_status 0 "${status}" "cross-CPU memory clean"
+expect_contains "${summary}" "memory-only, cross-CPU" "cross-CPU memory clean"
+
+# A same-CPU match must never trigger the memory-only fallback.
+run_walk "${fixture}/candidates-othercpu-then-samecpu.txt"
+grep -Fq "memory_only" <<<"${gate_log}" &&
+	fail "same-CPU match: memory-only fallback must not run"
 
 # A regression on the first candidate stops the walk-back immediately and
 # propagates the gate script's exit code.
@@ -223,7 +282,8 @@ mutant_gate_log="$(cat "${fixture}/gate.log" 2>/dev/null || true)"
 # The correct (unmutated) run above made 2 gate invocations for this same
 # candidates file (othercpu, then samecpu). The mutant must diverge from
 # that: it should stop after the first candidate and never try the second.
-if [ "$(grep -c . <<<"${mutant_gate_log}")" != "1" ]; then
+# (The memory-only fallback adds its own line; only full-mode attempts count.)
+if [ "$(grep -vc memory_only <<<"${mutant_gate_log}")" != "1" ]; then
 	fail "mutation check: inverting -eq 3 || break did not change the walk-back's call count; gate.log has: ${mutant_gate_log}"
 fi
 if grep -Fq "samecpu-results.txt" <<<"${mutant_gate_log}"; then

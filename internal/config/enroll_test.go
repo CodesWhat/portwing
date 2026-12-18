@@ -249,8 +249,10 @@ func TestEnrollInsecureTransportRefused(t *testing.T) {
 		{"wss skip verify refused", "wss://drydock.example.com", "true", "", "TLS_SKIP_VERIFY"},
 		{"https skip verify allowed", "https://drydock.example.com", "true", "true", ""},
 		{"wss skip verify allowed", "wss://drydock.example.com", "true", "true", ""},
-		{"ws refused", "ws://drydock.local", "", "", "ALLOW_INSECURE_ENROLLMENT"},
-		{"http refused", "http://drydock.local", "", "", "ALLOW_INSECURE_ENROLLMENT"},
+		{"ws refused", "ws://drydock.local", "", "", "plaintext controller URL"},
+		{"http refused", "http://drydock.local", "", "", "plaintext controller URL"},
+		{"ws skip verify refused as plaintext", "ws://drydock.local", "true", "", "plaintext controller URL"},
+		{"http skip verify refused as plaintext", "http://drydock.local", "true", "", "plaintext controller URL"},
 		{"ws allowed", "ws://drydock.local", "", "true", ""},
 		{"http allowed", "http://drydock.local", "", "true", ""},
 	}

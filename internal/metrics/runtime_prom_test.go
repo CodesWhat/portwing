@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"runtime"
 	"strconv"
 	"strings"
@@ -162,8 +163,10 @@ func TestWriteContainerPrometheus(t *testing.T) {
 			t.Errorf("missing %q in container metrics:\n%s", want, body)
 		}
 	}
-	if strings.Contains(body, `id="failed"`) {
-		t.Fatalf("failed stats collection produced metrics:\n%s", body)
+	for _, series := range []string{"container_cpu_usage_seconds_total", "container_memory_usage_bytes", "container_network_receive_bytes_total"} {
+		if strings.Contains(body, series+`{id="failed"`) {
+			t.Fatalf("failed stats collection produced %s:\n%s", series, body)
+		}
 	}
 	if strings.Contains(body, `container_spec_memory_limit_bytes{id="two"`) {
 		t.Fatalf("zero memory limit should be omitted:\n%s", body)
@@ -206,13 +209,6 @@ func TestWriteContainerPrometheusNoData(t *testing.T) {
 		{
 			name:      "empty list",
 			collector: metrics.NewContainerCollector(&dockerMetricsFake{}),
-		},
-		{
-			name: "all stats fail",
-			collector: metrics.NewContainerCollector(&dockerMetricsFake{
-				containers: []docker.ContainerJSON{{ID: "failed"}},
-				statsErr:   map[string]error{"failed": errors.New("stats unavailable")},
-			}),
 		},
 	}
 
@@ -516,5 +512,191 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
 			t.Fatal("timed out waiting for condition")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestWriteContainerPrometheusStateAndHealth(t *testing.T) {
+	t.Parallel()
+
+	stats := mustContainerStats(t, `{"cpu_stats":{"cpu_usage":{"total_usage":1}},"memory_stats":{"usage":1,"limit":2},"networks":{}}`)
+	client := &dockerMetricsFake{
+		containers: []docker.ContainerJSON{
+			{ID: "up", Names: []string{"/up"}, Image: "img:1", State: "running", Status: "Up 5 minutes (healthy)"},
+			{ID: "sick", Names: []string{"/sick"}, Image: "img:2", State: "running", Status: "Up 5 minutes (unhealthy)"},
+			{ID: "boot", Names: []string{"/boot"}, Image: "img:3", State: "running", Status: "Up 2 seconds (health: starting)"},
+			{ID: "down", Names: []string{"/down"}, Image: "img:4", State: "exited", Status: "Exited (1) 3 minutes ago"},
+		},
+		stats: map[string]*docker.ContainerStatsResponse{"up": stats, "sick": stats, "boot": stats},
+		// A stats call for the exited container would fail the test.
+		statsErr: map[string]error{"down": errors.New("stats must not be requested for a stopped container")},
+	}
+
+	var b strings.Builder
+	metrics.WriteContainerPrometheus(context.Background(), &b, metrics.NewContainerCollector(client), metrics.EscapeLabelValue)
+	body := b.String()
+
+	for _, want := range []string{
+		`portwing_container_state{id="up",name="up",image="img:1",state="running"} 1`,
+		`portwing_container_state{id="up",name="up",image="img:1",state="exited"} 0`,
+		`portwing_container_state{id="down",name="down",image="img:4",state="exited"} 1`,
+		`portwing_container_state{id="down",name="down",image="img:4",state="running"} 0`,
+		`portwing_container_health_status{id="up",name="up",image="img:1",status="healthy"} 1`,
+		`portwing_container_health_status{id="up",name="up",image="img:1",status="none"} 0`,
+		`portwing_container_health_status{id="sick",name="sick",image="img:2",status="unhealthy"} 1`,
+		`portwing_container_health_status{id="boot",name="boot",image="img:3",status="starting"} 1`,
+		`portwing_container_health_status{id="down",name="down",image="img:4",status="none"} 1`,
+		`container_cpu_usage_seconds_total{id="up"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q in:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, `container_cpu_usage_seconds_total{id="down"`) ||
+		strings.Contains(body, `container_memory_usage_bytes{id="down"`) {
+		t.Errorf("exited container has resource series:\n%s", body)
+	}
+}
+
+// A running container whose stats call fails still reports its state and
+// health, and has no resource series.
+func TestWriteContainerPrometheusRunningWithStatsErrorKeepsStateAndHealth(t *testing.T) {
+	t.Parallel()
+
+	client := &dockerMetricsFake{
+		containers: []docker.ContainerJSON{
+			{ID: "flaky", Names: []string{"/flaky"}, Image: "img:1", State: "running", Status: "Up 1 minute (healthy)"},
+		},
+		statsErr: map[string]error{"flaky": errors.New("stats unavailable")},
+	}
+
+	var b strings.Builder
+	metrics.WriteContainerPrometheus(context.Background(), &b, metrics.NewContainerCollector(client), metrics.EscapeLabelValue)
+	body := b.String()
+
+	for _, want := range []string{
+		`portwing_container_state{id="flaky",name="flaky",image="img:1",state="running"} 1`,
+		`portwing_container_health_status{id="flaky",name="flaky",image="img:1",status="healthy"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q in:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, `container_cpu_usage_seconds_total{id="flaky"`) {
+		t.Errorf("container with failed stats has a cpu series:\n%s", body)
+	}
+}
+
+func TestWriteContainerPrometheusDropsRemovedContainerSeries(t *testing.T) {
+	t.Parallel()
+
+	stats := mustContainerStats(t, `{"cpu_stats":{"cpu_usage":{"total_usage":1}},"memory_stats":{"usage":1,"limit":2},"networks":{}}`)
+	client := &dockerMetricsFake{
+		containers: []docker.ContainerJSON{
+			{ID: "keep", Image: "img", State: "running"},
+			{ID: "gone", Image: "img", State: "running"},
+		},
+		stats: map[string]*docker.ContainerStatsResponse{"keep": stats, "gone": stats},
+	}
+	collector := metrics.NewContainerCollector(client)
+
+	var first strings.Builder
+	metrics.WriteContainerPrometheus(context.Background(), &first, collector, metrics.EscapeLabelValue)
+	if !strings.Contains(first.String(), `portwing_container_state{id="gone"`) {
+		t.Fatalf("setup: gone container missing:\n%s", first.String())
+	}
+
+	client.containers = client.containers[:1]
+	var second strings.Builder
+	metrics.WriteContainerPrometheus(context.Background(), &second, collector, metrics.EscapeLabelValue)
+	if strings.Contains(second.String(), `id="gone"`) {
+		t.Errorf("removed container still has series:\n%s", second.String())
+	}
+	if !strings.Contains(second.String(), `portwing_container_state{id="keep"`) {
+		t.Errorf("remaining container lost its series:\n%s", second.String())
+	}
+}
+
+// A container that is not running, or whose stats call fails, is reported
+// without figures and the pool moves on to the rest. More of them than workers
+// would deadlock the producer if the worker quit instead of taking its next job.
+func TestWriteContainerPrometheusManySkippedContainersStillReportEveryContainer(t *testing.T) {
+	t.Parallel()
+
+	const count = 24
+	for _, tc := range []struct {
+		name  string
+		state string
+		fail  bool
+	}{
+		{"not running", "exited", false},
+		{"stats error", "running", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := &dockerMetricsFake{statsErr: map[string]error{}}
+			for i := 0; i < count; i++ {
+				id := fmt.Sprintf("c%02d", i)
+				client.containers = append(client.containers, docker.ContainerJSON{ID: id, Names: []string{"/" + id}, Image: "img:1", State: tc.state, Status: "Up 1 minute"})
+				if tc.fail {
+					client.statsErr[id] = errors.New("stats unavailable")
+				}
+			}
+
+			done := make(chan string, 1)
+			go func() {
+				var b strings.Builder
+				metrics.WriteContainerPrometheus(context.Background(), &b, metrics.NewContainerCollector(client), metrics.EscapeLabelValue)
+				done <- b.String()
+			}()
+			select {
+			case body := <-done:
+				for i := 0; i < count; i++ {
+					want := fmt.Sprintf(`portwing_container_state{id="c%02d",name="c%02d",image="img:1",state="%s"} 1`, i, i, tc.state)
+					if !strings.Contains(body, want) {
+						t.Errorf("missing %q", want)
+					}
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("collection did not finish: a skipped container stopped its worker")
+			}
+		})
+	}
+}
+
+func TestWriteProcessPrometheus(t *testing.T) {
+	t.Parallel()
+
+	var b strings.Builder
+	metrics.WriteProcessPrometheus(&b, `1.0"x\y`, time.Now().Add(-time.Second))
+
+	lines := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("got %d lines, want 6:\n%s", len(lines), b.String())
+	}
+	wantPrefix := []string{
+		"# HELP portwing_build_info Portwing agent build metadata.",
+		"# TYPE portwing_build_info gauge",
+		`portwing_build_info{version="` + metrics.EscapeLabelValue(`1.0"x\y`) + `"} 1`,
+		"# HELP portwing_uptime_seconds Seconds since the agent started.",
+		"# TYPE portwing_uptime_seconds gauge",
+		"portwing_uptime_seconds ",
+	}
+	for i, want := range wantPrefix {
+		if i == 5 {
+			if !strings.HasPrefix(lines[i], want) {
+				t.Fatalf("line %d = %q, want prefix %q", i, lines[i], want)
+			}
+			continue
+		}
+		if lines[i] != want {
+			t.Fatalf("line %d = %q, want %q", i, lines[i], want)
+		}
+	}
+	if strings.Contains(lines[2], `1.0"x`) {
+		t.Fatalf("version label not escaped: %q", lines[2])
+	}
+	uptime, err := strconv.ParseFloat(strings.TrimPrefix(lines[5], "portwing_uptime_seconds "), 64)
+	if err != nil || uptime < 1 {
+		t.Fatalf("uptime line %q: value %v err %v, want a float >= 1", lines[5], uptime, err)
 	}
 }

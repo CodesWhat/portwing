@@ -1738,6 +1738,11 @@ func TestStatusCodeForError(t *testing.T) {
 			want: http.StatusInternalServerError,
 		},
 		{
+			name: "a malformed container ref maps to bad request",
+			err:  fmt.Errorf("container logs: %w", validateContainerRef("bad/id")),
+			want: http.StatusBadRequest,
+		},
+		{
 			name: "a nil error collapses to 500 without panicking",
 			err:  nil,
 			want: http.StatusInternalServerError,

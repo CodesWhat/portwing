@@ -34,6 +34,20 @@ fuzzers=(
 	"FuzzParseCursor|./internal/audit/"
 	"FuzzParseAllowlists|./internal/config/"
 	"FuzzParseOperatorConfig|./internal/docker/"
+	"FuzzEnrollerServeHTTP|./internal/auth/"
+	"FuzzParseSourceAllowlist|./internal/config/"
+	"FuzzSourceAllowlistAdmits|./internal/config/"
+	"FuzzGenericFilterLabels|./internal/generic/"
+	"FuzzGenericContainerLogsQuery|./internal/generic/"
+	"FuzzIsExecRoute|./internal/docker/"
+	"FuzzReadonlyAllowed|./internal/server/"
+	"FuzzExecDemuxer|./internal/edge/"
+	"FuzzParseHostAllowlist|./internal/config/"
+	"FuzzParseOriginAllowlist|./internal/config/"
+	"FuzzLoadReplayMarks|./internal/auth/"
+	"FuzzLoadRotationState|./internal/auth/"
+	"FuzzServerKeyRotation|./internal/server/"
+	"FuzzEdgeKeyRotationRequest|./internal/edge/"
 )
 
 # --- seed-replay tier (PW-7.37) ----------------------------------------------

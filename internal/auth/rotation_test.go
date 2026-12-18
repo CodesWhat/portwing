@@ -400,7 +400,91 @@ func TestRemovedRotationRootCannotRestoreManagedDescendants(t *testing.T) {
 	}
 }
 
-func TestRootPruningFailureDoesNotPublishPartialRegistry(t *testing.T) {
+func TestRootPruningFailureStillRevokesRemovedRoot(t *testing.T) {
+	f := newRotationFixture(t)
+	if _, err := f.registry.PrepareRotation(KeyIDForPublicKey(f.old), f.next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.registry.CommitRotation(KeyIDForPublicKey(f.next)); err != nil {
+		t.Fatal(err)
+	}
+	pending, _ := genPubKeyB64(t)
+	if _, err := f.registry.PrepareRotation(KeyIDForPublicKey(f.next), pending); err != nil {
+		t.Fatal(err)
+	}
+	staleState, err := os.ReadFile(filepath.Join(f.dir, "authorized-rotation.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRotationKey(t, f.registry, f.next, true)
+	requireRotationKey(t, f.registry, pending, true)
+
+	if err := os.WriteFile(f.path, []byte(AuthorizedKeyLine(f.other, "independent")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(f.dir, f.dir+"-offline"); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureSlog(t)
+	err = f.registry.Load()
+	if !errors.Is(err, ErrRotationStatePersist) {
+		t.Fatalf("reload must report the failed prune, got %v", err)
+	}
+	// Revocation takes effect at once: the root and every managed key refuse.
+	requireRotationKey(t, f.registry, f.old, false)
+	requireRotationKey(t, f.registry, f.next, false)
+	requireRotationKey(t, f.registry, pending, false)
+	requireRotationKey(t, f.registry, f.other, true)
+	if !strings.Contains(logs(), "level=ERROR") || !strings.Contains(logs(), "removed keys are revoked in memory") {
+		t.Fatalf("failed prune was not logged loudly: %q", logs())
+	}
+
+	// Another failing reload keeps the revocation and keeps reporting.
+	if err := f.registry.Load(); !errors.Is(err, ErrRotationStatePersist) {
+		t.Fatalf("retry while unwritable must keep reporting, got %v", err)
+	}
+	requireRotationKey(t, f.registry, f.next, false)
+
+	// A restart that still sees the stale state file must not resurrect them.
+	if err := os.Rename(f.dir+"-offline", f.dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, "authorized-rotation.json"), staleState, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restarted := NewKeyRegistry(f.path)
+	if err := restarted.EnableRotation(f.dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(f.dir, f.dir+"-offline"); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.Load(); !errors.Is(err, ErrRotationStatePersist) {
+		t.Fatalf("restart load with an unwritable dir: %v", err)
+	}
+	requireRotationKey(t, restarted, f.old, false)
+	requireRotationKey(t, restarted, f.next, false)
+	requireRotationKey(t, restarted, pending, false)
+	requireRotationKey(t, restarted, f.other, true)
+
+	// Once the directory is writable again the next reload persists the prune.
+	if err := os.Rename(f.dir+"-offline", f.dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.registry.Load(); err != nil {
+		t.Fatalf("reload after recovery: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(f.dir, "authorized-rotation.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), KeyIDForPublicKey(f.old)) {
+		t.Fatalf("pruned state still names the removed root: %s", data)
+	}
+	requireRotationKey(t, f.registry, f.next, false)
+}
+
+func TestRootPruningFailureCannotResurrectManagedKeysOnReAdd(t *testing.T) {
 	f := newRotationFixture(t)
 	if _, err := f.registry.PrepareRotation(KeyIDForPublicKey(f.old), f.next); err != nil {
 		t.Fatal(err)
@@ -411,19 +495,20 @@ func TestRootPruningFailureDoesNotPublishPartialRegistry(t *testing.T) {
 	if err := os.Rename(f.dir, f.dir+"-offline"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.registry.Load(); err == nil {
-		t.Fatal("reload must report failed durable pruning")
+	if err := f.registry.Load(); !errors.Is(err, ErrRotationStatePersist) {
+		t.Fatalf("got %v", err)
 	}
-	requireRotationKey(t, f.registry, f.next, true)
-	if len(f.registry.rotation.keys) != 1 {
-		t.Fatal("failed reload changed durable state snapshot")
-	}
+	// The root is re-added as a fresh bootstrap before any write has succeeded.
 	if err := os.Rename(f.dir+"-offline", f.dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.registry.Load(); err != nil {
+	if err := os.WriteFile(f.path, []byte(AuthorizedKeyLine(f.old, "fresh")+"\n"+AuthorizedKeyLine(f.other, "independent")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := f.registry.Load(); err != nil {
+		t.Fatalf("reload after re-adding the root: %v", err)
+	}
+	requireRotationKey(t, f.registry, f.old, true)
 	requireRotationKey(t, f.registry, f.next, false)
 }
 
@@ -620,5 +705,60 @@ func TestUnreadableManagedStateNeverBootstrapsEitherMode(t *testing.T) {
 	}
 	if _, err := NewEdgeKeyRotation(file, dir); err == nil {
 		t.Fatal("ignored unreadable private state")
+	}
+}
+
+func overlayTestKey(t *testing.T) ed25519.PublicKey {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pub
+}
+
+// A persisted rotation whose root is not a valid 8-byte hex ID is rejected,
+// whether the decoding failed (and still returned 8 bytes) or the length is
+// simply wrong.
+func TestOverlayRotationKeys_RejectsInvalidRootID(t *testing.T) {
+	t.Parallel()
+	for _, root := range []string{"0102", "0102030405060708zz", "zz"} {
+		rotations := map[string]rotationKeys{root: {Current: overlayTestKey(t)}}
+		if _, err := overlayRotationKeys(map[string]*AuthorizedKey{}, rotations); err == nil {
+			t.Errorf("root %q accepted", root)
+		}
+	}
+}
+
+// A rotation for a root that is not registered is skipped without ending the
+// pass, so a registered root's rotation still applies.
+func TestOverlayRotationKeys_OrphanRotationDoesNotStopTheRest(t *testing.T) {
+	t.Parallel()
+	const realRoot = "ffffffffffffffff"
+	current := overlayTestKey(t)
+	roots := map[string]*AuthorizedKey{realRoot: {KeyID: realRoot}}
+	rotations := map[string]rotationKeys{realRoot: {Current: current}}
+	for i := 1; i <= 200; i++ {
+		rotations[fmt.Sprintf("%016x", i)] = rotationKeys{Current: current}
+	}
+	merged, err := overlayRotationKeys(roots, rotations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if merged[KeyIDForPublicKey(current)] == nil {
+		t.Fatal("the registered root's rotated key was dropped")
+	}
+}
+
+// Two roots whose rotations name the same key conflict, even though neither
+// key ID belongs to a root.
+func TestOverlayRotationKeys_RejectsSharedRotationKey(t *testing.T) {
+	t.Parallel()
+	const rootA, rootB = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+	shared := overlayTestKey(t)
+	roots := map[string]*AuthorizedKey{rootA: {KeyID: rootA}, rootB: {KeyID: rootB}}
+	rotations := map[string]rotationKeys{rootA: {Current: shared}, rootB: {Current: shared}}
+	if _, err := overlayRotationKeys(roots, rotations); err == nil {
+		t.Fatal("two roots rotating to the same key were accepted")
 	}
 }

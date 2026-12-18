@@ -120,3 +120,41 @@ func TestReasonReachesSinkAndRing(t *testing.T) {
 		t.Fatalf("ring record = %+v", recs)
 	}
 }
+
+func TestCallerRoleReachesSinkAndRing(t *testing.T) {
+	t.Parallel()
+	sink := t.TempDir() + "/audit.log"
+	l, cleanup, err := New(sink, 16)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer cleanup()
+
+	keyedWrites(l, WithCaller("k1", "readonly"), WithReason(ReasonRoleForbidden))
+	keyedWrites(l, WithKeyID("k2"))
+	l.Close()
+
+	for _, r := range l.Records(0) {
+		wantRole := ""
+		if r.KeyID == "k1" {
+			wantRole = "readonly"
+		}
+		if r.Role != wantRole {
+			t.Errorf("%s ring role = %q for key %q, want %q", r.Event, r.Role, r.KeyID, wantRole)
+		}
+	}
+	data, err := os.ReadFile(sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+			t.Fatal(err)
+		}
+		role, _ := raw["role"].(string)
+		if (raw["key_id"] == "k1") != (role == "readonly") {
+			t.Errorf("sink line %q: role %q does not follow key_id", line, role)
+		}
+	}
+}

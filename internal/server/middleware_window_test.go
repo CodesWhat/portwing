@@ -18,8 +18,8 @@ func TestRateLimiterWindowBoundary(t *testing.T) {
 	}{
 		{
 			name:    "authentication failures",
-			record:  func(_ *testing.T, rl *RateLimiter) { rl.RecordFailure(ip) },
-			limited: func(rl *RateLimiter) bool { return rl.IsRateLimited(ip) },
+			record:  func(_ *testing.T, rl *RateLimiter) { rl.recordAuthFailure(ip) },
+			limited: func(rl *RateLimiter) bool { return rl.lockedOut(ip) },
 		},
 		{
 			name:    "body abuse",

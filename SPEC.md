@@ -28,7 +28,7 @@ Portwing independently — handshake on `/api/containers`, then a long-lived SSE
 stream on `/api/events`. sockguard is the recommended socket filter between
 Portwing and the Docker Engine.
 
-**Language:** Go 1.26+ (module), built with Go 1.27 (CI)
+**Language:** Go 1.26.12+ (module), built with Go 1.27 (CI)
 **Dependencies:** `gorilla/websocket`, `google/uuid` -- zero Docker SDK dependency (raw HTTP over Unix socket)
 
 ## 2. Connection Modes
@@ -95,7 +95,7 @@ sequenceDiagram
 {
   "type": "hello",
   "data": {
-    "version": "0.9.0",
+    "version": "1.9.0",
     "protocol": "portwing/1.0",
     "agentId": "uuid",
     "agentName": "my-server",
@@ -108,7 +108,7 @@ sequenceDiagram
     "capabilities": ["compose", "exec", "metrics", "events",
                       "edge-response-body-b64", "edge-request-body-stream",
                       "dd:container-sync", "dd:container-event", "dd:logs",
-                      "dd:request-timeout", "dd:cancel"],
+                      "dd:request-timeout", "dd:cancel", "event-replay"],
     "drydockCompat": "1.4.0",
     "watcherTypes": ["docker"],
     "triggerTypes": []
@@ -387,6 +387,9 @@ and container identifiers.
 - **Comparison:** `crypto/subtle.ConstantTimeCompare` (timing-safe)
 - **Rate limiting:** 10 failed attempts per IP per minute, 10K IP cap, background cleanup every 5min
 - Token is optional in Standard mode (if not configured, no auth required)
+- **Key roles:** an `authorized_keys` line may start with `role=readonly` (default `full`). A readonly key is default-deny: `GET` and `HEAD` on a short list of inspect, list, logs, stats, events and Portwing read routes, plus `POST /_portwing/mcp`; everything else is `403` with `code: "role_forbidden"`. Standard mode only. See the authentication docs.
+- **Source allowlist:** `ALLOWED_CIDRS` (Standard mode, empty means no restriction) refuses other sources with `403` before the body is read or any credential is checked. It doesn't cover the edge operations listener.
+- **Capability switches:** `DISABLE_EXEC` and `DISABLE_COMPOSE` refuse the exec/attach and compose routes with `403` (`code: "capability_disabled"`) and drop `exec` or `compose` from the advertised capabilities. Container create plus start still works.
 
 ## 5. Docker Client Architecture
 
@@ -457,6 +460,8 @@ sequenceDiagram
     L-->>D: exec_end {execId, reason} (either side may send)
 ```
 
+The controller should send `exec_input` after `exec_ready`. The agent also accepts and queues input from `exec_start` onward (`internal/edge/tunnel.go`), so early input isn't lost.
+
 `tty` in `exec_start` is optional and defaults to `true`: omit it (or send `true`) to allocate a PTY, `false` to run the exec without one.
 
 ### 7.2 Standard Mode (HTTP Hijack)
@@ -468,7 +473,7 @@ sequenceDiagram
 ### 7.3 Limits
 
 - Max 100 concurrent exec sessions (edge mode: fixed; standard mode: `MAX_EXEC_SESSIONS`, default 100, non-positive disables the bound)
-- Max 100 concurrent stream sessions (edge mode: fixed; standard mode: `MAX_STREAM_SESSIONS`, default 100, non-positive disables the bound). Covers the streaming Docker proxy responses and the adapter routes that bypass the proxy handler (`/api/events` SSE and follow-mode container logs), which share the same bound. A rejected adapter stream answers `503` with the same body as a rejected proxy stream. Non-follow log reads are a single bounded response and are never gated.
+- Max 100 concurrent stream sessions (edge mode: fixed; standard mode: `MAX_STREAM_SESSIONS`, default 100, non-positive disables the bound; keys with `role=readonly` together may hold at most half of the slots, minimum 1, and a readonly stream past that share gets the same `503`; at a limit of 1 a readonly stream can hold the only slot, so full-role streams get `503` until it ends). Covers the streaming Docker proxy responses and the adapter routes that bypass the proxy handler (`/api/events` SSE and follow-mode container logs), which share the same bound. A rejected adapter stream answers `503` with the same body as a rejected proxy stream. Non-follow log reads are a single bounded response and are never gated.
 - Max 100 concurrent streamed request body reassemblies (edge mode, fixed; see `edge-request-body-stream` in §3.2 and the limits in §11.3). A `bodyStream: true` request does not claim a stream session slot until its `stream_end` arrives, so this is a separate bound on the reassembly stage, matched to the stream session limit because every pending reassembly claims one of those slots the moment it completes. Streamed bodies are also capped at 1 GB summed across every one the agent is holding in memory, which is what bounds agent memory: the 512 MB per-request cap multiplies by the number of concurrent requests without it. That sum spans both stages, the buffers still reassembling and the reassembled bodies already dispatched to Docker, which keep their bytes until the round trip ends. Charging only the reassembly stage would let a controller send `stream_end` on every pending request to drop the total to zero and immediately refill it, leaving the real ceiling at the concurrent stream session limit times the per-request cap. Either rejection answers with an `error` frame naming the `requestId`, the same shape as a duplicate-`requestId` rejection.
 - Exec body size limit: 10 MB
 - Retry loop for write/resize (up to 10 attempts, 50ms intervals)
@@ -477,7 +482,7 @@ sequenceDiagram
 
 **Interval:** 30 seconds
 
-In addition to host/container metrics, the Prometheus endpoints (`/_portwing/metrics`, `/metrics`) expose agent-level series: `portwing_http_requests_total{method,code}` (counter), `portwing_http_request_duration_seconds` (histogram), `portwing_http_requests_in_flight` (gauge), `portwing_auth_failures_total{reason}` (counter), `portwing_rate_limited_total` (counter).
+In addition to host/container metrics, the Prometheus endpoints (`/_portwing/metrics`, `/metrics`) expose agent-level series: `portwing_http_requests_total{method,code}` (counter), `portwing_http_request_duration_seconds` (histogram), `portwing_http_requests_in_flight` (gauge), `portwing_auth_failures_total{reason}` (counter), `portwing_rate_limited_total` (counter). It also exports container state and health and Docker event counts: `portwing_container_state{id,name,image,state}` and `portwing_container_health_status{id,name,image,status}` are one-hot gauges that cover stopped containers, and `portwing_container_events_total{event}` counts `die`, `oom`, `restart`, `kill` and `health_status` events seen since the agent started.
 
 ```json
 {
@@ -669,9 +674,50 @@ attribute, and is omitted when absent. `oomKilled` (`true`) appears only on
 when `timeNano` is 0). `name` has no leading slash. A user stop emits `kill`,
 `die`, `stop`; Portwing forwards the `die` and the `stop` as two messages and
 never dedupes a `stop` that follows a `die`. Events are sent as they happen
-and are not replayed after a Docker event-stream reconnect or while no
-controller is connected; the inventory poll still reports final state. Older
-controllers ignore the unknown type.
+and, with the `event-replay` capability (always advertised by the Drydock
+adapter), replayed after a gap; see below. The inventory poll still reports
+final state. Older controllers ignore the unknown type.
+
+**Event replay (`event-replay`).** Every `dd:container_event` and
+`dd:container-event`, live or replayed, carries `timeNano` (Docker's `timeNano`
+as a decimal string, since a JSON number loses precision past 2^53) and
+`dedupeKey` (`<containerId>:<timeNano>:<action>`). `replayed: true` is set only
+on catch-up events and omitted on live ones. `event-replay` is advertised
+additively in the Edge `hello`, `/_portwing/info` and `dd:ack`. A controller
+drops an event whose `dedupeKey` it already holds.
+
+```json
+{"containerId":"abc123","name":"web","action":"die","exitCode":137,"time":1749820800123,"timeNano":"1749820800123456789","dedupeKey":"abc123:1749820800123456789:die","replayed":true}
+```
+
+Two gaps are covered:
+
+- *Controller link.* The agent keeps the produced payloads in a bounded
+  in-memory ring (512 events, 1 MiB of encoded payload and 15 minutes, oldest
+  evicted first; fixed, not configurable) and tracks the newest event it wrote
+  to a controller session (the Edge send pump, or the SSE response writer, has
+  written it; an event still queued when the link dropped does not count). When
+  a new session is authenticated, Edge after the `hello`/`welcome` and the
+  initial sync, SSE after `dd:ack` and `dd:watcher-snapshot`, every ring event
+  newer than that is sent in order with `replayed: true`, then live events
+  resume. Until that catch-up finishes new events are only recorded, so an event
+  is sent at most once per session. Standard mode tracks one watermark for all
+  SSE clients: a second controller connecting later is not sent what the first
+  already took. An SSE client whose buffer is full when a container event
+  arrives is closed rather than skipped, so it reconnects and the replay resends
+  what it missed.
+- *Docker socket.* When the Docker event stream reconnects it asks
+  `/events?since=<seconds>.<nanoseconds>` from the last event it processed (or
+  from when it last connected, if none). Events from the outage are delivered
+  with `replayed: true`; one is a backfill when its time is before the moment
+  the reconnect was requested. The daemon re-sends the event at the boundary, so
+  the stream drops any it already delivered (by `dedupeKey`, last 2048 kept).
+
+`portwing_container_events_total` counts each Docker event once, when the
+stream first delivers it, so a backfilled event counts once and a re-sent one
+not at all. Replay to a controller doesn't touch the counters. Nothing is
+persisted: the ring is lost on agent restart, and events older than 15 minutes
+or beyond the bounds are not replayed.
 
 ## 11. Security Model
 
@@ -691,6 +737,7 @@ controllers ignore the unknown type.
 | Minimum version | TLS 1.2 |
 | Cipher suites (1.2) | ECDHE+AES-256-GCM, ECDHE+AES-128-GCM, ECDHE+ChaCha20-Poly1305 |
 | Curves | X25519, P-256 |
+| Reload | `SIGHUP` re-reads `TLS_CERT`, `TLS_KEY` and `TLS_CLIENT_CA` in Standard mode. Invalid material is refused and the old material keeps serving; open connections keep what they negotiated |
 
 ### 11.3 Resource Limits
 
@@ -705,7 +752,7 @@ controllers ignore the unknown type.
 | MCP `container_logs` output | 500 lines and 256 KiB of line text, newest kept; `truncated: true` when anything was dropped or cut |
 | Concurrent enrollment handlers | 32 agent-wide / 2 per client |
 | Concurrent exec sessions | 100 (edge: fixed; standard: `MAX_EXEC_SESSIONS`, non-positive disables) |
-| Concurrent stream sessions | 100 (edge: fixed; standard: `MAX_STREAM_SESSIONS`, non-positive disables). Shared by streaming proxy responses and the adapter `/api/events` SSE and follow-mode log routes; a rejected adapter stream answers `503`. Non-follow log reads are not gated. |
+| Concurrent stream sessions | 100 (edge: fixed; standard: `MAX_STREAM_SESSIONS`, non-positive disables). Shared by streaming proxy responses and the adapter `/api/events` SSE and follow-mode log routes; a rejected adapter stream answers `503`. `role=readonly` keys together may hold at most half of the slots (minimum 1). That keeps slots free for full-role streams only when the limit is 2 or more; at 1, a readonly stream can hold the only slot and full-role streams get 503 until it ends. A non-positive limit disables the bound for everyone. Non-follow log reads are not gated. |
 
 ## 12. Configuration
 
@@ -792,10 +839,11 @@ certificates and package metadata, plus statically linked Portwing, Docker and
 Compose clients. No libc, shell, BusyBox, wget or package manager is installed
 in the runtime. The image runs as UID 65532.
 
-Docker CLI 29.10.1 comes from architecture-specific official static downloads
-pinned by SHA256. Compose is built from checksum-pinned upstream 5.5.1 source
-with containerd 2.3.7, x/net 0.63.0 and klauspost/compress 1.20.2 and OpenTelemetry 1.47.0 using Go 1.27.4.
-It identifies itself as `v5.5.1-portwing.8` and is available directly and as a
+Docker CLI 29.10.2 comes from architecture-specific official static downloads
+pinned by SHA256. Compose is built from checksum-pinned upstream 5.8.1 source
+with containerd 2.4.2, x/net 0.65.0, klauspost/compress 1.20.5 and OpenTelemetry
+1.47.0 using Go 1.27.5. It identifies itself as `v5.8.1-portwing.2` and is
+available directly and as a
 Docker CLI plugin. Health probes run `/usr/bin/portwing healthcheck` with HTTP
 or TLS, according to the agent configuration.
 

@@ -1,0 +1,8 @@
+go test fuzz v1
+byte(1)
+byte(1)
+byte(1)
+string("POST")
+string("/prepare")
+string("")
+[]byte("{\"public_key\":\"ypOsFwUYcHHWe4PH/w7+gQjo7EUwV113JoeTM9vavnw=\"}")

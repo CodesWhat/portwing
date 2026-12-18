@@ -3,7 +3,8 @@
 set -euo pipefail
 
 # Walk a list of baseline candidates, newest first, and gate this run's
-# benchmark results against the first one that ran on comparable hardware.
+# benchmark results against the first one that ran on comparable hardware. When
+# none did, gate memory metrics only (B/op) against the newest baseline.
 #
 # Extracted from the "Compare against baseline" step of
 # quality-bench-monthly.yml with no behavior change; the design reasoning
@@ -31,7 +32,7 @@ set -euo pipefail
 #
 # Exit codes:
 #   0  compared and clean, comparison skipped by request, no candidates to
-#      compare against, or no candidate matched this run's hardware
+#      compare against, or nothing was comparable even with the CPU ignored
 #   1  a gated metric regressed past the threshold
 #   2  usage, input, or environment error (from the gate script)
 
@@ -95,10 +96,32 @@ while IFS=$'\t' read -r run_id results label || [ -n "${run_id}" ]; do
 	echo "run ${run_id} ran on different hardware; trying the next candidate" >&2
 done <"${candidates}"
 
+# No candidate matched this run's CPU. Memory metrics (B/op, allocs/op) don't
+# depend on the CPU, so fall back to the newest usable baseline with the `cpu:`
+# line normalized and gate those alone. Timing is never compared across CPUs.
+if [ "${status}" -eq 3 ]; then
+	while IFS=$'\t' read -r run_id results label || [ -n "${run_id}" ]; do
+		[ -n "${results}" ] || continue
+		echo "no baseline matched this CPU; comparing memory metrics only against run ${run_id}" >&2
+		set +e
+		"${gate_script}" \
+			--baseline "${results}" \
+			--current "${current}" \
+			--threshold-percent "${threshold_percent}" \
+			--gated-units "${gated_units}" \
+			--baseline-label "${label}" \
+			--summary-file "${summary}" \
+			--memory-only-cross-cpu
+		status=$?
+		set -e
+		break
+	done <"${candidates}"
+fi
+
 case "${status}" in
 0) ;;
 3)
-	echo "::warning::No baseline ran on the same hardware as this run, so benchstat could not compare them and no regression gate was applied."
+	echo "::warning::No baseline was comparable with this run, so benchstat could not compare them and no regression gate was applied."
 	;;
 *)
 	exit "${status}"

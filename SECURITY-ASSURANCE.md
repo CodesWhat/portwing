@@ -129,7 +129,7 @@ the scans PR and release-cut runs perform. The release workflow creates signed
 images and archives, CycloneDX SBOMs, and provenance, then verifies the
 published artifacts against the expected workflow identity.
 
-Fuzzing runs in five tiers over the same ten targets, so a finding is reachable
+Fuzzing runs in five tiers over the same set of targets, so a finding is reachable
 from a laptop and from a scheduled lane alike. Four of them run Go's native
 engine: 5 seconds per target on pre-push, 60 seconds on every push and pull
 request, 5 minutes nightly, and an hour per target on the first of the month.

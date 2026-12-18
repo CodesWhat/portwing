@@ -19,6 +19,22 @@ func bodyReserved(rl *RateLimiter) (total int64, sources int) {
 	return rl.bodyReserved, len(rl.bodyBySource)
 }
 
+// reservePreAuthBody charges the whole of want at once: the per-source share
+// check first, then the full amount against the source and the pool. It is the
+// behavior before charges grew with the body, kept as a helper for tests of the
+// pool's limits.
+func (rl *RateLimiter) reservePreAuthBody(ip string, want int64) (func(), bool) {
+	c, ok := rl.beginPreAuthBody(ip, want)
+	if !ok {
+		return nil, false
+	}
+	if !c.grow(max(want, 1)) {
+		c.release()
+		return nil, false
+	}
+	return c.release, true
+}
+
 func requireBodyPoolEmpty(t *testing.T, rl *RateLimiter) {
 	t.Helper()
 	if total, sources := bodyReserved(rl); total != 0 || sources != 0 {
@@ -279,6 +295,9 @@ func TestAuthMiddlewarePreAuthBodyPoolIsolatesSources(t *testing.T) {
 		h.ServeHTTP(rec, held)
 		heldDone <- rec.Code
 	}()
+	// The held request has declared the share, but only what has arrived is
+	// charged, so send all of it.
+	go func() { _, _ = pw.Write(make([]byte, share)) }()
 	waitForBodyReserved(t, rl, share)
 
 	probe := &readProbe{}

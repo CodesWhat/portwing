@@ -297,3 +297,151 @@ func TestKeyRegistry_EmptyPath(t *testing.T) {
 		t.Errorf("expected 0 keys for empty path")
 	}
 }
+
+// Blank lines and comments are skipped silently. Only a line that fails to
+// parse earns the malformed-line warning.
+func TestParseAuthorizedKeys_SkippedLinesAreNotMalformed(t *testing.T) {
+	logs := captureSlog(t)
+	_, b64 := genPubKeyB64(t)
+	path := writeKeyFile(t, "\n# a comment\ned25519 "+b64+" good\n", 0o600)
+	keys, err := parseAuthorizedKeys(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 1 {
+		t.Fatalf("keys = %d, want 1", len(keys))
+	}
+	if out := logs(); strings.Contains(out, "malformed") {
+		t.Fatalf("blank and comment lines must not warn: %q", out)
+	}
+}
+
+// A duplicate key ID is skipped, and the lines after it still load.
+func TestParseAuthorizedKeys_DuplicateDoesNotStopLoading(t *testing.T) {
+	t.Parallel()
+	_, first := genPubKeyB64(t)
+	_, second := genPubKeyB64(t)
+	content := "ed25519 " + first + " one\ned25519 " + first + " dup\ned25519 " + second + " two\n"
+	keys, err := parseAuthorizedKeys(writeKeyFile(t, content, 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 2 {
+		t.Fatalf("keys = %d, want 2: a duplicate must not end the load", len(keys))
+	}
+}
+
+// ---- role option ----------------------------------------------------------
+
+func TestParseKeyLine_RoleOption(t *testing.T) {
+	t.Parallel()
+	_, b64 := genPubKeyB64(t)
+
+	valid := []struct{ name, line, wantRole, wantComment string }{
+		{"no option is full", "ed25519 " + b64 + " c", RoleFull, "c"},
+		{"readonly", "role=readonly ed25519 " + b64 + " monitor box", RoleReadonly, "monitor box"},
+		{"readonly no comment", "role=readonly ed25519 " + b64, RoleReadonly, ""},
+		{"explicit full", "role=full ed25519 " + b64 + " c", RoleFull, "c"},
+		{"tab separated", "role=readonly\ted25519\t" + b64 + "\tc", RoleReadonly, "c"},
+	}
+	for _, tc := range valid {
+		k, err := parseKeyLine(tc.line)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		if k.Role != tc.wantRole || k.Comment != tc.wantComment || k.EffectiveRole() != tc.wantRole {
+			t.Errorf("%s: role=%q comment=%q", tc.name, k.Role, k.Comment)
+		}
+	}
+
+	bad := map[string]string{
+		"unknown role":                 "role=admin ed25519 " + b64,
+		"empty role":                   "role= ed25519 " + b64,
+		"unknown option":               "command=ls ed25519 " + b64,
+		"no value":                     "role ed25519 " + b64 + " =x",
+		"duplicate":                    "role=readonly,role=full ed25519 " + b64,
+		"empty element":                "role=readonly, ed25519 " + b64,
+		"option only":                  "role=readonly",
+		"option, no key":               "role=readonly ed25519",
+		"case sensitive":               "role=Readonly ed25519 " + b64,
+		"option after algo":            "ed25519 role=readonly " + b64,
+		"option in comment":            "ed25519 " + b64 + " role=readonly",
+		"option after text":            "ed25519 " + b64 + " monitor role=readonly",
+		"full prefix, role in comment": "role=full ed25519 " + b64 + " role=readonly",
+	}
+	for name, line := range bad {
+		if k, err := parseKeyLine(line); err == nil {
+			t.Errorf("%s: parsed %+v, want an error", name, k)
+		}
+	}
+	if (*AuthorizedKey)(nil).EffectiveRole() != RoleFull {
+		t.Error("a nil key must read as full")
+	}
+}
+
+func TestParseAuthorizedKeys_BadRoleLineSkipped(t *testing.T) {
+	t.Parallel()
+	pub1, b1 := genPubKeyB64(t)
+	pub2, b2 := genPubKeyB64(t)
+	path := writeKeyFile(t, "role=admin ed25519 "+b1+"\nrole=readonly ed25519 "+b2+"\n", 0o600)
+	keys, err := parseAuthorizedKeys(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := keys[KeyIDForPublicKey(pub1)]; ok {
+		t.Error("a line with an unknown role must be skipped, not loaded as full")
+	}
+	if k := keys[KeyIDForPublicKey(pub2)]; k == nil || k.Role != RoleReadonly {
+		t.Errorf("readonly line not loaded: %+v", k)
+	}
+}
+
+func TestKeyRegistry_ReloadCarriesRoles(t *testing.T) {
+	t.Parallel()
+	pub, b64 := genPubKeyB64(t)
+	id := KeyIDForPublicKey(pub)
+	path := writeKeyFile(t, "role=readonly ed25519 "+b64+" a\n", 0o600)
+	r := NewKeyRegistry(path)
+	if err := r.Load(); err != nil {
+		t.Fatal(err)
+	}
+	role := func() string {
+		k, ok := r.LookupByID(id)
+		if !ok {
+			t.Fatal("key missing")
+		}
+		return k.EffectiveRole()
+	}
+	if role() != RoleReadonly {
+		t.Fatalf("role = %q after load", role())
+	}
+	if err := os.WriteFile(path, []byte("ed25519 "+b64+" a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Load(); err != nil || role() != RoleFull {
+		t.Fatalf("role after reload dropping the option = %q, %v", role(), err)
+	}
+	if err := os.WriteFile(path, []byte("role=readonly ed25519 "+b64+" a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Load(); err != nil || role() != RoleReadonly {
+		t.Fatalf("role after reload adding the option = %q, %v", role(), err)
+	}
+}
+
+func TestOverlayRotationKeys_InheritsRole(t *testing.T) {
+	t.Parallel()
+	rootPub, _ := genPubKeyB64(t)
+	nextPub, _ := genPubKeyB64(t)
+	rootID := KeyIDForPublicKey(rootPub)
+	roots := map[string]*AuthorizedKey{rootID: {KeyID: rootID, PubKey: rootPub, Role: RoleReadonly}}
+	merged, err := overlayRotationKeys(roots, map[string]rotationKeys{rootID: {Current: nextPub}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := merged[KeyIDForPublicKey(nextPub)]
+	if k == nil || k.Role != RoleReadonly {
+		t.Fatalf("rotated key = %+v, want the root's readonly role", k)
+	}
+}

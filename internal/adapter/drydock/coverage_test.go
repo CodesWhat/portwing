@@ -51,6 +51,7 @@ func TestCapabilities(t *testing.T) {
 		"dd:container-event": true,
 		"dd:logs":            true,
 		"dd:request-timeout": true,
+		"event-replay":       true,
 	}
 	for _, c := range caps {
 		if !want[c] {
@@ -1097,7 +1098,7 @@ func TestSSEBroadcast_AllEventTypes(t *testing.T) {
 	}
 	b := NewSSEBroadcaster(provider, "v-test", AgentInfo{})
 
-	ch := make(chan []byte, 16)
+	ch := make(chan sseFrame, 16)
 	b.mu.Lock()
 	b.clients["test-client"] = &SSEClient{id: "test-client", events: ch}
 	b.mu.Unlock()
@@ -1115,9 +1116,9 @@ func TestSSEBroadcast_AllEventTypes(t *testing.T) {
 		"dd:watcher-snapshot",
 	} {
 		select {
-		case msg := <-ch:
-			if !strings.Contains(string(msg), want) {
-				t.Errorf("event %d: expected %q in payload %s", i, want, msg)
+		case frame := <-ch:
+			if !strings.Contains(string(frame.data), want) {
+				t.Errorf("event %d: expected %q in payload %s", i, want, frame.data)
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatalf("event %d (%q): timed out", i, want)
@@ -1135,7 +1136,7 @@ func TestSSEBroadcast_DropsBroadcastWhenBufferFull(t *testing.T) {
 
 	// Unbuffered channel with no receiver, so any non-blocking broadcast is
 	// immediately dropped.
-	ch := make(chan []byte)
+	ch := make(chan sseFrame)
 	b.mu.Lock()
 	b.clients["slow-client"] = &SSEClient{id: "slow-client", events: ch}
 	b.mu.Unlock()

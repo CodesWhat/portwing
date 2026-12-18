@@ -50,10 +50,6 @@ func ParsePHC(phc string) (*Argon2idParams, error) {
 		return nil, fmt.Errorf("argon2id: expected 6 $ segments, got %d", len(parts))
 	}
 
-	if parts[1] != "argon2id" {
-		return nil, fmt.Errorf("argon2id: algorithm must be argon2id, got %q", parts[1])
-	}
-
 	// Parse version.
 	if parts[2] != "v=19" {
 		return nil, fmt.Errorf("argon2id: version must be v=19, got %q", parts[2])
@@ -159,9 +155,9 @@ func (p *Argon2idParams) Verify(password string) bool {
 // parameters: m=19456 KiB, t=2, p=1, 16-byte random salt, 32-byte key.
 func HashToken(password string) (string, error) {
 	salt := make([]byte, 16)
-	if _, err := rand.Read(salt); err != nil {
-		return "", fmt.Errorf("generating salt: %w", err)
-	}
+	// crypto/rand.Read never returns an error: a failing system source
+	// terminates the process instead.
+	_, _ = rand.Read(salt)
 	const (
 		memory  uint32 = 19456
 		time    uint32 = 2

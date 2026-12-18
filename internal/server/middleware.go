@@ -19,6 +19,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/codeswhat/portwing/internal/audit"
@@ -118,6 +119,9 @@ type RateLimiter struct {
 	// Entries exist only while a request holds or waits for a slot.
 	preAuthMu sync.Mutex
 	preAuth   map[string]*preAuthSem
+	// preAuthFree is a bounded free list of idle semaphores. Guarded by
+	// preAuthMu.
+	preAuthFree []*preAuthSem
 	// overBudgetReads counts, per limiter key, the reduced-allowance body
 	// reads an over-budget source has in progress. Guarded by preAuthMu.
 	overBudgetReads map[string]int
@@ -347,47 +351,9 @@ func (rl *RateLimiter) stallBudgetSpent(ip string) bool {
 	return time.Since(a.firstFail) <= rl.window && a.count >= rl.maxFails
 }
 
-// IsRateLimited returns true if the given IP has exceeded the failure threshold
-// within the current window.
-func (rl *RateLimiter) IsRateLimited(ip string) bool {
-	ip = limiterKey(ip)
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-
-	a, ok := rl.attempts[ip]
-	if !ok {
-		return false
-	}
-
-	if a.firstFail.IsZero() {
-		return false
-	}
-
-	// If the window has expired, remove the entry and allow through when no
-	// verification currently holds a reservation.
-	if time.Since(a.firstFail) > rl.window {
-		if a.inFlight == 0 {
-			delete(rl.attempts, ip)
-		} else {
-			a.count = 0
-			a.firstFail = time.Time{}
-			a.recoveryUsed = false
-		}
-		return false
-	}
-
-	return a.count >= rl.maxFails
-}
-
-// tryBeginAuth atomically reserves one per-IP verification slot. It combines
-// the failure-limit check with in-flight accounting so a concurrent cold-start
-// burst cannot race every request past a completed-failure counter.
-func (rl *RateLimiter) tryBeginAuth(ip string) bool {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	return rl.tryBeginAuthLocked(ip)
-}
-
+// tryBeginAuthLocked atomically reserves one per-IP verification slot. It
+// combines the failure-limit check with in-flight accounting so a concurrent
+// cold-start burst cannot race every request past a completed-failure counter.
 func (rl *RateLimiter) tryBeginAuthLocked(ip string) bool {
 	ip = limiterKey(ip)
 	a, ok := rl.attempts[ip]
@@ -419,14 +385,8 @@ func (rl *RateLimiter) tryBeginAuthLocked(ip string) bool {
 	return true
 }
 
-// finishAuth releases a verification reservation and records a failed check.
-// Successful checks do not consume the rolling failure budget.
-func (rl *RateLimiter) finishAuth(ip string, success bool) {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	rl.finishAuthLocked(ip, success)
-}
-
+// finishAuthLocked releases a verification reservation and records a failed
+// check. Successful checks do not consume the rolling failure budget.
 func (rl *RateLimiter) finishAuthLocked(ip string, success bool) {
 	ip = limiterKey(ip)
 	a, ok := rl.attempts[ip]
@@ -480,9 +440,22 @@ func (rl *RateLimiter) finishEnrollment(ip string, success bool) {
 
 const defaultMaxPreAuth = 16
 
+// maxPreAuthFree bounds how many idle semaphores and release handles the
+// limiter keeps for reuse. It is a cap on retained memory, not on concurrency.
+const maxPreAuthFree = 64
+
 type preAuthSem struct {
 	slots chan struct{}
 	refs  int
+}
+
+// preAuthHold is one granted slot. Its release is once-guarded and the hold is
+// never reused, so a late second call can't free a slot someone else took.
+type preAuthHold struct {
+	rl   *RateLimiter
+	sem  *preAuthSem
+	key  string
+	once sync.Once
 }
 
 // acquirePreAuth waits for one of the source's pre-verification slots. It
@@ -490,46 +463,77 @@ type preAuthSem struct {
 // gets refused for lack of a slot, it queues; the slots only bound how many
 // of one source's unauthenticated reads and checks run at once. The entry is
 // dropped when its last holder or waiter leaves, so the table can't grow past
-// the requests in flight.
+// the requests in flight. Dropped entries (map entry and channel) go to a
+// small free list, capped at maxPreAuthFree, so a source that comes and goes
+// doesn't reallocate them. The returned release is idempotent.
 func (rl *RateLimiter) acquirePreAuth(ctx context.Context, ip string) (func(), error) {
 	key := limiterKey(ip)
+	n := rl.maxPreAuth
+	if n <= 0 {
+		n = defaultMaxPreAuth
+	}
 	rl.preAuthMu.Lock()
 	if rl.preAuth == nil {
 		rl.preAuth = make(map[string]*preAuthSem)
 	}
 	e, ok := rl.preAuth[key]
 	if !ok {
-		n := rl.maxPreAuth
-		if n <= 0 {
-			n = defaultMaxPreAuth
-		}
-		e = &preAuthSem{slots: make(chan struct{}, n)}
+		e = rl.takeSemLocked(n)
 		rl.preAuth[key] = e
 	}
 	e.refs++
 	rl.preAuthMu.Unlock()
 
-	leave := func() {
-		rl.preAuthMu.Lock()
-		e.refs--
-		if e.refs == 0 {
-			delete(rl.preAuth, key)
-		}
-		rl.preAuthMu.Unlock()
-	}
 	select {
 	case e.slots <- struct{}{}:
 	case <-ctx.Done():
-		leave()
+		rl.preAuthMu.Lock()
+		rl.leaveSemLocked(key, e)
+		rl.preAuthMu.Unlock()
 		return nil, ctx.Err()
 	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			<-e.slots
-			leave()
-		})
-	}, nil
+
+	h := &preAuthHold{rl: rl, sem: e, key: key}
+	return h.releaseSlot, nil
+}
+
+// takeSemLocked returns an idle semaphore with n slots, reusing a free one of
+// the right size. preAuthMu must be held.
+func (rl *RateLimiter) takeSemLocked(n int) *preAuthSem {
+	for len(rl.preAuthFree) > 0 {
+		last := len(rl.preAuthFree) - 1
+		e := rl.preAuthFree[last]
+		rl.preAuthFree[last] = nil
+		rl.preAuthFree = rl.preAuthFree[:last]
+		if cap(e.slots) == n {
+			return e
+		}
+	}
+	return &preAuthSem{slots: make(chan struct{}, n)}
+}
+
+// leaveSemLocked drops one reference to e. The last one removes the entry from
+// the table and keeps the semaphore, which is empty by then, for reuse.
+// preAuthMu must be held.
+func (rl *RateLimiter) leaveSemLocked(key string, e *preAuthSem) {
+	e.refs--
+	if e.refs > 0 {
+		return
+	}
+	delete(rl.preAuth, key)
+	if len(rl.preAuthFree) < maxPreAuthFree {
+		rl.preAuthFree = append(rl.preAuthFree, e)
+	}
+}
+
+func (h *preAuthHold) releaseSlot() {
+	h.once.Do(func() {
+		rl := h.rl
+		rl.preAuthMu.Lock()
+		defer rl.preAuthMu.Unlock()
+		<-h.sem.slots
+		rl.leaveSemLocked(h.key, h.sem)
+	})
 }
 
 // maxOverBudgetReads is how many pre-auth body reads one over-budget source may
@@ -775,36 +779,6 @@ func (rl *RateLimiter) inLockedWindow(a *ipAttempts) bool {
 	return !a.firstFail.IsZero() && time.Since(a.firstFail) <= rl.window && a.count >= rl.maxFails
 }
 
-// RecordFailure records a failed authentication attempt for the given IP.
-// If the total number of tracked IPs exceeds the limit, the failure is silently
-// dropped to prevent memory exhaustion. The admission check refuses untracked
-// sources at that point, so a dropped failure never lets one through.
-func (rl *RateLimiter) RecordFailure(ip string) {
-	ip = limiterKey(ip)
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-
-	if len(rl.attempts) >= rl.maxIPs {
-		return
-	}
-
-	a, ok := rl.attempts[ip]
-	if !ok {
-		rl.attempts[ip] = &ipAttempts{count: 1, firstFail: time.Now()}
-		return
-	}
-
-	// If the window has expired, start a new one.
-	if time.Since(a.firstFail) > rl.window {
-		a.count = 1
-		a.firstFail = time.Now()
-		a.recoveryUsed = false
-		return
-	}
-
-	a.count++
-}
-
 // rateLimitOnly wraps a handler with rate limiting (by IP) but no auth check.
 // This is used for the enrollment endpoint which does its own credential
 // check. Authentication failures and malformed-body abuse are tracked in
@@ -950,45 +924,161 @@ func preAuthBodyWant(r *http.Request) int64 {
 	return limit
 }
 
-// reservePreAuthBody takes the full want bytes from the agent-wide pool on
-// behalf of ip, without blocking. The charge is never clamped: it refuses a
-// request bigger than the per-source share, a source that would exceed its
-// share, and a pool without want bytes left, so the pool's total always bounds
-// what is buffered. The returned release is idempotent and must run on every
-// exit path.
-func (rl *RateLimiter) reservePreAuthBody(ip string, want int64) (func(), bool) {
+// preAuthBodyGrant is the pool charge a signed request takes up front, and the
+// step its charge grows by as body bytes arrive. A caller that declares a big
+// body but sends almost nothing holds only this much.
+const preAuthBodyGrant int64 = 64 << 10
+
+// errPreAuthBodyRefused is what the counting reader returns when the pool
+// refuses the next step of growth, so the middleware can answer it the way it
+// answers a refusal before the read.
+var errPreAuthBodyRefused = errors.New("pre-auth body pool refused growth")
+
+// preAuthBodyCharge is one request's hold on the pre-auth body pool. It starts
+// at a small grant and grows as the body arrives, never past want. held is
+// changed only under the limiter's bodyBudgetMu but is atomic so the reader can
+// check it without the lock; disabled is fixed at creation, and the other
+// fields are guarded by bodyBudgetMu.
+type preAuthBodyCharge struct {
+	rl       *RateLimiter
+	key      string
+	want     int64
+	held     atomic.Int64
+	disabled bool
+	released bool
+}
+
+// preAuthBodyFits reports whether a body of up to want bytes is within one
+// source's share of the pool. It takes nothing, so it can run before
+// admission.
+func (rl *RateLimiter) preAuthBodyFits(want int64) bool {
 	rl.bodyBudgetMu.Lock()
 	defer rl.bodyBudgetMu.Unlock()
-	total := rl.bodyBudget
-	if total == 0 {
-		total = defaultPreAuthBodyBudget
-	}
+	total := rl.poolTotalLocked()
 	if total < 0 {
-		return func() {}, true
+		return true
+	}
+	return max(want, 1) <= max(total/preAuthBodyShareDivisor, 1)
+}
+
+// beginPreAuthBody opens a charge for a body of up to want bytes from ip,
+// without blocking. It refuses a request bigger than the per-source share
+// outright, without taking anything, and otherwise takes min(want,
+// preAuthBodyGrant) if the source and the pool have room for it. A disabled
+// pool never refuses.
+func (rl *RateLimiter) beginPreAuthBody(ip string, want int64) (*preAuthBodyCharge, bool) {
+	rl.bodyBudgetMu.Lock()
+	defer rl.bodyBudgetMu.Unlock()
+	total := rl.poolTotalLocked()
+	if total < 0 {
+		return &preAuthBodyCharge{rl: rl, disabled: true}, true
 	}
 	share := max(total/preAuthBodyShareDivisor, 1)
 	n := max(want, 1)
-	key := limiterKey(ip)
-	if n > share || rl.bodyBySource[key]+n > share || rl.bodyReserved+n > total {
+	if n > share {
 		return nil, false
+	}
+	c := &preAuthBodyCharge{rl: rl, key: limiterKey(ip), want: n}
+	if !c.tryAddLocked(min(n, preAuthBodyGrant)) {
+		return nil, false
+	}
+	return c, true
+}
+
+// poolTotalLocked is the pool size in force: the default when unset, negative
+// when disabled.
+func (rl *RateLimiter) poolTotalLocked() int64 {
+	if rl.bodyBudget == 0 {
+		return defaultPreAuthBodyBudget
+	}
+	return rl.bodyBudget
+}
+
+// tryAddLocked charges delta more bytes to the source and the pool, refusing
+// when either would pass its limit. Callers hold bodyBudgetMu.
+func (c *preAuthBodyCharge) tryAddLocked(delta int64) bool {
+	rl := c.rl
+	total := rl.poolTotalLocked()
+	share := max(total/preAuthBodyShareDivisor, 1)
+	if rl.bodyBySource[c.key]+delta > share || rl.bodyReserved+delta > total {
+		return false
 	}
 	if rl.bodyBySource == nil {
 		rl.bodyBySource = make(map[string]int64)
 	}
-	rl.bodyBySource[key] += n
-	rl.bodyReserved += n
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			rl.bodyBudgetMu.Lock()
-			defer rl.bodyBudgetMu.Unlock()
-			rl.bodyReserved -= n
-			if rl.bodyBySource[key] -= n; rl.bodyBySource[key] <= 0 {
-				delete(rl.bodyBySource, key)
-			}
-		})
-	}, true
+	rl.bodyBySource[c.key] += delta
+	rl.bodyReserved += delta
+	c.held.Add(delta)
+	return true
 }
+
+// grow makes the charge cover read bytes of body. It takes a full grant at a
+// time, or just what is needed when a grant doesn't fit, and refuses when the
+// body has passed want or neither fits the source's share and the pool.
+func (c *preAuthBodyCharge) grow(read int64) bool {
+	// Most reads land inside what the charge already holds, so check that
+	// without the pool-wide lock. release zeroes held, so a released charge
+	// never passes this for a body with bytes in it.
+	if c.disabled || read <= c.held.Load() {
+		return true
+	}
+	c.rl.bodyBudgetMu.Lock()
+	defer c.rl.bodyBudgetMu.Unlock()
+	if c.released {
+		return false
+	}
+	held := c.held.Load()
+	if read <= held {
+		return true
+	}
+	if read > c.want {
+		return false
+	}
+	target := min(c.want, max(held+preAuthBodyGrant, read))
+	if c.tryAddLocked(target - held) {
+		return true
+	}
+	return target > read && c.tryAddLocked(read-held)
+}
+
+// release returns everything the charge holds. It is idempotent and must run on
+// every exit path.
+func (c *preAuthBodyCharge) release() {
+	c.rl.bodyBudgetMu.Lock()
+	defer c.rl.bodyBudgetMu.Unlock()
+	if c.released || c.disabled {
+		c.released = true
+		return
+	}
+	c.released = true
+	held := c.held.Swap(0)
+	c.rl.bodyReserved -= held
+	if c.rl.bodyBySource[c.key] -= held; c.rl.bodyBySource[c.key] <= 0 {
+		delete(c.rl.bodyBySource, c.key)
+	}
+}
+
+// preAuthBodyReader charges a request's pool hold as its body arrives. It sits
+// over the size-capped, deadline-bound reader, so what it counts is what
+// verification reads.
+type preAuthBodyReader struct {
+	rc     io.ReadCloser
+	charge *preAuthBodyCharge
+	read   int64
+}
+
+func (p *preAuthBodyReader) Read(b []byte) (int, error) {
+	n, err := p.rc.Read(b)
+	if n > 0 {
+		p.read += int64(n)
+		if !p.charge.grow(p.read) {
+			return 0, errPreAuthBodyRefused
+		}
+	}
+	return n, err
+}
+
+func (p *preAuthBodyReader) Close() error { return p.rc.Close() }
 
 // authBodyReadDeadline bounds how long the Ed25519 auth path may block
 // reading the (MaxBytesReader-capped) request body. This read happens before
@@ -1197,19 +1287,28 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			// would answer it without ever holding pool bytes, a slot or a
 			// read.
 			//
-			// The body is then reserved from the agent-wide pool, with each
-			// source held to a fraction of it, before anything is read. A
-			// source that can't get its share is refused like any other
-			// pre-auth overload. The reservation lasts until verification
-			// ends, the same as the per-source slot below. A large compose
-			// body reserves after it wins its large slot, so a second large
+			// The body is then charged to the agent-wide pool, with each
+			// source held to a fraction of it. A request that declares more
+			// than its source's share is refused before anything is read, and
+			// the rest take only a small grant up front and grow the charge
+			// as bytes arrive, so a caller that declares a big body and sends
+			// little holds little. A source that can't get its share is
+			// refused like any other pre-auth overload, mid-read included.
+			// The grant is taken only once the request holds its per-source
+			// slot, so a source holds grants for at most as many requests as
+			// it has slots, however many connections it opens and leaves
+			// idle behind the admission queue. The charge lasts until
+			// verification ends, the same as that slot. A large compose body
+			// is charged after it also wins its large slot, so a second large
 			// body from one source is still turned away by that slot first.
 			releaseBytes := func() {}
 			defer func() { releaseBytes() }()
+			var bodyCharge *preAuthBodyCharge
 			reserveBody := func() bool {
-				release, ok := rl.reservePreAuthBody(clientIP, preAuthBodyWant(r))
+				charge, ok := rl.beginPreAuthBody(clientIP, preAuthBodyWant(r))
 				if ok {
-					releaseBytes = release
+					bodyCharge = charge
+					releaseBytes = charge.release
 				}
 				return ok
 			}
@@ -1220,7 +1319,9 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 					return
 				}
 			}
-			if hasBody && !wantsLargeSignedBody(r) && !reserveBody() {
+			// A body bigger than the source's share can never be charged.
+			// This check takes nothing, so it runs before admission.
+			if hasBody && !wantsLargeSignedBody(r) && !rl.preAuthBodyFits(preAuthBodyWant(r)) {
 				rejectLockedOut(w, r, clientIP, auditor, reg)
 				return
 			}
@@ -1274,6 +1375,10 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			var body []byte
 			if r.Body != nil {
 				limit := int64(maxSignedBodyBytes)
+				if hasBody && !wantsLargeSignedBody(r) && !reserveBody() {
+					rejectLockedOut(w, r, clientIP, auditor, reg)
+					return
+				}
 				if wantsLargeSignedBody(r) {
 					releaseLarge, ok := rl.tryAcquireLargeSignedBody(clientIP)
 					if !ok {
@@ -1289,6 +1394,9 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 					limit = maxSignedComposeBodyBytes
 				}
 				r.Body = http.MaxBytesReader(w, r.Body, limit)
+				if bodyCharge != nil {
+					r.Body = &preAuthBodyReader{rc: r.Body, charge: bodyCharge}
+				}
 
 				// The stall table can have filled while this request waited for
 				// admission or its large slot. Check again before the read
@@ -1308,7 +1416,16 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 				}
 				var err error
 				body, err = io.ReadAll(r.Body)
-				if closeErr := r.Body.Close(); closeErr != nil {
+				if err != nil {
+					// Closing a body net/http still has bytes for reads the
+					// remainder (up to 256 KiB, or any chunked rest) to keep
+					// the connection reusable, and that read waits out the
+					// deadline still armed. A refused or half-sent body must
+					// not hold its reply or its pool charge for that long, so
+					// expire the deadline before the Close.
+					_ = rc.SetReadDeadline(time.Now())
+				}
+				if closeErr := r.Body.Close(); closeErr != nil && err == nil {
 					slog.Warn("closing request body", "error", closeErr)
 				}
 				// Clear the deadline so it doesn't linger onto downstream
@@ -1318,6 +1435,13 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 					slog.Warn("clearing auth body read deadline", "error", clearErr)
 				}
 				if err != nil {
+					if errors.Is(err, errPreAuthBodyRefused) {
+						// The pool had no room for the next bytes of this
+						// body. That is the same overload as a refusal before
+						// the read, not a stall or a credential failure.
+						rejectLockedOut(w, r, clientIP, auditor, reg)
+						return
+					}
 					if isDeadlineExceeded(err) {
 						// A stalled body is not a credential failure: it must
 						// not spend the failure budget, or a slow controller
@@ -1352,8 +1476,15 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 					rejectUnadmitted(w, r, "request body read failed", http.StatusBadRequest)
 					return
 				}
-				// Restore for downstream handlers.
-				r.Body = io.NopCloser(bytes.NewReader(body))
+				// Restore for downstream handlers. An empty body stays
+				// http.NoBody: a zero-length reader would make the proxy's
+				// outbound request chunked, and dockerd rejects a bodyless
+				// POST like /containers/{id}/start that way.
+				if len(body) == 0 {
+					r.Body = http.NoBody
+				} else {
+					r.Body = io.NopCloser(bytes.NewReader(body))
+				}
 			}
 
 			skew := ed.MaxSkewSeconds
@@ -1377,14 +1508,23 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 					"key_id", applog.Sanitize(keyID), "error", applog.Sanitize(verified.LockErr.Error()))
 			}
 			slog.Debug("ed25519 authentication succeeded", "key_id", applog.Sanitize(keyID), "ip", applog.Sanitize(clientIP))
-			r = r.WithContext(context.WithValue(r.Context(), verifiedKeyIDContextKey{}, keyID))
+			role := verified.Role
+			if role == auth.RoleReadonly && !readonlyRequestAllowed(r) {
+				auditRoleForbidden(auditor, clientIP, r, keyID, role)
+				if reg != nil {
+					reg.IncRequest(r.Method, http.StatusForbidden)
+				}
+				writeRoleForbidden(w, role)
+				return
+			}
+			r = r.WithContext(context.WithValue(context.WithValue(r.Context(), verifiedKeyIDContextKey{}, keyID), verifiedRoleContextKey{}, role))
 			rw := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
 			if reg != nil {
 				reg.IncInFlight()
 				defer reg.DecInFlight()
 			}
 			serveRecorded(next, rw, r, func() {
-				auditor.APIRequest(clientIP, r.Method, r.URL.Path, audit.OutcomeAllowed, rw.code, ms(start), audit.WithKeyID(keyID))
+				auditor.APIRequest(clientIP, r.Method, r.URL.Path, audit.OutcomeAllowed, rw.code, ms(start), audit.WithCaller(keyID, role))
 				if reg != nil {
 					reg.IncRequest(r.Method, rw.code)
 					reg.ObserveRequestDuration(time.Since(start).Seconds())
@@ -1594,6 +1734,14 @@ func (sr *statusRecorder) Flush() {
 	if f, ok := sr.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+// FlushError reports a failed flush. http.ResponseController prefers it to
+// Flush, which has no return value, so without it a stream handler that checks
+// the flush (SSE does, before counting an event as delivered) would always see
+// success through this wrapper.
+func (sr *statusRecorder) FlushError() error {
+	return http.NewResponseController(sr.ResponseWriter).Flush()
 }
 
 func (sr *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {

@@ -1,0 +1,4 @@
+go test fuzz v1
+string("fe80::/10")
+string("fe80::2%eth0")
+string("fe80::1%eth0")

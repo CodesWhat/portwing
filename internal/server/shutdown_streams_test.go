@@ -92,7 +92,7 @@ func TestShutdownEndsLongLivedStreams(t *testing.T) {
 				t.Fatal(err)
 			}
 			req.Header.Set(headerPortwingToken, "stream-secret")
-			resp, err := (&http.Client{}).Do(req)
+			resp, err := newTestHTTPClient(t).Do(req)
 			if err != nil {
 				t.Fatalf("open stream: %v", err)
 			}

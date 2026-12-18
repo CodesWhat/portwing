@@ -61,12 +61,23 @@ jobs:
             # (13 in 33288345891, 6 in 33672715580) and a timed-out mutant is
             # scored as neither killed nor lived. Floors are the lower of the
             # two measurements, not the better one.
-            efficacy: 82.50
-            mcover: 91.95
+            # Raised in the 2026-12-06 ratchet from run 47698979387: seven
+            # samples, efficacy basis 91.96 with a 6.25pp buffer, mutator
+            # coverage basis 95.49 minus 1pp.
+            efficacy: 85.71
+            mcover: 94.49
           - name: audit
             package: ./internal/audit
             # Run43346075905: seven qualified samples, min91.53 minus1pp.
-            efficacy: 90.53
+            # Raised in the 2026-12-06 ratchet from run 47698979387: basis 95.45
+            # with a 1.78pp buffer.
+            # Coverage takes ~2.0 s, so the default coefficient of 3 cancels a
+            # mutant at ~6.0 s, the same moment the TestMain watchdog fires
+            # (0.75 x (6 + 2) s). The watchdog only wins when coverage takes
+            # over 2 s. Run 48055179840 timed out ring.go:232 on that tie. 10
+            # gives a ~20 s budget, and the watchdog (~16.5 s) fires first.
+            timeout_coefficient: 10
+            efficacy: 93.67
             mcover: 100
           - name: auth
             package: ./internal/auth
@@ -107,6 +118,14 @@ jobs:
             mcover: 100
           - name: mcp
             package: ./internal/mcp
+            # Coverage-gathering takes ~1.2 s, so the default coefficient of 3
+            # cancels a mutant at ~3.7 s. The TestMain watchdog fires at 75% of
+            # go test's -timeout (budget + 2 s), ~4.3 s, which is after
+            # Gremlins has already given up. Run 48043560316 scored two hang
+            # mutants (mcp.go:964, :999) TIMED OUT that 47854383780 killed.
+            # 10 buys ~12 s, so the watchdog (~10.5 s) fails the run first and
+            # a hang counts as killed.
+            timeout_coefficient: 10
             efficacy: 93.78
             mcover: 87.97
           - name: metrics
@@ -118,6 +137,11 @@ jobs:
             # metrics:mutator_coverage seed) rather than the observed pool,
             # since mcover swings run to run and recording is still young.
             # efficacy is untouched.
+            # Same short-budget cliff as mcp (coverage ~1.1 s): run
+            # 48043560316 timed out four hang mutants in runtime_prom.go
+            # (:145, :179, :180, :215) that 47854383780 killed. 10 plus the
+            # package's TestMain watchdog turns a hang into a kill.
+            timeout_coefficient: 10
             efficacy: 90.00
             mcover: 83.04
             workers: 1
@@ -154,7 +178,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -172,7 +196,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -408,7 +432,7 @@ jobs:
     # own reports (mutation-advisory-*.json), not just the gating legs', so
     # this job now waits on both. always() (already on this job) already
     # tolerates a killed advisory leg; the cost is waiting on a matrix
-    # capped at timeout-minutes: 20.
+    # capped at timeout-minutes: 20 (35 for the edge and server legs).
     needs: [gremlins, mutation-advisory]
     if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-26.04
@@ -419,7 +443,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           # The union of two endpoint sets already proven in this repository:
@@ -553,7 +577,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -725,8 +749,9 @@ jobs:
   mutation-advisory:
     name: "Quality: Gremlins advisory mutators (${{ matrix.group }})"
     runs-on: ubuntu-26.04
-    # edge sets its own budget: it runs at a capped worker count (below), so
-    # its wall time is longer than the 20 minutes the other groups need.
+    # edge and server set their own budgets: edge runs at a capped worker
+    # count (below), and server has outgrown the 20 minutes the other groups
+    # need.
     timeout-minutes: ${{ matrix.timeout_minutes || 20 }}
 
     strategy:
@@ -738,6 +763,9 @@ jobs:
             # 33901506579 (2026-09-04): killed 68, lived 3 across
             # ./internal/server. Floor is floor(measured) - 2pp of slack.
             floor: 93
+            # 35 minute budget: the leg took 19m35s in run 48475118635 and
+            # was cancelled at the 20 minute cap in run 48545796287.
+            timeout_minutes: 35
             packages: |
               ./internal/server|server|84.74
           - group: edge
@@ -785,9 +813,9 @@ jobs:
             floor: 92
             packages: |
               ./internal/adapter|adapter|93.78
-              ./internal/adapter/drydock|adapter-drydock|82.50|40
+              ./internal/adapter/drydock|adapter-drydock|85.71|40
               ./internal/auth|auth|91.77
-              ./internal/audit|audit|90.53
+              ./internal/audit|audit|93.67
           - group: misc-b
             # Measured 94.52% in run 33901506579 (2026-09-04): killed 138,
             # lived 8 summed across docker, mcp and metrics.
@@ -816,7 +844,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -834,7 +862,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -1117,7 +1145,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           # Same set as the ratchet job above: a checkout-free download of
@@ -1279,7 +1307,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -1297,7 +1325,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
 

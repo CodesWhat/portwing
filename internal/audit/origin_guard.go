@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -50,6 +51,7 @@ const (
 	// tell guard refusals from other 403s after the ring has dropped their
 	// records.
 	DenialReasonOrigin = "origin_not_allowed"
+	DenialReasonSource = "source_not_allowed"
 	DenialReasonHost   = "host_not_allowed"
 )
 
@@ -58,7 +60,12 @@ const (
 // CheckHost is set, one whose Host header is not an acceptable name (see
 // config.HostAllowlist). Every field except Allow is optional.
 type OriginGuard struct {
-	Allow *config.OriginAllowlist
+	// Sources restricts the client address (ALLOWED_CIDRS) and is checked
+	// before the Host and Origin checks. The address is the one Actor
+	// resolves, so forwarding headers count only from a trusted proxy. Only a
+	// direct loopback connection is exempt. Nil restricts nothing.
+	Sources *config.SourceAllowlist
+	Allow   *config.OriginAllowlist
 	// CheckHost turns on the Host check. Set it only on a surface with no
 	// authentication of its own: with auth on, a rebinding page cannot present
 	// the credential, so auth is the control.
@@ -81,6 +88,13 @@ type OriginGuard struct {
 func (g OriginGuard) Wrap(next http.Handler) http.Handler {
 	warn := &warnLimiter{}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if g.Sources != nil {
+			client, err := netip.ParseAddr(g.actor(r))
+			if err != nil || !g.Sources.Admits(peerAddr(r), client) {
+				g.reject(w, r, "source", DenialReasonSource, "", warn)
+				return
+			}
+		}
 		if g.CheckHost && !g.Hosts.Admits(r.Host) {
 			g.reject(w, r, "host", DenialReasonHost, r.Host, warn)
 			return
@@ -109,12 +123,28 @@ func (g OriginGuard) reject(w http.ResponseWriter, r *http.Request, kind, reason
 			"suppressed_since_last", suppressed)
 	}
 	if g.Auditor != nil {
-		g.Auditor.APIRequest(actor, r.Method, r.URL.Path, OutcomeDenied, http.StatusForbidden, elapsedMs(start))
+		// The path is attacker-controlled and the ring keeps it verbatim, so
+		// it is bounded like the Origin and Host values.
+		g.Auditor.APIRequest(actor, r.Method, boundedOrigin(r.URL.Path), OutcomeDenied, http.StatusForbidden, elapsedMs(start), WithReason(reason))
 	}
 	if g.Requests != nil {
 		g.Requests.IncRequest(r.Method, http.StatusForbidden)
 	}
 	forbid(w)
+}
+
+// peerAddr is the TCP peer of the connection, or the zero address when
+// RemoteAddr does not parse.
+func peerAddr(r *http.Request) netip.Addr {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}
+	}
+	return addr
 }
 
 func (g OriginGuard) actor(r *http.Request) string {

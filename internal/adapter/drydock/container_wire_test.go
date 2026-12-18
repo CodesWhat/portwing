@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/codeswhat/portwing/internal/adapter"
+	"github.com/codeswhat/portwing/internal/docker"
 )
 
 func TestContainerSyncUsesCurrentDrydockImageShape(t *testing.T) {
@@ -138,5 +139,23 @@ func TestDrydockContainerPreservesUpdateKind(t *testing.T) {
 				t.Fatalf("kind = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func TestDrydockContainerPortsFromInspect(t *testing.T) {
+	t.Parallel()
+
+	var inspect docker.ContainerInspect
+	body := `{"NetworkSettings":{"Ports":{
+		"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"8080"}],
+		"443/tcp":null,
+		"53/udp":[{"HostIp":"127.0.0.1","HostPort":"5353"}]}}}`
+	if err := json.Unmarshal([]byte(body), &inspect); err != nil {
+		t.Fatal(err)
+	}
+	got := toDrydockContainer(adapter.Container{ID: "c1", Details: adapter.BuildRuntimeDetails(&inspect)})
+	want := []string{"127.0.0.1:5353->53/udp", "0.0.0.0:8080->80/tcp", "443/tcp"}
+	if got.Details == nil || !slices.Equal(got.Details.Ports, want) {
+		t.Fatalf("ports = %#v, want %#v", got.Details, want)
 	}
 }

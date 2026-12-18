@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -45,11 +44,6 @@ func ParseTimeoutHeader(v string) (ms int64, ok bool) {
 	return n, true
 }
 
-var (
-	stopRestartPath = regexp.MustCompile(`^(?:/v[0-9.]+)?/containers/[^/]+/(?:stop|restart)$`)
-	waitPath        = regexp.MustCompile(`^(?:/v[0-9.]+)?/containers/[^/]+/wait$`)
-)
-
 // RequestDeadline computes the deadline for one non-stream Docker round trip.
 //
 // A hint (haveHint with hintMs above zero) wins and is clamped to
@@ -72,10 +66,10 @@ func RequestDeadline(method, path string, hintMs int64, haveHint bool, def time.
 	}
 	pathOnly, query, _ := strings.Cut(path, "?")
 	pathOnly = decodePath(pathOnly)
-	if waitPath.MatchString(pathOnly) {
+	if IsResourceRoute(pathOnly, "containers", "wait") {
 		return MaxRequestTimeout, true
 	}
-	if stopRestartPath.MatchString(pathOnly) {
+	if IsResourceRoute(pathOnly, "containers", "stop") || IsResourceRoute(pathOnly, "containers", "restart") {
 		values, _ := url.ParseQuery(query)
 		t, err := strconv.ParseInt(strings.TrimSpace(values.Get("t")), 10, 64)
 		if err != nil {

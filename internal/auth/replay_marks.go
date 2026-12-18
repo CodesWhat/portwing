@@ -32,6 +32,17 @@ const (
 	// replayMarksRetryAfter is how long a failed write holds off further
 	// synchronous writes.
 	replayMarksRetryAfter = 30 * time.Second
+	// replayMarksSyncLead is how far past an accepted forward-dated timestamp a
+	// synchronous write persists the mark, in seconds. A controller whose clock
+	// runs ahead sends a new future timestamp every second, and an exact mark
+	// would cost an fsync for each. Padding the mark covers the next stretch of
+	// timestamps, so it costs at most one write per lead interval. The trade is
+	// that after a crash the controller's requests dated at or below the padded
+	// mark are refused for up to that long. That only errs toward refusing a
+	// replay, and the controller recovers by signing a later timestamp. The
+	// padded mark is capped at the agent clock plus the skew window, so the
+	// startup check never discards it as too far ahead.
+	replayMarksSyncLead = 10
 )
 
 type replayMarksFile struct {
@@ -115,7 +126,14 @@ func (l *NonceLRU) EnableReplayMarks(dir string) error {
 			// A legitimate mark cannot sit further ahead of the start than the
 			// widest skew window of its writer, unless the agent clock moved
 			// backwards or the file was forged.
-			ceiling = l.started.Unix() + m.window
+			// A window read from the file can be as large as MaxInt64, so the
+			// sum saturates: a wrapped ceiling would be negative and drop
+			// every mark, which loosens replay protection.
+			if start := l.started.Unix(); m.window > math.MaxInt64-start {
+				ceiling = math.MaxInt64
+			} else {
+				ceiling = start + m.window
+			}
 		}
 		var dropped int
 		for id, ts := range file.Marks {
@@ -216,7 +234,9 @@ func (m *replayMarks) refuses(key string, ts int64) bool {
 
 // record notes an accepted signed timestamp. A timestamp ahead of the agent's
 // current second and above what is durable is written before record returns,
-// because the startup floor cannot cover it after a crash. Everything else
+// because the startup floor cannot cover it after a crash. The mark written is
+// padded by replayMarksSyncLead, capped at nowUnix plus the skew window, so the
+// timestamps that follow are already covered. Everything else
 // waits for the shutdown flush.
 //
 // Crash protection holds only while that write succeeds. When it fails, record
@@ -244,6 +264,16 @@ func (m *replayMarks) record(key string, ts, nowUnix int64) {
 		return
 	}
 	snap := m.snapshotLocked()
+	// Keep padding other keys have not consumed yet, so this write does not
+	// drop their crash protection.
+	for k, d := range m.durable {
+		if v, ok := snap[k]; ok && d > v {
+			snap[k] = d
+		}
+	}
+	if padded := min(ts+replayMarksSyncLead, nowUnix+m.window); padded > snap[key] {
+		snap[key] = padded
+	}
 	m.mu.Unlock()
 
 	err := m.write(snap)
@@ -269,8 +299,10 @@ func (m *replayMarks) flush() error {
 	m.mu.Lock()
 	snap := m.snapshotLocked()
 	dirty := false
+	// A clean shutdown has seen every request, so it writes exact marks, even
+	// when that lowers a mark a crash-protection write padded.
 	for k, v := range snap {
-		if v > m.durable[k] {
+		if v != m.durable[k] {
 			dirty = true
 			break
 		}

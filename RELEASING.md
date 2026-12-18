@@ -272,7 +272,7 @@ Go to **Actions → Release: Cut** → **Run workflow** on `main`. The workflow:
 - Validates the CHANGELOG entry is non-empty for the computed tag
 - Creates and pushes an annotated tag using the repo bot identity
 
-For a release candidate, pass an explicit version such as `1.8.0-rc.1`.
+For a release candidate, pass an explicit version such as `1.9.0-rc.1`.
 Use that exact version in the newest dated changelog heading and the current
 release references. The same checks run before the tag is pushed. GoReleaser
 marks it as a prerelease and leaves the stable container `latest` tag
@@ -370,7 +370,7 @@ the Git-backed deployment or update its GitHub status.
 - The last jobs, **promote** and **promote-latest**, run in the Production environment. **promote** `needs:` the release, `grype-published-image`, `verify-published` and `verify-native-packages` jobs. It adds the public `<version>` tag to the verified digest with `docker buildx imagetools create` and checks the tag resolves to that digest, and only then undrafts the release, so the version a release announces is always pullable. A stable release is undrafted with `make_latest=false`; a prerelease needs no override. The release it undrafts is the one `verify-native-packages` checked: that job exports the draft's id and promote reads and PATCHes that id. A rerun after the PATCH already landed finds the same id published under the same tag and treats it as success.
 - **promote-latest** runs after a successful stable promote only (a `-rc.N` version never reaches it) and owns both `latest` pointers. It looks at the newest *published* stable release (not a draft, not a prerelease, tag `vX.Y.Z`, highest by version sort), whichever version triggered the run, then sets GitHub's latest release to it with `make_latest=true` and copies that version's image digest to `ghcr.io/codeswhat/portwing:latest`, checking that each side resolves as intended. Because it converges on the newest published stable release instead of acting on its own version, an older patch published after a newer line never rolls `latest` back, an abandoned newer draft never keeps a verified patch off `latest`, and re-running the job after any failure repairs both GitHub and GHCR.
 - Each version promotes under its own per-ref concurrency group, so two versions never evict each other and a verified release is never stranded as a draft by a third promotion. Only `latest` is serialised, in the `release-latest` group. GitHub keeps one pending run per group, so a pending promote-latest run can be displaced; that is harmless because the surviving run converges on the newest published stable release and a retry repairs the rest. GitHub's concurrency `queue: max` is not used: actionlint 1.7.x rejects the key and `release.yml` is a required check (the contract test rejects an active `queue:` key so this is a decision, not an accident).
-- `verify-native-packages` rejects a draft carrying any `.deb`, `.rpm`, `.apk`, `.bundle` or similar package asset outside the expected set (the six packages, their six bundles and `checksums.txt.bundle`), because publishing exposes every draft asset.
+- `verify-native-packages` rejects a draft carrying any `.deb`, `.rpm`, `.apk`, `.bundle` or similar package asset outside the expected set (the six packages, their six bundles, `checksums.txt.bundle` and `install-package.sh.bundle`), because publishing exposes every draft asset.
 - The release job deletes a stale draft for the same tag by id before GoReleaser runs (`replace_existing_draft` is off because GoReleaser matches drafts by title). It deletes only a draft authored by `github-actions[bot]`, a previous workflow output. A same-tag draft by anyone else is a maintainer's prepared release: the job stops with an error telling you to remove or rename it. More than one workflow draft for the tag also fails.
 - cosign signatures and attestations are keyed to the digest, so they apply unchanged to the tags promote adds.
 - If a gate fails, the result is a draft release and a staging tag, and nothing a user could pull by version or `latest`. Fix forward with a new patch tag. To retry after a transient failure, re-run the failed jobs: promote is idempotent. If the version tag already moved but the undraft failed, re-run promote. If promote succeeded but `latest` is wrong on GitHub or GHCR, re-run promote-latest.
@@ -393,11 +393,11 @@ the Git-backed deployment or update its GitHub status.
    failure gate still run without it, with findings retained in the job log.
 
    **Static runtime on every platform.** The images retain Alpine 3.24 release
-   metadata and CA certificates alongside static binaries. Docker CLI 29.10.1
+   metadata and CA certificates alongside static binaries. Docker CLI 29.10.2
    is an official per-architecture download pinned by SHA256 and built with Go
-   1.27.4. Compose is built from checksum-pinned upstream 5.8.1 source with
-   containerd 2.4.2, x/net 0.63.0, compression 1.20.5, OpenTelemetry 1.47.0
-   and Go 1.27.4. It identifies itself as `v5.8.1-portwing.1` and runs
+   1.27.5. Compose is built from checksum-pinned upstream 5.8.1 source with
+   containerd 2.4.2, x/net 0.65.0, compression 1.20.5, OpenTelemetry 1.47.0
+   and Go 1.27.5. It identifies itself as `v5.8.1-portwing.2` and runs
    directly or as a CLI plugin.
    The recipes omit glibc packages and BusyBox. Image health checks use
    `portwing healthcheck` for HTTP/TLS probes, with HTTPS pinned to the

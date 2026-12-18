@@ -14,6 +14,7 @@ import (
 
 	"github.com/codeswhat/portwing/internal/adapter/drydock"
 	"github.com/codeswhat/portwing/internal/audit"
+	"github.com/codeswhat/portwing/internal/auth"
 	"github.com/codeswhat/portwing/internal/docker"
 )
 
@@ -325,7 +326,7 @@ func TestAdapterStreamSharesDockerProxyStreamLimit(t *testing.T) {
 	proxyDone := make(chan int, 1)
 	go func() {
 		//nolint:bodyclose // Closed in the goroutine after reading the status.
-		resp, err := http.Get(srv.URL + "/v1.44/containers/abc/logs?follow=1")
+		resp, err := newTestHTTPClient(t).Get(srv.URL + "/v1.44/containers/abc/logs?follow=1")
 		if err != nil {
 			proxyDone <- -1
 			return
@@ -337,7 +338,7 @@ func TestAdapterStreamSharesDockerProxyStreamLimit(t *testing.T) {
 
 	// The sole stream slot is held by the proxy request; a concurrent
 	// /api/events request must be rejected.
-	eventsResp, err := http.Get(srv.URL + "/api/events")
+	eventsResp, err := newTestHTTPClient(t).Get(srv.URL + "/api/events")
 	if err != nil {
 		t.Fatalf("GET /api/events while saturated: %v", err)
 	}
@@ -370,7 +371,7 @@ func TestAdapterStreamSharesDockerProxyStreamLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new /api/events request: %v", err)
 	}
-	eventsResp2, err := http.DefaultClient.Do(req)
+	eventsResp2, err := newTestHTTPClient(t).Do(req)
 	if err != nil {
 		t.Fatalf("GET /api/events after slot release: %v", err)
 	}
@@ -416,7 +417,7 @@ func TestAdapterStreamUnboundedWithoutStreamLimit(t *testing.T) {
 				codes <- -1
 				return
 			}
-			resp, err := http.DefaultClient.Do(req)
+			resp, err := newTestHTTPClient(t).Do(req)
 			if err != nil {
 				codes <- -1
 				return
@@ -435,5 +436,122 @@ func TestAdapterStreamUnboundedWithoutStreamLimit(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for a concurrent /api/events client")
 		}
+	}
+}
+
+func TestReadonlyStreamShare(t *testing.T) {
+	t.Parallel()
+	for limit, want := range map[int]int{-1: 0, 0: 0, 1: 1, 2: 1, 3: 1, 4: 2, 100: 50} {
+		if got := readonlyStreamShare(limit); got != want {
+			t.Errorf("readonlyStreamShare(%d) = %d, want %d", limit, got, want)
+		}
+	}
+}
+
+func TestNewServerAppliesReadonlyStreamShare(t *testing.T) {
+	t.Parallel()
+
+	client, cleanup := newStubDockerClient(t)
+	defer cleanup()
+
+	cfg := minimalConfig()
+	cfg.MaxStreamSessions = 7
+	s, err := NewServer(cfg, client, &stubServerAdapter{})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if got := s.readonlyStreamSem.limit(); got != 3 {
+		t.Errorf("readonly stream share = %d, want 3 of 7", got)
+	}
+
+	unlimited := minimalConfig()
+	unlimited.MaxStreamSessions = 0
+	s, err = NewServer(unlimited, client, &stubServerAdapter{})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if s.readonlyStreamSem != nil {
+		t.Error("MAX_STREAM_SESSIONS=0 must leave readonly streams unbounded too")
+	}
+}
+
+// A readonly key can open streaming routes, so it must not be able to hold
+// every slot and starve the controller. Readonly keys share half the pool, and
+// a full-role stream still gets a slot when they are at their share.
+func TestReadonlyStreamsCannotExhaustStreamSlots(t *testing.T) {
+	t.Parallel()
+
+	client, entered, release := newBlockingStreamDaemon(t)
+	const slots = 4
+	s := &Server{
+		dockerClient:      client,
+		streamSem:         newConcurrencyLimiter(slots),
+		readonlyStreamSem: newConcurrencyLimiter(readonlyStreamShare(slots)),
+	}
+
+	logs := func(role string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "/v1.44/containers/abc/logs?follow=1", nil)
+		if role != "" {
+			req = req.WithContext(context.WithValue(req.Context(), verifiedRoleContextKey{}, role))
+		}
+		return req
+	}
+	codes := make(chan int, slots)
+	open := func(role string) {
+		go func() {
+			rec := httptest.NewRecorder()
+			s.handleDockerProxy(rec, logs(role))
+			codes <- rec.Code
+		}()
+		waitForStream(t, entered)
+	}
+
+	open(auth.RoleReadonly)
+	open(auth.RoleReadonly)
+
+	rec := httptest.NewRecorder()
+	s.handleDockerProxy(rec, logs(auth.RoleReadonly))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("readonly stream past its share = %d, want %d", rec.Code, http.StatusServiceUnavailable)
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != "agent busy: too many concurrent streams" {
+		t.Fatalf("readonly over-share body = %q", got)
+	}
+	if got := len(s.streamSem.slots); got != 2 {
+		t.Fatalf("a refused readonly stream left %d global slots held, want 2", got)
+	}
+
+	// Full-role callers, signed or bearer, still get the rest of the pool, and
+	// the global bound still applies to them.
+	open(auth.RoleFull)
+	open("")
+	rec = httptest.NewRecorder()
+	s.handleDockerProxy(rec, logs(auth.RoleFull))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("full-role stream past the global limit = %d, want %d", rec.Code, http.StatusServiceUnavailable)
+	}
+
+	release()
+	for i := 0; i < slots; i++ {
+		select {
+		case code := <-codes:
+			if code != http.StatusOK {
+				t.Fatalf("held stream finished with %d, want %d", code, http.StatusOK)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("held stream did not finish after the daemon released it")
+		}
+	}
+
+	// Both slots come back, or the share is a one-shot budget.
+	for i := 0; i < 2; i++ {
+		rec = httptest.NewRecorder()
+		s.handleDockerProxy(rec, logs(auth.RoleReadonly))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("readonly stream %d after release = %d, want %d", i, rec.Code, http.StatusOK)
+		}
+	}
+	if got := len(s.readonlyStreamSem.slots); got != 0 {
+		t.Fatalf("readonly share holds %d slots after every stream ended", got)
 	}
 }

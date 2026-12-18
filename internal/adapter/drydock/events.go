@@ -23,9 +23,11 @@ var forwardedContainerActions = map[string]bool{
 }
 
 // ContainerEventFromDocker maps one raw Docker event to a dd:container_event
-// payload. It returns false for non-container events and for every action
-// outside die, oom, stop, start and restart. There is no coalescing or
-// classification here; one forwarded Docker event is one message.
+// payload, stamped with timeNano and dedupeKey; Replayed carries the Docker
+// stream's backfill flag. It returns false for non-container events and for
+// every action outside die, oom, stop, start and restart. There is no
+// coalescing or classification here; one forwarded Docker event is one
+// message.
 func ContainerEventFromDocker(ev docker.DockerEvent) (protocol.DDContainerEventMessage, bool) {
 	// An empty Type comes from older daemons; the stream is already filtered
 	// to type=container.
@@ -49,10 +51,18 @@ func ContainerEventFromDocker(ev docker.DockerEvent) (protocol.DDContainerEventM
 		Name:        strings.TrimPrefix(ev.Actor.Attributes["name"], "/"),
 		Action:      action,
 		Time:        eventTimeMillis(ev),
+		TimeNano:    strconv.FormatInt(ev.Nano(), 10),
+		DedupeKey:   ev.DedupeKey(),
+		Replayed:    ev.Replayed,
 	}
 	if action == "die" {
 		if code, err := strconv.Atoi(ev.Actor.Attributes["exitCode"]); err == nil {
 			msg.ExitCode = &code
+		}
+		// Docker API 1.57+ marks a die that is followed by a restart. Pass
+		// the daemon's string through untouched, and never invent it.
+		if restarting, ok := ev.Actor.Attributes["restarting"]; ok {
+			msg.ActorAttributes = map[string]string{"restarting": restarting}
 		}
 	}
 	if action == "oom" {

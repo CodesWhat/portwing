@@ -414,6 +414,49 @@ func TestLoadEdgeModePlaintextURLWithOptInStartsAndWarns(t *testing.T) {
 	}
 }
 
+// TestLoadEdgeModeWarnsWhenTLSCertSet verifies edge mode logs a warning, and
+// still starts, when TLS_CERT and TLS_KEY are set, because its operations
+// listener serves plain HTTP and ignores them.
+func TestLoadEdgeModeWarnsWhenTLSCertSet(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	setEnv(t,
+		"DRYDOCK_URL", "https://drydock.example.com",
+		"PRIVATE_KEY_FILE", "/etc/portwing/agent.key",
+		"TLS_CERT", "/etc/portwing/tls.crt",
+		"TLS_KEY", "/etc/portwing/tls.key",
+	)
+	if _, err := Load(); err != nil {
+		t.Fatalf("edge mode with TLS_CERT must still load: %v", err)
+	}
+	if !strings.Contains(buf.String(), "ignores them") {
+		t.Fatalf("expected the edge-mode TLS warning, got: %s", buf.String())
+	}
+}
+
+// TestLoadEdgeModeNoTLSWarningWithoutCert verifies the warning is quiet when
+// no certificate is configured.
+func TestLoadEdgeModeNoTLSWarningWithoutCert(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	setEnv(t,
+		"DRYDOCK_URL", "https://drydock.example.com",
+		"PRIVATE_KEY_FILE", "/etc/portwing/agent.key",
+	)
+	if _, err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "ignores them") {
+		t.Fatalf("unexpected TLS warning: %s", buf.String())
+	}
+}
+
 // TestLoadEdgeModeSecureURLsUnaffected verifies https:// and wss:// URLs load
 // without error or requiring the opt-in.
 func TestLoadEdgeModeSecureURLsUnaffected(t *testing.T) {
@@ -454,6 +497,9 @@ func TestListenAddressBracketsIPv6(t *testing.T) {
 		{name: "ipv4 loopback", bind: "127.0.0.1", port: "3000", want: "127.0.0.1:3000"},
 		{name: "hostname", bind: "localhost", port: "3000", want: "localhost:3000"},
 		{name: "empty bind is wildcard", bind: "", port: "3000", want: ":3000"},
+		{name: "closing bracket only is not stripped", bind: "host]", port: "3000", want: "host]:3000"},
+		{name: "lone closing bracket", bind: "]", port: "3000", want: "]:3000"},
+		{name: "opening bracket only is not stripped", bind: "[host", port: "3000", want: "[host:3000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

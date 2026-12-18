@@ -58,8 +58,13 @@ test.describe("home on desktop", () => {
     await expect(search).toBeVisible();
     await expect(search).not.toBeFocused();
 
-    await page.keyboard.press("ControlOrMeta+k");
-    await expect(search).toBeFocused();
+    // The page is server-rendered, so the search box is visible before React hydrates and
+    // attaches the keydown listener. A press before then does nothing, so keep pressing until
+    // the handler is live.
+    await expect(async () => {
+      await page.keyboard.press("ControlOrMeta+k");
+      await expect(search).toBeFocused({ timeout: 500 });
+    }).toPass();
 
     await search.fill("zzzz-no-such-capability");
     await expect(page.locator("#pempty")).toBeVisible();

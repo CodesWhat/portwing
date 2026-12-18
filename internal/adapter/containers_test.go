@@ -20,7 +20,7 @@ import (
 // shortSocketPath returns a temp socket path short enough for the unix
 // socket path limit (104 bytes on darwin); t.TempDir() embeds the full
 // test name and overflows it.
-func shortSocketPath(t *testing.T) string {
+func shortSocketPath(t testing.TB) string {
 	t.Helper()
 
 	dir, err := os.MkdirTemp("", "lk")

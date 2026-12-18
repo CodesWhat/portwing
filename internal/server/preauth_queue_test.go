@@ -83,7 +83,7 @@ func TestPreAuthSlowBodiesQueueTheSeventeenthRequest(t *testing.T) {
 	signEd25519Request(t, req, nil, priv, time.Now().Unix(), freshNonce(t))
 	done := make(chan int, 1)
 	go func() {
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := newTestHTTPClient(t).Do(req)
 		if err != nil {
 			done <- -1
 			return

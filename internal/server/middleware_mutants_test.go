@@ -177,7 +177,7 @@ func TestAuthMiddlewareReadDeadlineSucceedsWithoutLoggingOnRealConn(t *testing.T
 	}
 	signEd25519Request(t, req, body, priv, time.Now().Unix(), freshNonce(t))
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := newTestHTTPClient(t).Do(req)
 	if err != nil {
 		t.Fatalf("Do: %v", err)
 	}

@@ -43,11 +43,15 @@ func TestNewServerPlaintextEnrollmentWarning(t *testing.T) {
 		name       string
 		enrollment bool
 		tls        bool
+		certOnly   bool
+		keyOnly    bool
 		burned     bool
 		wantWarn   bool
 	}{
 		{name: "armed plaintext", enrollment: true, wantWarn: true},
 		{name: "armed TLS", enrollment: true, tls: true},
+		{name: "armed with a certificate but no key", enrollment: true, certOnly: true, wantWarn: true},
+		{name: "armed with a key but no certificate", enrollment: true, keyOnly: true, wantWarn: true},
 		{name: "disabled plaintext"},
 		{name: "already used plaintext", enrollment: true, burned: true},
 	} {
@@ -68,6 +72,12 @@ func TestNewServerPlaintextEnrollmentWarning(t *testing.T) {
 			}
 			if tc.tls {
 				cfg.TLSCert, cfg.TLSKey = "cert.pem", "key.pem"
+			}
+			if tc.certOnly {
+				cfg.TLSCert = "cert.pem"
+			}
+			if tc.keyOnly {
+				cfg.TLSKey = "key.pem"
 			}
 			logs := installLogCapture(t)
 			s, err := NewServer(cfg, client, &stubServerAdapter{})
@@ -90,10 +100,14 @@ func TestNewServerPlaintextTokenWarning(t *testing.T) {
 		name     string
 		bind     string
 		tls      bool
+		certOnly bool
+		keyOnly  bool
 		hash     bool
 		wantWarn bool
 	}{
 		{name: "all interfaces", bind: "0.0.0.0", wantWarn: true},
+		{name: "certificate without key", bind: "0.0.0.0", certOnly: true, wantWarn: true},
+		{name: "key without certificate", bind: "0.0.0.0", keyOnly: true, wantWarn: true},
 		{name: "empty host", bind: ":3000", wantWarn: true},
 		{name: "token hash all interfaces", bind: "0.0.0.0", hash: true, wantWarn: true},
 		{name: "loopback v4", bind: "127.0.0.1"},
@@ -117,6 +131,12 @@ func TestNewServerPlaintextTokenWarning(t *testing.T) {
 			}
 			if tc.tls {
 				cfg.TLSCert, cfg.TLSKey = "cert.pem", "key.pem"
+			}
+			if tc.certOnly {
+				cfg.TLSCert = "cert.pem"
+			}
+			if tc.keyOnly {
+				cfg.TLSKey = "key.pem"
 			}
 			logs := installLogCapture(t)
 			s, err := NewServer(cfg, client, &stubServerAdapter{})

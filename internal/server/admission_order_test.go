@@ -102,7 +102,7 @@ func TestAuthMiddlewareConcurrentValidTokenRequestsGetNo429(t *testing.T) {
 
 func lockOut(rl *RateLimiter, ip string) {
 	for i := 0; i < rl.maxFails; i++ {
-		rl.RecordFailure(ip)
+		rl.recordAuthFailure(ip)
 	}
 }
 
@@ -526,7 +526,7 @@ func TestAuthMiddlewareColdRecoveryRenewsWithNewWindow(t *testing.T) {
 		t.Fatalf("first failure of a new window: status %d, want 401", rec.Code)
 	}
 	for i := 1; i < rl.maxFails; i++ {
-		rl.RecordFailure(ip)
+		rl.recordAuthFailure(ip)
 	}
 	if !rl.recoveryAvailable(ip) {
 		t.Fatal("a new locked window must offer a fresh recovery opportunity")
@@ -1012,7 +1012,7 @@ func TestEd25519BodyReadTimeoutUsesStallBudgetNotFailureBudget(t *testing.T) {
 			t.Fatalf("timeout %d: status %d closed=%v, want 408 and a released connection", i+1, code, closed)
 		}
 	}
-	if rl.IsRateLimited("127.0.0.1") || rl.lockedOut("127.0.0.1") {
+	if rl.lockedOut("127.0.0.1") {
 		t.Fatal("stalled bodies spent the credential-failure budget; a slow controller would lock itself out of enrollment and TOKEN_HASH")
 	}
 	if code, _ := send(); code != http.StatusTooManyRequests {
@@ -1038,13 +1038,11 @@ func TestRecoveryOpportunityClearedWhenFailureWindowResets(t *testing.T) {
 			}
 		}},
 		{"failure recorded after expiry", func(rl *RateLimiter) { rl.finishAuth(ip, false) }},
-		{"limiter check with a check in flight", func(rl *RateLimiter) {
-			rl.mu.Lock()
-			rl.attempts[limiterKey(ip)].inFlight = 1
-			rl.mu.Unlock()
-			if rl.IsRateLimited(ip) {
+		{"limiter check does not reset state", func(rl *RateLimiter) {
+			if rl.lockedOut(ip) {
 				t.Fatal("expired window must not be limited")
 			}
+			rl.recordAuthFailure(ip)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

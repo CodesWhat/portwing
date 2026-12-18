@@ -1,0 +1,2 @@
+go test fuzz v1
+string("org.opencontainers.image.description=kept\norg.opencontainers.image.version=1")

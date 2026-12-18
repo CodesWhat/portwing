@@ -180,3 +180,25 @@ func TestRequestHost(t *testing.T) {
 		}
 	}
 }
+
+// endsInDigit is the cheap pre-filter for IP-literal parsing. Characters just
+// outside '0'..'9' on either side are not digits.
+func TestEndsInDigit(t *testing.T) {
+	t.Parallel()
+	for host, want := range map[string]bool{
+		"":          false,
+		"host0":     true,
+		"host9":     true,
+		"10.0.0.1":  true,
+		"host":      false,
+		"host/":     false,
+		"host:":     false,
+		"host-":     false,
+		"host.":     false,
+		"example.a": false,
+	} {
+		if got := endsInDigit(host); got != want {
+			t.Errorf("endsInDigit(%q) = %v, want %v", host, got, want)
+		}
+	}
+}

@@ -19,11 +19,12 @@ import (
 
 type verifiedKeyIDContextKey struct{}
 
-// auditKeyID attributes an audit record to the Ed25519 key that signed r. It is
-// a no-op option for token-authenticated or unauthenticated requests.
+// auditKeyID attributes an audit record to the Ed25519 key that signed r and
+// that key's role. It is a no-op option for token-authenticated or
+// unauthenticated requests.
 func auditKeyID(r *http.Request) audit.Option {
 	id, _ := r.Context().Value(verifiedKeyIDContextKey{}).(string)
-	return audit.WithKeyID(id)
+	return audit.WithCaller(id, callerRole(r))
 }
 
 const rotationRoute = protocol.KeyRotationPath

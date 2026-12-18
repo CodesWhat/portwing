@@ -14,6 +14,7 @@ import (
 
 	"github.com/codeswhat/portwing/internal/auth"
 	applog "github.com/codeswhat/portwing/internal/log"
+	"github.com/codeswhat/portwing/internal/protocol"
 )
 
 type Config struct {
@@ -32,6 +33,10 @@ type Config struct {
 	TLSClientCA            string
 	TLSKey                 string
 	TrustedProxies         []string
+	// AllowedCIDRs lists the client networks Standard mode accepts
+	// (ALLOWED_CIDRS), as CIDRs or bare IPs. Empty means no restriction.
+	// Loopback is always accepted.
+	AllowedCIDRs []string
 	// AllowedOrigins lists the browser Origin values the HTTP listeners accept
 	// (ALLOWED_ORIGINS). Empty by default: any request carrying an Origin
 	// header is rejected with 403, and requests without one are unaffected.
@@ -75,6 +80,12 @@ type Config struct {
 	// than the default 100 concurrent streams needs.
 	MaxStreamSessions int
 	MaxExecSessions   int
+	// DisableExec (DISABLE_EXEC) refuses every exec and container-attach path
+	// and stops advertising the exec capability. DisableCompose
+	// (DISABLE_COMPOSE) does the same for the compose route and capability.
+	// For installs without Sockguard; both default to false.
+	DisableExec    bool
+	DisableCompose bool
 	// PreAuthBodyBudget (PREAUTH_BODY_BUDGET_BYTES) is the agent-wide pool of
 	// bytes unauthenticated signed requests may reserve for buffering their
 	// bodies before verification; one source may hold at most 1/4 of it. Zero
@@ -298,6 +309,10 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("TLS_CERT and TLS_KEY must either both be set or both be empty")
 	}
 
+	if drydockURL != "" && (tlsCert != "" || tlsKey != "") {
+		slog.Warn("TLS_CERT and TLS_KEY are set but DRYDOCK_URL is also set (edge mode): edge mode's operations listener serves plain HTTP and ignores them")
+	}
+
 	tlsClientCA := getEnv("TLS_CLIENT_CA", "")
 	if tlsClientCA != "" && (drydockURL != "" || tlsCert == "" || tlsKey == "") {
 		return nil, fmt.Errorf("TLS_CLIENT_CA requires standard mode with native TLS_CERT and TLS_KEY")
@@ -310,6 +325,15 @@ func Load() (*Config, error) {
 	bindAddressDefault := "0.0.0.0"
 	if drydockURL != "" {
 		bindAddressDefault = "127.0.0.1"
+	}
+
+	disableExec, err := getEnvBoolStrict("DISABLE_EXEC", false)
+	if err != nil {
+		return nil, err
+	}
+	disableCompose, err := getEnvBoolStrict("DISABLE_COMPOSE", false)
+	if err != nil {
+		return nil, err
 	}
 
 	cfg := &Config{
@@ -325,6 +349,7 @@ func Load() (*Config, error) {
 		TLSKey:                     tlsKey,
 		TLSClientCA:                tlsClientCA,
 		TrustedProxies:             splitCSV(getEnv("TRUSTED_PROXIES", "")),
+		AllowedCIDRs:               splitCSV(getEnv("ALLOWED_CIDRS", "")),
 		AllowedOrigins:             splitCSV(getEnv("ALLOWED_ORIGINS", "")),
 		AllowedHosts:               splitCSV(getEnv("ALLOWED_HOSTS", "")),
 		AllowUnauthenticated:       getEnvBool("ALLOW_UNAUTHENTICATED", false),
@@ -343,6 +368,8 @@ func Load() (*Config, error) {
 		SkipDFCollection:  getEnvBool("SKIP_DF_COLLECTION", false),
 		MaxStreamSessions: getEnvInt("MAX_STREAM_SESSIONS", 100),
 		MaxExecSessions:   getEnvInt("MAX_EXEC_SESSIONS", 100),
+		DisableExec:       disableExec,
+		DisableCompose:    disableCompose,
 		PreAuthBodyBudget: getEnvInt64("PREAUTH_BODY_BUDGET_BYTES", 128<<20),
 
 		Adapter: getEnv("ADAPTER", "drydock"),
@@ -370,11 +397,34 @@ func Load() (*Config, error) {
 		cfg.PreAuthBodyBudget = -1
 	}
 
+	// A value of only delimiters ("," or ", ,") splits to no entries and would
+	// silently mean no restriction, so it fails closed like any bad entry.
+	if raw := getEnv("ALLOWED_CIDRS", ""); strings.TrimSpace(raw) != "" && len(cfg.AllowedCIDRs) == 0 {
+		return nil, fmt.Errorf("ALLOWED_CIDRS: no valid entries in %q", raw)
+	}
+	sources, err := ParseSourceAllowlist(cfg.AllowedCIDRs)
+	if err != nil {
+		return nil, fmt.Errorf("ALLOWED_CIDRS: %w", err)
+	}
+	for _, p := range sources.zeroLengthPrefixes() {
+		family := "IPv6"
+		if p.Addr().Is4() {
+			family = "IPv4"
+		}
+		slog.Warn("ALLOWED_CIDRS entry allows every "+family+" address", "entry", p.String())
+	}
+	if drydockURL != "" && len(cfg.AllowedCIDRs) > 0 {
+		slog.Warn("ALLOWED_CIDRS is set but DRYDOCK_URL is also set (edge mode): edge mode has no inbound API listener to restrict, and its operations listener is not covered")
+	}
 	if _, err := ParseOriginAllowlist(cfg.AllowedOrigins); err != nil {
 		return nil, fmt.Errorf("ALLOWED_ORIGINS: %w", err)
 	}
 	if _, err := ParseHostAllowlist(cfg.AllowedHosts); err != nil {
 		return nil, fmt.Errorf("ALLOWED_HOSTS: %w", err)
+	}
+
+	if cfg.AuditBufferSize > MaxAuditBufferSize {
+		return nil, fmt.Errorf("AUDIT_BUFFER_SIZE must be at most %d records, got %d", MaxAuditBufferSize, cfg.AuditBufferSize)
 	}
 
 	for _, setting := range []struct {
@@ -421,6 +471,14 @@ func Load() (*Config, error) {
 
 	return cfg, nil
 }
+
+// MaxAuditBufferSize is the largest AUDIT_BUFFER_SIZE accepted. The ring is
+// allocated up front and walked in full by every audit export, so an unbounded
+// size is an unbounded allocation and a per-request cost an unauthenticated
+// caller can drive. Coalescing pre-auth denials is an O(1) index lookup and does
+// not scale with the size. 65536 records is far past any useful pull-based
+// retention window.
+const MaxAuditBufferSize = 65536
 
 // MaxIntervalSeconds is the largest seconds value that survives every
 // time.Duration conversion applied to an interval. The tightest is edge mode's
@@ -491,7 +549,7 @@ func getURLScheme(rawURL string) string {
 	if err != nil {
 		return ""
 	}
-	return parsed.Scheme
+	return strings.ToLower(parsed.Scheme)
 }
 
 func (c *Config) IsEdgeMode() bool {
@@ -560,19 +618,56 @@ func getEnvInt64(key string, fallback int64) int64 {
 	return n
 }
 
+// parseBool maps 1/true/yes and 0/false/no, in any case, to a bool. ok is false
+// for anything else.
+func parseBool(val string) (value, ok bool) {
+	switch strings.ToLower(val) {
+	case "1", "true", "yes":
+		return true, true
+	case "0", "false", "no":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
 func getEnvBool(key string, fallback bool) bool {
 	val := os.Getenv(key)
 	if val == "" {
 		return fallback
 	}
-	switch strings.ToLower(val) {
-	case "1", "true", "yes":
-		return true
-	case "0", "false", "no":
-		return false
-	default:
-		return fallback
+	if b, ok := parseBool(val); ok {
+		return b
 	}
+	return fallback
+}
+
+// getEnvBoolStrict parses a boolean setting like getEnvBool, but a value that
+// is not one of 1/true/yes/0/false/no is an error instead of the fallback, so a
+// typo in a switch that removes a capability can't leave it silently enabled.
+func getEnvBoolStrict(key string, fallback bool) (bool, error) {
+	val := strings.TrimSpace(os.Getenv(key))
+	if val == "" {
+		return fallback, nil
+	}
+	b, ok := parseBool(val)
+	if !ok {
+		return false, fmt.Errorf("%s: invalid boolean %q (use true or false)", key, val)
+	}
+	return b, nil
+}
+
+// DisabledCapabilities lists the capability names the operator switched off
+// (exec, compose), for the startup log and for trimming advertised lists.
+func (c *Config) DisabledCapabilities() []string {
+	var out []string
+	if c.DisableExec {
+		out = append(out, protocol.CapExec)
+	}
+	if c.DisableCompose {
+		out = append(out, protocol.CapCompose)
+	}
+	return out
 }
 
 func splitCSV(s string) []string {

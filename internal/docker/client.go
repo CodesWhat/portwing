@@ -100,6 +100,16 @@ type MountPoint struct {
 
 type NetworkSettings struct {
 	Networks map[string]NetworkEndpoint `json:"Networks"`
+	// Ports maps "80/tcp" to its host bindings. The value is null for an
+	// exposed but unpublished port.
+	Ports map[string][]InspectPortBinding `json:"Ports"`
+}
+
+// InspectPortBinding is one host binding in an inspect response. It differs
+// from the list-shaped PortBinding.
+type InspectPortBinding struct {
+	HostIP   string `json:"HostIp"`
+	HostPort string `json:"HostPort"`
 }
 
 type NetworkEndpoint struct {
@@ -336,11 +346,15 @@ func (c *Client) Ping(ctx context.Context) error {
 // Docker names allow [a-zA-Z0-9_.-] and must start with an alphanumeric.
 var containerRefPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,127}$`)
 
+// ErrInvalidContainerRef is wrapped by every error validateContainerRef
+// returns, so StatusCodeForError can map a malformed id to 400 instead of 500.
+var ErrInvalidContainerRef = errors.New("invalid container id/name")
+
 // validateContainerRef returns an error if ref is not a valid Docker container
 // name or ID (safe to interpolate into a URL path segment).
 func validateContainerRef(ref string) error {
 	if !containerRefPattern.MatchString(ref) {
-		return fmt.Errorf("invalid container id/name: %q", ref)
+		return fmt.Errorf("%w: %q", ErrInvalidContainerRef, ref)
 	}
 	return nil
 }
@@ -418,12 +432,16 @@ func extractDockerErrorMessage(body []byte) string {
 // GetContainerLogs) to the HTTP status a caller should respond with, so a
 // container that doesn't exist reports 404 instead of a generic 500, and a
 // conflicting operation (e.g. removing a running container without force)
-// reports 409. Anything else, including a nil error, collapses to 500.
+// reports 409. A malformed container id or name (ErrInvalidContainerRef)
+// reports 400. Anything else, including a nil error, collapses to 500.
 //
 // The status is read off *APIError rather than matched in the formatted
 // message, because that message embeds the Docker error body and a
 // caller-supplied container name can appear inside it.
 func StatusCodeForError(err error) int {
+	if errors.Is(err, ErrInvalidContainerRef) {
+		return http.StatusBadRequest
+	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
 		switch apiErr.Status {
@@ -618,10 +636,9 @@ func (c *Client) CreateExec(ctx context.Context, containerID string, cmd []strin
 		User:         user,
 	}
 
-	payload, err := json.Marshal(cfg)
-	if err != nil {
-		return "", fmt.Errorf("marshaling exec config: %w", err)
-	}
+	// execConfig holds only bools, strings and a string slice, which Marshal
+	// cannot fail on.
+	payload, _ := json.Marshal(cfg)
 
 	resp, err := c.Do(ctx, http.MethodPost, "/containers/"+containerID+"/exec", bytes.NewReader(payload))
 	if err != nil {
@@ -786,7 +803,21 @@ func (c *Client) ResizeExec(ctx context.Context, execID string, cols, rows int) 
 // GetEvents opens a streaming connection to the Docker events endpoint,
 // filtered to container events. The caller must close the returned ReadCloser.
 func (c *Client) GetEvents(ctx context.Context) (io.ReadCloser, error) {
-	resp, err := c.DoStream(ctx, http.MethodGet, "/events?type=container", nil)
+	return c.GetEventsSince(ctx, "")
+}
+
+// GetEventsSince is GetEvents with Docker's since parameter: the daemon replays
+// events it still holds from that timestamp, then streams live ones. since is
+// in Docker's "<seconds>.<nanoseconds>" form (see FormatEventsSince); empty
+// means live events only.
+func (c *Client) GetEventsSince(ctx context.Context, since string) (io.ReadCloser, error) {
+	q := url.Values{}
+	q.Set("filters", `{"type":["container"]}`)
+	if since != "" {
+		q.Set("since", since)
+	}
+	path := "/events?" + q.Encode()
+	resp, err := c.DoStream(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, fmt.Errorf("docker events: %w", err)
 	}

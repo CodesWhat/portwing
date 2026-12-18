@@ -16,6 +16,7 @@ bash scripts/package-release-config-test.sh
 bash scripts/release-cut-version-test.sh
 bash scripts/go-direct-deps-test.sh
 bash scripts/install-config-permissions-test.sh
+bash scripts/install-package-test.sh
 bash scripts/standard-mode-bind-config-test.sh
 bash scripts/setup-go-egress-config-test-test.sh
 bash scripts/setup-go-egress-config-test.sh

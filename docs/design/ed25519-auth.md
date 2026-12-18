@@ -229,7 +229,7 @@ Requests with `|server_time - X-Portwing-Timestamp| > 60 seconds` are rejected. 
 
 #### Nonce LRU
 
-An in-memory nonce LRU (not persistent) with a capacity of 10,000 entries covers replays within the 60-second window. After 60 seconds a nonce entry is safe to evict because the timestamp check will reject any replayed request with that nonce.
+An in-memory nonce LRU (not persistent) with a capacity of 10,000 entries per key (replay detection is global across keys) covers replays within the 60-second window. After 60 seconds a nonce entry is safe to evict because the timestamp check will reject any replayed request with that nonce.
 
 Implementation: a `sync.Mutex`-protected `map[string]time.Time` with a background cleaner, analogous to the existing `RateLimiter`. Size bounded to 10,000 entries (same cap as `RateLimiter.maxIPs`).
 

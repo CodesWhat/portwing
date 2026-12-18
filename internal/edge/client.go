@@ -429,7 +429,7 @@ func NewClient(cfg *config.Config, dockerClient *docker.Client, a adapter.EdgeAd
 	}
 	registry := metrics.NewRegistry()
 	registry.SetEdgeMode(true)
-	return &Client{
+	c := &Client{
 		cfg:             cfg,
 		dockerClient:    dockerClient,
 		rawDockerClient: dockerClient,
@@ -441,6 +441,19 @@ func NewClient(cfg *config.Config, dockerClient *docker.Client, a adapter.EdgeAd
 		startTime:       time.Now(),
 		streamSem:       make(chan struct{}, maxStreams),
 	}
+	// Typed adapter frames (container delete and log requests) bypass the
+	// tunneled request path, so the adapter reports them for audit here.
+	if h, ok := a.(interface {
+		SetAuditHook(func(msgType, containerID, outcome, keyID string, durationMs float64))
+	}); ok && auditor != nil {
+		h.SetAuditHook(func(msgType, containerID, outcome, keyID string, durationMs float64) {
+			// keyID was captured when the frame arrived. Reading the
+			// current key here would misattribute a handler that finishes
+			// after a key-rotation reconnect.
+			c.auditor.APIRequest(c.redactedControllerURL(), msgType, containerID, outcome, 0, durationMs, audit.WithKeyID(keyID))
+		})
+	}
+	return c
 }
 
 // newControllerDialer is the WebSocket dialer for the controller connection.
@@ -468,6 +481,9 @@ func (c *Client) applyControllerProxy(dialer *websocket.Dialer, proxyURL *url.UR
 	dialer.Proxy = func(*http.Request) (*url.URL, error) { return proxyURL, nil }
 }
 
+// shutdownCloseWriteTimeout bounds the close frame written on context cancel.
+const shutdownCloseWriteTimeout = time.Second
+
 // Run is the main loop. It starts a minimal health server and then enters a
 // connect-retry loop with exponential backoff and jitter.
 func (c *Client) Run(ctx context.Context) error {
@@ -486,8 +502,9 @@ func (c *Client) Run(ctx context.Context) error {
 	}()
 
 	// One Docker event subscription per Run, outside the reconnect loop. It
-	// outlives controller reconnects; events that fire while the tunnel is down
-	// are dropped and the poll-diff inventory covers final state.
+	// outlives controller reconnects. Events that fire while the tunnel is down
+	// are held by the adapter and replayed on the next session, and the stream
+	// itself backfills across a Docker socket gap.
 	go c.forwardContainerEvents(ctx)
 
 	delay := time.Duration(c.cfg.ReconnectDelay) * time.Second
@@ -552,12 +569,11 @@ func (c *Client) Run(ctx context.Context) error {
 }
 
 // forwardContainerEvents streams raw Docker container events to the adapter
-// while the tunnel is up. It is a no-op when the adapter doesn't forward events.
+// while the tunnel is up. An adapter that doesn't forward events still gets a
+// counting-only consumer, so portwing_container_events_total moves whether or
+// not a controller is connected. RunContainerEvents does the counting, once per
+// event, for both kinds of adapter.
 func (c *Client) forwardContainerEvents(ctx context.Context) {
-	fw, ok := c.adapter.(adapter.ContainerEventAdapter)
-	if !ok {
-		return
-	}
 	subscribe := c.eventSubscribe
 	if subscribe == nil {
 		if c.rawDockerClient == nil {
@@ -565,14 +581,22 @@ func (c *Client) forwardContainerEvents(ctx context.Context) {
 		}
 		subscribe = adapter.DockerEventSubscriber(c.rawDockerClient)
 	}
-	adapter.RunContainerEvents(ctx, subscribe, func(ev docker.DockerEvent) {
-		sender, connected := c.connectedMessageSender()
-		if !connected {
-			slog.Debug("controller not connected, dropping container event", "action", ev.Action)
-			return
+	handle := func(docker.DockerEvent) {}
+	if fw, ok := c.adapter.(adapter.ContainerEventAdapter); ok {
+		handle = func(ev docker.DockerEvent) {
+			sender, connected := c.connectedMessageSender()
+			if !connected {
+				if rec, ok := c.adapter.(adapter.ContainerEventRecorder); ok {
+					rec.RecordDockerEvent(ev)
+					return
+				}
+				slog.Debug("controller not connected, dropping container event", "action", ev.Action)
+				return
+			}
+			fw.OnDockerEvent(ctx, sender, ev)
 		}
-		fw.OnDockerEvent(ctx, sender, ev)
-	})
+	}
+	adapter.RunContainerEvents(ctx, subscribe, handle)
 }
 
 // connectedMessageSender returns a lossy sender bound to one captured outbound
@@ -602,6 +626,32 @@ func (c *Client) proxyFunc() func(*http.Request) (*url.URL, error) {
 		}
 		return proxyURL, c.checkProxyAuth(proxyURL)
 	}
+}
+
+// controllerWebSocketURL builds the controller's WebSocket endpoint from the
+// configured base URL. RFC 3986 schemes are case-insensitive, so HTTPS://,
+// Wss:// and the like are treated exactly like their lowercase forms: http(s)
+// maps to ws(s) and the scheme comes out lowercase. Anything else is left
+// as-is for the dialer to reject. Trailing slashes on the base are dropped so
+// https://host/ does not dial //api/portwing/ws, which the controller's exact
+// path match does not answer.
+func controllerWebSocketURL(base string) string {
+	wsURL := strings.TrimRight(base, "/") + "/api/portwing/ws"
+	i := strings.Index(wsURL, "://")
+	if i < 0 {
+		return wsURL
+	}
+	scheme := strings.ToLower(wsURL[:i])
+	switch scheme {
+	case "https":
+		scheme = "wss"
+	case "http":
+		scheme = "ws"
+	case "wss", "ws":
+	default:
+		return wsURL
+	}
+	return scheme + wsURL[i:]
 }
 
 // controllerProxy resolves the proxy for the controller dial, or nil for a
@@ -705,9 +755,7 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	}
 
 	// Build WebSocket URL.
-	wsURL := c.cfg.DrydockURL + "/api/portwing/ws"
-	wsURL = strings.Replace(wsURL, "https://", "wss://", 1)
-	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
+	wsURL := controllerWebSocketURL(c.cfg.DrydockURL)
 
 	dialer := newControllerDialer(tlsConfig)
 	proxyURL, err := c.controllerProxy(wsURL)
@@ -756,7 +804,25 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	// would add one per attempt. Nothing is logged here: the close is expected
 	// and gorilla's Close only forwards the net.Conn's error, which the
 	// teardown path below reports already.
-	stopOnCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	//
+	// The close frame goes out first. Closing the socket alone is a bare TCP
+	// drop, which the controller reads as 1006; SPEC and the docs promise
+	// close 1000 "shutdown". WriteControl is the one gorilla write that is
+	// safe alongside the sendPump writer, and the short deadline keeps a stuck
+	// peer from delaying the close that unblocks the read.
+	//
+	// The pumps can also see the cancel first and return, so teardown below may
+	// reach the socket before this callback runs. Both paths share one
+	// OnceFunc, so whichever runs first sends the close frame before the drop.
+	closeForShutdown := sync.OnceFunc(func() {
+		_ = conn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseNormalClosure, "shutdown"),
+			time.Now().Add(shutdownCloseWriteTimeout),
+		)
+		_ = conn.Close()
+	})
+	stopOnCancel := context.AfterFunc(ctx, closeForShutdown)
 	defer stopOnCancel()
 
 	// Send hello.
@@ -990,7 +1056,11 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	// Close connection.
 	c.connMu.Lock()
 	if c.conn != nil {
-		closeWebSocket(c.conn, "connection loop end")
+		if ctx.Err() != nil {
+			closeForShutdown()
+		} else {
+			closeWebSocket(c.conn, "connection loop end")
+		}
 		c.conn = nil
 	}
 	c.sendCh = nil
@@ -1056,6 +1126,9 @@ func (c *Client) sendHello(ctx context.Context) error {
 		capabilities = append(capabilities, protocol.CapKeyRotation)
 	}
 	capabilities = protocol.MergeCapabilities(capabilities)
+	if c.cfg != nil {
+		capabilities = protocol.WithoutCapabilities(capabilities, c.cfg.DisabledCapabilities()...)
+	}
 
 	hello := protocol.HelloMessage{
 		Version:       protocol.AgentVersion,
@@ -1197,6 +1270,14 @@ func (c *Client) readPump(ctx context.Context) error {
 				slog.Warn("invalid request message", "error", err)
 				continue
 			}
+			// A request for a switched-off capability is refused before it
+			// takes a handler slot or registers a streamed body, so a
+			// refused upload reserves nothing. Its later stream frames find
+			// no pending body and fall through as unhandled.
+			if capability := c.disabledCapabilityFor(req.Path); capability != "" {
+				c.refuseDisabledRequest(req, c.currentOutboundTarget(), capability)
+				continue
+			}
 			if req.BodyStream {
 				// The body isn't inline: it arrives as follow-up
 				// TypeStream/TypeStreamEnd frames below, keyed by
@@ -1331,8 +1412,9 @@ func (c *Client) readPump(ctx context.Context) error {
 			)
 
 		default:
-			// Delegate to adapter for unrecognized message types.
-			if !c.adapter.HandleMessage(ctx, sender, env.Type, env.Data) {
+			// Delegate to adapter for unrecognized message types. The
+			// dispatch-time key rides on the context for the adapter's audit.
+			if !c.adapter.HandleMessage(adapter.WithAuditKeyID(ctx, c.currentOutboundTarget().keyID), sender, env.Type, env.Data) {
 				slog.Debug("unhandled message type", "type", c.logControllerText(env.Type))
 			}
 		}
@@ -1743,6 +1825,10 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 	}
 	composePath, _, _ := strings.Cut(req.Path, "?")
 	if composePath == composeRequestPrefix {
+		if c.composeDisabled() {
+			c.refuseDisabledRequest(req, target, protocol.CapCompose)
+			return
+		}
 		c.handleComposeRequestTo(ctx, req, target)
 		return
 	}
@@ -1755,6 +1841,11 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 			Message:   err.Error(),
 			RequestID: req.RequestID,
 		})
+		return
+	}
+
+	if c.execDisabled() && isExecRequestPath(req.Path) {
+		c.refuseDisabledRequest(req, target, protocol.CapExec)
 		return
 	}
 
@@ -1849,11 +1940,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 			}
 			n, readErr := resp.Body.Read(buf)
 			if n > 0 {
-				encoded := base64.StdEncoding.EncodeToString(buf[:n])
-				if sendErr := c.sendBulkTypedMessageTo(ctx, target, protocol.TypeStream, protocol.StreamMessage{
-					RequestID: req.RequestID,
-					Data:      encoded,
-				}); sendErr != nil {
+				if sendErr := c.sendStreamChunkTo(ctx, target, req.RequestID, "", buf[:n]); sendErr != nil {
 					pool.PutStreamBuffer(buf)
 					if reason, ok := cancelledByController(ctx); ok {
 						c.auditCancelledAPI(req, resp.StatusCode, msEdge(start), target, reason)
@@ -2005,6 +2092,8 @@ func (c *Client) handleComposeRequest(ctx context.Context, req protocol.RequestM
 func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.RequestMessage, target outboundTarget) {
 	var composeReq docker.ComposeRequest
 	if err := json.Unmarshal(req.Body, &composeReq); err != nil {
+		// No operation or stack to name: the body could not be decoded.
+		c.auditor.ComposeOp(c.redactedControllerURL(), "", "", audit.OutcomeError, target.auditKeyID())
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   fmt.Sprintf("invalid compose request: %v", err),
 			RequestID: req.RequestID,
@@ -2020,11 +2109,11 @@ func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.Reques
 	// counts as cancelled.
 	if reason, ok := controllerCancelReason(ctx); ok && (err != nil || resp == nil || resp.Cancelled || !resp.Success) {
 		cancelledByController(ctx)
-		c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, audit.OutcomeCancelled, target.auditKeyID(), audit.WithReason(reason))
+		c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, audit.OutcomeCancelled, target.auditKeyID(), audit.WithReason(reason), audit.WithStackDir(composeReq.EffectiveStackDir()))
 		return
 	}
 	if err != nil {
-		c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, audit.OutcomeError, target.auditKeyID())
+		c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, audit.OutcomeError, target.auditKeyID(), audit.WithStackDir(composeReq.EffectiveStackDir()))
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   err.Error(),
 			RequestID: req.RequestID,
@@ -2038,20 +2127,11 @@ func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.Reques
 	} else if !resp.Success {
 		outcome = audit.OutcomeError
 	}
-	c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, outcome, target.auditKeyID())
+	c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, outcome, target.auditKeyID(), audit.WithStackDir(composeReq.EffectiveStackDir()))
 
-	body, err := json.Marshal(resp)
-	if err != nil {
-		// ComposeResponse is a plain struct of strings/bools and always
-		// marshals cleanly; this guards against a future field change
-		// introducing something that doesn't, surfacing it as an error
-		// envelope instead of silently dropping the response.
-		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
-			Message:   fmt.Sprintf("encoding compose response: %v", err),
-			RequestID: req.RequestID,
-		})
-		return
-	}
+	// ComposeResponse is a plain struct of strings and bools, so Marshal
+	// cannot fail.
+	body, _ := json.Marshal(resp)
 
 	_ = c.sendTypedMessageTo(target, protocol.TypeResponse, protocol.ResponseMessage{
 		RequestID:   req.RequestID,
@@ -2324,6 +2404,16 @@ func (c *Client) sendBulkTypedMessageTo(ctx context.Context, target outboundTarg
 	return c.sendBulkMessageTo(ctx, target, protocol.Envelope{Type: msgType, Data: json.RawMessage(rawData)})
 }
 
+// sendStreamChunkTo sends one protocol.TypeStream frame carrying chunk. It is
+// sendBulkTypedMessageTo with a protocol.StreamMessage, minus the intermediate
+// base64 string and the second marshal copy.
+func (c *Client) sendStreamChunkTo(ctx context.Context, target outboundTarget, requestID, sessionID string, chunk []byte) error {
+	return c.sendBulkMessageTo(ctx, target, protocol.Envelope{
+		Type: protocol.TypeStream,
+		Data: json.RawMessage(appendStreamMessage(nil, requestID, sessionID, chunk)),
+	})
+}
+
 // sendBulkMessageTo queues env once the bulk high-water marks leave room for
 // it, waiting until ctx ends, the queue closes, or streamStallTimeout passes
 // with no sendPump progress. Only a stall evicts the connection.
@@ -2376,7 +2466,7 @@ func (c *Client) sendLossyTypedMessageTo(target outboundTarget, msgType string, 
 
 	if target.ch == nil || target.state == nil {
 		slog.Debug("dropping best-effort message, no send queue", "type", msgType)
-		return nil
+		return adapter.ErrMessageDropped
 	}
 	var reason string
 	switch target.state.enqueueBelowBulkMark(target.ch, env) {
@@ -2393,7 +2483,7 @@ func (c *Client) sendLossyTypedMessageTo(target outboundTarget, msgType string, 
 		c.metrics.IncDroppedEvent()
 	}
 	slog.Debug("dropping best-effort message", "type", msgType, "reason", reason)
-	return nil
+	return adapter.ErrMessageDropped
 }
 
 func (s *outboundQueueState) enqueue(ch chan protocol.Envelope, env protocol.Envelope) outboundEnqueueResult {
@@ -2498,12 +2588,8 @@ func (s *outboundQueueState) enqueueWait(ctx context.Context, ch chan protocol.E
 		select {
 		case <-wake:
 			// The pump made progress; restart the stall window.
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
+			// Reset discards a fire nobody received (timer channels are
+			// synchronous since Go 1.23), so no drain is needed first.
 			timer.Reset(stall)
 			s.mu.Lock()
 			seen = s.progress
@@ -2599,11 +2685,9 @@ func (c *Client) sendPump(ctx, shutdownCtx context.Context, conn *websocket.Conn
 		case <-ctx.Done():
 			return
 		case env := <-sendCh:
-			if err := conn.SetWriteDeadline(time.Now().Add(writeWait)); err != nil {
-				state.release(env)
-				c.failConn(conn, "set write deadline failed")
-				return
-			}
+			// gorilla's SetWriteDeadline only stores the time and always
+			// returns nil.
+			_ = conn.SetWriteDeadline(time.Now().Add(writeWait))
 			if err := conn.WriteJSON(env); err != nil {
 				state.release(env)
 				if shutdownCtx.Err() != nil {
@@ -2618,7 +2702,19 @@ func (c *Client) sendPump(ctx, shutdownCtx context.Context, conn *websocket.Conn
 				return
 			}
 			state.release(env)
+			if env.Type == protocol.TypeDDContainerEvent {
+				c.noteContainerEventWritten(env.Data)
+			}
 		}
+	}
+}
+
+// noteContainerEventWritten tells an adapter that replays container events that
+// one reached the controller socket, so its replay watermark only moves past
+// events that really left the agent.
+func (c *Client) noteContainerEventWritten(data json.RawMessage) {
+	if obs, ok := c.adapter.(adapter.ContainerEventDeliveryObserver); ok {
+		obs.ContainerEventDelivered(data)
 	}
 }
 
@@ -2757,7 +2853,7 @@ func (c *Client) startHealthServer() {
 			Version:       protocol.AgentVersion,
 			UptimeSeconds: time.Since(c.startTime).Seconds(),
 			Docker:        "unknown",
-			Controller:    currentControllerState(c.metrics.ControllerConnected()),
+			Controller:    connectionState(c.metrics.ControllerConnected()),
 		})
 	})
 	readiness := func(w http.ResponseWriter, r *http.Request) {
@@ -2778,8 +2874,8 @@ func (c *Client) startHealthServer() {
 			Mode:          "edge",
 			Version:       protocol.AgentVersion,
 			UptimeSeconds: time.Since(c.startTime).Seconds(),
-			Docker:        currentDockerState(dockerConnected),
-			Controller:    currentControllerState(controllerConnected),
+			Docker:        connectionState(dockerConnected),
+			Controller:    connectionState(controllerConnected),
 		})
 	}
 	mux.HandleFunc("GET /ready", readiness)
@@ -2793,12 +2889,7 @@ func (c *Client) startHealthServer() {
 			c.metrics.SetAuditState(stats.Records, stats.Capacity, stats.SinkEnabled)
 		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "# HELP portwing_build_info Portwing agent build metadata.\n")
-		fmt.Fprintf(&b, "# TYPE portwing_build_info gauge\n")
-		fmt.Fprintf(&b, "portwing_build_info{version=\"%s\"} 1\n", metrics.EscapeLabelValue(protocol.AgentVersion))
-		fmt.Fprintf(&b, "# HELP portwing_uptime_seconds Seconds since the agent started.\n")
-		fmt.Fprintf(&b, "# TYPE portwing_uptime_seconds gauge\n")
-		fmt.Fprintf(&b, "portwing_uptime_seconds %g\n", time.Since(c.startTime).Seconds())
+		metrics.WriteProcessPrometheus(&b, protocol.AgentVersion, c.startTime)
 		// The host series need the real collector's concrete type, which
 		// production always holds. A test-injected fake leaves them out, the
 		// same absence a nil collector produced before.
@@ -2918,6 +3009,12 @@ func (d *deadlineResponseWriter) Flush() {
 	_ = d.rc.Flush()
 }
 
+// FlushError is Flush that reports the failure, for http.ResponseController.
+func (d *deadlineResponseWriter) FlushError() error {
+	d.arm()
+	return d.rc.Flush()
+}
+
 // Unwrap supports http.ResponseController.
 func (d *deadlineResponseWriter) Unwrap() http.ResponseWriter { return d.ResponseWriter }
 
@@ -2983,14 +3080,7 @@ func (c *Client) dockerReady(ctx context.Context) bool {
 	return c.readiness.Check(ctx, c.dockerClient.Ping) == nil
 }
 
-func currentDockerState(connected bool) string {
-	if connected {
-		return "connected"
-	}
-	return "disconnected"
-}
-
-func currentControllerState(connected bool) string {
+func connectionState(connected bool) string {
 	if connected {
 		return "connected"
 	}

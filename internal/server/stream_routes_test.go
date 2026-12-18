@@ -14,7 +14,7 @@ import (
 	"github.com/codeswhat/portwing/internal/docker"
 )
 
-func newStreamRouteServer(t *testing.T, upstream http.HandlerFunc, timeout, streams int) (*Server, *httptest.Server) {
+func newStreamRouteServer(t testing.TB, upstream http.HandlerFunc, timeout, streams int) (*Server, *httptest.Server) {
 	t.Helper()
 	path, cleanup := shortSocketPath(t)
 	listener := newUnixListener(t, path)
@@ -123,7 +123,7 @@ func (r *streamReadSequence) Read(p []byte) (int, error) {
 func TestStreamStopsAfterWriteFailure(t *testing.T) {
 	body := &streamReadSequence{}
 	s := &Server{}
-	if err := s.streamResponse(streamFailureWriter{httptest.NewRecorder()}, body); !errors.Is(err, io.ErrClosedPipe) {
+	if err := s.streamResponse(streamFailureWriter{httptest.NewRecorder()}, body, make([]byte, 32*1024)); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("write failure = %v", err)
 	}
 	if body.reads != 1 {
@@ -136,7 +136,7 @@ func TestStreamReadErrorTerminatesHTTPResponse(t *testing.T) {
 		t.Run(readErr.Error(), func(t *testing.T) {
 			s := &Server{}
 			ts := httptest.NewServer(RecoveryMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if err := s.streamResponse(w, &streamReadSequence{err: readErr}); err != nil {
+				if err := s.streamResponse(w, &streamReadSequence{err: readErr}, make([]byte, 32*1024)); err != nil {
 					panic(http.ErrAbortHandler)
 				}
 			})))
@@ -240,7 +240,7 @@ func (streamShortWriter) Write(p []byte) (int, error) { return len(p) - 1, nil }
 
 func TestStreamStopsAfterShortWrite(t *testing.T) {
 	body := &streamReadSequence{}
-	if err := (&Server{}).streamResponse(streamShortWriter{httptest.NewRecorder()}, body); !errors.Is(err, io.ErrShortWrite) {
+	if err := (&Server{}).streamResponse(streamShortWriter{httptest.NewRecorder()}, body, make([]byte, 32*1024)); !errors.Is(err, io.ErrShortWrite) {
 		t.Fatalf("short write = %v", err)
 	}
 	if body.reads != 1 {

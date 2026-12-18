@@ -58,10 +58,6 @@ func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request) {
 	audit.ServeExportHTTP(w, r, s.auditor, exportMetrics)
 }
 
-func auditResetCursor(stats audit.Stats) uint64 {
-	return audit.ResetCursor(stats)
-}
-
 func (s *Server) setAuditMetrics(stats audit.Stats) {
 	if s.metrics != nil {
 		s.metrics.SetAuditState(stats.Records, stats.Capacity, stats.SinkEnabled)

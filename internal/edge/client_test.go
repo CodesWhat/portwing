@@ -2405,47 +2405,6 @@ func TestConnectWelcomePollIntervalZeroNotOverridden(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Run — exponential backoff capping (line 196-199)
-// ---------------------------------------------------------------------------
-
-// TestRunBackoffCaps confirms the `delay *= 2` and `delay > maxDelay` cap:
-// Run must not block forever when delays are capped to maxDelay. This is
-// exercised implicitly by TestRunReconnectsAfterNonFatalError but we add an
-// explicit small-delay test to confirm the cap logic is hit.
-func TestRunBackoffCaps(t *testing.T) {
-	t.Parallel()
-
-	// Use a 503 server so dials complete quickly without TCP timeout.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-	}))
-	t.Cleanup(srv.Close)
-
-	addr := freeAddr(t)
-	cfg := &config.Config{
-		DrydockURL:        srv.URL,
-		HeartbeatInterval: 30,
-		WelcomeTimeout:    5,
-		ReconnectDelay:    5,  // non-zero so no tight loop
-		MaxReconnectDelay: 10, // larger cap
-		DDPollInterval:    300,
-		BindAddress:       "127.0.0.1",
-		Port:              portFrom(addr),
-		SkipDFCollection:  true,
-	}
-	c := newWireClient(t, cfg)
-
-	// Short ctx: expires before the reconnect wait fires.
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-
-	err := c.Run(ctx)
-	if errors.Is(err, errFatal) {
-		t.Errorf("Run returned errFatal on connection refused: %v", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // writePump — pollInterval <= 0 defaults to cfg.DDPollInterval (line 673-675)
 // ---------------------------------------------------------------------------
 
@@ -2730,52 +2689,6 @@ func TestRunReconnectWaitCtxDone(t *testing.T) {
 	}
 	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
 		t.Errorf("Run returned %v, want context error", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Run — delay capping: delay *= 2 exceeds maxDelay (line 197-199)
-// ---------------------------------------------------------------------------
-
-// TestRunDelayCapping covers line 197-199: after the first failed connection,
-// delay doubles and exceeds maxDelay, which is then capped.
-// ReconnectDelay=2, MaxReconnectDelay=1: delay=2s, but maxDelay=1s.
-// First fail: wait jitteredDuration(2s)≈1.5-2.5s, then delay*=2=4s, 4s>1s → cap to 1s. ✓
-// Use ctx timeout just past the first reconnect wait so the cap fires before exit.
-func TestRunDelayCapping(t *testing.T) {
-	t.Parallel()
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-	}))
-	t.Cleanup(srv.Close)
-
-	addr := freeAddr(t)
-	cfg := &config.Config{
-		DrydockURL:        srv.URL,
-		HeartbeatInterval: 30,
-		WelcomeTimeout:    5,
-		ReconnectDelay:    2, // 2s initial delay
-		MaxReconnectDelay: 1, // 1s cap → delay*2=4s > 1s triggers cap
-		DDPollInterval:    300,
-		BindAddress:       "127.0.0.1",
-		Port:              portFrom(addr),
-		SkipDFCollection:  true,
-	}
-	c := newWireClient(t, cfg)
-
-	// Context must live through:
-	//   1) first 503 dial (fast)
-	//   2) first reconnect wait (jitteredDuration(2s) ≈ 1.5–2.5s)
-	//   3) delay*=2=4s, cap to 1s (instant)
-	// Then ctx expires after a total of ~4s (well above worst case 2.5s wait).
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-
-	err := c.Run(ctx)
-	// Any ctx error is fine — cap branch ran (no panic/fatal).
-	if errors.Is(err, errFatal) {
-		t.Errorf("Run returned errFatal: %v", err)
 	}
 }
 

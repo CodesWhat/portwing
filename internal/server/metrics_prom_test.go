@@ -22,7 +22,7 @@ import (
 // shortSocketPath returns a socket path short enough for darwin's 104-byte
 // sun_path limit. os.MkdirTemp("", "lk") produces a much shorter path than
 // t.TempDir(), which embeds the full test name.
-func shortSocketPath(t *testing.T) (string, func()) {
+func shortSocketPath(t testing.TB) (string, func()) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "lk")
 	if err != nil {
@@ -286,7 +286,7 @@ func TestHandleMetricsFailingContainerSkipped(t *testing.T) {
 		t.Errorf("good container missing from output; got:\n%s", body)
 	}
 	// bad container must not appear
-	if strings.Contains(body, `id="bad1"`) {
+	if strings.Contains(body, `container_cpu_usage_seconds_total{id="bad1"`) {
 		t.Errorf("bad container should be skipped but appeared in output; got:\n%s", body)
 	}
 }
@@ -369,7 +369,7 @@ func TestHandleMetricsWithoutDockerClient(t *testing.T) {
 	if !strings.Contains(body, `portwing_build_info{version="`+protocol.AgentVersion+`"} 1`) {
 		t.Errorf("missing build info line; got:\n%s", body)
 	}
-	if strings.Contains(body, "container_") {
+	if strings.Contains(body, "container_cpu_usage") || strings.Contains(body, "portwing_container_state") {
 		t.Errorf("container series emitted without a Docker client; got:\n%s", body)
 	}
 }

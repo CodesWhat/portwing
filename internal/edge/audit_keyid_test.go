@@ -10,6 +10,7 @@ import (
 
 	"context"
 	"errors"
+	"fmt"
 	"github.com/codeswhat/portwing/internal/docker"
 	"testing"
 
@@ -141,5 +142,38 @@ func TestEdgeComposeCancelledAudits(t *testing.T) {
 	recs := recordsOfEvent(logger, audit.EventComposeOp)
 	if len(recs) != 1 || recs[0].Outcome != audit.OutcomeCancelled {
 		t.Fatalf("compose_op records = %+v, want one with outcome %q", recs, audit.OutcomeCancelled)
+	}
+}
+
+// The edge compose_op record carries the stack directory the operation ran
+// against next to the caller's stack label.
+func TestEdgeComposeAuditsStackDir(t *testing.T) {
+	t.Parallel()
+	c, logger, _ := newAuditedTestClient(t)
+	c.compose = cancelledCompose{}
+
+	for i, req := range []docker.ComposeRequest{
+		{Operation: "down", StackName: "scratch-test", StackDir: "prod-db"},
+		{Operation: "up", StackName: "app"},
+	} {
+		body, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.handleRequest(context.Background(), protocol.RequestMessage{
+			RequestID: fmt.Sprintf("compose-dir-%d", i), Method: http.MethodPost, Path: "/_portwing/compose", Body: body,
+		})
+	}
+
+	recs := recordsOfEvent(logger, audit.EventComposeOp) // newest first
+	if len(recs) != 2 {
+		t.Fatalf("compose_op records = %+v, want 2", recs)
+	}
+	recs[0], recs[1] = recs[1], recs[0]
+	if recs[0].Stack != "scratch-test" || recs[0].StackDir != "prod-db" {
+		t.Fatalf("record = %+v, want stack scratch-test and stack_dir prod-db", recs[0])
+	}
+	if recs[1].Stack != "app" || recs[1].StackDir != "app" {
+		t.Fatalf("record = %+v, want stack app and stack_dir app", recs[1])
 	}
 }

@@ -241,6 +241,13 @@ func (e *Enroller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A spent endpoint answers 401 before it reads or decodes the body, so a
+	// malformed or oversized body can't tell a prober anything about its state.
+	if !e.Armed() {
+		e.refuseSpent(w, e.actorFor(r))
+		return
+	}
+
 	bodyConsumed := false
 	rc := http.NewResponseController(w)
 	if err := rc.SetReadDeadline(time.Now().Add(enrollmentBodyReadDeadline)); err != nil {
@@ -269,20 +276,14 @@ func (e *Enroller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	bodyConsumed = true
 
-	actor := remoteHost(r)
-	if e.ActorResolver != nil {
-		actor = e.ActorResolver(r)
-	}
+	actor := e.actorFor(r)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	// Refuse if token already burned.
+	// Refuse if the token was burned by a request that raced this one.
 	if e.burned || !e.tokenAvailable {
-		slog.Warn("enrollment attempt after token burned", "actor", actor)
-		e.deny(EnrollDenySpent)
-		e.notify(actor, "", "denied")
-		http.Error(w, "enrollment token already used", http.StatusUnauthorized)
+		e.refuseSpent(w, actor)
 		return
 	}
 
@@ -361,6 +362,21 @@ func (e *Enroller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		KeyID:   keyID,
 		Comment: comment,
 	})
+}
+
+func (e *Enroller) actorFor(r *http.Request) string {
+	if e.ActorResolver != nil {
+		return e.ActorResolver(r)
+	}
+	return remoteHost(r)
+}
+
+// refuseSpent records and answers an attempt against a spent endpoint.
+func (e *Enroller) refuseSpent(w http.ResponseWriter, actor string) {
+	slog.Warn("enrollment attempt after token burned", "actor", actor)
+	e.deny(EnrollDenySpent)
+	e.notify(actor, "", "denied")
+	http.Error(w, "enrollment token already used", http.StatusUnauthorized)
 }
 
 func writeEnrollmentDecodeError(w http.ResponseWriter, err error) {

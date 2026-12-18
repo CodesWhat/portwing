@@ -202,8 +202,16 @@ func HasSignature(h http.Header) bool {
 //
 //	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 func CanonicalMessage(method, target, bodyHashHex string, timestampUnix int64, nonce string) []byte {
-	return []byte(fmt.Sprintf("%s\n%s\n%s\n%d\n%s",
-		method, target, bodyHashHex, timestampUnix, nonce))
+	msg := make([]byte, 0, len(method)+len(target)+len(bodyHashHex)+len(nonce)+24)
+	msg = append(msg, method...)
+	msg = append(msg, '\n')
+	msg = append(msg, target...)
+	msg = append(msg, '\n')
+	msg = append(msg, bodyHashHex...)
+	msg = append(msg, '\n')
+	msg = strconv.AppendInt(msg, timestampUnix, 10)
+	msg = append(msg, '\n')
+	return append(msg, nonce...)
 }
 
 // CanonicalMessageV3 constructs the version 3 canonical byte string. It is the
@@ -215,8 +223,20 @@ func CanonicalMessage(method, target, bodyHashHex string, timestampUnix int64, n
 //
 // target is the same query-inclusive form version 2 uses.
 func CanonicalMessageV3(agentID, method, target, bodyHashHex string, timestampUnix int64, nonce string) []byte {
-	return []byte(fmt.Sprintf("%s\n%s\n%s\n%s\n%s\n%d\n%s",
-		signatureV3Domain, agentID, method, target, bodyHashHex, timestampUnix, nonce))
+	msg := make([]byte, 0, len(signatureV3Domain)+len(agentID)+len(method)+len(target)+len(bodyHashHex)+len(nonce)+26)
+	msg = append(msg, signatureV3Domain...)
+	msg = append(msg, '\n')
+	msg = append(msg, agentID...)
+	msg = append(msg, '\n')
+	msg = append(msg, method...)
+	msg = append(msg, '\n')
+	msg = append(msg, target...)
+	msg = append(msg, '\n')
+	msg = append(msg, bodyHashHex...)
+	msg = append(msg, '\n')
+	msg = strconv.AppendInt(msg, timestampUnix, 10)
+	msg = append(msg, '\n')
+	return append(msg, nonce...)
 }
 
 // CanonicalRequestTarget returns the exact origin-form target covered by a
@@ -249,6 +269,9 @@ func BodyHashHex(b []byte) string {
 // VerifyResult describes a successfully verified request.
 type VerifyResult struct {
 	KeyID string
+	// Role is the key's role (RoleFull or RoleReadonly), as loaded at the time
+	// the request verified.
+	Role string
 	// Version is the signature version used: 1 (legacy), 2 or 3.
 	Version int
 	// NewlyLocked is true when this request locked the key to version 3.
@@ -510,8 +533,10 @@ func VerifyRequestDetailed(
 
 	// Record the nonce after successful verification. Add is the
 	// authoritative atomic check-and-set: if two copies of the same request
-	// race past the Seen() pre-check above, only one wins here.
-	if err := lru.Add(nonceHeader); err != nil {
+	// race past the Seen() pre-check above, only one wins here. Capacity is
+	// counted per key, so a key that fills its own share, whatever its role,
+	// cannot make another key's requests fail.
+	if err := lru.Add(kidHeader, nonceHeader); err != nil {
 		return VerifyResult{}, err
 	}
 	// Record the high-water mark. A timestamp ahead of the clock is written
@@ -520,7 +545,7 @@ func VerifyRequestDetailed(
 	// writes back off for replayMarksRetryAfter.
 	lru.marks.record(kidHeader, tsUnix, now.Unix())
 
-	res := VerifyResult{KeyID: kidHeader, Version: version}
+	res := VerifyResult{KeyID: kidHeader, Role: key.EffectiveRole(), Version: version}
 	if version == 3 && policy.Locks != nil {
 		res.NewlyLocked, res.LockErr = policy.Locks.Lock(kidHeader, timeNow())
 	}

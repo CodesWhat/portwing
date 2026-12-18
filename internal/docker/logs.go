@@ -11,6 +11,8 @@ import (
 	"mime"
 	"strconv"
 	"strings"
+
+	"github.com/codeswhat/portwing/internal/pool"
 )
 
 // maxLogFrameSize bounds the allocation used to decode one multiplexed frame.
@@ -84,6 +86,8 @@ const (
 
 // DecodeContainerLogStream decodes either raw TTY logs or Docker's
 // multiplexed log format and calls emit for each payload in stream order.
+// The payload passed to emit aliases a reused buffer (pooled for raw streams)
+// and is valid only until emit returns. Callers that keep it must copy it.
 func DecodeContainerLogStream(r io.Reader, emit func(ContainerLogStream, []byte) error) error {
 	format := logFormatAuto
 	if source, ok := r.(logFormatSource); ok {
@@ -104,7 +108,9 @@ func DecodeContainerLogStream(r io.Reader, emit func(ContainerLogStream, []byte)
 		}
 	}
 
-	buffer := make([]byte, 32<<10)
+	// emit's payload is only valid during the call, so the buffer can be pooled.
+	buffer := pool.GetStreamBuffer()
+	defer pool.PutStreamBuffer(buffer)
 	for {
 		n, err := br.Read(buffer)
 		if n > 0 {
@@ -148,6 +154,11 @@ func looksMultiplexed(b []byte) bool {
 
 func decodeMultiplexedLogStream(r io.Reader, emit func(ContainerLogStream, []byte) error) error {
 	hdr := make([]byte, 8)
+	// One payload buffer serves every frame. emit's payload is only valid
+	// until it returns (see DecodeContainerLogStream), so the next frame can
+	// overwrite it. It grows to the largest frame seen, capped at
+	// maxLogFrameSize.
+	var buffer []byte
 	for {
 		if _, err := io.ReadFull(r, hdr); err != nil {
 			if errors.Is(err, io.EOF) {
@@ -166,7 +177,10 @@ func decodeMultiplexedLogStream(r io.Reader, emit func(ContainerLogStream, []byt
 			stream = ContainerLogStderr
 		}
 		chunkSize := min(size, maxLogFrameSize)
-		buffer := make([]byte, chunkSize)
+		if cap(buffer) < int(chunkSize) {
+			buffer = make([]byte, chunkSize)
+		}
+		buffer = buffer[:chunkSize]
 		for remaining := size; remaining > 0; {
 			partSize := min(remaining, chunkSize)
 			payload := buffer[:partSize]

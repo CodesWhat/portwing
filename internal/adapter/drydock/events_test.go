@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -40,6 +41,24 @@ func TestContainerEventFromDocker(t *testing.T) {
 			event:  containerEvent("die", "abc", map[string]string{"name": "web", "exitCode": "137"}),
 			wantOK: true,
 			want:   protocol.DDContainerEventMessage{ContainerID: "abc", Name: "web", Action: "die", ExitCode: intPtr(137), Time: 1700000000123},
+		},
+		{
+			name:   "die with restarting true passes through unchanged",
+			event:  containerEvent("die", "abc", map[string]string{"name": "web", "exitCode": "1", "restarting": "true"}),
+			wantOK: true,
+			want:   protocol.DDContainerEventMessage{ContainerID: "abc", Name: "web", Action: "die", ExitCode: intPtr(1), ActorAttributes: map[string]string{"restarting": "true"}, Time: 1700000000123},
+		},
+		{
+			name:   "die with restarting false passes through unchanged",
+			event:  containerEvent("die", "abc", map[string]string{"name": "web", "exitCode": "0", "restarting": "false"}),
+			wantOK: true,
+			want:   protocol.DDContainerEventMessage{ContainerID: "abc", Name: "web", Action: "die", ExitCode: intPtr(0), ActorAttributes: map[string]string{"restarting": "false"}, Time: 1700000000123},
+		},
+		{
+			name:   "restarting on a non-die action is not forwarded",
+			event:  containerEvent("stop", "abc", map[string]string{"name": "web", "restarting": "true"}),
+			wantOK: true,
+			want:   protocol.DDContainerEventMessage{ContainerID: "abc", Name: "web", Action: "stop", Time: 1700000000123},
 		},
 		{
 			name:   "die without exit code",
@@ -128,8 +147,19 @@ func TestContainerEventFromDocker(t *testing.T) {
 			if ok != tt.wantOK {
 				t.Fatalf("ok = %v, want %v", ok, tt.wantOK)
 			}
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Fatalf("message = %+v, want %+v", got, tt.want)
+			want := tt.want
+			if tt.wantOK {
+				// Every forwarded event is stamped with its identity; the
+				// dedicated tests below pin the exact strings.
+				nano := tt.event.TimeNano
+				if nano == 0 {
+					nano = tt.event.Time * 1e9
+				}
+				want.TimeNano = strconv.FormatInt(nano, 10)
+				want.DedupeKey = want.ContainerID + ":" + want.TimeNano + ":" + want.Action
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("message = %+v, want %+v", got, want)
 			}
 		})
 	}
@@ -142,7 +172,7 @@ func TestContainerEventMessageJSONShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"containerId":"abc","name":"web","action":"die","exitCode":137,"time":1700000000123}`
+	const want = `{"containerId":"abc","name":"web","action":"die","exitCode":137,"time":1700000000123,"timeNano":"1700000000123456789","dedupeKey":"abc:1700000000123456789:die"}`
 	if string(raw) != want {
 		t.Fatalf("json = %s, want %s", raw, want)
 	}
@@ -247,7 +277,7 @@ func TestOnDockerEventFilterParityWithInventory(t *testing.T) {
 func TestOnDockerEventStandardBroadcastsSSE(t *testing.T) {
 	t.Parallel()
 	a := NewAdapter(nil, "agent", AgentInfo{})
-	client := &SSEClient{id: "c1", events: make(chan []byte, 4)}
+	client := &SSEClient{id: "c1", events: make(chan sseFrame, 4)}
 	a.sse.mu.Lock()
 	a.sse.clients[client.id] = client
 	a.sse.mu.Unlock()
@@ -255,7 +285,8 @@ func TestOnDockerEventStandardBroadcastsSSE(t *testing.T) {
 	a.OnDockerEvent(context.Background(), nil, containerEvent("oom", "abc", map[string]string{"name": "web"}))
 
 	select {
-	case raw := <-client.events:
+	case frame := <-client.events:
+		raw := frame.data
 		var got struct {
 			Type string                           `json:"type"`
 			Data protocol.DDContainerEventMessage `json:"data"`
@@ -280,8 +311,8 @@ func TestBroadcastContainerEventNeverBlocks(t *testing.T) {
 	b.BroadcastContainerEvent(msg)
 
 	// Slow consumer with a full buffer: drops instead of blocking.
-	slow := &SSEClient{id: "slow", events: make(chan []byte, 1)}
-	slow.events <- []byte("occupied")
+	slow := &SSEClient{id: "slow", events: make(chan sseFrame, 1)}
+	slow.events <- sseFrame{data: []byte("occupied")}
 	b.mu.Lock()
 	b.clients[slow.id] = slow
 	b.mu.Unlock()
@@ -296,5 +327,40 @@ func TestBroadcastContainerEventNeverBlocks(t *testing.T) {
 	<-done
 	if got := len(slow.events); got != 1 {
 		t.Fatalf("slow client buffer = %d, want unchanged 1", got)
+	}
+}
+
+func TestContainerEventRestartingJSON(t *testing.T) {
+	t.Parallel()
+
+	with, ok := ContainerEventFromDocker(containerEvent("die", "abc", map[string]string{"name": "web", "restarting": "true"}))
+	if !ok {
+		t.Fatal("die not forwarded")
+	}
+	raw, err := json.Marshal(with)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	attrs, _ := got["actorAttributes"].(map[string]any)
+	if v, ok := attrs["restarting"].(string); !ok || v != "true" {
+		t.Fatalf("actorAttributes.restarting = %#v, want string \"true\"", attrs["restarting"])
+	}
+
+	without, _ := ContainerEventFromDocker(containerEvent("die", "abc", map[string]string{"name": "web"}))
+	raw, err = json.Marshal(without)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, present := func() (any, bool) {
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		v, ok := m["actorAttributes"]
+		return v, ok
+	}(); present {
+		t.Fatalf("actorAttributes present when daemon omitted restarting: %s", raw)
 	}
 }

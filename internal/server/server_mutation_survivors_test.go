@@ -8,11 +8,14 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/signal"
@@ -27,6 +30,7 @@ import (
 
 	"github.com/codeswhat/portwing/internal/adapter"
 	"github.com/codeswhat/portwing/internal/audit"
+	"github.com/codeswhat/portwing/internal/auth"
 	"github.com/codeswhat/portwing/internal/config"
 	"github.com/codeswhat/portwing/internal/docker"
 	"github.com/codeswhat/portwing/internal/metrics"
@@ -182,7 +186,7 @@ func TestCopyProxyBodyWritesOnlyRealBytes(t *testing.T) {
 
 	w := &recordingWriter{}
 	body := &scriptedReader{steps: []chunkStep{{"", nil}, {"abc", nil}, {"def", io.EOF}}}
-	if !copyProxyBody(w, body, nil) {
+	if !copyProxyBody(w, body, nil, make([]byte, 32)) {
 		t.Fatal("copyProxyBody = false, want true")
 	}
 	if got := strings.Join(w.writes, "|"); got != "abc|def" {
@@ -190,7 +194,7 @@ func TestCopyProxyBodyWritesOnlyRealBytes(t *testing.T) {
 	}
 
 	w = &recordingWriter{}
-	if !copyProxyBody(w, &scriptedReader{steps: []chunkStep{{"rest", io.EOF}}}, []byte("first")) {
+	if !copyProxyBody(w, &scriptedReader{steps: []chunkStep{{"rest", io.EOF}}}, []byte("first"), make([]byte, 32)) {
 		t.Fatal("copyProxyBody = false, want true")
 	}
 	if got := strings.Join(w.writes, "|"); got != "first|rest" {
@@ -202,7 +206,7 @@ func TestCopyProxyBodyStopsAtFirstFailedWrite(t *testing.T) {
 	t.Parallel()
 	w := &recordingWriter{failAt: 1}
 	body := &scriptedReader{steps: []chunkStep{{"abc", nil}, {"def", nil}, {"ghi", io.EOF}}}
-	if !copyProxyBody(w, body, nil) {
+	if !copyProxyBody(w, body, nil, make([]byte, 32)) {
 		t.Fatal("a failed client write is a dropped connection, not a daemon failure")
 	}
 	if len(w.writes) != 1 || body.reads != 1 {
@@ -214,7 +218,7 @@ func TestCopyProxyBodyReportsDaemonReadFailure(t *testing.T) {
 	t.Parallel()
 	w := &recordingWriter{}
 	body := &scriptedReader{steps: []chunkStep{{"abc", io.ErrUnexpectedEOF}}}
-	if copyProxyBody(w, body, nil) {
+	if copyProxyBody(w, body, nil, make([]byte, 32)) {
 		t.Fatal("copyProxyBody = true, want false for a daemon-side failure")
 	}
 	if got := strings.Join(w.writes, "|"); got != "abc" {
@@ -676,5 +680,377 @@ func TestPollContainersLogsTickNotifyFailure(t *testing.T) {
 	runPoll(t, a, ctx, cancel, func() bool { return logs.hasMessage("container refresh notify failed") })
 	if got := a.notifyCalls.Load(); got < 2 {
 		t.Fatalf("notify ran %d times, want the initial pass and at least one tick", got)
+	}
+}
+
+// The per-source share is a quarter of the pool, so a body one byte over it is
+// refused and one exactly at it is admitted, on both the pre-admission check and
+// the charge itself.
+func TestPreAuthBodyShareIsAQuarterOfThePool(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	const share = 2 * preAuthBodyGrant
+	rl.SetPreAuthBodyBudget(share * preAuthBodyShareDivisor)
+
+	if !rl.preAuthBodyFits(share) {
+		t.Fatal("a body of exactly the share must fit")
+	}
+	if rl.preAuthBodyFits(share + 1) {
+		t.Fatal("a body one byte over the share must not fit")
+	}
+	if c, ok := rl.beginPreAuthBody("203.0.113.7", share+1); ok {
+		c.release()
+		t.Fatal("a charge one byte over the share must be refused")
+	}
+	c, ok := rl.beginPreAuthBody("203.0.113.7", share)
+	if !ok {
+		t.Fatal("a charge of exactly the share must be admitted")
+	}
+	c.release()
+}
+
+// A zero-byte read is already covered by what a released charge holds (nothing),
+// so it passes the lock-free check on equality instead of reaching the locked
+// path that refuses a released charge.
+func TestPreAuthBodyReleasedChargeZeroReadPassesWithoutLock(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	rl.SetPreAuthBodyBudget(400)
+
+	c, ok := rl.beginPreAuthBody("203.0.113.8", 50)
+	if !ok {
+		t.Fatal("charge refused")
+	}
+	c.release()
+	if !c.grow(0) {
+		t.Fatal("a zero-byte read on a released charge must pass the lock-free check")
+	}
+}
+
+// A zero-length read from the body doesn't ask the pool for anything, so it
+// can't turn a clean EOF into a refusal on a released charge.
+func TestPreAuthBodyReaderZeroByteReadSkipsTheCharge(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	rl.SetPreAuthBodyBudget(400)
+
+	c, ok := rl.beginPreAuthBody("203.0.113.9", 50)
+	if !ok {
+		t.Fatal("charge refused")
+	}
+	c.release()
+	r := &preAuthBodyReader{rc: io.NopCloser(strings.NewReader("")), charge: c, read: 5}
+	n, err := r.Read(make([]byte, 8))
+	if n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("Read = (%d, %v), want (0, EOF)", n, err)
+	}
+}
+
+// TestOverflowWindowOpenKeepsWindowAtExactBoundary pins the overflow window
+// check in overflowWindowOpen. A window exactly rl.window old is still in
+// force, so the shared allowance keeps its start and its spent comparisons.
+// Only a strictly older window restarts.
+func TestOverflowWindowOpenKeepsWindowAtExactBoundary(t *testing.T) {
+	rl := NewRateLimiter()
+	start := time.Unix(1_700_000_000, 0)
+	rl.overflowStart = start
+	rl.overflowCompares = 3
+
+	if got := rl.overflowWindowOpen(start.Add(rl.window)); !got.Equal(start) || rl.overflowCompares != 3 {
+		t.Fatalf("window at exactly rl.window old restarted: start=%v compares=%d", got, rl.overflowCompares)
+	}
+
+	next := start.Add(rl.window + time.Nanosecond)
+	if got := rl.overflowWindowOpen(next); !got.Equal(next) || rl.overflowCompares != 0 {
+		t.Fatalf("window past rl.window did not restart: start=%v compares=%d", got, rl.overflowCompares)
+	}
+}
+
+// The one cold recovery comparison goes only to a tracked source that is at
+// its failure limit and has not used it. A source that is unknown, still under
+// the limit, or already holding the reservation gets nothing.
+func TestReserveRecoveryRefusesUnlessLockedAndUnused(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+
+	if _, ok := rl.reserveRecovery("203.0.113.1"); ok {
+		t.Fatal("an untracked source got a recovery comparison")
+	}
+
+	rl.recordAuthFailure("203.0.113.2")
+	if _, ok := rl.reserveRecovery("203.0.113.2"); ok {
+		t.Fatal("a source under the failure limit got a recovery comparison")
+	}
+
+	lockOut(rl, "203.0.113.3")
+	if _, ok := rl.reserveRecovery("203.0.113.3"); !ok {
+		t.Fatal("a locked-out source was refused its recovery comparison")
+	}
+	if _, ok := rl.reserveRecovery("203.0.113.3"); ok {
+		t.Fatal("a second recovery comparison was handed out in one window")
+	}
+}
+
+// Handing a reservation back works only for the window it was taken in, and
+// only for a source the limiter still tracks.
+func TestReleaseRecoveryNeedsTheMatchingWindow(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+
+	// An untracked source has nothing to release.
+	rl.releaseRecovery("203.0.113.9", time.Now())
+
+	const ip = "203.0.113.4"
+	lockOut(rl, ip)
+	window, ok := rl.reserveRecovery(ip)
+	if !ok {
+		t.Fatal("locked-out source was refused its recovery comparison")
+	}
+	rl.releaseRecovery(ip, window.Add(-time.Second))
+	if _, ok := rl.reserveRecovery(ip); ok {
+		t.Fatal("a reservation from another window released this window's")
+	}
+	rl.releaseRecovery(ip, window)
+	if _, ok := rl.reserveRecovery(ip); !ok {
+		t.Fatal("the matching window's release did not hand the reservation back")
+	}
+}
+
+// A signed request without a body is not charged to the pre-auth body pool,
+// however small the pool is. Only a request that carries a body is.
+func TestAuthMiddlewareBodylessSignedRequestTakesNoBodyCharge(t *testing.T) {
+	t.Parallel()
+	ed, priv := setupEd25519(t)
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	rl.SetPreAuthBodyBudget(4 * preAuthBodyShareDivisor)
+	var got atomic.Int64
+	h := rl.AuthMiddlewareWithEd25519(nil, ed, noAudit(t), nil, drainHandler(&got))
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "203.0.113.30:1"
+	signEd25519Request(t, req, nil, priv, time.Now().Unix(), freshNonce(t))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bodyless signed request: status %d, want 200", rec.Code)
+	}
+}
+
+// A source takes the shared overflow allowance only when it is untracked and
+// the table is full. An untracked source with room to be tracked, and a tracked
+// source in a full table, are both handled on their own entry.
+func TestReserveLockedComparisonOverflowNeedsUntrackedAndFullTable(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	rl.maxIPs = 2
+
+	c, ok := rl.reserveLockedComparison("203.0.113.1")
+	if !ok || c.held || c.overflow {
+		t.Fatalf("untracked source with room in the table: got %+v ok=%v, want no reservation", c, ok)
+	}
+
+	lockOut(rl, "203.0.113.2")
+	rl.recordAuthFailure("203.0.113.3")
+	c, ok = rl.reserveLockedComparison("203.0.113.2")
+	if !ok || !c.held || c.overflow || c.key == "" {
+		t.Fatalf("tracked locked source in a full table: got %+v ok=%v, want its own reservation", c, ok)
+	}
+	if rl.overflowCompares != 0 {
+		t.Fatalf("tracked source drew from the shared overflow allowance: %d", rl.overflowCompares)
+	}
+}
+
+// A SIGHUP that removes a rotation root applies the new key set even when the
+// pruned rotation state can't be written, and logs that distinctly from a
+// failed reload. Not parallel: it swaps the default logger and signals the
+// process.
+func TestSIGHUPLogsRotationStatePersistFailure(t *testing.T) {
+	logs := installAttrLogCapture(t)
+
+	oldPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "authorized_keys")
+	if err := os.WriteFile(keyPath, []byte(auth.AuthorizedKeyLine(oldPub, "controller")+"\n"+auth.AuthorizedKeyLine(otherPub, "independent")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rotDir := filepath.Join(t.TempDir(), "managed")
+	seed := auth.NewKeyRegistry(keyPath)
+	if err := seed.EnableRotation(rotDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.PrepareRotation(auth.KeyIDForPublicKey(oldPub), nextPub); err != nil {
+		t.Fatal(err)
+	}
+
+	client, stop := newStubDockerClient(t)
+	defer stop()
+	cfg := minimalConfig()
+	cfg.AuthorizedKeysFile = keyPath
+	cfg.KeyRotationDir = rotDir
+	s, err := NewServer(cfg, client, &stubServerAdapter{})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = s.Shutdown(ctx)
+	}()
+
+	// Drop the root and take the rotation directory away so the prune can't save.
+	if err := os.WriteFile(keyPath, []byte(auth.AuthorizedKeyLine(otherPub, "independent")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(rotDir, rotDir+"-offline"); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatalf("Kill SIGHUP: %v", err)
+	}
+	waitUntil(t, "the rotation state persist failure record", func() bool {
+		return logs.find("SIGHUP: authorized_keys reloaded but the rotation state was not saved", "keys=1")
+	})
+	if logs.find("SIGHUP: authorized_keys reload failed") {
+		t.Fatal("a persist failure was logged as a failed reload")
+	}
+}
+
+// ---- middleware.go: window comparisons at exact equality ----
+
+// ancientFailure is a failure time so far back that Sub saturates at the
+// maximum Duration. With a limiter window of that same maximum, the elapsed
+// time equals the window exactly, which is the one way to land on the
+// boundary without a clock hook. It is not the zero Time, so IsZero is false.
+var ancientFailure = time.Time{}.Add(time.Nanosecond)
+
+// boundaryLimiter returns a limiter whose window equals the saturated elapsed
+// time of ancientFailure, with a failure limit of 3.
+func boundaryLimiter(t *testing.T) *RateLimiter {
+	t.Helper()
+	rl := NewRateLimiter()
+	t.Cleanup(rl.Stop)
+	rl.mu.Lock()
+	rl.window = time.Duration(math.MaxInt64)
+	rl.maxFails = 3
+	rl.mu.Unlock()
+	return rl
+}
+
+// A stall entry whose elapsed time equals the window is still inside it, so
+// the stall budget stays spent and the count is not reset.
+func TestStallWindowBoundaryIsInclusive(t *testing.T) {
+	t.Parallel()
+	const ip = "203.0.113.50"
+	t.Run("recordStall keeps the window open at exactly the window", func(t *testing.T) {
+		t.Parallel()
+		rl := boundaryLimiter(t)
+		rl.mu.Lock()
+		rl.stalls[limiterKey(ip)] = &ipAttempts{count: rl.maxFails, firstFail: ancientFailure}
+		rl.mu.Unlock()
+		if !rl.recordStall(ip) {
+			t.Fatal("a source at its stall limit exactly at the window edge must still be over budget")
+		}
+	})
+	t.Run("stallBudgetSpent counts the window edge as inside", func(t *testing.T) {
+		t.Parallel()
+		rl := boundaryLimiter(t)
+		rl.mu.Lock()
+		rl.stalls[limiterKey(ip)] = &ipAttempts{count: rl.maxFails, firstFail: ancientFailure}
+		rl.mu.Unlock()
+		if !rl.stallBudgetSpent(ip) {
+			t.Fatal("stall budget must read as spent exactly at the window edge")
+		}
+	})
+}
+
+// A failure entry whose elapsed time equals the window is still inside it, so
+// the source stays locked out and its count is not reset.
+func TestAuthFailureWindowBoundaryIsInclusive(t *testing.T) {
+	t.Parallel()
+	const ip = "203.0.113.51"
+	locked := func(t *testing.T) *RateLimiter {
+		rl := boundaryLimiter(t)
+		rl.mu.Lock()
+		rl.attempts[limiterKey(ip)] = &ipAttempts{count: rl.maxFails, firstFail: ancientFailure}
+		rl.mu.Unlock()
+		return rl
+	}
+	t.Run("recordAuthFailure", func(t *testing.T) {
+		t.Parallel()
+		if !locked(t).recordAuthFailure(ip) {
+			t.Fatal("a locked-out source exactly at the window edge must stay locked out")
+		}
+	})
+	t.Run("lockedOut", func(t *testing.T) {
+		t.Parallel()
+		if !locked(t).lockedOut(ip) {
+			t.Fatal("lockedOut must hold exactly at the window edge")
+		}
+	})
+	t.Run("recoveryAvailable", func(t *testing.T) {
+		t.Parallel()
+		if !locked(t).recoveryAvailable(ip) {
+			t.Fatal("an unspent recovery must be offered exactly at the window edge")
+		}
+	})
+}
+
+// ---- middleware.go: grow after a concurrent charge ----
+
+// A grow that waited on the pool lock re-checks what the charge holds. If a
+// concurrent grow already covered the read, it returns without charging more.
+func TestPreAuthBodyChargeGrowRecheckAtExactHeld(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	c, ok := rl.beginPreAuthBody("203.0.113.52", 1<<20)
+	if !ok {
+		t.Fatal("setup: charge refused")
+	}
+	defer c.release()
+	read := c.held.Load() + 1
+	reservedBefore := func() int64 {
+		rl.bodyBudgetMu.Lock()
+		defer rl.bodyBudgetMu.Unlock()
+		return rl.bodyReserved
+	}
+
+	rl.bodyBudgetMu.Lock()
+	done := make(chan bool, 1)
+	go func() { done <- c.grow(read) }()
+	// Let grow pass its lock-free check and block on the pool lock.
+	time.Sleep(100 * time.Millisecond)
+	c.held.Store(read) // a concurrent grow covered exactly this read
+	before := rl.bodyReserved
+	rl.bodyBudgetMu.Unlock()
+
+	if !<-done {
+		t.Fatal("grow refused a read the charge already covers")
+	}
+	if got := c.held.Load(); got != read {
+		t.Fatalf("held = %d, want %d: grow charged again for a read already covered", got, read)
+	}
+	if got := reservedBefore(); got != before {
+		t.Fatalf("pool reserved = %d, want %d", got, before)
 	}
 }

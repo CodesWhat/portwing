@@ -207,6 +207,25 @@ func TestVerifyRequest_LegacyCompatibilityIsQueryFreeOnly(t *testing.T) {
 			t.Fatalf("expected legacy query signature rejection, got: %v", err)
 		}
 	})
+	t.Run("bare question mark is a query", func(t *testing.T) {
+		reg, lru, pub, priv := testSetup(t)
+		req := httptest.NewRequest(http.MethodGet, "/v1.44/info?", nil)
+		if !req.URL.ForceQuery || req.URL.RawQuery != "" {
+			t.Fatalf("test setup: ForceQuery=%v RawQuery=%q", req.URL.ForceQuery, req.URL.RawQuery)
+		}
+		// Signed over the bare path, the way a legacy signer would, so only
+		// the query rule can reject it.
+		ts, nonce := time.Now().Unix(), randomNonce(t)
+		msg := CanonicalMessage(req.Method, req.URL.Path, BodyHashHex(nil), ts, nonce)
+		keyID := KeyIDForPublicKey(pub)
+		req.Header.Set(HeaderKeyID, keyID)
+		req.Header.Set(HeaderTimestamp, strconv.FormatInt(ts, 10))
+		req.Header.Set(HeaderNonce, nonce)
+		req.Header.Set(HeaderSignature, base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, msg)))
+		if _, err := VerifyRequest(req, nil, reg, lru, 60); !errors.Is(err, ErrBadSignature) {
+			t.Fatalf("expected legacy rejection of a bare question mark, got: %v", err)
+		}
+	})
 }
 
 // copySignatureHeaders returns a request for target carrying the signature
@@ -659,7 +678,7 @@ func TestVerifyRequest_NonceRecordedAtCapacity(t *testing.T) {
 	// Fill to capacity with entries that are past their TTL, the state a
 	// busy agent sits in between cleanup ticks.
 	for i := 0; i < capacity; i++ {
-		if err := lru.Add(fmt.Sprintf("filler%d", i)); err != nil {
+		if err := lru.Add(KeyIDForPublicKey(pub), fmt.Sprintf("filler%d", i)); err != nil {
 			t.Fatalf("filler %d refused while filling the cache", i)
 		}
 	}
@@ -696,7 +715,7 @@ func TestVerifyRequestNonceCapacityReason(t *testing.T) {
 	lru := NewNonceLRU(1, 60)
 	lru.started = time.Time{} // these tests sign near now; the startup floor has its own tests
 	t.Cleanup(lru.Close)
-	_ = lru.Add("filler")
+	_ = lru.Add(KeyIDForPublicKey(pub), "filler")
 	req := httptest.NewRequest(http.MethodGet, "/ready", nil)
 	signRequest(t, req, nil, priv, pub, time.Now().Unix(), randomNonce(t))
 	_, err := VerifyRequest(req, nil, reg, lru, 60)
@@ -878,5 +897,77 @@ func TestVerifyRequest_ConcurrentReplay(t *testing.T) {
 
 	if got := accepted.Load(); got != 1 {
 		t.Fatalf("expected exactly 1 accepted request, got %d", got)
+	}
+}
+
+// TestVerifyRequest_ReadonlyKeyCannotFillNonceCacheForFullKey is the
+// nonce-cache half of keeping a stolen readonly key from denying service to
+// full-role keys. Every verified request records a nonce, including ones the
+// role gate then refuses, so a flood from one key must only exhaust that key's
+// own share of the cache.
+func TestVerifyRequest_ReadonlyKeyCannotFillNonceCacheForFullKey(t *testing.T) {
+	t.Parallel()
+
+	roPub, roPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullPub, fullPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := "role=readonly ed25519 " + base64.StdEncoding.EncodeToString(roPub) + " ro\n" +
+		"ed25519 " + base64.StdEncoding.EncodeToString(fullPub) + " full\n"
+	path := filepath.Join(t.TempDir(), "authorized_keys")
+	if err := os.WriteFile(path, []byte(keys), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg := NewKeyRegistry(path)
+	if err := reg.Load(); err != nil {
+		t.Fatal(err)
+	}
+
+	const capacity = 4
+	newLRU := func() *NonceLRU {
+		lru := NewNonceLRU(capacity, 60)
+		lru.started = time.Time{} // these tests sign near now; the startup floor has its own tests
+		t.Cleanup(lru.Close)
+		return lru
+	}
+	lru := newLRU()
+
+	verify := func(lru *NonceLRU, priv ed25519.PrivateKey, pub ed25519.PublicKey, nonce string) error {
+		req := httptest.NewRequest(http.MethodGet, "/_ping", nil)
+		signRequest(t, req, nil, priv, pub, time.Now().Unix(), nonce)
+		_, err := VerifyRequest(req, nil, reg, lru, 60)
+		return err
+	}
+
+	for i := 0; i < capacity; i++ {
+		if err := verify(lru, roPriv, roPub, randomNonce(t)); err != nil {
+			t.Fatalf("readonly request %d = %v, want nil", i, err)
+		}
+	}
+	if err := verify(lru, roPriv, roPub, randomNonce(t)); !errors.Is(err, ErrNonceCapacity) {
+		t.Fatalf("readonly request past its share = %v, want ErrNonceCapacity", err)
+	}
+	for i := 0; i < capacity; i++ {
+		if err := verify(lru, fullPriv, fullPub, randomNonce(t)); err != nil {
+			t.Fatalf("full-role request %d with the readonly key's share exhausted = %v, want nil", i, err)
+		}
+	}
+
+	// Replay protection is unchanged: the same nonce is refused for the same
+	// key, and for the other key's signature of it.
+	lru = newLRU()
+	replay := randomNonce(t)
+	if err := verify(lru, fullPriv, fullPub, replay); err != nil {
+		t.Fatalf("first use of nonce = %v, want nil", err)
+	}
+	if err := verify(lru, fullPriv, fullPub, replay); !errors.Is(err, ErrNonceReplay) {
+		t.Fatalf("same key replaying a nonce = %v, want ErrNonceReplay", err)
+	}
+	if err := verify(lru, roPriv, roPub, replay); !errors.Is(err, ErrNonceReplay) {
+		t.Fatalf("other key reusing a recorded nonce = %v, want ErrNonceReplay", err)
 	}
 }

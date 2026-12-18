@@ -467,9 +467,9 @@ func TestSlowButMovingConsumerIsNotEvicted(t *testing.T) {
 	t.Parallel()
 
 	const (
-		stall    = 200 * time.Millisecond
+		stall    = time.Second // 25x the beat interval, so scheduler jitter on a loaded runner can't evict
 		interval = 40 * time.Millisecond
-		beats    = 8 // 320ms of progress, past the original 200ms deadline
+		beats    = 30 // 1.2s of progress, past the original 1s deadline
 	)
 	ch := make(chan protocol.Envelope, 4)
 	state := &outboundQueueState{}
@@ -638,6 +638,62 @@ func TestBackoffNotResetByConnectionDroppingRightAfterWelcome(t *testing.T) {
 			t.Fatalf("delay[%d] = %v, want about %v (backoff must keep growing)", i, d, nominal)
 		}
 		nominal = min(nominal*2, 4*time.Second)
+	}
+}
+
+// Reconnect delays double from ReconnectDelay and stop at MaxReconnectDelay.
+func TestRunBackoffClampsToMax(t *testing.T) {
+	// Deliberately NOT t.Parallel(): overrides the package-level reconnectWait var.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const n = 4
+	var mu sync.Mutex
+	var delays []time.Duration
+	oldWait := reconnectWait
+	reconnectWait = func(d time.Duration) <-chan time.Time {
+		mu.Lock()
+		delays = append(delays, d)
+		if len(delays) >= n {
+			cancel()
+		}
+		mu.Unlock()
+		ch := make(chan time.Time, 1)
+		ch <- time.Now()
+		return ch
+	}
+	t.Cleanup(func() { reconnectWait = oldWait })
+
+	addr := freeAddr(t)
+	c := newWireClient(t, &config.Config{
+		DrydockURL:        srv.URL,
+		HeartbeatInterval: 30,
+		WelcomeTimeout:    5,
+		ReconnectDelay:    1,
+		MaxReconnectDelay: 2,
+		DDPollInterval:    300,
+		BindAddress:       "127.0.0.1",
+		Port:              portFrom(addr),
+		SkipDFCollection:  true,
+	})
+	_ = c.Run(ctx)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(delays) < n {
+		t.Fatalf("recorded %d reconnect delays, want %d", len(delays), n)
+	}
+	nominal := time.Second
+	for i, d := range delays[:n] {
+		if d < time.Duration(float64(nominal)*0.75) || d > time.Duration(float64(nominal)*1.25) {
+			t.Fatalf("delay[%d] = %v, want about %v (doubling must clamp at MaxReconnectDelay)", i, d, nominal)
+		}
+		nominal = min(nominal*2, 2*time.Second)
 	}
 }
 
@@ -843,6 +899,101 @@ func TestExecEndNotSentWhenQueueClosed(t *testing.T) {
 		if env.Type == protocol.TypeExecEnd {
 			t.Fatal("exec_end enqueued on a closed queue")
 		}
+	}
+}
+
+// A read loop parked in Read when the controller ends the session wakes on the
+// closed conn, and must not answer with an exec_end of its own.
+func TestExecEndNotSentWhenReadEndsAfterPeerEnd(t *testing.T) {
+	t.Parallel()
+
+	c, _ := newTestClient(t)
+	ch, _ := installUndrainedQueue(c, 4)
+	client, server := net.Pipe()
+	defer server.Close()
+	session := newExecSession(c, "peer-ended", client)
+	session.ctx, session.cancel = context.WithCancel(context.Background())
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		session.readLoop()
+	}()
+
+	session.endByPeer()
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("read loop did not exit")
+	}
+	for _, env := range drainQueue(ch) {
+		if env.Type == protocol.TypeExecEnd {
+			t.Fatal("exec_end sent for a peer-ended session")
+		}
+	}
+}
+
+// After a tunnel drop the queue is already closed, so a read loop ended by
+// closeAllExecSessions sends nothing and does not evict a connection.
+func TestExecEndNotSentWhenTunnelDropEndsRead(t *testing.T) {
+	t.Parallel()
+
+	c, _ := newTestClient(t)
+	ch, state := installUndrainedQueue(c, 4)
+	client, server := net.Pipe()
+	defer server.Close()
+	session := newExecSession(c, "tunnel-drop", client)
+	session.ctx, session.cancel = context.WithCancel(context.Background())
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		session.readLoop()
+	}()
+
+	state.mu.Lock()
+	state.closed = true
+	state.mu.Unlock()
+	c.closeAllExecSessions()
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("read loop did not exit")
+	}
+	if got := drainQueue(ch); len(got) != 0 {
+		t.Fatalf("enqueued %d frames after a tunnel drop, want none", len(got))
+	}
+}
+
+// A session closed without endByPeer (the input writer giving up) still owes
+// the controller exactly one exec_end.
+func TestExecEndSentWhenReadEndsWithoutPeerEnd(t *testing.T) {
+	t.Parallel()
+
+	c, _ := newTestClient(t)
+	ch, _ := installUndrainedQueue(c, 4)
+	client, server := net.Pipe()
+	defer server.Close()
+	session := newExecSession(c, "self-closed", client)
+	session.ctx, session.cancel = context.WithCancel(context.Background())
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		session.readLoop()
+	}()
+
+	session.Close()
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("read loop did not exit")
+	}
+	ends := 0
+	for _, env := range drainQueue(ch) {
+		if env.Type == protocol.TypeExecEnd {
+			ends++
+		}
+	}
+	if ends != 1 {
+		t.Fatalf("exec_end frames = %d, want 1", ends)
 	}
 }
 

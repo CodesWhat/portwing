@@ -36,6 +36,10 @@ func main() {
 	os.Exit(run(os.Args, os.Stdin, os.Stdout, os.Stderr))
 }
 
+// signalsReady fires once run() has registered its signal handlers. Tests use it
+// to avoid sending SIGTERM before the handler exists.
+var signalsReady = func() {}
+
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) >= 2 && args[1] == "healthcheck" {
 		if err := runHealthcheck(); err != nil {
@@ -105,12 +109,15 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// Select adapter.
 	a := selectAdapter(cfg, dockerClient)
 	slog.Info("adapter selected", "adapter", a.Name())
+	logDisabledCapabilities(cfg)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	signalsReady()
 
 	if cfg.IsEdgeMode() {
 		slog.Info("starting in edge mode", "url", applog.RedactURL(cfg.DrydockURL))
@@ -122,9 +129,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		defer auditClose()
 		edgeClient := edge.NewClient(cfg, dockerClient, a, auditor)
 		go func() {
-			<-sigCh
-			slog.Info("shutting down...")
-			cancel()
+			select {
+			case <-sigCh:
+				slog.Info("shutting down...")
+				cancel()
+			case <-ctx.Done():
+			}
 		}()
 		if err := edgeClient.Run(ctx); err != nil && ctx.Err() == nil {
 			slog.Error("edge client error", "error", applog.SanitizeURLError(err))
@@ -147,9 +157,15 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		shutdownDone := make(chan struct{})
 		go func() {
 			defer close(shutdownDone)
-			<-sigCh
-			slog.Info("shutting down...")
-			cancel()
+			// ctx is also cancelled when ListenAndServe fails below, so this
+			// goroutine still stops the server's background pollers and
+			// event stream instead of leaving them running.
+			select {
+			case <-sigCh:
+				slog.Info("shutting down...")
+				cancel()
+			case <-ctx.Done():
+			}
 			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer shutdownCancel()
 			if err := srv.Shutdown(shutdownCtx); err != nil {
@@ -158,6 +174,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}()
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("server error", "error", err)
+			// ListenAndServe starts the container poller and event stream
+			// before it binds, so a bind failure leaves them running. Stop
+			// them through the same Shutdown path and wait for it.
+			cancel()
+			<-shutdownDone
 			return 1
 		}
 		// A nil or ErrServerClosed result only happens once Shutdown has
@@ -192,10 +213,20 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  -V, --version   print the agent version")
 }
 
+// logDisabledCapabilities logs one INFO line naming the capabilities
+// DISABLE_EXEC and DISABLE_COMPOSE switched off, and nothing when none are.
+func logDisabledCapabilities(cfg *config.Config) {
+	if disabled := cfg.DisabledCapabilities(); len(disabled) > 0 {
+		slog.Info("capabilities disabled by configuration", "disabled", strings.Join(disabled, ","))
+	}
+}
+
 func selectAdapter(cfg *config.Config, dockerClient *docker.Client) adapter.Adapter {
 	info := drydock.AgentInfo{
 		LogLevel:     cfg.LogLevel,
 		PollInterval: (time.Duration(cfg.DDPollInterval) * time.Second).String(),
+
+		DisabledCapabilities: cfg.DisabledCapabilities(),
 	}
 	switch cfg.Adapter {
 	case "generic":

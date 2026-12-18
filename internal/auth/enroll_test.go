@@ -690,3 +690,54 @@ func TestAppendLockedLineSyncsParentForFirstLineInPrecreatedEmptyFile(t *testing
 		t.Fatalf("append to a non-empty file synced the parent; calls = %d", calls)
 	}
 }
+
+func TestEnroller_SpentEndpointRefusesBeforeReadingBody(t *testing.T) {
+	t.Parallel()
+	e, _, _ := setupEnroller(t, "secrettok")
+	_, b64 := genPubKeyB64(t)
+	first := httptest.NewRequest(http.MethodPost, "/api/portwing/enroll", enrollBody(t, "secrettok", b64))
+	if rec := httptest.NewRecorder(); func() int { e.ServeHTTP(rec, first); return rec.Code }() != http.StatusOK {
+		t.Fatal("first enroll should succeed")
+	}
+
+	for name, body := range map[string]string{
+		"malformed": "{not json",
+		"oversized": strings.Repeat("a", int(maxEnrollmentBodyBytes)+1),
+		"empty":     "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/portwing/enroll", strings.NewReader(body))
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401 from a spent endpoint, got %d", rec.Code)
+			}
+			if !strings.Contains(rec.Body.String(), "already used") {
+				t.Errorf("expected 'already used' in body, got: %s", rec.Body.String())
+			}
+		})
+	}
+}
+
+// A request that passes the early Armed check can still lose a race with a
+// concurrent burn while it reads its body; the locked check must refuse it.
+func TestEnroller_RefusesWhenBurnedWhileReadingBody(t *testing.T) {
+	t.Parallel()
+	e, _, _ := setupEnroller(t, "secrettok")
+	e.ActorResolver = func(*http.Request) string {
+		e.mu.Lock()
+		e.burned = true
+		e.mu.Unlock()
+		return "racer"
+	}
+	_, b64 := genPubKeyB64(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/portwing/enroll", enrollBody(t, "secrettok", b64))
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after a concurrent burn, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "already used") {
+		t.Errorf("expected 'already used' in body, got: %s", rec.Body.String())
+	}
+}

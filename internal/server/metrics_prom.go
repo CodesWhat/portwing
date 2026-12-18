@@ -3,10 +3,9 @@
 package server
 
 import (
-	"fmt"
+	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/codeswhat/portwing/internal/metrics"
 	"github.com/codeswhat/portwing/internal/protocol"
@@ -18,13 +17,7 @@ import (
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 
-	fmt.Fprintf(&b, "# HELP portwing_build_info Portwing agent build metadata.\n")
-	fmt.Fprintf(&b, "# TYPE portwing_build_info gauge\n")
-	fmt.Fprintf(&b, "portwing_build_info{version=\"%s\"} 1\n", metrics.EscapeLabelValue(protocol.AgentVersion))
-	fmt.Fprintf(&b, "# HELP portwing_uptime_seconds Seconds since the agent started.\n")
-	fmt.Fprintf(&b, "# TYPE portwing_uptime_seconds gauge\n")
-	fmt.Fprintf(&b, "portwing_uptime_seconds %g\n", time.Since(s.startTime).Seconds())
-
+	metrics.WriteProcessPrometheus(&b, protocol.AgentVersion, s.startTime)
 	metrics.WriteHostPrometheus(&b, s.collector)
 	metrics.WriteContainerPrometheus(r.Context(), &b, s.containerMetrics(), metrics.EscapeLabelValue)
 
@@ -37,7 +30,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = fmt.Fprint(w, b.String())
+	_, _ = io.WriteString(w, b.String())
 }
 
 // containerMetrics returns the process-wide container collector, building it

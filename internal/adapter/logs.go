@@ -3,10 +3,13 @@
 package adapter
 
 import (
+	"bufio"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
+	"time"
 
 	"github.com/codeswhat/portwing/internal/docker"
 )
@@ -36,10 +39,104 @@ type ContainerLogOptions struct {
 	Timestamps bool
 }
 
+const (
+	// logWriteBufferSize is how much decoded log text is gathered before it is
+	// written to the response. Docker emits roughly one frame per log line, so
+	// without it every 80-byte line cost its own write and flush.
+	logWriteBufferSize = 32 << 10
+
+	// logFollowFlushInterval bounds how long a follower waits for a line that
+	// is sitting in the buffer when the container goes quiet.
+	logFollowFlushInterval = 25 * time.Millisecond
+)
+
+// logResponseWriter batches decoded log payloads into larger response writes.
+// Follow streams add a ticker that flushes whatever is buffered, so a quiet
+// container's line still reaches the client within logFollowFlushInterval.
+type logResponseWriter struct {
+	mu      sync.Mutex
+	bw      *bufio.Writer
+	flusher http.Flusher
+	err     error
+	stop    chan struct{}
+	done    chan struct{}
+}
+
+func newLogResponseWriter(w http.ResponseWriter, follow bool) *logResponseWriter {
+	lw := &logResponseWriter{bw: bufio.NewWriterSize(w, logWriteBufferSize)}
+	lw.flusher, _ = w.(http.Flusher)
+	if follow {
+		lw.stop = make(chan struct{})
+		lw.done = make(chan struct{})
+		go lw.tick()
+	}
+	return lw
+}
+
+func (lw *logResponseWriter) tick() {
+	defer close(lw.done)
+	t := time.NewTicker(logFollowFlushInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-lw.stop:
+			return
+		case <-t.C:
+			lw.flush()
+		}
+	}
+}
+
+// write copies payload into the buffer, so the decoder may reuse it at once.
+func (lw *logResponseWriter) write(payload []byte) error {
+	lw.mu.Lock()
+	defer lw.mu.Unlock()
+	_, err := lw.bw.Write(payload)
+	return err
+}
+
+// flush pushes buffered bytes to the client. Only follow streams flush the
+// connection itself; a non-follow dump leaves that to net/http at handler end.
+func (lw *logResponseWriter) flush() {
+	lw.mu.Lock()
+	defer lw.mu.Unlock()
+	if lw.bw.Buffered() == 0 {
+		return
+	}
+	if err := lw.bw.Flush(); err != nil {
+		lw.err = err
+		return
+	}
+	if lw.flusher != nil && lw.stop != nil {
+		lw.flusher.Flush()
+	}
+}
+
+// close stops the ticker, if any, flushes what is left and returns the first
+// error writing to the client, or nil.
+func (lw *logResponseWriter) close() error {
+	if lw.stop != nil {
+		close(lw.stop)
+		<-lw.done
+	}
+	lw.flush()
+	lw.mu.Lock()
+	defer lw.mu.Unlock()
+	if lw.err != nil {
+		return lw.err
+	}
+	// A write error is sticky in bufio, so an error seen only by write (the
+	// buffer filled mid-stream) is still reported here.
+	_, err := lw.bw.Write(nil)
+	return err
+}
+
 // ServeContainerLogs serves an adapter's GET .../containers/{id}/logs. It
 // validates `tail`, gates follow-mode requests on the shared stream limit,
 // then streams the daemon's response through docker.DecodeContainerLogStream,
-// flushing after every payload so a follower sees lines as they arrive.
+// batching payloads into 32 KiB writes. A non-follow dump is written out when
+// the buffer fills and once at the end. A follow stream is also flushed every
+// 25 ms, so a follower sees a line from a quiet container promptly.
 //
 // The container ID comes from the request's "id" path value, so the route
 // pattern must name it.
@@ -85,24 +182,28 @@ func ServeContainerLogs(w http.ResponseWriter, r *http.Request, opts ContainerLo
 		w.Header().Set("Transfer-Encoding", "chunked")
 	}
 
-	flusher, canFlush := w.(http.Flusher)
-	var writeFailed bool
+	lw := newLogResponseWriter(w, follow)
 	err = docker.DecodeContainerLogStream(body, func(_ docker.ContainerLogStream, payload []byte) error {
-		if _, writeErr := w.Write(payload); writeErr != nil {
-			writeFailed = true
-			return writeErr
-		}
-		if canFlush {
-			flusher.Flush()
-		}
-		return nil
+		return lw.write(payload)
 	})
+	// Flush before any abort below, so the bytes read before a failure still
+	// reach the client as they did when every payload was written directly.
+	writeErr := lw.close()
+	writeFailed := writeErr != nil
+	if err == nil {
+		err = writeErr
+	}
 	if err != nil {
 		slog.Debug("log stream ended", "error", err)
 		// An upstream failure mid-body would otherwise end the response as a
 		// clean, shorter 200. Abort so the client sees a broken transfer. A
 		// client that went away or canceled needs nothing.
 		if !writeFailed && r.Context().Err() == nil {
+			// A non-follow close only fills net/http's own buffer, and an
+			// abort skips its normal completion, so push those bytes out.
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
 			panic(http.ErrAbortHandler)
 		}
 	}

@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"io"
@@ -12,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,6 +23,8 @@ import (
 	"github.com/codeswhat/portwing/internal/adapter"
 	"github.com/codeswhat/portwing/internal/adapter/drydock"
 	"github.com/codeswhat/portwing/internal/docker"
+	"github.com/codeswhat/portwing/internal/generic"
+	"github.com/codeswhat/portwing/internal/metrics"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
 
@@ -97,6 +102,9 @@ func TestInfoCapabilitiesMatchDrydockAckComposition(t *testing.T) {
 	if !slices.Equal(body.Capabilities, want) {
 		t.Fatalf("info capabilities=%v, want %v", body.Capabilities, want)
 	}
+	if !slices.Contains(body.Capabilities, protocol.CapEventReplay) {
+		t.Fatalf("info capabilities=%v missing %q", body.Capabilities, protocol.CapEventReplay)
+	}
 }
 
 type eventForwardingAdapter struct {
@@ -164,13 +172,147 @@ func TestForwardContainerEventsStandardMode(t *testing.T) {
 	}
 }
 
-func TestForwardContainerEventsSkipsAdapterWithoutSupport(t *testing.T) {
-	t.Parallel()
+// A generic-style adapter doesn't forward events, but the counter still moves
+// from agent start with no SSE client connected. Not parallel: the counters are
+// process-wide.
+func TestForwardContainerEventsCountsWithoutForwardingAdapter(t *testing.T) {
+	before := serverEventCount(t, "die")
+	ch := make(chan docker.DockerEvent, 2)
 	s := &Server{adapter: &stubServerAdapter{}, eventSubscribe: func(context.Context) (<-chan docker.DockerEvent, error) {
-		t.Error("subscribed for an adapter that does not forward events")
-		return nil, nil
+		return ch, nil
 	}}
-	s.forwardContainerEvents(context.Background())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.forwardContainerEvents(ctx)
+	}()
+
+	ch <- docker.DockerEvent{Action: "die"}
+	deadline := time.After(2 * time.Second)
+	for serverEventCount(t, "die") == before {
+		select {
+		case <-deadline:
+			t.Fatal("die counter did not move without a forwarding adapter")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("forwardContainerEvents did not stop on cancel")
+	}
+	if got := serverEventCount(t, "die") - before; got != 1 {
+		t.Fatalf("die counter moved by %d, want exactly 1", got)
+	}
+}
+
+// The generic adapter's SSE fan-out rides the one process-wide subscription:
+// one Docker subscribe, one counter increment, and the connected client still
+// sees the event. Not parallel: the counters are process-wide.
+func TestForwardContainerEventsFeedsGenericSSEFromSingleSubscription(t *testing.T) {
+	before := serverEventCount(t, "die")
+	ga := generic.New(nil, "test-agent")
+	mux := http.NewServeMux()
+	ga.RegisterRoutes(mux, func(h http.HandlerFunc) http.Handler { return h }, nil)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/api/v1/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	ch := make(chan docker.DockerEvent, 1)
+	var subscribes atomic.Int32
+	s := &Server{adapter: ga, eventSubscribe: func(context.Context) (<-chan docker.DockerEvent, error) {
+		subscribes.Add(1)
+		return ch, nil
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.forwardContainerEvents(ctx)
+	}()
+
+	// Publish drops events while no client is registered, and the response
+	// headers arrive before registration, so retry until a frame shows up.
+	lines := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			if strings.HasPrefix(sc.Text(), "data: ") {
+				lines <- sc.Text()
+				return
+			}
+		}
+	}()
+	var line string
+	sent := 0
+	for deadline := time.Now().Add(3 * time.Second); line == "" && time.Now().Before(deadline); {
+		select {
+		case ch <- docker.DockerEvent{Type: "container", Action: "die", Actor: docker.Actor{ID: "abc", Attributes: map[string]string{"name": "web"}}}:
+			sent++
+		default:
+		}
+		select {
+		case line = <-lines:
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if line == "" {
+		t.Fatal("SSE client never received the forwarded event")
+	}
+	if !strings.Contains(line, `"containerId":"abc"`) {
+		t.Fatalf("SSE frame = %s, want containerId abc", line)
+	}
+
+	cancel()
+	<-done
+	if got := subscribes.Load(); got != 1 {
+		t.Fatalf("Docker subscribed %d times, want 1", got)
+	}
+	// Each event is counted once, by the shared stream, not again by the
+	// SSE fan-out.
+	if got := int(serverEventCount(t, "die") - before); got < 1 || got > sent {
+		t.Fatalf("die counter moved by %d for %d event(s) sent, want each counted once", got, sent)
+	}
+}
+
+func TestForwardContainerEventsWithoutDockerClientReturns(t *testing.T) {
+	t.Parallel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		(&Server{adapter: &stubServerAdapter{}}).forwardContainerEvents(context.Background())
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("forwardContainerEvents blocked with no Docker client and no subscriber")
+	}
+}
+
+func serverEventCount(t *testing.T, event string) uint64 {
+	t.Helper()
+	var b strings.Builder
+	metrics.NewRegistry().WritePrometheus(&b, metrics.EscapeLabelValue)
+	prefix := `portwing_container_events_total{event="` + event + `"} `
+	for _, line := range strings.Split(b.String(), "\n") {
+		if rest, ok := strings.CutPrefix(line, prefix); ok {
+			n, err := strconv.ParseUint(rest, 10, 64)
+			if err != nil {
+				t.Fatalf("parse %q: %v", line, err)
+			}
+			return n
+		}
+	}
+	t.Fatalf("no %s series in metrics output", event)
+	return 0
 }
 
 func TestForwardContainerEventsDefaultsToDockerEventStream(t *testing.T) {

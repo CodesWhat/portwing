@@ -32,7 +32,7 @@ docker run -d --name portwing \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -e TOKEN="$TOKEN" \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.8.0
+  ghcr.io/codeswhat/portwing:1.9.0
 ```
 
 <Callout type="warn">
@@ -56,7 +56,7 @@ docker run -d --name portwing \
   -v /run/secrets/portwing-token:/run/secrets/portwing-token:ro \
   -e TOKEN_FILE=/run/secrets/portwing-token \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.8.0
+  ghcr.io/codeswhat/portwing:1.9.0
 ```
 
 This is appropriate for Docker secrets, Kubernetes secret volumes, or any orchestrator that can inject files but not env vars safely.
@@ -81,7 +81,7 @@ docker run -d --name portwing \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -e TOKEN_HASH="$HASH" \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.8.0
+  ghcr.io/codeswhat/portwing:1.9.0
 ```
 
 To keep the hash out of the environment entirely, write it to a file and use `TOKEN_HASH_FILE`:
@@ -116,7 +116,16 @@ timestamp could still verify. The cache doesn't survive a restart, so the agent
 refuses any request signed before it started (with one second of grace), which
 keeps a request the previous process accepted from being replayed once after
 the restart. That refusal is reported as `timestamp-skew`. A request signed
-after the agent came up verifies at once.
+after the agent came up passes this startup check when the controller's clock
+is level with or ahead of the agent's, though a persisted replay mark (below)
+can still refuse it: a controller that was 40 s ahead and is now level is
+refused for about 40 s after a restart. The check compares the signed timestamp with the
+agent's own start time, so a controller whose clock runs D seconds behind the
+agent, still inside `MAX_CLOCK_SKEW_SECONDS`, is refused with `timestamp-skew`
+for about D seconds after each agent restart, then recovers on its own. Those
+refusals count toward the source's failure budget, so a polling controller can
+see `429` and blocked enrollment from that address for up to a minute. Keep both
+hosts on NTP.
 
 That start-time check can't catch a request dated ahead of the agent's clock,
 so the agent also keeps a replay mark per key: the highest signed timestamp it
@@ -182,8 +191,61 @@ ed25519 AAAA... my-platform:prod
 The file format mirrors OpenSSH `authorized_keys`. Each non-blank, non-comment line is:
 
 ```text
-ed25519 <base64-public-key> [comment]
+[role=full|readonly] ed25519 <base64-public-key> [comment]
 ```
+
+#### Key roles (Standard mode)
+
+An optional `role=` option in front of the algorithm limits what a key can do.
+With no option the key has the `full` role, which is today's behavior. A
+`readonly` key is for MCP clients, scripts and monitors:
+
+```text
+role=readonly ed25519 AAAA... mcp-client
+```
+
+A `readonly` key is default-deny. It can send `GET` and `HEAD` requests to these
+routes, and nothing else. The Docker routes also work with a `/v1.xx` version prefix; the `/_portwing/*` routes and `/metrics` need their exact paths:
+
+- `/_ping`, `/version`, `/info`
+- `/containers/json`, and `/containers/{id}/json`, `/logs`, `/stats` and `/top`
+- `/images/json` and `/images/{name}/json`
+- `/networks`, `/networks/{id}`, `/volumes` and `/volumes/{name}`
+- `/events` and `/system/df`
+- `/_portwing/info`, `/_portwing/metrics`, `/_portwing/audit`, `/_portwing/audit/export` and `/metrics`
+
+A path with a `.` or `..` segment or an empty segment is refused, after
+percent-decoding, so `/networks/..%2Fcontainers%2Fabc%2Fjson` can't borrow the
+`/networks/{id}` match to reach another route. One trailing slash is
+exempt from the empty-segment check, so `GET /volumes/v1/` is still allowed;
+the path still has to match the list above.
+
+The one `POST` it can make is `/_portwing/mcp`, because the MCP tools are all
+reads. Everything else gets `403` with `code: "role_forbidden"`: every other
+method, `/containers/{id}/archive`, `/export` and `/changes`, `/images/{name}/get`
+and `/history`, exec and attach, compose, key rotation, `/build`, `/session`, the
+Drydock and generic adapter routes, and any unknown path.
+
+A `/containers/{id}/top` request that carries a `ps_args` query parameter is
+refused too, because Docker passes it to `ps` and `eww` prints every process's
+environment.
+
+Container and image inspect responses are returned with `Config.Env` (and an
+image's `ContainerConfig.Env`) replaced by an empty array, since environment
+values often hold secrets. If a response can't be rewritten, the request fails
+with `502` rather than returning it unredacted.
+
+The role is not secret-proof. By design a readonly key can still read container
+logs, `/events`, `/info` and `/system/df`, and the `Cmd`, `Entrypoint`, labels
+and mounts in inspect and list responses, plus the default `top` process list.
+Anything a container prints or puts on its command line is visible to it.
+
+An unknown role, a repeated or unknown option, a malformed option, or a `role=`
+written after the key (where it would be read as a comment) makes that
+line malformed, and the agent skips it like any other malformed line, so the key
+doesn't authenticate. The role is read on each load: change it and send `SIGHUP`.
+A key created by rotation keeps its root key's role. Roles apply to Standard
+mode's inbound keys only. Edge mode has no inbound keys, so it has no roles.
 
 Comment out or remove a line to revoke that key. Credential files must resolve
 to regular files. On Unix, the agent refuses files that are world-readable or
@@ -201,7 +263,7 @@ docker run -d --name portwing \
   -v portwing-state:/data/credentials \
   -e AUTHORIZED_KEYS=/etc/portwing/authorized_keys \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.8.0
+  ghcr.io/codeswhat/portwing:1.9.0
 ```
 
 The `portwing-state` volume keeps the agent ID and the signature version locks across restarts. The image pre-creates a writable `/data/credentials`, so without the volume version 3 is still enabled for the life of the container, but the agent ID and the downgrade locks are lost when the container is replaced. Mount the volume so they survive. See [Signature version 3](#signature-version-3-audience-bound).
@@ -229,7 +291,7 @@ header set to `timestamp-skew`, `replay`, `unknown-key`, `invalid-signature`,
 `nonce-capacity`, `audience-mismatch`, `signature-locked`,
 `signature-version-too-low`, `agent-id-not-v3-compatible`,
 `agent-id-not-persistent`, or `state-not-writable`. `nonce-capacity` means the agent could not record
-a fresh nonce because the cache contained only unexpired entries; it is
+a fresh nonce because the signing key's share of the cache contained only unexpired entries; it is
 distinct from replay. `invalid-signature` also covers missing headers,
 malformed nonces, malformed signatures, and signatures that fail verification.
 The last six are described under
@@ -447,8 +509,8 @@ Hot reload rebuilds the in-memory key map and logs each added and removed key ID
 
 ### Controller-assisted rotation
 
-This opt-in feature requires Portwing `v1.0` or later and Drydock
-`v1.8.0-rc.1` or later on the v1.8 line. The first v1.0 release candidate and Drydock's
+This opt-in feature requires Portwing `v1.0` or later and
+Drydock v1.8.0-rc.1 or later on the v1.8 line. The first v1.0 release candidate and Drydock's
 v1.6/v1.7 lines do not provide this pairing. See the
 [compatibility matrix](https://github.com/CodesWhat/portwing/blob/main/COMPATIBILITY.md)
 for artifact verification. Wire compatibility alone does not establish rotation

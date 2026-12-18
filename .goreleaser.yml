@@ -17,6 +17,10 @@ release:
   # "Latest release"; stable tags create a normal release. (`promote` makes the
   # same stable-only call for the container `latest` tag.)
   prerelease: auto
+  # Published beside the packages. Its detached signature comes from the
+  # `install-script` entry under `signs:` below.
+  extra_files:
+    - glob: scripts/install-package.sh
 
 before:
   hooks:
@@ -93,6 +97,10 @@ nfpms:
 
 checksum:
   name_template: "checksums.txt"
+  # The install script is listed in checksums.txt, so the signed manifest
+  # covers it like every other asset.
+  extra_files:
+    - glob: scripts/install-package.sh
 
 sboms:
   - id: cyclonedx
@@ -123,6 +131,22 @@ signs:
       - "sign-blob"
       - "--bundle=${signature}"
       - "${artifact}"
+      - "--yes"
+    artifacts: checksum
+    output: true
+  # Detached keyless signature for scripts/install-package.sh, so the
+  # documented download-verify-run flow can check the script itself with the
+  # same release.yml identity. GoReleaser has no artifact type for a plain
+  # extra file, so this rides on the checksum artifact: the command ignores
+  # ${artifact} and signs the script. The bundle lands in dist/ and is
+  # uploaded like every other signature.
+  - id: install-script
+    cmd: cosign
+    signature: "install-package.sh.bundle"
+    args:
+      - "sign-blob"
+      - "--bundle=${signature}"
+      - "scripts/install-package.sh"
       - "--yes"
     artifacts: checksum
     output: true

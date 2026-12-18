@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +32,7 @@ import (
 	"github.com/codeswhat/portwing/internal/docker"
 	"github.com/codeswhat/portwing/internal/mcp"
 	"github.com/codeswhat/portwing/internal/metrics"
+	"github.com/codeswhat/portwing/internal/pool"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
 
@@ -89,6 +91,22 @@ const maxHijackBodyBytes = 10 * 1024 * 1024 // 10 MB
 // every stream those servers proxy.
 type concurrencyLimiter struct {
 	slots chan struct{}
+}
+
+// readonlyStreamShare is how many of limit stream slots role=readonly keys may
+// hold together: half, so full-role callers always keep the other half. A limit
+// of 1 leaves nothing to split and gives readonly that one slot. A non-positive
+// limit is unbounded, so readonly is unbounded too and only the global bound
+// applies.
+func readonlyStreamShare(limit int) int {
+	switch {
+	case limit <= 0:
+		return 0
+	case limit == 1:
+		return 1
+	default:
+		return limit / 2
+	}
 }
 
 // newConcurrencyLimiter returns nil for a non-positive limit: an operator whose
@@ -176,6 +194,11 @@ type Server struct {
 	// concurrent hijacked exec/attach sessions. Both are nil when unbounded.
 	streamSem *concurrencyLimiter
 	execSem   *concurrencyLimiter
+	// readonlyStreamSem caps the share of streamSem that role=readonly keys may
+	// hold between them, so a stolen readonly key can't take every slot and
+	// starve the controller's streams. A readonly stream takes a slot here and
+	// one in streamSem. Nil when unbounded.
+	readonlyStreamSem *concurrencyLimiter
 
 	// pollCtx bounds the pollContainers goroutine started by ListenAndServe;
 	// pollCancel stops it on Shutdown. Both are set at construction so a
@@ -201,6 +224,9 @@ type Server struct {
 	// hupCh is the signal channel registered for SIGHUP; kept so Shutdown
 	// can call signal.Stop on it.
 	hupCh chan os.Signal
+	// tlsReload serves the listener certificate and client CA and reloads
+	// them on SIGHUP. Nil unless native TLS is configured.
+	tlsReload *tlsReloader
 
 	// containerMetricsOnce guards containerCollector, the one collector every
 	// scrape shares so overlapping scrapes cost Docker a single stats pool.
@@ -389,14 +415,47 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		streamSem:    newConcurrencyLimiter(cfg.MaxStreamSessions),
 		execSem:      newConcurrencyLimiter(cfg.MaxExecSessions),
 	}
+	s.readonlyStreamSem = newConcurrencyLimiter(readonlyStreamShare(cfg.MaxStreamSessions))
 	s.metricsVerifier = metricsVerifier
 	s.pollCtx, s.pollCancel = context.WithCancel(context.Background())
 	s.baseCtx, s.baseCancel = context.WithCancel(context.Background())
 	s.hijackIdle = hijackHalfCloseIdle
 
-	// Reload authorized_keys on SIGHUP so keys can be rotated or revoked
-	// without a restart. The nonce LRU is preserved across reloads.
-	if ed25519Cfg.Registry != nil {
+	// Configure TLS if certs provided. The certificate and client CA are
+	// served through per-handshake callbacks so SIGHUP can swap them.
+	var tlsConfig *tls.Config
+	if cfg.TLSCert != "" && cfg.TLSKey != "" {
+		tlsCfg := &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			CurvePreferences: []tls.CurveID{
+				tls.X25519,
+				tls.CurveP256,
+			},
+			CipherSuites: []uint16{
+				tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+				tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+				tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+				tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+				tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305,
+				tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305,
+			},
+			// Spelled out so per-handshake clones keep HTTP/2 negotiation.
+			NextProtos: []string{"h2", "http/1.1"},
+		}
+		s.tlsReload = newTLSReloader(cfg.TLSCert, cfg.TLSKey, cfg.TLSClientCA, tlsCfg, clientCAs)
+		tlsCfg.GetCertificate = s.tlsReload.getCertificate
+		if clientCAs != nil {
+			tlsCfg.ClientCAs = clientCAs
+			tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
+			tlsCfg.GetConfigForClient = s.tlsReload.getConfigForClient
+		}
+		tlsConfig = tlsCfg
+	}
+
+	// Reload authorized_keys and the TLS certificate and client CA on SIGHUP so
+	// they can be rotated without a restart. The nonce LRU is preserved across
+	// reloads.
+	if ed25519Cfg.Registry != nil || s.tlsReload != nil {
 		reg := ed25519Cfg.Registry
 		hup := make(chan os.Signal, 1)
 		signal.Notify(hup, syscall.SIGHUP)
@@ -410,11 +469,16 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 					if !ok {
 						return
 					}
-					if err := reg.Load(); err != nil {
-						slog.Error("SIGHUP: authorized_keys reload failed", "error", err)
-						continue
+					if reg != nil {
+						if err := reg.Load(); errors.Is(err, auth.ErrRotationStatePersist) {
+							slog.Error("SIGHUP: authorized_keys reloaded but the rotation state was not saved", "error", err, "keys", reg.Len())
+						} else if err != nil {
+							slog.Error("SIGHUP: authorized_keys reload failed", "error", err)
+						} else {
+							slog.Info("SIGHUP: authorized_keys reloaded", "keys", reg.Len())
+						}
 					}
-					slog.Info("SIGHUP: authorized_keys reloaded", "keys", reg.Len())
+					s.reloadTLS()
 				}
 			}
 		}()
@@ -438,6 +502,10 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		s.enroller.OnDenied = s.metrics.IncAuthFailure
 	}
 
+	sources, err := config.ParseSourceAllowlist(cfg.AllowedCIDRs)
+	if err != nil {
+		return nil, fmt.Errorf("parsing ALLOWED_CIDRS: %w", err)
+	}
 	allowedOrigins, err := config.ParseOriginAllowlist(cfg.AllowedOrigins)
 	if err != nil {
 		return nil, fmt.Errorf("parsing ALLOWED_ORIGINS: %w", err)
@@ -456,6 +524,7 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 	// applies only while authentication is off: with auth on, a rebinding page
 	// cannot present the credential, so auth is the control.
 	guard := audit.OriginGuard{
+		Sources:   sources,
 		Allow:     allowedOrigins,
 		CheckHost: authDisabled(s.verifier, s.ed25519),
 		Hosts:     allowedHosts,
@@ -500,28 +569,7 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		},
 	}
 
-	// Configure TLS if certs provided.
-	if cfg.TLSCert != "" && cfg.TLSKey != "" {
-		s.httpServer.TLSConfig = &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			CurvePreferences: []tls.CurveID{
-				tls.X25519,
-				tls.CurveP256,
-			},
-			CipherSuites: []uint16{
-				tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-				tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-				tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-				tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-				tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305,
-				tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305,
-			},
-		}
-		if clientCAs != nil {
-			s.httpServer.TLSConfig.ClientCAs = clientCAs
-			s.httpServer.TLSConfig.ClientAuth = tls.RequireAndVerifyClientCert
-		}
-	}
+	s.httpServer.TLSConfig = tlsConfig
 
 	return s, nil
 }
@@ -682,7 +730,9 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 
 	hostname, _ := os.Hostname()
 
-	capabilities := protocol.MergeCapabilities(protocol.StandardCapabilities(), s.adapter.Capabilities())
+	capabilities := protocol.WithoutCapabilities(
+		protocol.MergeCapabilities(protocol.StandardCapabilities(), s.adapter.Capabilities()),
+		s.cfg.DisabledCapabilities()...)
 
 	info := map[string]any{
 		"version":       protocol.AgentVersion,
@@ -712,6 +762,12 @@ type composeExecutor interface {
 func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request) {
 	actor := s.rateLimiter.clientIP(r)
 
+	if s.cfg != nil && s.cfg.DisableCompose {
+		s.auditor.ComposeOp(actor, "", "", audit.OutcomeDenied, auditKeyID(r), audit.WithReason(audit.ReasonCapabilityDisabled))
+		writeCapabilityDisabled(w, protocol.CapCompose)
+		return
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 	var req docker.ComposeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -721,7 +777,7 @@ func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := s.compose.Execute(r.Context(), req)
 	if err != nil {
-		s.auditor.ComposeOp(actor, req.Operation, req.StackName, audit.OutcomeError, auditKeyID(r))
+		s.auditor.ComposeOp(actor, req.Operation, req.StackName, audit.OutcomeError, auditKeyID(r), audit.WithStackDir(req.EffectiveStackDir()))
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -732,7 +788,7 @@ func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request) {
 	} else if !resp.Success {
 		outcome = audit.OutcomeError
 	}
-	s.auditor.ComposeOp(actor, req.Operation, req.StackName, outcome, auditKeyID(r))
+	s.auditor.ComposeOp(actor, req.Operation, req.StackName, outcome, auditKeyID(r), audit.WithStackDir(req.EffectiveStackDir()))
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
@@ -741,6 +797,15 @@ func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request) {
 // handleDockerProxy is the transparent Docker API proxy. It forwards requests
 // to the local Docker daemon, handling both regular and streaming responses.
 func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
+	// DISABLE_EXEC refuses every exec and attach route before the hijack,
+	// slot and forwarding logic below sees it. The path is the decoded
+	// URL.Path with the daemon's optional version prefix handled, the same
+	// form the exec classifiers use.
+	if s.cfg != nil && s.cfg.DisableExec && docker.IsExecRoute(r.URL.Path) {
+		s.refuseExec(w, r)
+		return
+	}
+
 	// Determine if this is a streaming endpoint.
 	isStream := docker.IsStreamingRequest(r.Method, r.URL.RequestURI())
 
@@ -766,6 +831,16 @@ func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
 		// Bound concurrent streams (SPEC 7.3). Checked after the hijack branch so
 		// an upgraded exec takes an exec slot rather than one of each, and only
 		// for streaming paths so a short proxied request is never turned away.
+		// A readonly key is bounded by its own share first, so it is refused
+		// before it can take a slot a full-role caller needs.
+		if isReadonly(r) {
+			if !s.readonlyStreamSem.acquire() {
+				slog.Warn("readonly concurrent stream limit reached, rejecting", "max", s.readonlyStreamSem.limit())
+				http.Error(w, "agent busy: too many concurrent streams", http.StatusServiceUnavailable)
+				return
+			}
+			defer s.readonlyStreamSem.release()
+		}
 		if !s.streamSem.acquire() {
 			slog.Warn("concurrent stream limit reached, rejecting", "max", s.streamSem.limit())
 			http.Error(w, "agent busy: too many concurrent streams", http.StatusServiceUnavailable)
@@ -786,6 +861,13 @@ func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
 	copyHeaders(proxyReq.Header, r.Header)
 	stripPortwingAuthHeaders(proxyReq.Header)
 
+	// A readonly key never sees Config.Env. The document is rewritten below, so
+	// the daemon is asked for an uncompressed body to rewrite.
+	redact := isReadonly(r) && bearsEnv(r.Method, docker.StripAPIVersion(r.URL.Path))
+	if redact {
+		proxyReq.Header.Del("Accept-Encoding")
+	}
+
 	var resp *http.Response
 	deadlineExplicit := false
 	if isStream {
@@ -801,12 +883,19 @@ func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 
+	if redact && resp.StatusCode == http.StatusOK {
+		s.writeRedactedInspect(w, resp, deadlineExplicit)
+		return
+	}
+
 	// A non-stream response is held back until its first body byte arrives, so
 	// a daemon that sends headers and then stalls past the deadline can still be
 	// answered with the coded 504 instead of a committed 200.
 	var first []byte
+	buf := pool.GetStreamBuffer()
+	defer pool.PutStreamBuffer(buf)
 	if !isStream {
-		first, err = readFirstChunk(resp.Body)
+		first, err = readFirstChunk(resp.Body, buf)
 		if err != nil {
 			writeProxyError(w, err, deadlineExplicit)
 			return
@@ -821,17 +910,47 @@ func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
 
 	// Stream or copy body.
 	if isStream {
-		if err := s.streamResponse(w, resp.Body); err != nil {
+		if err := s.streamResponse(w, resp.Body, buf); err != nil {
 			panic(http.ErrAbortHandler)
 		}
 	} else {
-		if !copyProxyBody(w, resp.Body, first) {
+		if !copyProxyBody(w, resp.Body, first, buf) {
 			// The status is already committed, so a failed or timed-out daemon
 			// read can't become a coded error. Abort the connection so the caller
 			// sees a failure rather than a truncated success.
 			panic(http.ErrAbortHandler)
 		}
 	}
+}
+
+// writeRedactedInspect forwards a 200 inspect response with its env stripped.
+// It fails closed with a 502 when the body can't be rewritten, never forwarding
+// the original.
+func (s *Server) writeRedactedInspect(w http.ResponseWriter, resp *http.Response, deadlineExplicit bool) {
+	var body []byte
+	var err error
+	if resp.Header.Get("Content-Encoding") != "" {
+		err = fmt.Errorf("%w: unexpected Content-Encoding", errRedactBody)
+	} else {
+		body, err = redactEnvSized(resp.Body, resp.ContentLength)
+	}
+	if err != nil {
+		slog.Warn("readonly inspect response not forwarded", "error", err)
+		// A daemon that stalls after its headers is the same timeout a full
+		// key gets, with the same code. Anything else stays a plain 502.
+		if _, timedOut := docker.AsTimeout(err); timedOut {
+			writeProxyError(w, err, deadlineExplicit)
+			return
+		}
+		http.Error(w, "inspect response could not be redacted", http.StatusBadGateway)
+		return
+	}
+	copyHeaders(w.Header(), resp.Header)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(resp.StatusCode)
+	// #nosec G705 -- body is the Docker daemon's JSON inspect response with Env redacted, served with the daemon's own Content-Type to an authenticated API client, the same bytes the plain proxy path streams.
+	_, _ = w.Write(body)
 }
 
 // dockerDeadline resolves the deadline for a non-stream proxied request from
@@ -853,10 +972,10 @@ func writeProxyError(w http.ResponseWriter, err error, deadlineExplicit bool) {
 	http.Error(w, err.Error(), http.StatusBadGateway)
 }
 
-// readFirstChunk reads up to 32 KiB so the caller can fail cleanly before any
-// header is written. A clean EOF with no bytes is an empty body, not an error.
-func readFirstChunk(body io.Reader) ([]byte, error) {
-	buf := make([]byte, 32*1024)
+// readFirstChunk reads up to len(buf) bytes so the caller can fail cleanly
+// before any header is written. A clean EOF with no bytes is an empty body, not
+// an error. The returned slice aliases buf.
+func readFirstChunk(body io.Reader, buf []byte) ([]byte, error) {
 	for {
 		n, err := body.Read(buf)
 		if n > 0 {
@@ -873,14 +992,14 @@ func readFirstChunk(body io.Reader) ([]byte, error) {
 
 // copyProxyBody writes first and then the rest of body to w. It reports false
 // when the daemon side failed mid-body; a failed client write is a dropped
-// connection and is not reported.
-func copyProxyBody(w io.Writer, body io.Reader, first []byte) bool {
+// connection and is not reported. buf is scratch space for the copy loop; first
+// may alias it, which is safe because first is written before the first reuse.
+func copyProxyBody(w io.Writer, body io.Reader, first, buf []byte) bool {
 	if len(first) > 0 {
 		if _, err := w.Write(first); err != nil {
 			return true
 		}
 	}
-	buf := make([]byte, 32*1024)
 	for {
 		n, err := body.Read(buf)
 		if n > 0 {
@@ -982,9 +1101,12 @@ func (s *Server) handleDockerHijack(w http.ResponseWriter, r *http.Request) {
 	defer closeConnections()
 
 	// Connect to Docker daemon.
+	handshakeTimeout := hijackHandshakeTimeout
 	dialer := s.dockerDialer
 	if dialer == nil {
-		dialer = net.Dial
+		dialer = func(network, addr string) (net.Conn, error) {
+			return net.DialTimeout(network, addr, handshakeTimeout)
+		}
 	}
 	dockerConn, err = dialer("unix", s.dockerClient.GetSocketPath())
 	if err != nil {
@@ -1017,6 +1139,14 @@ func (s *Server) handleDockerHijack(w http.ResponseWriter, r *http.Request) {
 	}
 	proxyReq.Header.Set("Upgrade", upgrade)
 
+	// Bound the handshake the way docker.Client.StartExec does: a daemon that
+	// accepts the connection and never answers would otherwise pin the exec slot
+	// and both connections until the controller gives up.
+	if err := dockerConn.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
+		failHijack(w, clientConn)
+		return
+	}
+
 	if err := proxyReq.Write(dockerConn); err != nil {
 		failHijack(w, clientConn)
 		return
@@ -1026,6 +1156,11 @@ func (s *Server) handleDockerHijack(w http.ResponseWriter, r *http.Request) {
 	dockerBuf := bufio.NewReader(dockerConn)
 	resp, err := http.ReadResponse(dockerBuf, proxyReq)
 	if err != nil {
+		failHijack(w, clientConn)
+		return
+	}
+	// The handshake is done; keep the deadline off a non-101 body and the relay.
+	if err := dockerConn.SetDeadline(time.Time{}); err != nil {
 		failHijack(w, clientConn)
 		return
 	}
@@ -1099,6 +1234,12 @@ var hijackHalfCloseIdle = defaultHijackHalfCloseIdle
 
 const defaultHijackHalfCloseIdle = 30 * time.Second
 
+// hijackHandshakeTimeout bounds the dial and the wait for Docker's response
+// to a hijack request. A package variable so tests can shorten it.
+var hijackHandshakeTimeout = defaultHijackHandshakeTimeout
+
+const defaultHijackHandshakeTimeout = 30 * time.Second
+
 // idleDrainReader re-arms conn's read deadline after every read that returns
 // data, once active is set, so the idle window restarts on each Docker output.
 type idleDrainReader struct {
@@ -1136,6 +1277,31 @@ func noteHijackStatus(w http.ResponseWriter, code int) {
 	if rec, ok := w.(*statusRecorder); ok {
 		rec.code = code
 	}
+}
+
+// refuseExec answers 403 for a request DISABLE_EXEC turned away and audits it
+// with the capability_disabled reason: an exec start as an exec_start record,
+// any other exec or attach route as a denied api_request.
+func (s *Server) refuseExec(w http.ResponseWriter, r *http.Request) {
+	actor := s.rateLimiter.clientIP(r)
+	if isExecStartPath(r.URL.Path) {
+		execID := strings.TrimSuffix(strings.TrimPrefix(docker.StripAPIVersion(r.URL.Path), "/exec/"), "/start")
+		s.auditor.ExecStart(actor, r.URL.Path, execID, audit.OutcomeDenied, auditKeyID(r), audit.WithReason(audit.ReasonCapabilityDisabled))
+	} else {
+		s.auditor.APIRequest(actor, r.Method, r.URL.Path, audit.OutcomeDenied, http.StatusForbidden, 0, auditKeyID(r), audit.WithReason(audit.ReasonCapabilityDisabled))
+	}
+	writeCapabilityDisabled(w, protocol.CapExec)
+}
+
+// writeCapabilityDisabled writes the 403 JSON body for a switched-off capability.
+func writeCapabilityDisabled(w http.ResponseWriter, capability string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"message":    capability + " is disabled on this agent",
+		"code":       protocol.ErrorCodeCapabilityDisabled,
+		"capability": capability,
+	})
 }
 
 // auditExecStart records an exec start for r, whose path is an exec start route,
@@ -1214,9 +1380,8 @@ func copyHeaders(dst, src http.Header) {
 
 // streamResponse copies from body to the ResponseWriter, flushing after each
 // read for streaming endpoints.
-func (s *Server) streamResponse(w http.ResponseWriter, body io.Reader) error {
+func (s *Server) streamResponse(w http.ResponseWriter, body io.Reader, buf []byte) error {
 	flusher, canFlush := w.(http.Flusher)
-	buf := make([]byte, 32*1024)
 
 	for {
 		n, err := body.Read(buf)
@@ -1301,6 +1466,21 @@ func (s *Server) waitForActiveHandlers(ctx context.Context) error {
 	}
 }
 
+// reloadTLS re-reads TLS_CERT, TLS_KEY and TLS_CLIENT_CA. Invalid material is
+// refused as a whole and the previous material keeps serving.
+func (s *Server) reloadTLS() {
+	if s.tlsReload == nil {
+		return
+	}
+	if err := s.tlsReload.reload(); err != nil {
+		slog.Error("SIGHUP: TLS reload failed, keeping the previous certificate and client CA", "error", err)
+		s.auditor.TLSReload(audit.OutcomeError, err.Error())
+		return
+	}
+	slog.Info("SIGHUP: TLS certificate and client CA reloaded")
+	s.auditor.TLSReload(audit.OutcomeAllowed, "")
+}
+
 // ListenAndServe starts the HTTP server. It launches background container
 // polling and uses TLS if certificates are configured.
 func (s *Server) ListenAndServe() error {
@@ -1308,7 +1488,12 @@ func (s *Server) ListenAndServe() error {
 	go s.forwardContainerEvents(s.pollCtx)
 
 	if s.cfg.TLSCert != "" && s.cfg.TLSKey != "" {
-		return s.httpServer.ListenAndServeTLS(s.cfg.TLSCert, s.cfg.TLSKey)
+		// Load the pair now so a bad one fails startup. Certificates come
+		// from the TLSConfig callbacks, hence the empty file arguments.
+		if err := s.tlsReload.reload(); err != nil {
+			return err
+		}
+		return s.httpServer.ListenAndServeTLS("", "")
 	}
 	return s.httpServer.ListenAndServe()
 }
@@ -1393,19 +1578,23 @@ func (s *Server) flushReplayMarks() {
 }
 
 // forwardContainerEvents streams raw Docker container events to the adapter for
-// the lifetime of ctx. It is a no-op when the adapter doesn't forward events.
+// the lifetime of ctx. An adapter that doesn't forward events still gets a
+// counting-only consumer, so portwing_container_events_total moves from agent
+// start whether or not a client is subscribed. RunContainerEvents does the
+// counting, once per event, for both kinds of adapter.
 func (s *Server) forwardContainerEvents(ctx context.Context) {
-	fw, ok := s.adapter.(adapter.ContainerEventAdapter)
-	if !ok {
-		return
-	}
 	subscribe := s.eventSubscribe
 	if subscribe == nil {
+		if s.dockerClient == nil {
+			return
+		}
 		subscribe = adapter.DockerEventSubscriber(s.dockerClient)
 	}
-	adapter.RunContainerEvents(ctx, subscribe, func(ev docker.DockerEvent) {
-		fw.OnDockerEvent(ctx, nil, ev)
-	})
+	handle := func(docker.DockerEvent) {}
+	if fw, ok := s.adapter.(adapter.ContainerEventAdapter); ok {
+		handle = func(ev docker.DockerEvent) { fw.OnDockerEvent(ctx, nil, ev) }
+	}
+	adapter.RunContainerEvents(ctx, subscribe, handle)
 }
 
 // pollContainers periodically refreshes the container inventory via the

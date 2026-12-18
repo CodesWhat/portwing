@@ -1,10 +1,16 @@
 # Mutation equivalents
 
 Gremlins mutants that no test can kill, with the reason. Source: monthly run
-46801505866 (2026-12-02, dev/v1.0 at 8e8fb8fc). Line numbers are from that run.
-Everything else listed in that run is killed by the `*_mutation_survivors_test.go`
-file in its package, or was removed by a no-behaviour refactor described in the
-commit that made it.
+46801505866 (2026-12-02, dev/v1.0 at 8e8fb8fc), re-checked against run
+47454012585 (13469549). The metrics, mcp, pool, banner and auth lines are
+from the first run. The edge lines were re-keyed on 2026-12-06 to dev/v1.0 at
+b36167d9. The docker, server and adapter lines were re-keyed on
+2026-12-06 to the current code at bf635f42 (integ/maint-2026-12-06). Match by
+code, not number. Nothing reads this file: `scripts/ci/mutation-gate.sh` only
+compares a report's efficacy and coverage to per-package floors. Everything else
+listed in those runs is killed by the `*_mutation_survivors_test.go` file in its
+package, or was removed by a no-behaviour refactor described in the commit that
+made it.
 
 Floors are unchanged. Nothing here lowers one, and the real re-measure is the
 next CI Gremlins run.
@@ -32,46 +38,50 @@ next CI Gremlins run.
 | Location | Mutant | Why |
 | --- | --- | --- |
 | client.go:51, 58, 70, 84, 90, 103, 126, 134 | ARITHMETIC_BASE | const/var initializers (`maxReadSize`, `maxResponseBody`, `writeWait`, `streamStallTimeout`, `minStableConnection`, `maxRequestBodyStream`, `maxStreamedRequestBodyBytes`, `requestBodyStreamIdleTimeout`) |
-| client.go:2812, 2848, 2849, 2852 | ARITHMETIC_BASE | health and ops server timeout fields in a composite literal and const block, no coverage block |
+| client.go:2838, 2874, 2875, 2878 | ARITHMETIC_BASE | health and ops server timeout fields in a composite literal and var block (`ReadHeaderTimeout`, `opsReadTimeout`, `opsIdleTimeout`, `opsWriteIdleTimeout`), no coverage block |
 | tunnel.go:423, 470 | ARITHMETIC_BASE | `time.After(50 * time.Millisecond)` retry delay inside a select. A mutated delay only changes how long a failing write waits before the next of 10 attempts, and no test can observe that without a sleep over 100ms |
-| tunnel.go:684 | CONDITIONALS_BOUNDARY | `demux != nil && n > 0` against `n >= 0`. A zero-length read decodes to zero bytes and the output is identical |
-| tunnel.go:876 | CONDITIONALS_BOUNDARY | `count < maxExecSessions` inside a `sync.Map.Range`. The early stop only skips counting past the limit, and the function's boolean is `count >= maxExecSessions` either way |
+| tunnel.go:685 | CONDITIONALS_BOUNDARY | `demux != nil && n > 0` against `n >= 0`. A zero-length read decodes to zero bytes and the output is identical |
+| tunnel.go:877 | CONDITIONALS_BOUNDARY | `count < maxExecSessions` inside a `sync.Map.Range`. The early stop only skips counting past the limit, and the function's boolean is `count >= maxExecSessions` either way |
+| client.go:626 | CONDITIONALS_BOUNDARY | `i < 0` against `<= 0` in `controllerWebSocketURL`. An index of 0 means the URL starts with `://`, so the scheme is empty, hits the default case and returns `wsURL` unchanged, the same as the early return |
+| client.go:1044 | CONDITIONALS_NEGATION | `ctx.Err() != nil` against `== nil` where `connect` picks `closeForShutdown` or `closeWebSocket` at teardown. On cancel the `context.AfterFunc` already runs the same `OnceFunc`, and `readPump` stays blocked in `ReadMessage` until that callback closes the socket, so the teardown call is never first. Off cancel, the loop only ends on a read error: the peer is gone, or gorilla has already written its own close frame (1002, 1009) or the peer's close was echoed, so a second `WriteControl` returns `ErrCloseSent`. The one exception is the read-deadline expiry, which has a 60 s floor (`readDeadline`) that no test can wait out |
 
 ## docker
 
 | Location | Mutant | Why |
 | --- | --- | --- |
 | client.go:136, 141, 352 | ARITHMETIC_BASE | const initializers (`defaultDialTimeout`, `idleConnTimeout`, `maxDockerErrorBodyBytes`) |
-| compose.go:27, 184; compose_project.go:33 | ARITHMETIC_BASE | `composeStopGrace`, `maxComposeOutputBytes`, `maxComposeFileBytes` initializers |
+| compose.go:27, 188; compose_project.go:33 | ARITHMETIC_BASE | `composeStopGrace`, `maxComposeOutputBytes`, `maxComposeFileBytes` initializers |
 | compose_procgroup.go:20; compose_procgroup_linux.go:24, 26 | ARITHMETIC_BASE | `composeWaitDelaySlack`, `composeGroupReapTimeout`, `composeGroupProbeInterval` initializers |
 | deadline.go:22, 26 | ARITHMETIC_BASE | `MaxRequestTimeout`, `stopTimeoutMargin` initializers |
 | compose_procgroup_other.go:37, 42, 44 | NEGATION, ARITHMETIC_BASE | non-Linux build of the process group wrapper. It is not compiled into the Linux test binary the run measures |
-| compose.go:550, 764, 1242; compose_registry_config.go:88, 188, 361 | ARITHMETIC_BASE | `make` capacity hints |
-| compose.go:196 | CONDITIONALS_BOUNDARY | `requested > maxComposeLogsTail` against `>=`, both leave the cap |
-| compose_project.go:77 | CONDITIONALS_BOUNDARY | `len(prefix) > projectNamePrefixMax` against `>=`, a prefix of exactly the max is cut to the same string |
-| events.go:99 | CONDITIONALS_BOUNDARY | `time.Since(connectedAt) > 30s`, exact clock equality |
-| events.go:117 | CONDITIONALS_BOUNDARY | `delay > es.maxDelay` against `>=`, both leave `maxDelay` |
+| compose.go:574, 788; compose_registry_config.go:92, 338 | ARITHMETIC_BASE | `make` map capacity hints. A negative map hint is treated as zero. The slice hint in `buildEnv` (compose.go:1299) is not here: a negative slice capacity panics, and `TestBuildEnvWithEmptyProcessEnvironment` kills it |
+| compose_registry_config.go:150 | CONDITIONALS_BOUNDARY | `from < len(lower)` against `<=` in `registryHostSpellings`. At `from == len(lower)` `bytes.Index` of the non-empty needle returns -1 and the loop breaks, so the same spellings are found |
+| events.go:181 | CONDITIONALS_BOUNDARY | `time.Since(connectedAt) > 30s`, exact clock equality |
 | health_probe.go:48 | CONDITIONALS_BOUNDARY | `time.Since(p.at) < ttl`, exact clock equality |
-| deadline.go:65, 86 | CONDITIONALS_BOUNDARY | comparisons against the cap where equality yields the cap either way |
+
+The cap comparisons in `compose.go` (logs tail), `compose_project.go` (name prefix), `events.go` (backoff) and `deadline.go` are `min`/`max` now, so their old boundary rows are gone.
 
 ## server
 
 | Location | Mutant | Why |
 | --- | --- | --- |
-| http.go:82, 1086; middleware.go:532, 533, 993 | ARITHMETIC_BASE | const/var initializers (`maxHijackBodyBytes`, `defaultHijackHalfCloseIdle`, `overBudgetReadFloor`, `overBudgetReadCeil`, `authBodyReadDeadline`) |
+| http.go:82, 1100; middleware.go:543, 544, 1120 | ARITHMETIC_BASE | const/var initializers (`maxHijackBodyBytes`, `defaultHijackHalfCloseIdle`, `overBudgetReadFloor`, `overBudgetReadCeil`, `authBodyReadDeadline`) |
 | argon2.go:253 | NEGATION | `ConstantTimeCompare(...) == 1` on the second cache check inside a slow slot. Reaching it needs another request to prime the verifier between the first check and the slot acquire, which no test can sequence without a seam in production code |
-| middleware.go:244, 311, 337, 616, 640, 696, 765 | CONDITIONALS_BOUNDARY | `now.Sub(firstFail) > window` and `time.Since(firstFail) <= window`, exact clock equality. The file is under change in another PR and is left alone |
-| middleware.go:752, 757 | CONDITIONALS_BOUNDARY | `Equal(c.window) && compares > 0`. The count cannot be zero while the window still matches, so the boundary is unreachable |
-| middleware.go:956 | CONDITIONALS_BOUNDARY | `total < 0` against `<= 0`. A zero budget is replaced by the default on the line above, so `total` is never 0 here |
-| middleware.go:1613 | CONDITIONALS_BOUNDARY | `len(auth) > 7` against `>= 7`. A header of exactly the word Bearer and one space trims to an empty token, which is what the non-matching path returns too |
-| argon2.go:149 | CONDITIONALS_BOUNDARY | `len(p.Hash) > MaxUint32`, needs a 4 GiB input |
+| middleware.go:325, 351, 674, 698, 823 | CONDITIONALS_BOUNDARY | `now.Sub(firstFail) > window` (325, 674), `time.Since(firstFail) > window` (698) and `time.Since(firstFail) <= window` (351, 823), exact clock equality against the real clock. The overflow window check (754, in `overflowWindowOpen` at 753) takes `now` as a parameter, so `TestOverflowWindowOpenKeepsWindowAtExactBoundary` kills it |
+| middleware.go:763, 768 | CONDITIONALS_BOUNDARY | `Equal(c.window) && compares > 0`. The count cannot be zero while the window still matches, so the boundary is unreachable |
+| middleware.go:995 | CONDITIONALS_BOUNDARY | `r.ContentLength < limit` against `<=` in `preAuthBodyWant`. At `ContentLength == limit` the function returns the declared length or the limit, which are the same number |
+| middleware.go:1032, 1047 | CONDITIONALS_BOUNDARY | `total < 0` against `<= 0` in `preAuthBodyFits` and `beginPreAuthBody`. `poolTotalLocked` swaps a zero budget for the default, so `total` is never 0 here |
+| middleware.go:1858 | CONDITIONALS_BOUNDARY | `len(auth) > 7` against `>= 7`. A header of exactly the word Bearer and one space trims to an empty token, which is what the non-matching path returns too |
+| middleware.go:1105 | CONDITIONALS_BOUNDARY | `read <= held` against `<` in `grow`, the re-check under the pool lock. It only differs if `held` rose to exactly `read` between the lock-free check and the lock. `grow` has one production caller, `preAuthBodyReader.Read`, which runs sequentially per body, and only `grow` raises `held` (`release` zeroes it, and a released charge returns false first), so `held` can't change in that gap and the mutant is unreachable |
+| middleware.go:1115 | CONDITIONALS_BOUNDARY | `target > read` against `>=` in `grow`. At equality the second `tryAddLocked(read-held)` repeats the call that just failed with the same amount under the same lock, so it fails again |
+| argon2.go:145 | CONDITIONALS_BOUNDARY | `len(p.Hash) > MaxUint32`, needs a 4 GiB input |
 
 ## metrics
 
 | Location | Mutant | Why |
 | --- | --- | --- |
 | collector.go:77, 80 | ARITHMETIC_BASE | `dataRootTimeout`, `dataRootRetryInterval` initializers |
-| collector.go:377 | CONDITIONALS_BOUNDARY | `blockSize <= 0` in `collectDisk` needs a statfs that reports a zero block size |
+| collector.go:378 | CONDITIONALS_BOUNDARY | `blockSize <= 0` in `collectDisk` needs a statfs that reports a zero block size |
 
 ## mcp
 
@@ -90,8 +100,135 @@ next CI Gremlins run.
 | Location | Mutant | Why |
 | --- | --- | --- |
 | drydock/adapter.go:42, 54, 55; drydock/sse.go:26 | ARITHMETIC_BASE | const/var initializers (`maxContainerLogBytes`, `followLogWindow`, `followLogGrace`, `sseHeartbeatInterval`) |
-| drydock/adapter.go:628 | CONDITIONALS_BOUNDARY | `len(pending[idx]) > 0` against `>= 0`, appending zero bytes builds the same output |
+| drydock/adapter.go:651 | CONDITIONALS_BOUNDARY | `len(pending[idx]) > 0` against `>= 0`, appending zero bytes builds the same output |
+| drydock/adapter.go:691 | CONDITIONALS_BOUNDARY | `i < utf8.UTFMax` against `<=` in `incompleteUTF8Suffix`. With four bytes in the tail a UTF-8 lead byte is always a full rune or invalid, which `FullRune` also reports as full, so the extra pass returns 0 like the loop exit |
 
 ## banner
 
 None left after the `centerArt` refactor.
+
+## auth
+
+Source: run 47454012585 (Gremlins, default mutators, 37 LIVED and 6 NOT COVERED
+at 13469549). Line numbers are from that run; match by code. The rest of that
+run's survivors are killed by `internal/auth/*_mutation_survivors_test.go`.
+
+The 2026-12-09 run at e3688568 left 15 LIVED mutants here. Every row below was re-read
+against the current code and still holds; the other one, enroll.go:517 (`err == nil`
+against `!=` before the sync in `appendLockedLine`), is killed by
+`TestAppendLockedLine_WriteFailureSkipsSync`.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| siglock.go:23; enroll.go:25, 30; replay_marks.go:26, 34; rotation.go:37 | ARITHMETIC_BASE | const/var initializers (`maxSignatureLocksBytes`, `maxEnrollmentBodyBytes`, `enrollmentBodyReadDeadline`, `maxReplayMarksBytes`, `replayMarksRetryAfter`, `maxRotationStateBytes`). Exact-size tests pin the caps for their own sake, but Gremlins reports the mutants not covered regardless |
+| nonce.go:184 | CONDITIONALS_BOUNDARY | `now.Sub(seen) > l.ttl` in `expired` against `>=`. The line above returns false unless the wall clock is strictly past `seen+ttl`, and with no elapsed hook `Sub` is that same wall difference unless a real clock step separates the two readings, which no test can produce |
+| nonce.go:205 | ARITHMETIC_BASE | `l.ttl / 2` against `l.ttl * 2` in the cleanup interval. A TTL under 5 s clamps to 10 s either way, and telling 30 s from 120 s apart takes a wait longer than any test should sleep |
+| nonce.go:206 | CONDITIONALS_BOUNDARY | `interval < 10*time.Second` against `<=`. At exactly 10 s both give 10 s |
+| replay_marks.go:121 | CONDITIONALS_BOUNDARY | `file.Window > m.window` against `>=`, both leave the same window |
+| replay_marks.go:246 | CONDITIONALS_BOUNDARY | `ts > m.durable[key]` against `>=` in `needSync`. The write path re-checks `ts <= m.durable[key]` under the lock and returns, so the only difference is one extra lock round trip |
+| replay_marks.go:255 | CONDITIONALS_BOUNDARY | `ts <= m.durable[key]` against `<` in the re-check under the write lock. `needSync` already required `ts > durable`, so the two only differ if another goroutine raises `durable[key]` to exactly `ts` between the unlock and the lock, which no test can sequence without a seam in production code |
+| replay_marks.go:263, 267 | CONDITIONALS_BOUNDARY | `d > v` and `padded > snap[key]` against `>=`. At equality the assignment writes the value already there |
+| replay_marks.go:336 | CONDITIONALS_BOUNDARY | `v > top` against `>=` when finding the highest mark, same value either way |
+| rotation.go:235, 257 | ARITHMETIC_BASE | `make` capacity hints (`len(...)+1`, `len(roots)+len(rotations)`). A negative hint is treated as zero, and the contents never change |
+| siglock.go:321 | CONDITIONALS_BOUNDARY | `out[i].KeyID < out[j].KeyID` against `<=` in `List`. The keys come from a map, so no two compare equal |
+| keys.go:246 | CONDITIONALS_BOUNDARY | `len(parts) > 2` against `>= 2` in `parseKeyLine`. A line of exactly two fields has `parts[2:]` empty, so the comment is the empty string either way |
+| verify.go:498 | CONDITIONALS_BOUNDARY | `skew < 0` against `<= 0`. Negating zero is zero |
+
+## Advisory mutators: auth, server and the rest
+
+Source: advisory run 47854383780 (the six default-off mutators) at c2e345b7, for `auth`, `server`, `config`, `mcp`, `audit`, `banner`, `generic`, `metrics` and `cmd/portwing`. Line numbers are from that run; match by code. The rest of that run's survivors in these packages are killed by the new tests next to each file's existing tests.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| auth rotation.go:277 | INVERT_LOOPCTRL | `continue` against `break` on an empty key in `overlayRotationKeys`. `Current` is validated to 32 bytes just above, so only the last element, `Pending`, can be empty, and ending the inner loop there is the same as running out of elements |
+| auth replay_marks.go:300 | INVERT_LOOPCTRL | `break` against `continue` in `flush` once `dirty` is set. The loop only sets `dirty` and the flag is already true, so the remaining iterations change nothing |
+| banner tty_unix.go:42 | INVERT_BITWISE | `fi.Mode()&os.ModeCharDevice == 0` against `\|`. The mutant skips the early return for files and pipes, and `TIOCGWINSZ` on those fails with `ENOTTY`, which returns 0 on the next lines. The early return is a shortcut, not a different answer |
+| config agentid.go:90 | INVERT_LOGICAL | `errors.Is(err, ErrStateUnavailable) && id != ""` against `\|\|`. `LoadOrCreateAgentID` returns a non-empty ID only together with `ErrStateUnavailable`, so the two operands always agree |
+| config origins.go `OriginAllowlist.Admits` | CONDITIONALS_NEGATION | `len(a.allowed) == 0` in the early return. With no allowed origins the full path refuses the same Origin and returns the same offending value, so the gate only skips the parse |
+| mcp mcp.go:497 | INVERT_LOGICAL | `err != nil \|\| fields == nil` in `validRPCError` against `&&`. A decode into `map[string]json.RawMessage` that errors always leaves the map nil, so whenever the left side is true so is the right |
+| mcp mcp.go:526 | INVERT_LOOPCTRL | `continue` against `break` in `firstNonSpace`. `break` inside a `switch` leaves only the switch, so the loop carries on exactly as with `continue` |
+| portwing main.go:314 | INVERT_LOGICAL | `ok && isCharDevice(f)` against `\|\|` in `runHashToken`. A nil or non-character-device file takes `readSecretLine`, which sees `ENOTTY` from the termios call and falls back to the same prompt and plain read |
+| server http.go:1582 | INVERT_LOOPCTRL | `continue` against `break` after a failed container refresh. `break` leaves the `select`, nothing follows it in the `for`, and the next tick starts the loop again |
+| audit ring.go:83 | INVERT_LOGICAL | `sameDenial` was replaced by the `denialKey` struct comparison (`keyOf`), so the `&&` chain no longer exists |
+
+## audit
+
+Source: run 47454012585 (7 lived). Two are killed in `mutation_survivors_test.go`, two were loop bounds in the old O(n) scan inside `removeOldestPreAuthLocked`, which 8d0b0224 replaced with an O(1) slot queue, so they no longer exist.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| http_export.go:35 | CONDITIONALS_BOUNDARY | `len(rawCursor) > 0` against `>= 0`. A `cursor` key parsed from a URL always carries at least one value, so the empty-slice branch is unreachable |
+| http_export.go:124 | CONDITIONALS_BOUNDARY | `i >= 0` against `> 0` in `parseCursor`. A dot at index 0 either fails the empty-epoch check or, with the mutant, fails `ParseUint` on the whole string, so both return an error |
+| ring.go:411 | CONDITIONALS_BOUNDARY | `limit < n` against `<=` in `records`. At equality `n = limit` assigns the same value |
+| ring.go:355 | CONDITIONALS_BOUNDARY | `out[n-1].Cursor > rb.exported` against `>=` in `exportAfterChecked`. At equality the watermark is assigned the value it already holds |
+
+## Advisory mutators: edge, adapter, docker
+
+Source: advisory (non-gating) mutators from run 47854383780. 35 lived in these three packages: 17 are killed by new tests (`advisory_survivors_test.go` in edge, docker and adapter/drydock, `containers_advisory_test.go` in adapter), 18 are recorded here.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| edge/client.go:1256, 1264, 1272, 1300, 1312, 1320, 1328, 1336, 1343, 1353, 1366, 1379, 1388 | INVERT_LOOPCTRL | Every one is a `continue` inside a `case` of the `switch env.Type` in `readPump`. As a `break` it leaves the switch instead of the loop, and nothing follows the switch in the loop body, so the next iteration starts the same way |
+| edge/client.go:2201, 2209 | INVERT_LOOPCTRL | A `continue` inside `case <-pollTicker.C` of the `select` in the `writePump` poll goroutine. As a `break` it leaves the select, and nothing follows the select in the loop body, so the loop goes round again either way |
+| edge/tunnel.go:632 | INVERT_LOOPCTRL | `break` against `continue` in `execDemuxer.decode` when the header is still incomplete. The header copy takes `min(room, len(chunk)-r)` bytes, so an incomplete header means `r == len(chunk)` and the loop condition ends it anyway |
+| edge/client.go:759 | INVERT_LOGICAL | `errors.Is(err, websocket.ErrBadHandshake) && resp != nil` as `\|\|`. gorilla's `DialContext` only returns a non-nil response alongside `ErrBadHandshake`, so no dial produces a 404 response with any other error |
+| docker/compose_procgroup_linux.go:167 | INVERT_LOOPCTRL | `continue` against `break` on a non-numeric `/proc` entry in `liveGroupMembers`. `ReadDir` sorts by name and every PID name sorts before any letter-led entry such as `cpuinfo`, so no PID follows the first non-numeric one |
+| docker/compose_registry_config.go:507 | INVERT_LOOPCTRL | `break` against `continue` when scanning `op.auths` for a key that normalizes to the supplied server. With one matching key both pick it. With several, the original takes the first in map order and the mutant the last, and Go randomizes that order, so a test sees one random match either way |
+
+## Run 48475118635 (dev/v1.0 at 45df3130)
+
+Source: the 2026-12-10 Gremlins run, gating and advisory legs. Line numbers are
+from that run; match by code. Rows from the sections above that only moved to
+a new line (the const initializers in `edge/client.go`, `edge/tunnel.go`,
+`auth`, `docker`, `mcp.go`, `pool` and `drydock`, the `make` capacity hints in
+`auth/rotation.go` and `docker`, and the boundary and loop-control rows in
+`auth`, `audit`, `edge` and `server`) were re-checked and still hold. The rest of that
+run's new survivors are killed by the `*_mutation_survivors_test.go` files in
+each package.
+
+One more kind of unkillable mutant shows up in this run:
+
+- **Case expression (NC).** A `case` expression sits outside the coverage
+  profile, as `siglock.go` notes, so Gremlins reports its mutants as not
+  covered however well the tests pin the behaviour. Where a refactor to an
+  `if` would have cleared them the code was left alone, because this change is
+  tests only.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| auth keys.go:293, 295, 297 | CONDITIONALS_NEGATION, INVERT_BITWISE, INVERT_LOGICAL | The `case mode&0o004 != 0:` family in `validateCredentialPermissions`. Case expressions (NC). the permission tests in `keys_test.go` and `secretfile_test.go` pin each refusal |
+| auth verify.go:167, 178, 181 | INVERT_BITWISE | The `case errors.As(err, &x):` lines of `RejectionDetail`. Case expressions (NC) |
+| edge capability_switch.go:39, 41 | CONDITIONALS_NEGATION, INVERT_LOGICAL | The `case` expressions in `disabledCapabilityFor`. Case expressions (NC); `capability_switch_test.go` pins both paths |
+| edge tunnel.go:450 | INVERT_BITWISE | The `&` of `&resizeOp{...}` in a `case session.inbox <- ...:` send. Case expression (NC) |
+| edge client.go:2523, 2567 | INVERT_ASSIGNMENTS, REMOVE_SELF_ASSIGNMENTS | `s.bytes -= size` in the `default` of the enqueue select. It runs only when the channel is full although `len(ch)` was under the bulk limit a few lines earlier, which needs a control frame to fill the headroom in that gap. No single-goroutine test can get there |
+| edge client.go:2991; proxy_connect.go:23; tunnel.go:34, 35, 601 | INVERT_BITWISE | `<<` shifts in const initializers (`opsWriteChunk`, `maxConnectResponseBytes`, `execInputFrameLimit`, `execInputQueuedLimit`, `execMaxFrameBytes`), no coverage block |
+| edge client.go:61, 77 | INVERT_BITWISE | `maxOutboundQueuedBytes` and `bulkQueuedBytesLimit` initializers |
+| edge stream_encode.go:17 | ARITHMETIC_BASE | The `need` capacity hint in `appendStreamMessage`. `append` grows past a short hint and a negative `make` capacity can't happen with these operands, so only the allocation changes |
+| edge stream_encode.go:46:8, 46:20 | CONDITIONALS_BOUNDARY | `c < 0x20` against `<= 0x20` and `c >= 0x7f` against `> 0x7f` in `appendJSONString`. A space and DEL need no escaping, so the `json.Marshal` fallback writes the same bytes the direct path does |
+| auth verify.go:205, 226 | ARITHMETIC_BASE | `make([]byte, 0, ...)` capacity hints for the signed message |
+| docker events.go:235 | CONDITIONALS_BOUNDARY | `n > es.cursor` against `>=`. At equality the assignment writes the value already there |
+| docker compose.go:418 | INVERT_BITWISE | The `ctx.Err()` check right after `lockStack`. `lockStack` returns the context error itself when cancellation and a free slot are ready together, so this one only fires if the context ends in the few instructions between the two |
+| drydock replay.go:75 | CONDITIONALS_BOUNDARY | `drop > 0` against `>= 0` in `evictLocked`. Clearing and reslicing zero entries changes nothing |
+| drydock replay.go:133, 145 | CONDITIONALS_BOUNDARY | `seq > r.delivered` and `r.entries[i].seq > r.delivered` against `>=`. At equality the assignment writes the value already there |
+| drydock replay.go:23, 24; sse.go:27 | INVERT_BITWISE, ARITHMETIC_BASE | `defaultReplayMaxBytes`, `defaultReplayMaxAge`, `sseHeartbeatInterval` initializers |
+| drydock sse.go:443 | INVERT_LOOPCTRL | `continue` against `break` in the `default` of the select in `broadcastFrame`. `break` leaves only the select and nothing follows it in the loop body |
+| config config.go:312 | INVERT_LOGICAL | `drydockURL != "" && (tlsCert != "" \|\| tlsKey != "")` with `&&` for the inner `\|\|`. The check above it already refuses exactly one of the two being set, so they are both set or both empty here |
+| server role.go:145 | INVERT_BITWISE | `maxRedactedBody` initializer |
+| server role.go:165, 210, 213 | INVERT_NEGATIVES, ARITHMETIC_BASE, CONDITIONALS_BOUNDARY, CONDITIONALS_NEGATION | The read buffer size hint in `redactEnv` and `readRedactBody`. A hint of 0, 1 or the wrong sign only changes the buffer's starting capacity, and the read loop regrows it, so the redacted bytes are the same |
+| server role.go:268 | INVERT_LOOPCTRL | `break` against `continue` after rewriting a matched `Config` or `ContainerConfig` key. The two names differ, so the key can't match the second one, and the loop ends there anyway |
+| server middleware.go:904, 907, 970, 1004 | INVERT_BITWISE | `maxSignedBodyBytes`, `maxSignedComposeBodyBytes`, `defaultPreAuthBodyBudget`, `preAuthBodyGrant` initializers |
+| metrics runtime_prom.go:326, 329 | REMOVE_SELF_ASSIGNMENTS, ARITHMETIC_BASE | The `b.Grow` size hint in `WriteContainerPrometheus`. Only the builder's initial capacity changes, never what it holds |
+| mcp mcp.go:96 | INVERT_BITWISE | `maxLogBytes` initializer |
+| docker logs.go:20 | INVERT_BITWISE | `maxLogFrameSize` initializer |
+| docker compose_procgroup_other.go:30 | INVERT_BITWISE | non-Linux build of the process group wrapper, not compiled into the measured test binary |
+
+## Run 48569165898 (dev/v1.0 at 0ce48f8d)
+
+Source: the 2026-12-10 Gremlins run, gating and advisory legs. 105 distinct
+LIVED mutants. 104 were already recorded above and only moved to a new line;
+those rows are re-keyed to the current dev/v1.0 lines. The `edge/client.go`
+`readPump` loop-control row gained one more `continue` of the same shape (13
+now). The one new survivor was `unix.WEXITED|unix.WNOWAIT` in `waitLeaderExit`,
+killed by `TestWaitLeaderExitBlocksWhileTheLeaderRuns`: the mutant passes no
+`WEXITED`, so `Waitid` fails with `EINVAL` and the leader looks gone while it
+runs.

@@ -89,7 +89,7 @@ func TestProtectedResponsesAreNoStore(t *testing.T) {
 		for k, v := range hdr {
 			req.Header.Set(k, v)
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := newTestHTTPClient(t).Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -141,7 +141,7 @@ func TestSignedProtectedResponsesAreNoStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		signEd25519Request(t, req, nil, priv, time.Now().Unix(), freshNonce(t))
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := newTestHTTPClient(t).Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}

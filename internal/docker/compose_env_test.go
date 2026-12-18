@@ -5,6 +5,7 @@ package docker
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -40,6 +41,28 @@ func TestBuildEnvStripsAgentCredentials(t *testing.T) {
 		if !have[want] {
 			t.Errorf("env is missing %s", want)
 		}
+	}
+}
+
+// buildEnv sizes its slice from the process environment, and a slice capacity
+// below zero panics, so an empty or near-empty environment has to still work.
+// Not parallel: it clears the process environment and restores it on cleanup.
+func TestBuildEnvWithEmptyProcessEnvironment(t *testing.T) {
+	saved := os.Environ()
+	t.Cleanup(func() {
+		os.Clearenv()
+		for _, entry := range saved {
+			if key, val, ok := strings.Cut(entry, "="); ok {
+				_ = os.Setenv(key, val)
+			}
+		}
+	})
+	os.Clearenv()
+
+	env := (&ComposeManager{dockerSocket: "/x.sock", apiVersion: "v1.45"}).buildEnv()
+	want := []string{"DOCKER_API_VERSION=1.45", "DOCKER_HOST=unix:///x.sock"}
+	if len(env) != len(want) || env[0] != want[0] || env[1] != want[1] {
+		t.Fatalf("env = %q, want %q", env, want)
 	}
 }
 
@@ -100,5 +123,41 @@ func TestExecuteChildEnvOmitsAgentCredentials(t *testing.T) {
 		if strings.HasPrefix(line, "TOKEN=") {
 			t.Errorf("compose child env has %q", line)
 		}
+	}
+}
+
+// The names are spelled out here, not read from agentCredentialEnv, so
+// dropping or renaming an entry in compose.go fails this test. They mirror the
+// credential variables internal/config/config.go Load and enroll.go read, each
+// with its *_FILE twin, plus the metrics auth file path.
+// Not parallel: t.Setenv.
+func TestBuildEnvStripsLiteralCredentialNames(t *testing.T) {
+	names := []string{
+		"TOKEN", "DD_AGENT_SECRET", "TOKEN_HASH", "ENROLLMENT_TOKEN", "ENROLL_CODE",
+		"TOKEN_FILE", "DD_AGENT_SECRET_FILE", "TOKEN_HASH_FILE", "ENROLLMENT_TOKEN_FILE", "ENROLL_CODE_FILE",
+		"PORTWING_METRICS_AUTH_FILE",
+	}
+	for _, name := range names {
+		t.Setenv(name, "sentinel-"+name)
+	}
+	t.Setenv("PORTWING_TEST_KEEP", "1")
+
+	env := (&ComposeManager{dockerSocket: "/x.sock", apiVersion: "v1.45"}).buildEnv()
+
+	kept := false
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if slices.Contains(names, key) {
+			t.Errorf("env still carries %s", key)
+		}
+		if entry == "PORTWING_TEST_KEEP=1" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Error("env dropped PORTWING_TEST_KEEP")
+	}
+	if len(agentCredentialEnv) != len(names) {
+		t.Errorf("agentCredentialEnv has %d entries, the literal list has %d: add the new name to both", len(agentCredentialEnv), len(names))
 	}
 }

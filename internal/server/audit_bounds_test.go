@@ -28,7 +28,7 @@ func TestAuditMiddlewareBoundsRequestLineRetention(t *testing.T) {
 			t.Cleanup(rl.Stop)
 			if blocked {
 				for i := 0; i < 10; i++ {
-					rl.RecordFailure("127.0.0.1")
+					rl.recordAuthFailure("127.0.0.1")
 				}
 			}
 			handler := rl.AuthMiddlewareWithEd25519(newRawTokenVerifier("correct"), Ed25519Config{}, logger, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

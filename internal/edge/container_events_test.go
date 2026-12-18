@@ -4,12 +4,14 @@ package edge
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +21,7 @@ import (
 	"github.com/codeswhat/portwing/internal/adapter/drydock"
 	"github.com/codeswhat/portwing/internal/config"
 	"github.com/codeswhat/portwing/internal/docker"
+	"github.com/codeswhat/portwing/internal/metrics"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
 
@@ -115,14 +118,90 @@ func TestForwardContainerEventsDropsWhileDisconnected(t *testing.T) {
 	<-done
 }
 
-func TestForwardContainerEventsSkipsAdapterWithoutSupport(t *testing.T) {
-	t.Parallel()
-	c := newWireClient(t, &config.Config{})
-	c.eventSubscribe = func(context.Context) (<-chan docker.DockerEvent, error) {
-		t.Error("subscribed for an adapter that does not forward events")
-		return nil, nil
+// edgeEventCount reads portwing_container_events_total for one event label.
+func edgeEventCount(t *testing.T, event string) uint64 {
+	t.Helper()
+	var b strings.Builder
+	metrics.NewRegistry().WritePrometheus(&b, metrics.EscapeLabelValue)
+	prefix := `portwing_container_events_total{event="` + event + `"} `
+	for _, line := range strings.Split(b.String(), "\n") {
+		if rest, ok := strings.CutPrefix(line, prefix); ok {
+			n, err := strconv.ParseUint(rest, 10, 64)
+			if err != nil {
+				t.Fatalf("parse %q: %v", line, err)
+			}
+			return n
+		}
 	}
-	c.forwardContainerEvents(context.Background())
+	t.Fatalf("no %s series in metrics output", event)
+	return 0
+}
+
+// An adapter that doesn't forward events (generic) still gets a counting-only
+// consumer, so the counter moves exactly once per event. Not parallel: the
+// counters are process-wide.
+func TestForwardContainerEventsCountsForAdapterWithoutSupport(t *testing.T) {
+	c := newWireClient(t, &config.Config{})
+	ch := make(chan docker.DockerEvent, 4)
+	c.eventSubscribe = func(context.Context) (<-chan docker.DockerEvent, error) { return ch, nil }
+	before := edgeEventCount(t, "die")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.forwardContainerEvents(ctx)
+	}()
+	ch <- docker.DockerEvent{Type: "container", Action: "die", Actor: docker.Actor{ID: "abc"}}
+	deadline := time.After(2 * time.Second)
+	for edgeEventCount(t, "die")-before < 1 {
+		select {
+		case <-deadline:
+			t.Fatal("generic adapter event was not counted")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("forwardContainerEvents did not stop on cancel")
+	}
+	if got := edgeEventCount(t, "die") - before; got != 1 {
+		t.Fatalf("die counter moved by %d, want 1", got)
+	}
+}
+
+// The drydock path counts once per event too, not once in the loop and again in
+// the adapter. Not parallel: the counters are process-wide.
+func TestForwardContainerEventsCountsOnceForDrydock(t *testing.T) {
+	ch := make(chan docker.DockerEvent, 4)
+	var subscribes atomic.Int32
+	c := newEventClient(t, ch, &subscribes)
+	sendCh := make(chan protocol.Envelope, 8)
+	c.connMu.Lock()
+	c.sendCh = sendCh
+	c.sendState = &outboundQueueState{}
+	c.connMu.Unlock()
+	before := edgeEventCount(t, "die")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.forwardContainerEvents(ctx)
+	}()
+	ch <- docker.DockerEvent{Type: "container", Action: "die", Actor: docker.Actor{ID: "abc", Attributes: map[string]string{"name": "web"}}}
+	select {
+	case <-sendCh:
+	case <-time.After(time.Second):
+		t.Fatal("no dd:container_event on the tunnel")
+	}
+	cancel()
+	<-done
+	if got := edgeEventCount(t, "die") - before; got != 1 {
+		t.Fatalf("die counter moved by %d, want 1", got)
+	}
 }
 
 // One subscription per Run, however many times the controller connection is
@@ -299,7 +378,7 @@ func TestContainerEventsDropOnFullQueueWithoutEviction(t *testing.T) {
 	}
 	// Queue is full: further events are dropped, not evicting the connection.
 	for i := 0; i < 3; i++ {
-		if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 99}); err != nil {
+		if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 99}); !errors.Is(err, adapter.ErrMessageDropped) {
 			t.Fatalf("overflow send: %v", err)
 		}
 	}
@@ -343,7 +422,7 @@ func TestContainerEventsDropOnClosedQueue(t *testing.T) {
 
 	sender := eventSender(t, c)
 	state.closeAndDiscard(sendCh)
-	if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 1}); err != nil {
+	if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 1}); !errors.Is(err, adapter.ErrMessageDropped) {
 		t.Fatalf("send on closed queue: %v", err)
 	}
 	if len(sendCh) != 0 {
@@ -363,7 +442,7 @@ func TestContainerEventSenderNeverWritesDirectlyDuringHandshake(t *testing.T) {
 	// must drop, not fall through to the direct handshake write.
 	target := c.currentOutboundTarget()
 	sender := &edgeMessageSender{client: c, target: &target, lossy: true}
-	if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 1}); err != nil {
+	if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 1}); !errors.Is(err, adapter.ErrMessageDropped) {
 		t.Fatalf("send: %v", err)
 	}
 	_ = ctrl.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
@@ -388,7 +467,7 @@ func TestLossyEventDropsAtFrameHighWaterMark(t *testing.T) {
 			t.Fatalf("seed bulk frame %d: %v", i, r)
 		}
 	}
-	if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 1}); err != nil {
+	if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 1}); !errors.Is(err, adapter.ErrMessageDropped) {
 		t.Fatalf("lossy send: %v", err)
 	}
 	if got := len(target.ch); got != 192 {
@@ -407,7 +486,7 @@ func TestLossyEventDropsAtByteHighWaterMark(t *testing.T) {
 
 	sender, target := lossyTestSender(t, 256)
 	target.state.bytes = bulkQueuedBytesLimit - 4
-	if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 1}); err != nil {
+	if err := sender.SendTypedMessage(protocol.TypeDDContainerEvent, map[string]int{"n": 1}); !errors.Is(err, adapter.ErrMessageDropped) {
 		t.Fatalf("lossy send: %v", err)
 	}
 	if len(target.ch) != 0 || target.state.bytes != bulkQueuedBytesLimit-4 {

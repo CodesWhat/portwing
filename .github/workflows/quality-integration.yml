@@ -25,6 +25,17 @@ on:
       - 'internal/edge/**'
       - 'internal/integration/**'
       - 'cmd/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'internal/protocol/**'
+      - 'internal/mcp/**'
+      - 'internal/audit/**'
+      - 'internal/pool/**'
+      - 'internal/generic/**'
+      - 'internal/log/**'
+      - 'internal/metrics/**'
+      - 'Dockerfile*'
+      - '.goreleaser.yml'
       - '.github/workflows/quality-integration.yml'
 
 permissions:
@@ -42,7 +53,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -65,7 +76,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -108,7 +119,19 @@ jobs:
       - name: Run compose parse-only tier
         # Real `docker compose config` against stacks Portwing writes; needs
         # the compose plugin but not the daemon.
-        run: go test -tags=integration -count=1 -timeout=5m -race -run '^(TestComposeConfig(StackEnvQuoting|PerFileModes|ProjectNaming)|TestEnvFileRoundTripsThroughDockerComposeConfig)$' ./internal/docker/
+        # Fails if the tier skips or the real-CLI name check never passes, which
+        # is what happens when the compose plugin is missing.
+        run: |
+          set -euo pipefail
+          go test -tags=integration -count=1 -v -timeout=5m -race -run '^(TestComposeConfig(StackEnvQuoting|PerFileModes|ProjectNaming)|TestEnvFileRoundTripsThroughDockerComposeConfig|TestComposeNameDetection_MatchesRealCLI)$' ./internal/docker/ | tee "${RUNNER_TEMP}/compose-tier.log"
+          if grep -q -- '--- SKIP' "${RUNNER_TEMP}/compose-tier.log"; then
+            echo "Compose parse-only tier skipped; the compose plugin is not available" >&2
+            exit 1
+          fi
+          if ! grep -q -- '--- PASS: TestComposeNameDetection_MatchesRealCLI' "${RUNNER_TEMP}/compose-tier.log"; then
+            echo "TestComposeNameDetection_MatchesRealCLI did not pass" >&2
+            exit 1
+          fi
 
       - name: Run Sockguard preset tests
         # Fails if the evaluator tests skip, which is what happens when the

@@ -32,10 +32,10 @@
 <hr>
 
 > [!NOTE]
-> **The current release line is `v1.8.0`; [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published.** The stable container `latest` tag follows the latest published stable release. The semver guarantees in [STABILITY.md](STABILITY.md) already apply to the stable v1 line. v1.0 is the first stable line under the MIT license; v0.9.x and earlier remain AGPL-3.0 and are no longer supported. Wire compatibility remains `portwing/1.0` and `DrydockCompat` 1.4.0; full watcher/update feature compatibility requires Drydock `v1.6.0-rc.11+`. See [CHANGELOG.md](CHANGELOG.md) for the release notes.
+> **The current release line is `v1.9.0`; [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published.** The stable container `latest` tag follows the latest published stable release. The semver guarantees in [STABILITY.md](STABILITY.md) already apply to the stable v1 line. v1.0 is the first stable line under the MIT license; v0.9.x and earlier remain AGPL-3.0 and are no longer supported. Wire compatibility remains `portwing/1.0` and `DrydockCompat` 1.4.0; full watcher/update feature compatibility requires Drydock `v1.6.0-rc.11+`. See [CHANGELOG.md](CHANGELOG.md) for the release notes.
 
 Controller-assisted two-key rotation requires Portwing `v1.0` or later
-and Drydock `v1.8.0-rc.1` or later on the v1.8 line. Both sides require explicit
+and Drydock v1.8.0-rc.1 or later on the v1.8 line. Both sides require explicit
 managed-storage configuration. See [compatibility](COMPATIBILITY.md#controller-assisted-rotation)
 and the [rotation guide](docs/content/docs/current/authentication.mdx#controller-assisted-rotation)
 for availability and configuration.
@@ -168,7 +168,7 @@ services:
       - SOCKGUARD_LISTEN_SOCKET=/var/run/sockguard/sockguard.sock
 
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.8.0
+    image: ghcr.io/codeswhat/portwing:1.9.0
     restart: unless-stopped
     depends_on:
       - sockguard
@@ -232,7 +232,7 @@ The image runs as UID 65532, so `group_add` with the Docker socket's group ID is
 ```yaml
 services:
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.8.0
+    image: ghcr.io/codeswhat/portwing:1.9.0
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -279,18 +279,24 @@ check passes. Download the package and its `.bundle` from the release, then:
 ```bash
 # Debian/Ubuntu
 cosign verify-blob \
-  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.8.0" \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.9.0" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
-  --bundle=portwing_1.8.0_linux_amd64.deb.bundle portwing_1.8.0_linux_amd64.deb \
-  && sudo apt install ./portwing_1.8.0_linux_amd64.deb
+  --bundle=portwing_1.9.0_linux_amd64.deb.bundle portwing_1.9.0_linux_amd64.deb \
+  && sudo apt install ./portwing_1.9.0_linux_amd64.deb
 
 # Fedora/RHEL
 cosign verify-blob \
-  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.8.0" \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.9.0" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
-  --bundle=portwing_1.8.0_linux_amd64.rpm.bundle portwing_1.8.0_linux_amd64.rpm \
-  && sudo rpm --install ./portwing_1.8.0_linux_amd64.rpm
+  --bundle=portwing_1.9.0_linux_amd64.rpm.bundle portwing_1.9.0_linux_amd64.rpm \
+  && sudo rpm --install ./portwing_1.9.0_linux_amd64.rpm
 ```
+
+Starting with v1.9, releases also attach a verified `install-package.sh` for deb and rpm hosts.
+It checks the signature and checksums, picks the package for your distribution and
+architecture, and installs it; see
+[Scripted install](https://portwing.codeswhat.com/docs/installation#scripted-install).
+On v1.8 and earlier, use the manual install above.
 
 Packages install the command and, on Linux, a hardened `portwing.service`; they
 do not start it before authentication is configured. See the
@@ -313,7 +319,7 @@ docker run -d \
   -v portwing-state:/data/credentials \
   -p 127.0.0.1:3000:3000 \
   -e TOKEN=$(openssl rand -hex 24) \
-  ghcr.io/codeswhat/portwing:1.8.0
+  ghcr.io/codeswhat/portwing:1.9.0
 ```
 
 Portwing now fails closed: Standard mode refuses to start without `TOKEN`,
@@ -391,11 +397,12 @@ flowchart LR
 |---|---|---|
 | 🔀 | **Connection Modes** | Standard mode lets Drydock connect inbound over HTTP/SSE. Production-supported edge mode lets the agent dial outbound over the stable `portwing/1.0` WebSocket tunnel for NAT/firewalled hosts; full v0.9 watcher/update support requires Drydock `v1.6.0-rc.11+`. |
 | 🔁 | **Transparent Docker API Proxy** | All Docker Engine API paths forwarded to the local daemon — streaming endpoints, exec session hijacking, and long-lived connections included. |
-| 🔑 | **Ed25519 Per-Client Authentication** | Standard mode supports Ed25519-signed HTTP requests with per-client keys, nonce and timestamp replay checks, and `authorized_keys` reload via SIGHUP. Shared-secret authentication is another Standard-mode option. Edge requires a signed Ed25519 hello over TLS by default; ALLOW_INSECURE_EDGE_URL=true permits plaintext controller URLs for trusted testing only. Later tunnel messages aren't individually signed. |
+| 🔑 | **Ed25519 Per-Client Authentication** | Standard mode supports Ed25519-signed HTTP requests with per-client keys, nonce and timestamp replay checks, and `authorized_keys` reload via SIGHUP. Shared-secret authentication is another Standard-mode option. Edge requires a signed Ed25519 hello over TLS by default; ALLOW_INSECURE_EDGE_URL=true permits plaintext controller URLs for trusted testing only. Later tunnel messages aren't individually signed. A key can carry `role=readonly` for MCP clients, scripts and monitors (Standard mode). |
+| 🛂 | **Access Controls** | Standard mode can limit callers to a source allowlist with `ALLOWED_CIDRS` (a `403` before any body is read; the edge operations listener isn't covered). `DISABLE_EXEC` and `DISABLE_COMPOSE` turn off the exec, attach and compose routes; they don't stop container create plus start, so pair them with Sockguard. `SIGHUP` reloads `TLS_CERT`, `TLS_KEY` and `TLS_CLIENT_CA`, so certificate renewals need no restart. |
 | 🔒 | **Argon2id Token Hashing** | Hash your token at rest with OWASP-recommended Argon2id parameters; `TOKEN_HASH_FILE` for Docker secrets support; SHA-256 success cache keeps per-request overhead flat. |
-| 🤖 | **MCP Server** | AI assistants connect to `/_portwing/mcp` (Streamable HTTP, protocol revisions 2026-07-28 and 2025-11-25). Read-only tools: `list_containers`, `inspect_container`, `container_logs`, `host_metrics`, `container_stats`. Inspection withholds environment variable values; logs may contain secrets. The same credential also authorizes the mutating Docker proxy. There is no native read-only credential scope. See [MCP security boundaries](https://portwing.codeswhat.com/docs/mcp-server#read-only-tools-not-a-read-only-credential). |
+| 🤖 | **MCP Server** | AI assistants connect to `/_portwing/mcp` (Streamable HTTP, protocol revisions 2026-07-28 and 2025-11-25). Read-only tools: `list_containers`, `inspect_container`, `container_logs`, `host_metrics`, `container_stats`. Inspection withholds environment variable values; logs may contain secrets. A shared token or full-role key that can call it also authorizes the mutating Docker proxy, so give MCP clients their own Ed25519 key with `role=readonly` (Standard mode), which is limited to a short list of read routes plus the MCP endpoint. See [MCP security boundaries](https://portwing.codeswhat.com/docs/mcp-server#read-only-tools-not-a-read-only-credential). |
 | 📦 | **Container Inventory** | Full container metadata with `dd.*` label parsing and SSE broadcasting. Portwing marks watcher execution as controller-owned so compatible Drydock runs native watcher/update calls through the Standard or Edge Docker proxy. |
-| 📈 | **Prometheus Metrics** | Host and per-container CPU/memory/network in cAdvisor-compatible format at `/_portwing/metrics`. Zero external dependencies. |
+| 📈 | **Prometheus Metrics** | Host and per-container CPU/memory/network in cAdvisor-compatible format at `/_portwing/metrics`, plus container state and health gauges (stopped containers included) and Docker lifecycle event counts (`die`, `oom`, `restart`, `kill`, `health_status`). Zero external dependencies. |
 | 📜 | **Audit Logging** | Structured JSON of every authenticated API call, auth event, exec session, and Compose operation. Recent records are retained in memory by default; file/stdout/stderr persistence is opt-in. |
 | 🖥️ | **Host Metrics** | CPU, memory, disk, network, and uptime collection. |
 | ⌨️ | **Interactive Exec** | Terminal sessions via WebSocket or HTTP hijack with a default cap of 100 concurrent sessions. |
@@ -472,7 +479,7 @@ flowchart LR
 
 > Watchtower's upstream project is archived. Diun and Watchtower can connect to remote Docker endpoints, but do not expose a general-purpose management proxy. Portwing provides that access and leaves update decisions to Drydock.
 >
-> The remote-agent table is compiled from the published [competitive landscape](https://portwing.codeswhat.com/docs/competitive-landscape), which lists its primary sources and records unknown competitor behavior as "not documented" rather than guessing it absent. Compared versions: Portainer 2.45.4, Komodo Periphery v2.3.4, Arcane Agent v3.2.1, Hawser v0.2.54, Diun v4.34.0 and Watchtower v1.7.1 (its successor is at v1.24.3). Reviewed 2026-12-02. The canonical page records edition limits, source-inspection scope and artifact discovery limits. Portainer uses fixed-message signature headers; Arcane documents method/path filtering for its manager and OTLP export on agents. Tugtainer is an updater with its own remote agent, authenticated with an HMAC keyed with a shared secret. A GitHub release attestation is different from build provenance.
+> The remote-agent table is compiled from the published [competitive landscape](https://portwing.codeswhat.com/docs/competitive-landscape), which lists its primary sources and records unknown competitor behavior as "not documented" rather than guessing it absent. Compared versions: Portainer 2.45.4, Komodo Periphery v2.3.4, Arcane Agent v3.2.1, Hawser v0.2.54, Diun v4.34.0 and Watchtower v1.7.1 (an actively maintained fork is at v1.25.0). Reviewed 2026-12-02. The canonical page records edition limits, source-inspection scope and artifact discovery limits. Portainer uses fixed-message signature headers; Arcane documents method/path filtering for its manager and OTLP export on agents. Tugtainer is an updater with its own remote agent, authenticated with an HMAC keyed with a shared secret. A GitHub release attestation is different from build provenance.
 > Contributions welcome if any information is inaccurate.
 
 </details>
@@ -498,14 +505,16 @@ High-level themes only; see [ROADMAP.md](ROADMAP.md) for direction and non-goals
 | **v0.7.x** ✅ | Fail-Closed Standard Mode | Standard mode refuses to start without credentials, security hardening pass (PW-SEC-001 to 010), edge log and delete request correlation, edge reconnect classification of terminal hello rejections, dead `DOCKER_HOST` surface removed |
 | **v0.8.x** ✅ | Operations & Distribution | Mode-aware `/health` and `/ready`, cursor-based NDJSON audit export, runnable Compose and Kubernetes observability examples, continuous edge logs, signed `deb`/`rpm` packages (the Homebrew cask was retired later), published stability policy, edge mode production supported |
 | **v0.9.x** ✅ | Controller-Owned Updates | Controller-owned Drydock watcher and update execution (Drydock `v1.6.0-rc.11+`), edge audit export, loopback default for the edge operations listener, MCP revision 2026-07-28, `ALLOWED_ORIGINS` and `ALLOWED_HOSTS` browser origin and Host checks |
-| **v1.0** ✅ | Binding Stability | `STABILITY.md` guarantees are binding semver commitments, opt-in controller-assisted two-key rotation (first available in rc.2, Drydock `v1.8.0-rc.1+`), competitive review refreshed against primary sources, final v0.9 docs archived from its release tag |
+| **v1.0** ✅ | Binding Stability | `STABILITY.md` guarantees are binding semver commitments, opt-in controller-assisted two-key rotation (first available in rc.2, Drydock v1.8.0-rc.1+), competitive review refreshed against primary sources, final v0.9 docs archived from its release tag |
 | **v1.1** ✅ | Audience-Bound Signatures | Ed25519 signature version 3 binds each request to one agent (Drydock 1.9+), stable persistent agent ID under `/data/credentials`, `SIGNATURE_MIN_VERSION`, `portwing signature-lock` for downgrade locks |
 | **v1.2** ✅ | Enrollment TLS and Container Runtime | Enrollment requires native TLS or HTTPS reported by a trusted proxy unless `ALLOW_INSECURE_ENROLLMENT=true` opts in for trusted testing. Static Docker/Compose clients remove the glibc runtime package on all three architectures |
 | **v1.3** ✅ | Native Client Certificates | Opt-in native Standard HTTPS client certificates, dedicated healthcheck credentials and unique capability advertisements. Existing request authentication is preserved |
 | **v1.4** ✅ | Container Lifecycle Events | Container die, oom, stop, start and restart events are forwarded to Drydock as `dd:container_event` for state alerts, in Standard and Edge mode |
 | **v1.5** ✅ | Correctness, Robustness and Gates | Completion-plan correctness fixes (spurious 429s, signed compose bodies, graceful shutdown, edge backpressure and upload budgets, compose deploy cancellation), stricter auth rate limiting, audit cursor generations and `key_id` on audit records, Compose deploy file modes, and tighter vulnerability gates |
 | **v1.6** ✅ | Timeouts, Cancel and Enrollment | `dd:request-timeout` per-request deadline hint, `dd:cancel` edge request cancellation, edge first-start enrollment with `ENROLL_CODE`, macOS binaries and the Homebrew cask removed (run the container image on a Mac), CI receipt reuse for promotion PRs. Drydock v1.9.0-rc.3 (prerelease) and later implement the timeout hint and cancel; Drydock [v1.9.0-rc.4](https://github.com/CodesWhat/drydock/releases/tag/v1.9.0-rc.4) (prerelease) and later support enrollment (see [COMPATIBILITY.md](COMPATIBILITY.md)) |
-| **v1.7** ✅ | Audit Hardening and Verified Releases | The 2026-11-29 audit hardening in two waves (replay floor, audit ring, pre-auth upload pool, per-source bearer-guess limits), a read-only `PORTWING_METRICS_AUTH_FILE` credential for Prometheus, request-scoped Compose registry credentials, and releases published as a draft and promoted only after verification |
+| **v1.7** ✅ | Audit Hardening and Verified Releases | The 2026-11-29 audit hardening in two waves (replay floor, audit ring, pre-auth upload pool, per-source bearer-guess limits), a read-only `PORTWING_METRICS_AUTH_FILE` credential for Prometheus, request-scoped Compose registry credentials, and releases published as a draft and promoted only after verification. A follow-up patch release fixed [GHSA-x9mf-hwwc-68p3](https://github.com/CodesWhat/portwing/security/advisories/GHSA-x9mf-hwwc-68p3): unauthenticated callers could hold the pre-auth body pool and get signed requests refused with 429 |
+| **v1.8** ✅ | Compose Env and Secret File Checks | `clearEnvFile` on compose deploys removes a stale `.env.drydock` and skips `--env-file` for that run, the bundled Docker Compose plugin moves to v5.8.1, the bundled Sockguard presets match Sockguard 3.0.0, and startup refuses credential files that world can read or that group or world can write, and secret files that group can read (`0600` or `0400`; `ALLOW_GROUP_READABLE_SECRETS=true` still permits group read for those secret files on Docker and Kubernetes mounts, and private keys and state files accept `0640` regardless) |
+| **v1.9** ✅ | Access Control and Observability | `SIGHUP` reload of the TLS certificate, key and client CA, `ALLOWED_CIDRS` source allowlist, `DISABLE_EXEC` and `DISABLE_COMPOSE` capability switches, container state, health and event Prometheus metrics, a `readonly` key role for Standard mode, container event replay after a controller or Docker socket gap (`event-replay`), and a verified `install-package.sh` for deb and rpm hosts. See [CHANGELOG.md](CHANGELOG.md) |
 | **Post-v1** | Demand-Driven | Controller-owned upgrade and rollback waves; transport changes require a demonstrated deployment failure |
 
 SLSA Build L3 isn't tied to a version. It follows an org-shared reusable release workflow landing.

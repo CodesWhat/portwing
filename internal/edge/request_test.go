@@ -648,6 +648,39 @@ func TestHandleComposeRequestInvalidBodyReturnsTypeError(t *testing.T) {
 	}
 }
 
+func TestHandleComposeRequestInvalidBodyIsAudited(t *testing.T) {
+	t.Parallel()
+
+	c, ctrl := newTestClient(t)
+	c.compose = docker.NewComposeManager(t.TempDir(), "1.44", "")
+	auditor, closeAudit, err := audit.New("", 32)
+	if err != nil {
+		t.Fatalf("audit.New: %v", err)
+	}
+	t.Cleanup(closeAudit)
+	c.auditor = auditor
+
+	c.handleComposeRequest(context.Background(), protocol.RequestMessage{
+		RequestID: "compose-bad-json-audit",
+		Method:    http.MethodPost,
+		Path:      "/_portwing/compose",
+		Body:      json.RawMessage(`{not valid json`),
+	})
+
+	var em protocol.ErrorMessage
+	decodeData(t, expectType(t, ctrl, protocol.TypeError), &em)
+	if em.RequestID != "compose-bad-json-audit" {
+		t.Errorf("RequestID = %q, want compose-bad-json-audit", em.RequestID)
+	}
+	recs := c.auditor.Records(10)
+	if len(recs) != 1 {
+		t.Fatalf("audit records = %d, want 1: %+v", len(recs), recs)
+	}
+	if recs[0].Event != audit.EventComposeOp || recs[0].Outcome != audit.OutcomeError {
+		t.Errorf("audit = %+v, want compose_op error", recs[0])
+	}
+}
+
 func TestHandleRequestNonStreamWithBody(t *testing.T) {
 	t.Parallel()
 

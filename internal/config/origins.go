@@ -201,6 +201,12 @@ func (a *OriginAllowlist) Admits(r *http.Request) (ok bool, offending string) {
 	if len(values) > 1 {
 		return false, strings.Join(values, ",")
 	}
+	// An empty allowlist (the default) admits no Origin, whatever its form, so
+	// the value is refused before it is parsed: parsing could not change the
+	// answer, and skipping it keeps the parser off the unauthenticated path.
+	if a == nil || len(a.allowed) == 0 {
+		return false, values[0]
+	}
 	key, err := canonical(values[0])
 	if err != nil {
 		return false, values[0]

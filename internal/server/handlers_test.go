@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codeswhat/portwing/internal/adapter"
 	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/docker"
 )
@@ -31,6 +33,8 @@ type routeTestServerOpts struct {
 	insecureEnrollment bool
 	// dockerClient, if set, replaces the default stub daemon client.
 	dockerClient *docker.Client
+	// adapter, if set, replaces the default stub adapter.
+	adapter adapter.ServerAdapter
 }
 
 // newRouteTestServer builds a real *Server via NewServer — the same
@@ -76,7 +80,11 @@ func newRouteTestServer(t *testing.T, opts routeTestServerOpts) (*Server, http.H
 		cfg.AllowInsecureEnrollment = opts.insecureEnrollment
 	}
 
-	s, err := NewServer(cfg, client, &stubServerAdapter{})
+	var ad adapter.ServerAdapter = &stubServerAdapter{}
+	if opts.adapter != nil {
+		ad = opts.adapter
+	}
+	s, err := NewServer(cfg, client, ad)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -120,6 +128,39 @@ func TestMCPRoutePostOnly(t *testing.T) {
 			t.Fatalf("expected 200 for POST /_portwing/mcp, got %d", rec.Code)
 		}
 	})
+}
+
+// TestMCPBearerOversizeBody verifies that a token-authenticated POST to
+// /_portwing/mcp with a body over 1 MiB is rejected with a JSON-RPC parse
+// error. The handler's own limit is the only bound on this path.
+func TestMCPBearerOversizeBody(t *testing.T) {
+	t.Parallel()
+
+	const token = "test-token"
+	_, handler := newRouteTestServer(t, routeTestServerOpts{token: token})
+
+	body := `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"` + strings.Repeat("a", 2<<20) + `"}}`
+	req := httptest.NewRequest(http.MethodPost, "/_portwing/mcp", strings.NewReader(body))
+	req.Header.Set(headerPortwingToken, token)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	var resp struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response (status %d): %v", rec.Code, err)
+	}
+	if resp.Error == nil || resp.Error.Code != -32700 {
+		t.Fatalf("want JSON-RPC error -32700, got %+v (status %d)", resp.Error, rec.Code)
+	}
+	if resp.Result != nil {
+		t.Errorf("unexpected result: %s", resp.Result)
+	}
 }
 
 // TestEnrollRouteWrongMethod verifies that /api/portwing/enroll — reachable

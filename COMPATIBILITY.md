@@ -17,7 +17,7 @@ DrydockCompat bumps.
 
 Since v1.3, Standard info and Edge hello lists emit each case-sensitive
 capability once in first-seen order. No distinct capability is added or removed,
-and the wire compatibility level is unchanged. Drydock's published v1.8.0-rc.1
+and the wire compatibility level is unchanged. the published Drydock v1.8.0-rc.1
 consumer uses membership checks for request streaming and key rotation; it does
 not require repeated entries. Controllers must check capability membership rather than duplicate counts.
 
@@ -32,13 +32,13 @@ establish that support. The option is disabled by default and doesn't apply to E
 
 | Portwing version | Drydock wire connection | Watcher/update feature compatibility | sockguard preset | Wire compat (`DrydockCompat` / `serverCompatLevel`) |
 |---|---|---|---|---|
-| v1.8.0 (release metadata) | 1.7.x, 1.6.x; 1.5.x with `DD_EXPERIMENTAL_PORTWING=true` (wire pairings; HTTP signature v3 needs Drydock 1.9 or later) | `v1.6.0-rc.11+` | `portwing.yaml`, `portwing-with-exec.yaml`, `portwing-with-compose.yaml` | `1.4.0` |
-| v1.2.x through v1.7.x (unsupported) | 1.7.x, 1.6.x; 1.5.x with `DD_EXPERIMENTAL_PORTWING=true` (wire pairings; HTTP signature v3 needs Drydock 1.9 or later) | `v1.6.0-rc.11+` | `portwing.yaml`, `portwing-with-exec.yaml`, `portwing-with-compose.yaml` | `1.4.0` |
+| v1.9.0 (release metadata) | 1.7.x, 1.6.x; 1.5.x with `DD_EXPERIMENTAL_PORTWING=true` (wire pairings; HTTP signature v3 needs Drydock 1.9 or later) | `v1.6.0-rc.11+` | `portwing.yaml`, `portwing-with-exec.yaml`, `portwing-with-compose.yaml` | `1.4.0` |
+| v1.2.x through v1.8.x (unsupported) | 1.7.x, 1.6.x; 1.5.x with `DD_EXPERIMENTAL_PORTWING=true` (wire pairings; HTTP signature v3 needs Drydock 1.9 or later) | `v1.6.0-rc.11+` | `portwing.yaml`, `portwing-with-exec.yaml`, `portwing-with-compose.yaml` | `1.4.0` |
 | v1.1.x (unsupported) | 1.7.x, 1.6.x; 1.5.x with `DD_EXPERIMENTAL_PORTWING=true` (HTTP signature v3 needs Drydock 1.9 or later) | `v1.6.0-rc.11+` | `portwing.yaml`, `portwing-with-exec.yaml`, `portwing-with-compose.yaml` | `1.4.0` |
 | v1.0.x (unsupported) | 1.7.x, 1.6.x; 1.5.x with `DD_EXPERIMENTAL_PORTWING=true` | `v1.6.0-rc.11+` | `portwing.yaml`, `portwing-with-exec.yaml`, `portwing-with-compose.yaml` | `1.4.0` |
 | v0.9.x (unsupported) | 1.6.x; 1.5.x with `DD_EXPERIMENTAL_PORTWING=true` | `v1.6.0-rc.11+` | `portwing.yaml`, `portwing-with-exec.yaml`, `portwing-with-compose.yaml` | `1.4.0` |
 
-v1.8.0 keeps the existing wire and watcher/update contract. HTTP signature
+v1.9.0 keeps the existing wire and watcher/update contract. HTTP signature
 version 3 needs Drydock 1.9 or later; Drydock 1.7 and 1.6 keep working with
 version 2 and legacy signatures, which v1.4 still accepts (see
 [HTTP signature compatibility](#http-signature-compatibility)). Only the latest stable line receives security fixes; see [SECURITY.md](SECURITY.md) for support boundaries.
@@ -57,7 +57,7 @@ Since v1.2, enrollment requires native TLS or HTTPS reported by a trusted proxy.
 `ALLOW_INSECURE_ENROLLMENT=true` explicitly permits plaintext enrollment for
 trusted local testing.
 
-The current release line is v1.8.0; [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published. Its exact published artifacts
+The current release line is v1.9.0; [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published. Its exact published artifacts
 must pass a fresh hosted matrix after the release is cut. The historical runs
 below do not verify this build.
 
@@ -104,8 +104,7 @@ exact next release; these results do not verify newer code.
 ### Controller-assisted rotation
 
 Support first shipped in the Portwing v1.0 line (its rc.2 candidate) and in
-Drydock
-[`v1.8.0-rc.1`](https://github.com/CodesWhat/drydock/releases/tag/v1.8.0-rc.1).
+Drydock v1.8.0-rc.1 (see [Drydock releases](https://github.com/CodesWhat/drydock/releases)).
 Use Portwing v1.0 or later with Drydock v1.8.0-rc.1 or later on the
 v1.8 line for opt-in managed rotation. The first v1.0 release candidate and Drydock's
 v1.6/v1.7 lines do not include this pairing.

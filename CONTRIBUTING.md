@@ -7,10 +7,10 @@ Questions, ideas, or help? Use [GitHub Discussions](https://github.com/CodesWhat
 ## Getting started
 
 1. **Fork** the repository and clone your fork.
-2. **Install Go 1.26+**:
+2. **Install Go 1.26.12+**:
 
    ```bash
-   go version  # should be 1.26+
+   go version  # should be 1.26.12+
    ```
 
 3. **Download dependencies**:
@@ -77,6 +77,20 @@ go test -run=^$ -fuzz=^FuzzParseForwardedHop$ -fuzztime=5s ./internal/server/
 go test -run=^$ -fuzz=^FuzzParseCursor$ -fuzztime=5s ./internal/audit/
 go test -run=^$ -fuzz=^FuzzParseAllowlists$ -fuzztime=5s ./internal/config/
 go test -run=^$ -fuzz=^FuzzParseOperatorConfig$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzEnrollerServeHTTP$ -fuzztime=5s ./internal/auth/
+go test -run=^$ -fuzz=^FuzzParseSourceAllowlist$ -fuzztime=5s ./internal/config/
+go test -run=^$ -fuzz=^FuzzSourceAllowlistAdmits$ -fuzztime=5s ./internal/config/
+go test -run=^$ -fuzz=^FuzzGenericFilterLabels$ -fuzztime=5s ./internal/generic/
+go test -run=^$ -fuzz=^FuzzGenericContainerLogsQuery$ -fuzztime=5s ./internal/generic/
+go test -run=^$ -fuzz=^FuzzIsExecRoute$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzReadonlyAllowed$ -fuzztime=5s ./internal/server/
+go test -run=^$ -fuzz=^FuzzExecDemuxer$ -fuzztime=5s ./internal/edge/
+go test -run=^$ -fuzz=^FuzzParseHostAllowlist$ -fuzztime=5s ./internal/config/
+go test -run=^$ -fuzz=^FuzzParseOriginAllowlist$ -fuzztime=5s ./internal/config/
+go test -run=^$ -fuzz=^FuzzLoadReplayMarks$ -fuzztime=5s ./internal/auth/
+go test -run=^$ -fuzz=^FuzzLoadRotationState$ -fuzztime=5s ./internal/auth/
+go test -run=^$ -fuzz=^FuzzServerKeyRotation$ -fuzztime=5s ./internal/server/
+go test -run=^$ -fuzz=^FuzzEdgeKeyRotationRequest$ -fuzztime=5s ./internal/edge/
 ```
 
 Every target ships a committed seed corpus under

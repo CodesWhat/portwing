@@ -5,6 +5,7 @@ package metrics
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,18 @@ import (
 type DockerMetricsClient interface {
 	ListContainers(ctx context.Context, all bool) ([]docker.ContainerJSON, error)
 	ContainerStats(ctx context.Context, id string) (*docker.ContainerStatsResponse, error)
+}
+
+// WriteProcessPrometheus appends the process-level series every /metrics
+// endpoint leads with: build info and uptime. Standard mode and the edge ops
+// listener both call it so the two expose the same preamble.
+func WriteProcessPrometheus(b *strings.Builder, version string, start time.Time) {
+	fmt.Fprintf(b, "# HELP portwing_build_info Portwing agent build metadata.\n")
+	fmt.Fprintf(b, "# TYPE portwing_build_info gauge\n")
+	fmt.Fprintf(b, "portwing_build_info{version=\"%s\"} 1\n", EscapeLabelValue(version))
+	fmt.Fprintf(b, "# HELP portwing_uptime_seconds Seconds since the agent started.\n")
+	fmt.Fprintf(b, "# TYPE portwing_uptime_seconds gauge\n")
+	fmt.Fprintf(b, "portwing_uptime_seconds %g\n", time.Since(start).Seconds())
 }
 
 // WriteHostPrometheus appends host resource metrics when collection succeeds.
@@ -117,6 +130,14 @@ type containerResult struct {
 	memL  uint64
 	rxB   uint64
 	txB   uint64
+
+	// state and health come from the container list, so they exist for every
+	// listed container. hasStats is false for containers that aren't running
+	// (or whose stats call failed): they get state series and no resource
+	// series.
+	state    string
+	health   string
+	hasStats bool
 }
 
 // NewContainerCollector returns a collector that samples client.
@@ -188,11 +209,39 @@ func (c *ContainerCollector) leave(flight *containerFlight) {
 	}
 }
 
-// collectContainers samples every container with a worker pool bounded to
-// eight concurrent stats requests, each with a ten-second timeout, and returns
-// only the containers whose stats call succeeded.
+// containerStates are the values of the Docker list API's State field. The
+// state gauge writes one series per value so a state that doesn't apply reads
+// 0 rather than being absent.
+var containerStates = []string{"created", "running", "paused", "restarting", "removing", "exited", "dead"}
+
+// containerHealthStatuses are the values of the health gauge's status label.
+// "none" means the list reported no health status: no healthcheck, or a
+// stopped container, whose Status text drops the health suffix.
+var containerHealthStatuses = []string{"healthy", "unhealthy", "starting", "none"}
+
+// healthFromStatus reads the health suffix the list API appends to a running
+// container's Status text, for example "Up 5 minutes (healthy)",
+// "Up 5 minutes (unhealthy)" or "Up 3 seconds (health: starting)". That avoids
+// an inspect call per container per scrape.
+func healthFromStatus(status string) string {
+	switch {
+	case strings.Contains(status, "(unhealthy)"):
+		return "unhealthy"
+	case strings.Contains(status, "(healthy)"):
+		return "healthy"
+	case strings.Contains(status, "(health: starting)"):
+		return "starting"
+	default:
+		return "none"
+	}
+}
+
+// collectContainers lists every container, then samples the running ones with
+// a worker pool bounded to eight concurrent stats requests, each with a
+// ten-second timeout. Containers that aren't running keep their state and
+// health but carry no resource figures.
 func collectContainers(ctx context.Context, client DockerMetricsClient) []containerResult {
-	containers, err := client.ListContainers(ctx, false)
+	containers, err := client.ListContainers(ctx, true)
 	if err != nil || len(containers) == 0 {
 		return nil
 	}
@@ -212,10 +261,22 @@ func collectContainers(ctx context.Context, client DockerMetricsClient) []contai
 				if len(container.Names) > 0 {
 					name = strings.TrimPrefix(container.Names[0], "/")
 				}
+				base := containerResult{
+					id:     container.ID,
+					name:   name,
+					image:  container.Image,
+					state:  container.State,
+					health: healthFromStatus(container.Status),
+				}
+				if container.State != "" && container.State != "running" {
+					results[idx] = base
+					continue
+				}
 				statsCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 				stats, err := client.ContainerStats(statsCtx, container.ID)
 				cancel()
 				if err != nil {
+					results[idx] = base
 					continue
 				}
 
@@ -224,16 +285,13 @@ func collectContainers(ctx context.Context, client DockerMetricsClient) []contai
 					rxBytes += network.RxBytes
 					txBytes += network.TxBytes
 				}
-				results[idx] = containerResult{
-					id:    container.ID,
-					name:  name,
-					image: container.Image,
-					cpu:   float64(stats.CPUStats.CPUUsage.TotalUsage) / 1e9,
-					memU:  stats.MemoryStats.Usage,
-					memL:  stats.MemoryStats.Limit,
-					rxB:   rxBytes,
-					txB:   txBytes,
-				}
+				base.cpu = float64(stats.CPUStats.CPUUsage.TotalUsage) / 1e9
+				base.memU = stats.MemoryStats.Usage
+				base.memL = stats.MemoryStats.Limit
+				base.rxB = rxBytes
+				base.txB = txBytes
+				base.hasStats = true
+				results[idx] = base
 			}
 		}()
 	}
@@ -270,37 +328,93 @@ func WriteContainerPrometheus(
 		return
 	}
 
+	// Each container's label set is escaped once and reused by every series it
+	// appears in, so a scrape does one escape pass per container instead of
+	// one per series, and the series are appended rather than formatted.
+	labels := make([]string, len(valid))
+	total := 0
+	for i, result := range valid {
+		labels[i] = `id="` + escapeLabel(result.id) + `",name="` + escapeLabel(result.name) + `",image="` + escapeLabel(result.image) + `"`
+		total += len(labels[i]) + 64
+	}
+	// Seven resource series, eleven one-hot series, and their headers.
+	b.Grow(total*(len(containerStates)+len(containerHealthStatuses)+5) + 2048)
+
+	scratch := make([]byte, 0, 32)
+	// emit writes name{labels[,extraKey="extraVal"]} value, where the value is
+	// built by the caller into scratch.
+	emit := func(name, lbl, extra string, value []byte) {
+		b.WriteString(name)
+		b.WriteByte('{')
+		b.WriteString(lbl)
+		b.WriteString(extra)
+		b.WriteString("} ")
+		b.Write(value)
+		b.WriteByte('\n')
+	}
+	uintVal := func(v uint64) []byte { return strconv.AppendUint(scratch[:0], v, 10) }
+
 	fmt.Fprintf(b, "# HELP container_cpu_usage_seconds_total Cumulative CPU time consumed by the container in seconds.\n")
 	fmt.Fprintf(b, "# TYPE container_cpu_usage_seconds_total counter\n")
-	for _, result := range valid {
-		fmt.Fprintf(b, "container_cpu_usage_seconds_total{id=\"%s\",name=\"%s\",image=\"%s\"} %g\n",
-			escapeLabel(result.id), escapeLabel(result.name), escapeLabel(result.image), result.cpu)
+	stats := make([]int, 0, len(valid))
+	for i, result := range valid {
+		if result.hasStats {
+			stats = append(stats, i)
+		}
+	}
+	for _, i := range stats {
+		emit("container_cpu_usage_seconds_total", labels[i], "", strconv.AppendFloat(scratch[:0], valid[i].cpu, 'g', -1, 64))
 	}
 	fmt.Fprintf(b, "# HELP container_memory_usage_bytes Current memory usage of the container in bytes.\n")
 	fmt.Fprintf(b, "# TYPE container_memory_usage_bytes gauge\n")
-	for _, result := range valid {
-		fmt.Fprintf(b, "container_memory_usage_bytes{id=\"%s\",name=\"%s\",image=\"%s\"} %d\n",
-			escapeLabel(result.id), escapeLabel(result.name), escapeLabel(result.image), result.memU)
+	for _, i := range stats {
+		emit("container_memory_usage_bytes", labels[i], "", uintVal(valid[i].memU))
 	}
 	fmt.Fprintf(b, "# HELP container_spec_memory_limit_bytes Memory limit configured for the container in bytes.\n")
 	fmt.Fprintf(b, "# TYPE container_spec_memory_limit_bytes gauge\n")
-	for _, result := range valid {
-		if result.memL == 0 {
+	for _, i := range stats {
+		if valid[i].memL == 0 {
 			continue
 		}
-		fmt.Fprintf(b, "container_spec_memory_limit_bytes{id=\"%s\",name=\"%s\",image=\"%s\"} %d\n",
-			escapeLabel(result.id), escapeLabel(result.name), escapeLabel(result.image), result.memL)
+		emit("container_spec_memory_limit_bytes", labels[i], "", uintVal(valid[i].memL))
 	}
 	fmt.Fprintf(b, "# HELP container_network_receive_bytes_total Cumulative bytes received by the container across all network interfaces.\n")
 	fmt.Fprintf(b, "# TYPE container_network_receive_bytes_total counter\n")
-	for _, result := range valid {
-		fmt.Fprintf(b, "container_network_receive_bytes_total{id=\"%s\",name=\"%s\",image=\"%s\"} %d\n",
-			escapeLabel(result.id), escapeLabel(result.name), escapeLabel(result.image), result.rxB)
+	for _, i := range stats {
+		emit("container_network_receive_bytes_total", labels[i], "", uintVal(valid[i].rxB))
 	}
 	fmt.Fprintf(b, "# HELP container_network_transmit_bytes_total Cumulative bytes transmitted by the container across all network interfaces.\n")
 	fmt.Fprintf(b, "# TYPE container_network_transmit_bytes_total counter\n")
-	for _, result := range valid {
-		fmt.Fprintf(b, "container_network_transmit_bytes_total{id=\"%s\",name=\"%s\",image=\"%s\"} %d\n",
-			escapeLabel(result.id), escapeLabel(result.name), escapeLabel(result.image), result.txB)
+	for _, i := range stats {
+		emit("container_network_transmit_bytes_total", labels[i], "", uintVal(valid[i].txB))
 	}
+	fmt.Fprintf(b, "# HELP portwing_container_state Container lifecycle state: 1 for the container's current state, 0 for the others.\n")
+	fmt.Fprintf(b, "# TYPE portwing_container_state gauge\n")
+	stateExtras := make([]string, len(containerStates))
+	for j, state := range containerStates {
+		stateExtras[j] = `,state="` + state + `"`
+	}
+	for i, result := range valid {
+		for j, state := range containerStates {
+			emit("portwing_container_state", labels[i], stateExtras[j], strconv.AppendInt(scratch[:0], int64(boolGauge(result.state == state)), 10))
+		}
+	}
+	fmt.Fprintf(b, "# HELP portwing_container_health_status Container healthcheck status: 1 for the container's current status, 0 for the others. none means the container list reported no health status.\n")
+	fmt.Fprintf(b, "# TYPE portwing_container_health_status gauge\n")
+	healthExtras := make([]string, len(containerHealthStatuses))
+	for j, status := range containerHealthStatuses {
+		healthExtras[j] = `,status="` + status + `"`
+	}
+	for i, result := range valid {
+		for j, status := range containerHealthStatuses {
+			emit("portwing_container_health_status", labels[i], healthExtras[j], strconv.AppendInt(scratch[:0], int64(boolGauge(result.health == status)), 10))
+		}
+	}
+}
+
+func boolGauge(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }

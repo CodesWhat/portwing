@@ -153,3 +153,96 @@ test("the refreshed Next dependency keeps Sharp and every optional platform pack
   };
   assert.notEqual(oldConfig.overrides.next.sharp, packageJson.overrides.next.sharp);
 });
+
+function dockerfiles() {
+  return fs
+    .readdirSync(ROOT)
+    .filter((name) => /^Dockerfile/u.test(name))
+    .map((name) => ({ name, text: fs.readFileSync(path.join(ROOT, name), "utf8") }));
+}
+
+function compileManager(manager) {
+  const pattern = manager.managerFilePatterns[0].slice(1, -1);
+  return {
+    files: new RegExp(pattern, "u"),
+    matches: manager.matchStrings.map((source) => new RegExp(source, "gu")),
+  };
+}
+
+function managerFor(config, depName) {
+  return config.customManagers.find((manager) =>
+    depName
+      ? manager.depNameTemplate === depName
+      : manager.matchStrings.some((source) => source.includes("?<depName>")),
+  );
+}
+
+function matchesIn(manager, text) {
+  return compileManager(manager).matches.flatMap((re) =>
+    [...text.matchAll(re)].map((match) => match.groups),
+  );
+}
+
+test("bundled docker CLI archives in every Dockerfile are tracked by a custom manager", () => {
+  const manager = managerFor(readConfig(), "docker/cli");
+  assert.equal(manager.datasourceTemplate, "github-releases");
+  assert.ok(compileManager(manager).files.test("Dockerfile.release"));
+  let tracked = 0;
+  for (const { name, text } of dockerfiles()) {
+    const expected = [...text.matchAll(/stable\/[a-z0-9_]+\/docker-(\d+\.\d+\.\d+)\.tgz/gu)];
+    const found = matchesIn(manager, text);
+    assert.equal(found.length, expected.length, name);
+    for (const group of found) {
+      assert.match(group.currentValue, /^\d+\.\d+\.\d+$/u, name);
+    }
+    tracked += found.length;
+  }
+  assert.ok(tracked > 0);
+});
+
+test("the docker/compose version in the build ldflags is tracked by a custom manager", () => {
+  const manager = managerFor(readConfig(), "docker/compose");
+  assert.equal(manager.datasourceTemplate, "github-releases");
+  const hits = dockerfiles().filter(({ text }) => matchesIn(manager, text).length === 1);
+  assert.deepEqual(hits.map(({ name }) => name).sort(), [
+    "Dockerfile",
+    "Dockerfile.armv7",
+    "Dockerfile.release",
+  ]);
+  for (const { text } of hits) {
+    const [group] = matchesIn(manager, text);
+    assert.ok(text.includes(`Compose v${group.currentValue}`));
+  }
+});
+
+test("go get module pins in the Dockerfiles are tracked by the go datasource", () => {
+  const manager = managerFor(readConfig());
+  assert.equal(manager.datasourceTemplate, "go");
+  const text = fs.readFileSync(path.join(ROOT, "Dockerfile"), "utf8");
+  const pins = Object.fromEntries(
+    matchesIn(manager, text).map((group) => [group.depName, group.currentValue]),
+  );
+  for (const module of [
+    "github.com/containerd/containerd/v2",
+    "golang.org/x/net",
+    "github.com/klauspost/compress",
+    "go.opentelemetry.io/otel",
+    "go.opentelemetry.io/otel/sdk",
+    "go.opentelemetry.io/otel/trace",
+  ]) {
+    assert.match(pins[module] ?? "", /^v\d+\.\d+\.\d+$/u, module);
+  }
+  assert.equal(
+    Object.keys(pins).some((name) => name.includes("docker/compose")),
+    false,
+  );
+});
+
+test("checksum-pinned bundled dependencies never automerge and carry a human-update note", () => {
+  const rule = readConfig().packageRules.find((r) => r.matchPackageNames?.includes("docker/cli"));
+  assert.ok(rule, "checksum packageRule is missing");
+  assert.deepEqual([...rule.matchPackageNames].sort(), ["docker/cli", "docker/compose"]);
+  assert.equal(rule.automerge, false);
+  assert.ok(rule.addLabels.includes("needs-checksum-update"));
+  assert.match(rule.prBodyNotes.join(" "), /checksum/iu);
+});

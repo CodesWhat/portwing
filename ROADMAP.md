@@ -1,6 +1,6 @@
 # Portwing Roadmap
 
-> Portwing is stable software. The current release line is `v1.8.0`.
+> Portwing is stable software. The current release line is `v1.9.0`.
 > The v1.2 line requires TLS for enrollment by default and uses a glibc-free
 > container runtime.
 > [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published. This roadmap describes
@@ -74,7 +74,7 @@ a calendar date:
   per-platform Grype scans and the native package checks. The
   [sockguard tri-tool conformance run](https://github.com/CodesWhat/sockguard/actions/runs/40266007939)
   passed with Drydock v1.7.0 and Sockguard 2.2.11. Managed rotation was run on
-  the NAS with Drydock 1.8.0-rc.1 against image digest
+  the NAS with Drydock v1.8.0-rc.1 against image digest
   `sha256:4ef115970be2ceacfb58cdc603745da509b7637a62501507a40f300633048c3e`,
   and the published image passed a smoke run on the mainframe. Each later release needs its own published-artifact verification;
   see [COMPATIBILITY.md](COMPATIBILITY.md) for the exact runs.
@@ -124,7 +124,7 @@ a calendar date:
 
 **Shipped in v1.0, first available in rc.2: controller-assisted
 two-key rotation.** Opt-in durable managed credentials, Standard replacement
-proof and Edge signed-hello handoff require Drydock `v1.8.0-rc.1+` on the v1.8
+proof and Edge signed-hello handoff require Drydock v1.8.0-rc.1+ on the v1.8
 line. Operator docs, API and release metadata record the supporting tags together
 in [COMPATIBILITY.md](COMPATIBILITY.md#controller-assisted-rotation).
 
@@ -149,8 +149,8 @@ listener must stay private. Version 1.1.x only warns at startup.
 **In v1.3: optional client certificates.** Native Standard HTTPS can require an
 operator-managed client certificate through `TLS_CLIENT_CA`, in addition to
 existing request authentication. The local healthcheck supports a dedicated
-client certificate and preserves server-leaf verification. Trust changes require
-a restart; Edge mode and reverse-proxy certificate headers are outside this option.
+client certificate and preserves server-leaf verification. Since v1.9, `SIGHUP` reloads the certificate, key and client CA without a
+restart. Edge mode and reverse-proxy certificate headers are outside this option.
 
 **In v1.3: unique capability advertisements.** Standard info and Edge hello keep
 each case-sensitive capability once, in first-seen order. Wire compatibility is
@@ -184,7 +184,40 @@ of, a shared pre-auth upload pool, and per-source limits on bearer guesses.
 `/metrics` and nothing else. Compose requests that carry `registryAuth` now log
 in with request-scoped registry credentials instead of sharing login state.
 Releases are published as a draft and promoted only after the image and
-packages are verified. See [CHANGELOG.md](CHANGELOG.md).
+packages are verified. A follow-up patch release fixed
+[GHSA-x9mf-hwwc-68p3](https://github.com/CodesWhat/portwing/security/advisories/GHSA-x9mf-hwwc-68p3):
+unauthenticated callers could hold the pre-auth body pool and get signed
+requests refused with 429. See [CHANGELOG.md](CHANGELOG.md).
+
+**Shipped in v1.8: compose env and secret file checks.** `clearEnvFile` on a
+compose deploy removes a stale `.env.drydock` and skips `--env-file` for that
+run. The bundled Docker Compose plugin moves to v5.8.1 and the bundled Sockguard
+presets match Sockguard 3.0.0. Startup now refuses credential files that world
+can read, that group or world can write, or that aren't regular files. Secret
+files (`TOKEN_FILE`, `DD_AGENT_SECRET_FILE`, `ENROLLMENT_TOKEN_FILE`,
+`ENROLL_CODE_FILE`, `PORTWING_METRICS_AUTH_FILE`) are also refused when group
+can read them, so use mode `0600` or `0400`.
+`ALLOW_GROUP_READABLE_SECRETS=true` still permits group read for those secret
+files on Docker and Kubernetes secret mounts. Private keys and state files
+accept mode `0640` whether or not that setting is on. See
+[CHANGELOG.md](CHANGELOG.md).
+
+**Shipped in v1.9: access control and observability.** `SIGHUP`
+reloads `TLS_CERT`, `TLS_KEY` and `TLS_CLIENT_CA` in Standard mode, so renewals
+need no restart; an invalid reload is refused and the old material keeps
+serving. `ALLOWED_CIDRS` restricts which source addresses can reach the
+Standard-mode listener (the edge operations listener isn't covered).
+`DISABLE_EXEC` and `DISABLE_COMPOSE` turn off the exec, attach and compose
+routes; container create plus start still works, so pair them with Sockguard or
+a socket policy. `/metrics` adds container state and health gauges, which
+include stopped containers, and Docker lifecycle event counters. A `readonly`
+key role for Standard mode gives MCP clients and monitors a key limited to read
+routes and the MCP endpoint. Container events are kept in a bounded in-memory
+ring (512 events, 1 MiB, 15 minutes) and replayed after an Edge tunnel drop or a
+Docker socket gap, flagged `replayed: true` and carrying `timeNano` and
+`dedupeKey` (capability `event-replay`). Releases also ship a cosign-signed
+`install-package.sh` that verifies and installs the deb or rpm. See
+[CHANGELOG.md](CHANGELOG.md).
 
 **Next.** Drydock v1.9.0-rc.3 (prerelease) and later send the request-timeout
 hint and cancel. Drydock [v1.9.0-rc.4](https://github.com/CodesWhat/drydock/releases/tag/v1.9.0-rc.4) (prerelease) and later support

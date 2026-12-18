@@ -227,6 +227,20 @@ func TestIsEdgeModeReturnsFalseWhenNoDrydockURL(t *testing.T) {
 	}
 }
 
+// TestIsEdgeModeAnySingleCredentialEnables verifies that each credential on its
+// own, with a controller URL, is enough.
+func TestIsEdgeModeAnySingleCredentialEnables(t *testing.T) {
+	for name, cfg := range map[string]*Config{
+		"token":            {DrydockURL: "https://drydock.example.com", Token: "tok"},
+		"authorized keys":  {DrydockURL: "https://drydock.example.com", AuthorizedKeysFile: "/keys"},
+		"private key file": {DrydockURL: "https://drydock.example.com", PrivateKeyFile: "/key.pem"},
+	} {
+		if !cfg.IsEdgeMode() {
+			t.Errorf("%s alone: IsEdgeMode() = false, want true", name)
+		}
+	}
+}
+
 // TestIsEdgeModeReturnsFalseWhenNoCredentials verifies IsEdgeMode is false when URL is set
 // but no token, authorized keys file, or private key file is set.
 func TestIsEdgeModeReturnsFalseWhenNoCredentials(t *testing.T) {

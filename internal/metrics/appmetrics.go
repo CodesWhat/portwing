@@ -271,6 +271,8 @@ func (reg *Registry) WritePrometheus(b *strings.Builder, escapeLabel func(string
 	fmt.Fprintf(b, "# TYPE portwing_rate_limited_total counter\n")
 	fmt.Fprintf(b, "portwing_rate_limited_total %d\n", reg.rateLimitedTotal.Load())
 
+	writeContainerEvents(b)
+
 	if reg.edgeMode.Load() {
 		controllerConnected := 0
 		if reg.controllerConnected.Load() {

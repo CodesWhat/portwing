@@ -19,6 +19,7 @@ Portwing's security design layers independent controls so that a failure in any 
 |-------|-----------|
 | **Socket filter** | [Sockguard](https://github.com/codeswhat/sockguard) sits between Portwing and the Docker daemon; only explicitly allowlisted Docker API operations pass through |
 | **Authentication** | Standard mode fails closed without credentials; every protected request is authenticated before it reaches the proxy — per-client Ed25519 signatures or a shared token |
+| **Source address** | With `ALLOWED_CIDRS` set, a Standard-mode request from outside the list is rejected with 403 before the body is read or any credential is checked, on every request that reaches a handler. The source is the TCP peer, or the `X-Forwarded-For` client (falling back to `X-Real-IP` when the chain yields none) only when the peer is in `TRUSTED_PROXIES`. A direct loopback connection is always allowed, so a reverse proxy on the same host that isn't in `TRUSTED_PROXIES` reaches Portwing as loopback and bypasses the list; put it in `TRUSTED_PROXIES` so its clients are judged, and a forwarded `127.0.0.1` is not exempt. A trusted proxy must overwrite `X-Forwarded-For` and `X-Real-IP`, since a client-supplied value it passes through picks the address that is judged. Empty by default; it narrows who can reach the pre-auth surface and doesn't replace authentication |
 | **Browser origin and host** | A request carrying an `Origin` header is rejected with 403 before authentication unless the origin is in `ALLOWED_ORIGINS` (empty by default). With authentication off, a request whose `Host` is not an IP, `localhost`, a single-label name or in `ALLOWED_HOSTS` is rejected too. Together they stop a remote page that rebinds a public domain; the residuals are listed under Control 15 |
 | **Transport** | TLS 1.2+ with AEAD-only cipher suites; ECDHE forward secrecy |
 | **Container hardening** | `read_only`, `cap_drop: ALL`, `no-new-privileges`, non-root by default (UID 65532), secrets via mounted files |
@@ -80,7 +81,7 @@ services:
       - SOCKGUARD_LISTEN_SOCKET=/var/run/sockguard/sockguard.sock
 
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.8.0
+    image: ghcr.io/codeswhat/portwing:1.9.0
     restart: unless-stopped
     depends_on:
       - sockguard
@@ -133,6 +134,23 @@ Exec still allows arbitrary commands inside unprotected workloads. Keep the
 filtered socket access-controlled, and use Sockguard ownership labels and
 client profiles when access must be limited to particular workloads.
 
+### Disabling exec and compose
+
+Without Sockguard, `DISABLE_EXEC=true` and `DISABLE_COMPOSE=true` turn off the
+agent's exec, attach and compose routes. In Standard mode those requests get
+`403` before anything reaches the Docker socket. In Edge mode they get an
+`error` frame with code `capability_disabled`, since there is no HTTP status on
+the tunnel. Each refusal is audited with reason `capability_disabled`, and the
+capability is no longer advertised. The two switches are all-or-nothing.
+
+These are not a sandbox. `DISABLE_EXEC` blocks only the interactive exec and
+attach routes, and `DISABLE_COMPOSE` blocks only compose. A credential holder
+can still run commands through container create plus start, `/build`,
+`/services/create`, `/plugins` and `/session`. To restrict those, put Sockguard
+or another socket policy that denies create and start in front of the socket.
+Sockguard is also the finer-grained tool: per-container labels, client profiles
+and request-body inspection. Running both is fine.
+
 ---
 
 ## Control 3 — Hardened container runtime
@@ -161,10 +179,12 @@ When `AUTHORIZED_KEYS` is configured, each client has a distinct Ed25519 keypair
 Replay protection uses three complementary mechanisms:
 
 1. **Timestamp window** — requests with a timestamp skew greater than `MAX_CLOCK_SKEW_SECONDS` (default 60 s) are rejected with `X-Portwing-Reason: timestamp-skew`.
-2. **Nonce LRU** — an in-memory cache (capacity `NONCE_LRU_SIZE`, default 10,000) tracks nonces within the timestamp window. Repeated nonces return `X-Portwing-Reason: replay`.
-3. **Replay marks**: the nonce cache and the startup check (refuse a timestamp older than the process start, with one second of grace) don't cover a request dated ahead of the agent's clock, whose nonce the next process doesn't know. The agent keeps the highest accepted timestamp per key in `replay-marks.json` under `STATE_DIR` (mode `0600`) and, after a restart, refuses that key's requests signed at or below it with `timestamp-skew`. There is no refusal window: a request signed after the mark verifies at once, and one signed in the same second as the last accepted request is refused, and passes when re-signed with a strictly later timestamp. A request dated ahead of the agent's clock is persisted before it is accepted, so a crash can't reopen it, provided the write succeeds. If it fails, the agent still accepts the request, logs a warning and holds off further synchronous writes for 30 seconds, so a crash in that interval can lose the mark and let the request replay once. Others are persisted at graceful shutdown; after a crash, a request accepted within about two seconds before the new process started can still replay once. Keys that share a keypair share a mark. With `STATE_DIR` unset, missing or not a directory, only the startup check applies. With a readable but unwritable `STATE_DIR`, the agent still enforces the marks it loads and records no new ones. A controller whose clock moved backwards across a restart is refused until it passes its old mark, at most about two skew windows.
+2. **Nonce LRU** — an in-memory cache (capacity `NONCE_LRU_SIZE`, default 10,000) tracks nonces within the timestamp window, up to that many per key. Repeated nonces return `X-Portwing-Reason: replay`, whichever key signed them. A key that fills its own share gets `nonce-capacity`, so a stolen readonly key can't use up the capacity a full-role key needs. Only capacity is partitioned: the seen set is global, so a signer who observes another key's nonce and uses it first gets that request refused as a replay.
+3. **Replay marks**: the nonce cache and the startup check (refuse a timestamp older than the process start, with one second of grace) don't cover a request dated ahead of the agent's clock, whose nonce the next process doesn't know. The agent keeps the highest accepted timestamp per key in `replay-marks.json` under `STATE_DIR` (mode `0600`) and, after a restart, refuses that key's requests signed at or below it with `timestamp-skew`. As far as the mark goes there is no refusal window: a request signed after the mark clears the mark check at once (the startup check above can still refuse it when the controller's clock lags), and one signed in the same second as the last accepted request is refused, and passes when re-signed with a strictly later timestamp. A request dated ahead of the agent's clock is persisted before it is accepted, so a crash can't reopen it, provided the write succeeds. If it fails, the agent still accepts the request, logs a warning and holds off further synchronous writes for 30 seconds, so a crash in that interval can lose the mark and let the request replay once. That crash-protection write rounds the mark up by 10 seconds (never past the agent's clock plus the skew window), so a controller whose clock runs ahead costs one write per 10 seconds, not one per second; after a crash, that controller's requests signed at or below the rounded mark are refused until it signs a later one. The graceful-shutdown write is exact, so a graceful restart adds no replay-mark refusal window; the startup check still applies. Others are persisted at graceful shutdown; after a crash, a request accepted within about two seconds before the new process started can still replay once. Keys that share a keypair share a mark. With `STATE_DIR` unset, missing or not a directory, only the startup check applies. With a readable but unwritable `STATE_DIR`, the agent still enforces the marks it loads and records no new ones. A controller whose clock moved backwards across a restart is refused until it passes its old mark, at most about two skew windows. The startup check likewise refuses a controller whose clock runs behind the agent's for about that lag after every restart.
 
 Version 2 signatures don't name the agent they're for, and each agent keeps its own nonce cache, so a captured request can be replayed against a different agent that trusts the same key within the skew window. Version 3 signatures bind the agent ID into the signed bytes, and once a key signs version 3 the agent refuses that key's version 2 and legacy signatures (the downgrade lock; `SIGNATURE_MIN_VERSION=3` applies it to every key). See [Authentication](/authentication#signature-version-3-audience-bound). Use TLS for Standard-mode traffic and give each agent its own controller key where that matters.
+
+**Key roles.** A line in `authorized_keys` can carry `role=readonly` in front of the algorithm. A readonly key is default-deny: `GET` and `HEAD` on a short list of inspect, list, logs, stats, events and Portwing read routes (plus `POST /_portwing/mcp`), and `403` with `code: "role_forbidden"` for everything else, including archive, export, exec, attach, compose and every write. Container and image inspect responses have `Config.Env` stripped. This is the control Sockguard can't provide, because Sockguard sees one caller and can't tell the MCP client's key from the operator's. Each refusal is audited with reason `role_forbidden`, and `api_request`, `compose_op` and `exec_start` records from a key carry its `key_id` and `role`. Roles apply to Standard mode only. See [Authentication](/authentication#key-roles-standard-mode).
 
 Authorized-keys and private-key paths must resolve to regular files. On Unix,
 world-readable and group/world-writable credential files are refused; mode
@@ -230,8 +250,9 @@ All TLS 1.2 suites are AEAD modes; CBC and RC4 suites are excluded. TLS 1.3 ciph
 
 Since v1.3, optional `TLS_CLIENT_CA` requires a trusted client certificate
 on the entire native Standard HTTPS listener, including health endpoints. It is
-rejected without native TLS or in Edge mode. Trust loads at startup; rotation
-requires a restart. Existing HTTP credential/Ed25519 policies remain in force;
+rejected without native TLS or in Edge mode. Trust loads at startup and
+`SIGHUP` reloads it with the server certificate; an invalid reload is refused and
+the old material keeps serving. Existing HTTP credential/Ed25519 policies remain in force;
 certificates are not mapped to principals or narrower Docker permissions. The
 built-in probe uses separate `HEALTHCHECK_TLS_CERT`/`HEALTHCHECK_TLS_KEY` client
 credentials while retaining its exact server-leaf pin. Certificate headers from
@@ -290,6 +311,8 @@ Failed authentication attempts are tracked per remote source in a fixed one-minu
 | Per-source enrollment cap | 2 in-flight enrollment requests (32 agent-wide) |
 | Agent-wide cold Argon2 cap | 2 derivations; excess requests return HTTP 429 before allocation. A locked-out source gets one cold recovery comparison per window (one at a time agent-wide, inside the cap) until the first success; another caller on the same address can spend it first |
 
+When the table of tracked sources is full, a new source can't be tracked, and the limiter fails closed instead of letting it through unmetered. Every untracked source shares one allowance of 10 bearer comparisons per window, spent only by wrong guesses. Once that allowance is gone, bearer requests from untracked sources get 429 without being compared, even with a correct credential, until the window ends. Sources already in the table, and valid Ed25519 signatures, are unaffected. A flood of fresh addresses can therefore lock other new bearer callers out for the rest of the window, but it can't test guesses faster than 10 a window.
+
 Malformed and oversized enrollment bodies use a separate per-IP abuse window,
 while bad enrollment credentials use the authentication-failure window.
 
@@ -310,12 +333,12 @@ while bad enrollment credentials use the authentication-failure window.
 | Compose logs tail | 500 lines | Clamp the `logs` operation's `--tail`, which is otherwise unbounded |
 | Compose combined output | 10 MB | Bound buffered stdout+stderr from a compose subprocess |
 | Ed25519 signed-request body | 1 MiB (32 MiB for `POST /_portwing/compose`, at most 4 such bodies buffered at once, agent-wide) | Bound body buffering before signature verification |
-| Ed25519 unauthenticated body pool | 128 MiB agent-wide (`PREAUTH_BODY_BUDGET_BYTES`), at most 1/4 per source; each request is charged its full body allowance; non-positive disables | Stop unauthenticated sources from filling memory with buffered signed bodies. A request that would exceed its share or the pool's remaining bytes gets 429 before its body is read |
+| Ed25519 unauthenticated body pool | 128 MiB agent-wide (`PREAUTH_BODY_BUDGET_BYTES`), at most 1/4 per source; each request is charged a 64 KiB grant up front and then the bytes that arrive, up to its allowance; non-positive disables | Stop unauthenticated sources from filling memory with buffered signed bodies, without letting a caller that declares a large body and sends little hold the pool. A request whose allowance is more than its share gets 429 before its body is read, and one whose charge would pass its share or the pool's remaining bytes gets 429 mid-read. The allowance is the declared length capped at the route's body limit (1 MiB, or 32 MiB for compose), or that limit when the length is unknown, so a declared length past the limit on an ordinary route isn't a pre-read 429 and ends in 413 once the body passes the limit. The grant is taken only after the request wins one of its source's pre-auth slots, so idle connections waiting for a slot hold none of the pool. A body can be refused with 429 partway through an upload when the source's share or the pool fills, for example a 32 MiB compose upload from a source that also has other bodies in flight, so the controller should retry |
 | Ed25519 auth body read | 10 s deadline | Stop a slow-trickled body from holding a handler before authentication |
 | Enrollment request body | 64 KiB | Bound unauthenticated JSON parsing |
 | Cold Argon2id derivations | 2 | Bound memory-hard verification across the agent |
 | Concurrent exec sessions | 100 (edge: fixed; standard: `MAX_EXEC_SESSIONS`, non-positive disables) | Prevent unbounded goroutine growth |
-| Concurrent stream sessions | 100 (edge: fixed; standard: `MAX_STREAM_SESSIONS`, non-positive disables). Shared by every proxied streaming Docker request (including `/containers/{id}/logs` with or without `follow`), the adapter `/api/events` SSE route, and follow-mode adapter log reads; non-follow adapter log reads are a single bounded read and take no slot. | Prevent unbounded goroutine growth |
+| Concurrent stream sessions | 100 (edge: fixed; standard: `MAX_STREAM_SESSIONS`, non-positive disables). Shared by every proxied streaming Docker request (including `/containers/{id}/logs` with or without `follow`), the adapter `/api/events` SSE route, and follow-mode adapter log reads; non-follow adapter log reads are a single bounded read and take no slot. `role=readonly` keys together may hold at most half of the slots (at least 1). That keeps slots free for full-role streams only when the limit is 2 or more; at 1, a readonly stream can hold the only slot and full-role streams get 503 until it ends. | Prevent unbounded goroutine growth |
 | Rate-limiter source table | 10,000 entries | Prevent rate-limiter map exhaustion |
 
 ---
@@ -368,7 +391,7 @@ Every release is built in GitHub Actions with reproducible flags (`CGO_ENABLED=0
 Verify a release before running it:
 
 ```bash
-VERSION=1.8.0
+VERSION=1.9.0
 
 # Verify the checksums file
 cosign verify-blob \

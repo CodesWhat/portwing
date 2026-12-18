@@ -3,10 +3,12 @@
 package adapter
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -397,6 +399,48 @@ func ParseImageRef(imageRef string) (registry, name, tag string) {
 	return registry, name, tag
 }
 
+// buildPortMappings converts an inspect Ports map into a sorted slice. Keys
+// that don't parse are skipped, and a port with no usable host binding is
+// reported as exposed but unpublished.
+func buildPortMappings(ports map[string][]docker.InspectPortBinding) []PortMapping {
+	var out []PortMapping
+	for key, bindings := range ports {
+		portStr, proto, hasProto := strings.Cut(key, "/")
+		if !hasProto || proto == "" {
+			proto = "tcp"
+		}
+		cp, err := strconv.ParseUint(portStr, 10, 16)
+		if err != nil {
+			continue
+		}
+		if len(bindings) == 0 {
+			out = append(out, PortMapping{Container: uint16(cp), Protocol: proto})
+			continue
+		}
+		for _, b := range bindings {
+			hp, err := strconv.ParseUint(b.HostPort, 10, 16)
+			if err != nil {
+				out = append(out, PortMapping{Container: uint16(cp), Protocol: proto})
+				continue
+			}
+			out = append(out, PortMapping{Container: uint16(cp), Host: uint16(hp), Protocol: proto, IP: b.HostIP})
+		}
+	}
+	slices.SortFunc(out, func(a, b PortMapping) int {
+		if c := cmp.Compare(a.Container, b.Container); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Protocol, b.Protocol); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.IP, b.IP); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Host, b.Host)
+	})
+	return out
+}
+
 // BuildRuntimeDetails constructs RuntimeDetails from a Docker inspect response.
 func BuildRuntimeDetails(inspect *docker.ContainerInspect) *RuntimeDetails {
 	details := &RuntimeDetails{
@@ -430,6 +474,7 @@ func BuildRuntimeDetails(inspect *docker.ContainerInspect) *RuntimeDetails {
 				Gateway:   ep.Gateway,
 			})
 		}
+		details.Ports = buildPortMappings(inspect.NetworkSettings.Ports)
 	}
 
 	// Volumes / mounts.

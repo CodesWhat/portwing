@@ -20,7 +20,7 @@ on:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -78,7 +78,7 @@ jobs:
       # without -deps, so on a cold runner it needs the module proxy and the
       # checksum database as well as the toolchain-download hosts.
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           disable-sudo: true
@@ -229,7 +229,7 @@ jobs:
       # the module's own toolchain rather than whatever the runner image has.
       - name: Setup Go
         if: github.event_name == 'pull_request'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -301,7 +301,7 @@ jobs:
       # this copy to that file. Other pushes fuzz nothing. None of these is a
       # required context.
       fuzzers-json: >-
-        ${{ (needs.changes.result == 'success' && needs.changes.outputs.fuzzers_json) || ((github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '[{"name":"FuzzParsePHC","pkg":"./internal/server/"},{"name":"FuzzParseTrustedProxies","pkg":"./internal/server/"},{"name":"FuzzParseImageRef","pkg":"./internal/adapter/"},{"name":"FuzzParseLabels","pkg":"./internal/adapter/drydock/"},{"name":"FuzzMCPHandler","pkg":"./internal/mcp/"},{"name":"FuzzEnvelope","pkg":"./internal/protocol/"},{"name":"FuzzVerifyRequest","pkg":"./internal/auth/"},{"name":"FuzzDecodeContainerLogStream","pkg":"./internal/docker/"},{"name":"FuzzComposeRequestValidate","pkg":"./internal/docker/"},{"name":"FuzzParseKeyLine","pkg":"./internal/auth/"},{"name":"FuzzEdgeRequestPath","pkg":"./internal/edge/"},{"name":"FuzzEdgeInboundFrames","pkg":"./internal/edge/"},{"name":"FuzzPrecheckSignatureHeaders","pkg":"./internal/auth/"},{"name":"FuzzDrydockPayloads","pkg":"./internal/adapter/drydock/"},{"name":"FuzzComposeStackInputs","pkg":"./internal/docker/"},{"name":"FuzzParseTimeoutHeader","pkg":"./internal/docker/"},{"name":"FuzzParseForwardedHop","pkg":"./internal/server/"},{"name":"FuzzParseCursor","pkg":"./internal/audit/"},{"name":"FuzzParseAllowlists","pkg":"./internal/config/"},{"name":"FuzzParseOperatorConfig","pkg":"./internal/docker/"}]' || '[]') }}
+        ${{ (needs.changes.result == 'success' && needs.changes.outputs.fuzzers_json) || ((github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '[{"name":"FuzzParsePHC","pkg":"./internal/server/"},{"name":"FuzzParseTrustedProxies","pkg":"./internal/server/"},{"name":"FuzzParseImageRef","pkg":"./internal/adapter/"},{"name":"FuzzParseLabels","pkg":"./internal/adapter/drydock/"},{"name":"FuzzMCPHandler","pkg":"./internal/mcp/"},{"name":"FuzzEnvelope","pkg":"./internal/protocol/"},{"name":"FuzzVerifyRequest","pkg":"./internal/auth/"},{"name":"FuzzDecodeContainerLogStream","pkg":"./internal/docker/"},{"name":"FuzzComposeRequestValidate","pkg":"./internal/docker/"},{"name":"FuzzParseKeyLine","pkg":"./internal/auth/"},{"name":"FuzzEdgeRequestPath","pkg":"./internal/edge/"},{"name":"FuzzEdgeInboundFrames","pkg":"./internal/edge/"},{"name":"FuzzPrecheckSignatureHeaders","pkg":"./internal/auth/"},{"name":"FuzzDrydockPayloads","pkg":"./internal/adapter/drydock/"},{"name":"FuzzComposeStackInputs","pkg":"./internal/docker/"},{"name":"FuzzParseTimeoutHeader","pkg":"./internal/docker/"},{"name":"FuzzParseForwardedHop","pkg":"./internal/server/"},{"name":"FuzzParseCursor","pkg":"./internal/audit/"},{"name":"FuzzParseAllowlists","pkg":"./internal/config/"},{"name":"FuzzParseOperatorConfig","pkg":"./internal/docker/"},{"name":"FuzzEnrollerServeHTTP","pkg":"./internal/auth/"},{"name":"FuzzParseSourceAllowlist","pkg":"./internal/config/"},{"name":"FuzzSourceAllowlistAdmits","pkg":"./internal/config/"},{"name":"FuzzGenericFilterLabels","pkg":"./internal/generic/"},{"name":"FuzzGenericContainerLogsQuery","pkg":"./internal/generic/"},{"name":"FuzzIsExecRoute","pkg":"./internal/docker/"},{"name":"FuzzReadonlyAllowed","pkg":"./internal/server/"},{"name":"FuzzExecDemuxer","pkg":"./internal/edge/"},{"name":"FuzzParseHostAllowlist","pkg":"./internal/config/"},{"name":"FuzzParseOriginAllowlist","pkg":"./internal/config/"},{"name":"FuzzLoadReplayMarks","pkg":"./internal/auth/"},{"name":"FuzzLoadRotationState","pkg":"./internal/auth/"},{"name":"FuzzServerKeyRotation","pkg":"./internal/server/"},{"name":"FuzzEdgeKeyRotationRequest","pkg":"./internal/edge/"}]' || '[]') }}
       run-govulncheck: true
       run-qlty: ${{ github.event_name != 'schedule' }}
       run-goreleaser: ${{ github.event_name != 'schedule' }}
@@ -409,7 +409,7 @@ jobs:
       go-version-file: go.mod
       go-cache-dependency-path: go.sum
       fuzzers-json: >-
-        ${{ (needs.changes.result == 'success' && needs.changes.outputs.fuzzers_json) || ((github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '[{"name":"FuzzParsePHC","pkg":"./internal/server/"},{"name":"FuzzParseTrustedProxies","pkg":"./internal/server/"},{"name":"FuzzParseImageRef","pkg":"./internal/adapter/"},{"name":"FuzzParseLabels","pkg":"./internal/adapter/drydock/"},{"name":"FuzzMCPHandler","pkg":"./internal/mcp/"},{"name":"FuzzEnvelope","pkg":"./internal/protocol/"},{"name":"FuzzVerifyRequest","pkg":"./internal/auth/"},{"name":"FuzzDecodeContainerLogStream","pkg":"./internal/docker/"},{"name":"FuzzComposeRequestValidate","pkg":"./internal/docker/"},{"name":"FuzzParseKeyLine","pkg":"./internal/auth/"},{"name":"FuzzEdgeRequestPath","pkg":"./internal/edge/"},{"name":"FuzzEdgeInboundFrames","pkg":"./internal/edge/"},{"name":"FuzzPrecheckSignatureHeaders","pkg":"./internal/auth/"},{"name":"FuzzDrydockPayloads","pkg":"./internal/adapter/drydock/"},{"name":"FuzzComposeStackInputs","pkg":"./internal/docker/"},{"name":"FuzzParseTimeoutHeader","pkg":"./internal/docker/"},{"name":"FuzzParseForwardedHop","pkg":"./internal/server/"},{"name":"FuzzParseCursor","pkg":"./internal/audit/"},{"name":"FuzzParseAllowlists","pkg":"./internal/config/"},{"name":"FuzzParseOperatorConfig","pkg":"./internal/docker/"}]' || '[]') }}
+        ${{ (needs.changes.result == 'success' && needs.changes.outputs.fuzzers_json) || ((github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '[{"name":"FuzzParsePHC","pkg":"./internal/server/"},{"name":"FuzzParseTrustedProxies","pkg":"./internal/server/"},{"name":"FuzzParseImageRef","pkg":"./internal/adapter/"},{"name":"FuzzParseLabels","pkg":"./internal/adapter/drydock/"},{"name":"FuzzMCPHandler","pkg":"./internal/mcp/"},{"name":"FuzzEnvelope","pkg":"./internal/protocol/"},{"name":"FuzzVerifyRequest","pkg":"./internal/auth/"},{"name":"FuzzDecodeContainerLogStream","pkg":"./internal/docker/"},{"name":"FuzzComposeRequestValidate","pkg":"./internal/docker/"},{"name":"FuzzParseKeyLine","pkg":"./internal/auth/"},{"name":"FuzzEdgeRequestPath","pkg":"./internal/edge/"},{"name":"FuzzEdgeInboundFrames","pkg":"./internal/edge/"},{"name":"FuzzPrecheckSignatureHeaders","pkg":"./internal/auth/"},{"name":"FuzzDrydockPayloads","pkg":"./internal/adapter/drydock/"},{"name":"FuzzComposeStackInputs","pkg":"./internal/docker/"},{"name":"FuzzParseTimeoutHeader","pkg":"./internal/docker/"},{"name":"FuzzParseForwardedHop","pkg":"./internal/server/"},{"name":"FuzzParseCursor","pkg":"./internal/audit/"},{"name":"FuzzParseAllowlists","pkg":"./internal/config/"},{"name":"FuzzParseOperatorConfig","pkg":"./internal/docker/"},{"name":"FuzzEnrollerServeHTTP","pkg":"./internal/auth/"},{"name":"FuzzParseSourceAllowlist","pkg":"./internal/config/"},{"name":"FuzzSourceAllowlistAdmits","pkg":"./internal/config/"},{"name":"FuzzGenericFilterLabels","pkg":"./internal/generic/"},{"name":"FuzzGenericContainerLogsQuery","pkg":"./internal/generic/"},{"name":"FuzzIsExecRoute","pkg":"./internal/docker/"},{"name":"FuzzReadonlyAllowed","pkg":"./internal/server/"},{"name":"FuzzExecDemuxer","pkg":"./internal/edge/"},{"name":"FuzzParseHostAllowlist","pkg":"./internal/config/"},{"name":"FuzzParseOriginAllowlist","pkg":"./internal/config/"},{"name":"FuzzLoadReplayMarks","pkg":"./internal/auth/"},{"name":"FuzzLoadRotationState","pkg":"./internal/auth/"},{"name":"FuzzServerKeyRotation","pkg":"./internal/server/"},{"name":"FuzzEdgeKeyRotationRequest","pkg":"./internal/edge/"}]' || '[]') }}
 
   node-ci:
     name: "Node CI"
@@ -461,14 +461,14 @@ jobs:
       # The browsers ship in this image, so nothing downloads them from cdn.playwright.dev (whose
       # block-mode DNS answers disagree with harden-runner, upstream harden-runner#708). The tag
       # must match the exact @playwright/test version; the digest pins the linux/amd64 image.
-      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:766137e2d9caad4744187e53cdc89320ba6f2eb57cff097374020944b44dd0a9
+      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.65.2-noble@sha256:3f936b2fe433744e8e63bb238a2659b9eb1fdd201d7aa65e4c43f2a84726f97c
 
     steps:
       # The image runs through `docker run` on the host rather than a job-level `container:`,
       # because Harden Runner hardens the VM it is started on and its steps would otherwise
       # run inside the container, outside what it can enforce.
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           # mcr.microsoft.com and its data host: the image pull. registry.npmjs.org: npm ci inside
@@ -540,7 +540,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -641,7 +641,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -666,7 +666,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
           # Hermetic like release.yml: no restored cache, fresh module fetch.
@@ -676,8 +676,92 @@ jobs:
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de  # v7.3.0
         with:
           # Kept equal to the version release.yml runs.
-          version: "v2.20.2"
+          version: "v2.20.3"
           args: release --snapshot --clean --skip=docker,sbom,sign,publish
+
+  # Runs scripts/install-package.sh on clean Ubuntu and Fedora containers
+  # against the packages GoReleaser builds in this run. The snapshot is
+  # unsigned, so the installer runs with --skip-signature for the happy path
+  # (the checksum is still enforced) and a real cosign proves the installer
+  # refuses a bad signature and a missing cosign. The containers have no
+  # network and no systemd, so this covers verification, install and config,
+  # not service start. scripts/install-package-test.sh covers the signature
+  # success path with a stub cosign.
+  #
+  # Advisory: not a required context, and a PR-only job, like the snapshot job
+  # above.
+  install-script:
+    name: "Install Script: Clean Distros"
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            auth.docker.io:443
+            codeload.github.com:443
+            dl.google.com:443
+            docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
+            docker-images-prod.s3.dualstack.us-west-2.amazonaws.com:443
+            github.com:443
+            go.dev:443
+            goreleaser.com:443
+            production.cloudfront.docker.com:443
+            proxy.golang.org:443
+            raw.githubusercontent.com:443
+            registry-1.docker.io:443
+            release-assets.githubusercontent.com:443
+            storage.googleapis.com:443
+            sum.golang.org:443
+            tuf-repo-cdn.sigstore.dev:443
+            tuf-repo.github.com:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
+
+      - name: Build snapshot packages
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de  # v7.3.0
+        with:
+          # Kept equal to the version release.yml runs.
+          version: "v2.20.3"
+          args: release --snapshot --clean --skip=docker,sbom,sign,publish
+
+      - name: Install on Ubuntu
+        run: |
+          docker run --rm --network none \
+            --volume "${PWD}/dist:/dist:ro" \
+            --volume "${PWD}/scripts:/scripts:ro" \
+            --volume "$(command -v cosign):/usr/local/bin/cosign:ro" \
+            ubuntu:24.04@sha256:4fbb8e6a8395de5a7550b33509421a2bafbc0aab6c06ba2cef9ebffbc7092d90 \
+            bash /scripts/ci/install-package-smoke.sh deb
+
+      - name: Install on Fedora
+        run: |
+          docker run --rm --network none \
+            --volume "${PWD}/dist:/dist:ro" \
+            --volume "${PWD}/scripts:/scripts:ro" \
+            --volume "$(command -v cosign):/usr/local/bin/cosign:ro" \
+            fedora:42@sha256:99e203b80b1c3d8f7e161ec10a68fd02b081ef83a3963553e513c82846b97814 \
+            bash /scripts/ci/install-package-smoke.sh rpm
 
   codecov:
     name: "Coverage: Codecov Upload"
@@ -692,7 +776,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -762,7 +846,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -871,7 +955,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -889,7 +973,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066  # v4.39.3
+        uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea  # v4.39.4
         with:
           # One non-matrix job on purpose. A matrix appends the leg value to
           # the check-run name even with a single entry (drydock requires
@@ -905,7 +989,7 @@ jobs:
           config-file: ./.github/codeql/codeql-config.yml
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -913,7 +997,7 @@ jobs:
         run: go build ./...
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066  # v4.39.3
+        uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea  # v4.39.4
         with:
           category: .github/workflows/ci.yml:codeql
 
@@ -931,7 +1015,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -965,7 +1049,7 @@ jobs:
           echo "base=$base" >> "$GITHUB_OUTPUT"
 
       - name: Dependency Review
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294  # v5.0.0
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
         with:
           base-ref: ${{ github.event_name == 'push' && steps.base-ref.outputs.base || '' }}
           head-ref: ${{ github.event_name == 'push' && github.sha || '' }}
@@ -991,7 +1075,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a  # v2.22.4
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -1017,6 +1101,11 @@ jobs:
       # for the tags; with no archives it only checks the rules that need none.
       - name: Verify the docs archive contract
         run: bash scripts/docs-archive-config-test.sh
+
+      # The docs must name the Go versions go.mod and Dockerfile.release
+      # actually use. Plain grep over files already in the checkout.
+      - name: Verify docs name the current Go versions
+        run: bash scripts/docs-version-drift-test.sh
 
       # Drives the Compose containerd check against a fake `go` on PATH and
       # canned build info, so it needs no toolchain and no network.

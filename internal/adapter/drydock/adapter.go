@@ -34,6 +34,14 @@ const (
 	defaultMessageHandlerConcurrency = 32
 	maxContainerLogStreams           = 128
 
+	// logChunkCoalesceMax is how many bytes of consecutive same-stream log
+	// frames go into one dd:container_log_chunk message.
+	logChunkCoalesceMax = 32 << 10
+
+	// logChunkFlushInterval bounds how long a follow stream holds a coalesced
+	// line when the container goes quiet.
+	logChunkFlushInterval = 25 * time.Millisecond
+
 	// maxContainerLogBytes caps a single dd:container_log_response payload.
 	// It travels as one JSON envelope that must fit the edge outbound byte
 	// budget and finish writing within the per-frame write deadline, so it
@@ -76,6 +84,52 @@ type Adapter struct {
 
 	logStreamsMu sync.Mutex
 	logStreams   map[string]activeContainerLogStream
+
+	// ring keeps produced dd:container-event payloads for replay after a
+	// controller or Docker socket gap; sess is the current edge session's
+	// replay state, guarded by sessMu. See replay.go.
+	ring     *eventRing
+	ringOnce sync.Once
+	sessMu   sync.Mutex
+	sess     *replaySession
+	// directSeq is the newest seq sent while no session existed; sessMu guards it.
+	directSeq uint64
+
+	// auditHook records typed edge frames that act on containers (delete and
+	// log requests). Set by the edge client; the nil zero value is legal, which
+	// keeps standard mode (audited by the server middleware) and every test
+	// that builds an Adapter directly unchanged.
+	auditMu   sync.RWMutex
+	auditHook func(msgType, containerID, outcome, keyID string, durationMs float64)
+}
+
+// Audit outcomes passed to the audit hook. They match the audit package's
+// OutcomeAllowed, OutcomeDenied and OutcomeError values.
+const (
+	auditAllowed = "allowed"
+	auditDenied  = "denied"
+	auditError   = "error"
+)
+
+// SetAuditHook installs the hook that receives one call per typed
+// dd:container_delete_request and dd:container_log_request frame handled. The
+// key ID is the one the dispatcher put on the request context when the frame
+// arrived (see adapter.WithAuditKeyID), so a handler that finishes after a
+// reconnect still reports the key that signed its request.
+func (a *Adapter) SetAuditHook(h func(msgType, containerID, outcome, keyID string, durationMs float64)) {
+	a.auditMu.Lock()
+	a.auditHook = h
+	a.auditMu.Unlock()
+}
+
+func (a *Adapter) audit(ctx context.Context, msgType, containerID, outcome string, start time.Time) {
+	a.auditMu.RLock()
+	h := a.auditHook
+	a.auditMu.RUnlock()
+	if h == nil {
+		return
+	}
+	h(msgType, containerID, outcome, adapter.AuditKeyID(ctx), float64(time.Since(start).Microseconds())/1000)
 }
 
 type activeContainerLogStream struct {
@@ -87,9 +141,13 @@ type activeContainerLogStream struct {
 // runtime details reported to the controller in the dd:ack event.
 func NewAdapter(dockerClient *docker.Client, agentName string, info AgentInfo) *Adapter {
 	cm := adapter.NewContainerManager(dockerClient, agentName, ParseLabels)
+	ring := newEventRing()
+	sse := NewSSEBroadcaster(cm, protocol.AgentVersion, info)
+	sse.replay = ring
 	return &Adapter{
 		containers:   cm,
-		sse:          NewSSEBroadcaster(cm, protocol.AgentVersion, info),
+		sse:          sse,
+		ring:         ring,
 		dockerClient: dockerClient,
 		messageSem:   make(chan struct{}, defaultMessageHandlerConcurrency),
 		legacyLogSem: make(chan struct{}, 1),
@@ -107,6 +165,7 @@ func capabilities() []string {
 		"dd:container-event",
 		"dd:logs",
 		protocol.CapRequestTimeout,
+		protocol.CapEventReplay,
 	}
 }
 
@@ -124,6 +183,13 @@ func (a *Adapter) PollInterval() int { return 0 }
 // an edge-mode connection is established. Controllers must know which fields
 // they own before ingesting Portwing's raw container state.
 func (a *Adapter) OnConnect(ctx context.Context, sender adapter.MessageSender) error {
+	// The session is authenticated by now. Live container events are held back
+	// until the replay of the ones missed since the last delivery has caught up,
+	// which runs after the inventory sync so the controller knows the containers
+	// first.
+	session := a.beginReplaySession(ctx, sender)
+	defer a.runReplay(session)
+
 	a.sendComponentSync(sender)
 
 	// The sync is sent while the inventory operation is still held, so a
@@ -189,17 +255,18 @@ func (a *Adapter) OnContainerRefresh(ctx context.Context, sender adapter.Message
 // OnDockerEvent forwards one raw Docker container event as dd:container_event.
 // Edge mode (sender non-nil) sends it over the tunnel; standard mode broadcasts
 // it over SSE. Neither path blocks. The forwarded set matches the inventory:
-// BuildInventory and Refresh apply no filter, so neither does this.
+// BuildInventory and Refresh apply no filter, so neither does this. Every
+// forwarded event is also kept in the replay ring (see replay.go).
 func (a *Adapter) OnDockerEvent(_ context.Context, sender adapter.MessageSender, event docker.DockerEvent) {
-	msg, ok := ContainerEventFromDocker(event)
+	entry, ok := a.recordEvent(event)
 	if !ok {
 		return
 	}
 	if sender != nil {
-		a.sendTypedMessage(sender, protocol.TypeDDContainerEvent, msg)
+		a.sendLiveEvent(sender, entry)
 		return
 	}
-	a.sse.BroadcastContainerEvent(msg)
+	a.sse.broadcastContainerEvent(entry.seq, entry.msg)
 }
 
 // HandleMessage handles Drydock-specific WebSocket message types.
@@ -257,6 +324,7 @@ func (a *Adapter) HandleMessage(ctx context.Context, sender adapter.MessageSende
 		case <-ctx.Done():
 			return true
 		default:
+			a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditDenied, time.Now())
 			a.sendTypedMessage(sender, protocol.TypeDDContainerLogResponse, protocol.DDContainerLogResponseMessage{
 				RequestID:   msg.RequestID,
 				ContainerID: msg.ContainerID,
@@ -270,6 +338,7 @@ func (a *Adapter) HandleMessage(ctx context.Context, sender adapter.MessageSende
 		}, func() { <-legacyLogSem }) {
 			<-legacyLogSem
 			if ctx.Err() == nil {
+				a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditDenied, time.Now())
 				a.sendTypedMessage(sender, protocol.TypeDDContainerLogResponse, protocol.DDContainerLogResponseMessage{
 					RequestID:   msg.RequestID,
 					ContainerID: msg.ContainerID,
@@ -315,6 +384,7 @@ func (a *Adapter) HandleMessage(ctx context.Context, sender adapter.MessageSende
 			a.handleContainerDeleteRequest(ctx, sender, msg)
 		})
 		if !spawned && ctx.Err() == nil {
+			a.audit(ctx, protocol.TypeDDContainerDeleteRequest, msg.ContainerID, auditDenied, time.Now())
 			a.sendTypedMessage(sender, protocol.TypeDDContainerDeleteResponse, protocol.DDContainerDeleteResponseMessage{
 				RequestID:   msg.RequestID,
 				ContainerID: msg.ContainerID,
@@ -436,8 +506,10 @@ func (a *Adapter) handleContainerLogRequest(ctx context.Context, sender adapter.
 		defer cancel()
 	}
 
+	start := time.Now()
 	body, err := a.dockerClient.GetContainerLogs(ctx, msg.ContainerID, tail, msg.Since, until, msg.Follow, msg.Timestamps)
 	if err != nil {
+		a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditError, start)
 		slog.Warn("failed to get container logs", "container", applog.Sanitize(msg.ContainerID), "error", applog.Sanitize(err.Error()))
 		a.sendTypedMessage(sender, protocol.TypeDDContainerLogResponse, protocol.DDContainerLogResponseMessage{
 			RequestID:   msg.RequestID,
@@ -446,6 +518,7 @@ func (a *Adapter) handleContainerLogRequest(ctx context.Context, sender adapter.
 		})
 		return
 	}
+	a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditAllowed, start)
 	defer body.Close()
 
 	// Decode to plain text: strip Docker's 8-byte multiplex frame headers for a
@@ -494,6 +567,7 @@ func (a *Adapter) handleContainerLogRequest(ctx context.Context, sender adapter.
 
 func (a *Adapter) startContainerLogStream(ctx context.Context, sender adapter.MessageSender, msg protocol.DDContainerLogRequestMessage) {
 	if msg.RequestID == "" || msg.ContainerID == "" {
+		a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditDenied, time.Now())
 		a.sendContainerLogStreamError(sender, msg, "requestId and containerId are required")
 		return
 	}
@@ -513,12 +587,14 @@ func (a *Adapter) startContainerLogStream(ctx context.Context, sender adapter.Me
 	if len(a.logStreams) >= maxContainerLogStreams {
 		a.logStreamsMu.Unlock()
 		cancel()
+		a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditDenied, time.Now())
 		a.sendContainerLogStreamError(sender, msg, "too many active container log streams")
 		return
 	}
 	if a.logStreams[msg.RequestID].cancel != nil {
 		a.logStreamsMu.Unlock()
 		cancel()
+		a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditDenied, time.Now())
 		a.sendContainerLogStreamError(sender, msg, "duplicate requestId")
 		return
 	}
@@ -558,6 +634,7 @@ func (a *Adapter) runContainerLogStream(ctx context.Context, cancel context.Canc
 	if msg.Tail > 0 {
 		tail = strconv.Itoa(msg.Tail)
 	}
+	start := time.Now()
 	body, err := a.dockerClient.GetContainerLogs(
 		ctx,
 		msg.ContainerID,
@@ -568,6 +645,7 @@ func (a *Adapter) runContainerLogStream(ctx context.Context, cancel context.Canc
 		msg.Timestamps,
 	)
 	if err != nil {
+		a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditError, start)
 		if ctx.Err() != nil {
 			a.sendContainerLogStreamEnd(sender, msg, "canceled")
 			return
@@ -580,6 +658,7 @@ func (a *Adapter) runContainerLogStream(ctx context.Context, cancel context.Canc
 		a.sendContainerLogStreamError(sender, msg, err.Error())
 		return
 	}
+	a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditAllowed, start)
 	defer body.Close()
 
 	if err := a.forwardContainerLogStream(ctx, sender, msg, body); err != nil {
@@ -612,12 +691,61 @@ func (a *Adapter) forwardContainerLogStream(
 	// so a split on one must never be completed with the other's bytes.
 	var pending [2][]byte
 	var sendFailed bool
+
+	// Consecutive frames from one stream are coalesced into a single chunk
+	// message, up to logChunkCoalesceMax bytes. The chunk keeps its shape (one
+	// stream, complete UTF-8) and ordering across streams holds because a
+	// change of stream flushes first. A follow stream also flushes on a short
+	// ticker, so a quiet container's line is not held back. mu guards the
+	// coalescing state and serialises sends with that ticker.
+	var (
+		mu       sync.Mutex
+		acc      []byte
+		accName  string
+		accStamp time.Time
+	)
 	send := func(name string, logs []byte) error {
 		if err := a.sendContainerLogStreamChunk(ctx, sender, msg, name, logs); err != nil {
 			sendFailed = true
 			return err
 		}
 		return nil
+	}
+	// flushAcc sends the coalesced bytes. The send copies them into a string,
+	// so acc is free to be refilled afterwards. mu must be held.
+	flushAcc := func() error {
+		if len(acc) == 0 {
+			return nil
+		}
+		err := send(accName, acc)
+		acc = acc[:0]
+		return err
+	}
+	var tickDone chan struct{}
+	var tickStop chan struct{}
+	var tickErr error
+	if msg.Follow {
+		tickStop = make(chan struct{})
+		tickDone = make(chan struct{})
+		go func() {
+			defer close(tickDone)
+			t := time.NewTicker(logChunkFlushInterval)
+			defer t.Stop()
+			for {
+				select {
+				case <-tickStop:
+					return
+				case <-t.C:
+					mu.Lock()
+					if len(acc) > 0 && time.Since(accStamp) >= logChunkFlushInterval/2 {
+						if err := flushAcc(); err != nil && tickErr == nil {
+							tickErr = err
+						}
+					}
+					mu.Unlock()
+				}
+			}
+		}()
 	}
 	err := docker.DecodeContainerLogStream(body, func(stream docker.ContainerLogStream, payload []byte) error {
 		name, idx := "stdout", 0
@@ -640,8 +768,41 @@ func (a *Adapter) forwardContainerLogStream(
 		if len(data) == 0 {
 			return nil
 		}
-		return send(name, data)
+		mu.Lock()
+		defer mu.Unlock()
+		if tickErr != nil {
+			return tickErr
+		}
+		if len(acc) > 0 && (accName != name || len(acc)+len(data) > logChunkCoalesceMax) {
+			if err := flushAcc(); err != nil {
+				return err
+			}
+		}
+		if len(data) >= logChunkCoalesceMax {
+			// Already a full chunk: send it directly rather than copying.
+			return send(name, data)
+		}
+		if len(acc) == 0 {
+			accName, accStamp = name, time.Now()
+		}
+		// Copy: payload aliases the decoder's reusable buffer.
+		acc = append(acc, data...)
+		return nil
 	})
+	if tickDone != nil {
+		close(tickStop)
+		<-tickDone
+	}
+	mu.Lock()
+	if !sendFailed {
+		if flushErr := flushAcc(); flushErr != nil && err == nil {
+			err = flushErr
+		}
+	}
+	if err == nil && tickErr != nil {
+		err = tickErr
+	}
+	mu.Unlock()
 	// Stream end, clean or not: an incomplete final character is emitted as-is
 	// (it decodes to U+FFFD) rather than dropped. Skipped once a send failed,
 	// since the transport is already refusing chunks.
@@ -728,8 +889,10 @@ func (a *Adapter) sendContainerLogStreamError(sender adapter.MessageSender, msg 
 }
 
 func (a *Adapter) handleContainerDeleteRequest(ctx context.Context, sender adapter.MessageSender, msg protocol.DDContainerDeleteRequestMessage) {
+	start := time.Now()
 	err := a.dockerClient.RemoveContainer(ctx, msg.ContainerID, true)
 	if err != nil {
+		a.audit(ctx, protocol.TypeDDContainerDeleteRequest, msg.ContainerID, auditError, start)
 		slog.Warn("failed to delete container", "container", applog.Sanitize(msg.ContainerID), "error", applog.Sanitize(err.Error()))
 		a.sendTypedMessage(sender, protocol.TypeDDContainerDeleteResponse, protocol.DDContainerDeleteResponseMessage{
 			RequestID:   msg.RequestID,
@@ -740,6 +903,7 @@ func (a *Adapter) handleContainerDeleteRequest(ctx context.Context, sender adapt
 		return
 	}
 
+	a.audit(ctx, protocol.TypeDDContainerDeleteRequest, msg.ContainerID, auditAllowed, start)
 	a.sendTypedMessage(sender, protocol.TypeDDContainerDeleteResponse, protocol.DDContainerDeleteResponseMessage{
 		RequestID:   msg.RequestID,
 		ContainerID: msg.ContainerID,

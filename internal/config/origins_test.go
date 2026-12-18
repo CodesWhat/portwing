@@ -192,6 +192,29 @@ func TestEmptyOriginAllowlistRejectsAnyOrigin(t *testing.T) {
 	}
 }
 
+// An empty allowlist refuses every single Origin before parsing it, and reports
+// the raw value, well-formed or not, exactly as the parse path did.
+func TestEmptyOriginAllowlistRefusesBeforeParsing(t *testing.T) {
+	t.Parallel()
+
+	parsed, err := ParseOriginAllowlist(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, allow := range []*OriginAllowlist{nil, {}, parsed} {
+		for _, origin := range []string{"https://good.example", "%%%not an origin", "", "null", "http://[::ffff:127.0.0.1]:3000"} {
+			ok, offending := allow.Admits(newOriginReq(origin))
+			if ok || offending != origin {
+				t.Fatalf("Admits(%q) = %v, %q; want false, %q", origin, ok, offending, origin)
+			}
+		}
+		ok, offending := allow.Admits(newOriginReq("https://a.example", "https://b.example"))
+		if ok || offending != "https://a.example,https://b.example" {
+			t.Fatalf("Admits(two origins) = %v, %q; want false and both values", ok, offending)
+		}
+	}
+}
+
 func TestIPv4MappedOriginUsesTheBrowserForm(t *testing.T) {
 	t.Parallel()
 
@@ -212,5 +235,15 @@ func TestIPv4MappedOriginUsesTheBrowserForm(t *testing.T) {
 	r.Header.Set("Origin", "http://[::ffff:127.0.0.1]:3000")
 	if ok, _ := allow.Admits(r); ok {
 		t.Error("the dotted form, which a browser never sends, matched")
+	}
+}
+
+// An opaque URL such as "http:example.com" is refused for its shape, not for
+// the missing host it happens to produce.
+func TestCanonicalRejectsOpaqueURLByShape(t *testing.T) {
+	t.Parallel()
+	_, err := canonical("http:example.com")
+	if err == nil || !strings.Contains(err.Error(), "no userinfo, path, query or fragment") {
+		t.Fatalf("canonical(opaque) error = %v, want the shape error", err)
 	}
 }

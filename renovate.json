@@ -9,7 +9,63 @@
   "lockFileMaintenance": {
     "enabled": false
   },
+  "customManagers": [
+    {
+      "description": "Static docker CLI archive pinned by URL in every Dockerfile that bundles it (one match per architecture).",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/(^|/)Dockerfile[^/]*$/"
+      ],
+      "matchStrings": [
+        "download\\.docker\\.com/linux/static/stable/[a-z0-9_]+/docker-(?<currentValue>\\d+\\.\\d+\\.\\d+)\\.tgz"
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "docker/cli",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "description": "docker/compose release named in the build ldflags. The source archive is pinned by commit and checksum next to it, so a bump here needs a human to update both.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/(^|/)Dockerfile[^/]*$/"
+      ],
+      "matchStrings": [
+        "internal\\.Version=v(?<currentValue>\\d+\\.\\d+\\.\\d+)-portwing\\.\\d+"
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "docker/compose",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "description": "Go modules forced with go get in the compose-builder stage.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/(^|/)Dockerfile[^/]*$/"
+      ],
+      "matchStrings": [
+        "(?<depName>(?:github\\.com|golang\\.org|go\\.opentelemetry\\.io)/[A-Za-z0-9_./-]+)@(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+      ],
+      "datasourceTemplate": "go"
+    }
+  ],
   "packageRules": [
+    {
+      "description": "The docker CLI archives carry a pinned sha256 per architecture, and the compose source archive carries a pinned commit and sha256. Renovate can't recompute those, so these bumps never automerge and say so on the PR.",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchPackageNames": [
+        "docker/cli",
+        "docker/compose"
+      ],
+      "automerge": false,
+      "addLabels": [
+        "needs-checksum-update"
+      ],
+      "prBodyNotes": [
+        "Checksum pins in the Dockerfiles (ADD --checksum=sha256:...) and, for docker/compose, the source archive commit are not updated by Renovate. Update them by hand before merging."
+      ]
+    },
     {
       "description": "Stable-by-design libraries (reviewed 2026-08-17). These are feature-complete, not unmaintained: release inactivity is the intended steady state, so suppress abandonment reporting rather than tracking them as decaying dependencies.",
       "matchPackageNames": [

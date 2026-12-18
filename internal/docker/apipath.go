@@ -89,3 +89,17 @@ func ValidateAPIPath(path string) error {
 	}
 	return nil
 }
+
+// IsExecRoute reports whether path, after an optional API version prefix, is a
+// daemon route that creates, drives or attaches to an exec or container
+// session: /containers/{id}/exec, /exec/{id}/start, /exec/{id}/resize,
+// /exec/{id}/json, /containers/{id}/attach and /containers/{id}/attach/ws. It
+// is what DISABLE_EXEC refuses, whatever the method. The path must be decoded.
+func IsExecRoute(path string) bool {
+	return IsResourceRoute(path, "containers", "exec") ||
+		IsResourceRoute(path, "exec", "start") ||
+		IsResourceRoute(path, "exec", "resize") ||
+		IsResourceRoute(path, "exec", "json") ||
+		IsResourceRoute(path, "containers", "attach") ||
+		IsResourceRoute(path, "containers", "attach/ws")
+}

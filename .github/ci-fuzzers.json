@@ -18,5 +18,19 @@
   { "name": "FuzzParseForwardedHop", "pkg": "./internal/server/" },
   { "name": "FuzzParseCursor", "pkg": "./internal/audit/" },
   { "name": "FuzzParseAllowlists", "pkg": "./internal/config/" },
-  { "name": "FuzzParseOperatorConfig", "pkg": "./internal/docker/" }
+  { "name": "FuzzParseOperatorConfig", "pkg": "./internal/docker/" },
+  { "name": "FuzzEnrollerServeHTTP", "pkg": "./internal/auth/" },
+  { "name": "FuzzParseSourceAllowlist", "pkg": "./internal/config/" },
+  { "name": "FuzzSourceAllowlistAdmits", "pkg": "./internal/config/" },
+  { "name": "FuzzGenericFilterLabels", "pkg": "./internal/generic/" },
+  { "name": "FuzzGenericContainerLogsQuery", "pkg": "./internal/generic/" },
+  { "name": "FuzzIsExecRoute", "pkg": "./internal/docker/" },
+  { "name": "FuzzReadonlyAllowed", "pkg": "./internal/server/" },
+  { "name": "FuzzExecDemuxer", "pkg": "./internal/edge/" },
+  { "name": "FuzzParseHostAllowlist", "pkg": "./internal/config/" },
+  { "name": "FuzzParseOriginAllowlist", "pkg": "./internal/config/" },
+  { "name": "FuzzLoadReplayMarks", "pkg": "./internal/auth/" },
+  { "name": "FuzzLoadRotationState", "pkg": "./internal/auth/" },
+  { "name": "FuzzServerKeyRotation", "pkg": "./internal/server/" },
+  { "name": "FuzzEdgeKeyRotationRequest", "pkg": "./internal/edge/" }
 ]

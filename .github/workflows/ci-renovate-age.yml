@@ -1,0 +1,80 @@
+name: "Renovate Age Check"
+run-name: "Renovate Age Check — PR #${{ github.event.pull_request.number || inputs.pr }}"
+
+# Runs scripts/ci/renovate-age-check.mjs on Renovate PRs. Renovate's
+# renovate/stability-days status can report success for a release younger than
+# the 14-day minimumReleaseAge, so this reads the diff and checks publish dates
+# itself. Not a required check: it is a signal before merging.
+#
+# pull_request, never pull_request_target: the script runs from the PR head, so
+# it must not get a write token or secrets. Same-repo heads only.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  # Re-check an open PR by hand (for example after Renovate's age window passes).
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to check
+        required: true
+        type: number
+
+concurrency:
+  group: renovate-age-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  age-check:
+    name: Renovate release age
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (startsWith(github.head_ref, 'renovate/') && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            auth.docker.io:443
+            github.com:443
+            hub.docker.com:443
+            nodejs.org:443
+            objects.githubusercontent.com:443
+            proxy.golang.org:443
+            registry-1.docker.io:443
+            registry.npmjs.org:443
+            release-assets.githubusercontent.com:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Check dependency release age
+        env:
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Exit 1 (YOUNG) fails the job. Exit 2 (UNKNOWN only) warns and passes.
+          code=0
+          out="$(mktemp)"
+          node scripts/ci/renovate-age-check.mjs "$PR" > "$out" || code=$?
+          cat "$out"
+          cat "$out" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" -eq 2 ]; then
+            echo "::warning::Could not confirm the release age of some dependencies; check the job summary."
+            exit 0
+          fi
+          exit "$code"
