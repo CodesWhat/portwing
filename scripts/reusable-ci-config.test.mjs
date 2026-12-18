@@ -59,6 +59,8 @@ const FUZZERS = [
   ["FuzzParseOriginAllowlist", "./internal/config/"],
   ["FuzzLoadReplayMarks", "./internal/auth/"],
   ["FuzzLoadRotationState", "./internal/auth/"],
+  ["FuzzServerKeyRotation", "./internal/server/"],
+  ["FuzzEdgeKeyRotationRequest", "./internal/edge/"],
 ];
 
 // The X1 canary promoted; branch protection now requires only the reusable

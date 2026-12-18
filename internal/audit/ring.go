@@ -161,16 +161,17 @@ func newRing(capacity int) *ring {
 // Every denial is still written to the sink and counted by the caller's
 // metrics; only the ring's copy is folded or dropped.
 func (rb *ring) push(r Record) {
-	r.Path = retainedDisplay(r.Path, 4096)
-	r.Method = retainedDisplay(r.Method, 64)
-	r.Actor = retainedDisplay(r.Actor, 256)
-	r.Operation = retainedDisplay(r.Operation, 256)
-	r.Stack = retainedDisplay(r.Stack, 4096)
-	r.StackDir = retainedDisplay(r.StackDir, 4096)
-	r.Container = retainedDisplay(r.Container, 4096)
-	r.ExecID = retainedDisplay(r.ExecID, 256)
-	r.KeyID = retainedDisplay(r.KeyID, 256)
-	r.Role = retainedDisplay(r.Role, 32)
+	r.Path = retainedDisplay(r.Path, maxTextBytes)
+	r.Method = retainedDisplay(r.Method, maxMethodBytes)
+	r.Actor = retainedDisplay(r.Actor, maxActorBytes)
+	r.Operation = retainedDisplay(r.Operation, maxOperationBytes)
+	r.Stack = retainedDisplay(r.Stack, maxTextBytes)
+	r.StackDir = retainedDisplay(r.StackDir, maxTextBytes)
+	r.Container = retainedDisplay(r.Container, maxTextBytes)
+	r.ExecID = retainedDisplay(r.ExecID, maxIDBytes)
+	r.KeyID = retainedDisplay(r.KeyID, maxIDBytes)
+	r.Role = retainedDisplay(r.Role, maxRoleBytes)
+	r.Reason = retainedDisplay(r.Reason, maxTextBytes)
 	preAuth := isPreAuthDenial(r)
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
@@ -315,18 +316,54 @@ func (rb *ring) removeOldestPreAuthLocked() {
 	rb.free = append(rb.free, slot)
 }
 
+// Byte limits for the caller-supplied string fields of an audit record. They
+// are applied once, in the Logger methods and option resolution, before the
+// sink line or the ring record is built, so the file sink, the in-memory ring
+// and the export all carry the same bounded record. The ring applies them again
+// on push, which is a no-op for a value the Logger already bounded.
+//
+// maxTextBytes covers the free-form fields: request path or typed-op target,
+// container ID, stack name, stack directory and reason. 4096 is PATH_MAX on
+// Linux, which bounds a real stack directory or Docker path, and it is the
+// limit pre-auth records already carried. Container and image IDs are 64 bytes,
+// stack names are Compose project names, and a Docker API path with a long
+// filters query stays well under it. The remaining limits match what each field
+// holds: a peer URL, an HTTP method, an exec or key ID, an operation name.
+const (
+	maxTextBytes      = 4096
+	maxActorBytes     = 256
+	maxOperationBytes = 256
+	maxIDBytes        = 256
+	maxMethodBytes    = 64
+	maxRoleBytes      = 32
+)
+
+// truncationMarker ends a field that was cut to its limit, so a truncated value
+// can be told apart from one that was that long. It counts toward the limit.
+const truncationMarker = "[truncated]"
+
+// boundField returns value unchanged when it is within limit bytes. Otherwise
+// it returns a prefix cut on a UTF-8 boundary, so no multi-byte sequence is
+// split, followed by truncationMarker, for at most limit bytes in total. It
+// never copies a value that fits. limit must exceed len(truncationMarker).
+func boundField(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	end := limit - len(truncationMarker)
+	for end > 0 && !utf8.RuneStart(value[end]) {
+		end--
+	}
+	return value[:end] + truncationMarker
+}
+
 // retainedDisplay owns its storage so even a short request-line substring cannot
 // keep the entire input allocation alive. The marker counts toward the byte cap.
 func retainedDisplay(value string, limit int) string {
 	if len(value) <= limit {
 		return strings.Clone(value)
 	}
-	const marker = "[truncated]"
-	end := limit - len(marker)
-	for end > 0 && !utf8.RuneStart(value[end]) {
-		end--
-	}
-	return value[:end] + marker
+	return boundField(value, limit)
 }
 
 // recordsAfter returns records with a cursor greater than after, oldest-first,
