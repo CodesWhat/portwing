@@ -94,9 +94,10 @@ Use `linux_arm64.rpm` on 64-bit Arm or `linux_armv7.rpm` on 32-bit Arm.
 
 ## Scripted install
 
-`install-package.sh` is attached to every release. It installs the deb or rpm
-for your host, writes the service config and starts the service. It never pipes
-into a shell: you download it, verify it, and run it from disk.
+Releases starting with v1.9.0 include `install-package.sh`. Download the script,
+verify its signature, then run it from disk to install the deb or rpm for your
+host. For an older version, check its [release assets](https://github.com/CodesWhat/portwing/releases)
+and use the instructions for the package or archive it provides.
 
 ```bash
 VERSION=1.9.0
