@@ -19,7 +19,7 @@
 # floating `gcr.io/oss-fuzz-base/clusterfuzzlite-*:v1` tag inside Google's
 # action definition, so pinning the action to a commit SHA does not pin what
 # actually executes.
-FROM gcr.io/oss-fuzz-base/base-builder-go:v1@sha256:1dbadefbb28c6bfd796c64d9c2115977deb8f19494533cc5a3b724c3441df23d
+FROM gcr.io/oss-fuzz-base/base-builder-go:v1@sha256:9c33a602280f6028d53cfd2a923c68ac6bd5e7c17e50336c2e3ae0a9739b1dc2
 
 COPY . $SRC/portwing
 COPY ./.clusterfuzzlite/build.sh $SRC/
