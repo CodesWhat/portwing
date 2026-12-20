@@ -3,7 +3,6 @@
 package server
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -1139,22 +1138,12 @@ func (s *Server) handleDockerHijack(w http.ResponseWriter, r *http.Request) {
 	}
 	proxyReq.Header.Set("Upgrade", upgrade)
 
-	// Bound the handshake the way docker.Client.StartExec does: a daemon that
-	// accepts the connection and never answers would otherwise pin the exec slot
-	// and both connections until the controller gives up.
-	if err := dockerConn.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
-		failHijack(w, clientConn)
-		return
-	}
-
-	if err := proxyReq.Write(dockerConn); err != nil {
-		failHijack(w, clientConn)
-		return
-	}
-
-	// Read Docker response.
-	dockerBuf := bufio.NewReader(dockerConn)
-	resp, err := http.ReadResponse(dockerBuf, proxyReq)
+	// Bound the handshake with the same primitive docker.Client.StartExec uses:
+	// a daemon that accepts the connection and never answers would otherwise
+	// pin the exec slot and both connections until the controller gives up.
+	resp, dockerBuf, err := docker.UpgradeHandshake(dockerConn, time.Now().Add(handshakeTimeout), func(w io.Writer) error {
+		return proxyReq.Write(w)
+	}, proxyReq)
 	if err != nil {
 		failHijack(w, clientConn)
 		return
