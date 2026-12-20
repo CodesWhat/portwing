@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Exec start over the Edge tunnel and the Standard-mode exec and attach proxy now share one Docker upgrade handshake in `internal/docker`, so the deadline-bounded write and 101 read live in one place. Behavior is unchanged.
+
 ## [v1.9.0] - 2026-12-18
 
 ### Added
