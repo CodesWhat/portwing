@@ -151,6 +151,24 @@ for workflow in "${pr_workflow}" "${batch_workflow}" "${prune_workflow}"; do
 		fail "${workflow}: must pin the run-fuzzers runtime image"
 done
 
+# A repin moves all six build/run references together. Each one can be a valid
+# immutable SHA and still disagree with the rest, which would run one lane on a
+# different runtime than the others. Compare the SHAs, not their validity.
+runtime_refs=""
+runtime_ref_count=0
+for workflow in "${pr_workflow}" "${batch_workflow}" "${prune_workflow}"; do
+	while IFS= read -r sha; do
+		[ -n "${sha}" ] || continue
+		runtime_refs="${runtime_refs}${sha}"$'\n'
+		runtime_ref_count=$((runtime_ref_count + 1))
+	done < <(grep -Eo '^[[:space:]]*uses: CodesWhat/portwing/\.github/actions/cflite-(build|run)@[0-9a-f]{40}' "${workflow}" | sed -E 's/.*@//')
+done
+if [ "${runtime_ref_count}" -ne 6 ]; then
+	fail "expected 6 pinned cflite-build/cflite-run references across the lanes, found ${runtime_ref_count}"
+elif [ "$(printf '%s' "${runtime_refs}" | sort -u | grep -c .)" -ne 1 ]; then
+	fail "build and run actions in every lane must share one pinned SHA, found $(printf '%s' "${runtime_refs}" | sort -u | tr '\n' ' ')"
+fi
+
 # Local metadata carries the immutable runtime, not a floating wrapper image.
 for runtime in build run; do
 	action=".github/actions/cflite-${runtime}/action.yml"
