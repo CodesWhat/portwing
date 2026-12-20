@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -205,5 +206,50 @@ func TestLoadReplayMarks_AbsentFileIsSilent(t *testing.T) {
 				t.Fatalf("warned = %v, want %v: %q", got, tc.wantWarn, logs())
 			}
 		})
+	}
+}
+
+// A record that waited on the write lock re-checks the durable mark. When a
+// concurrent writer already made this very timestamp durable, it writes
+// nothing.
+func TestReplayMarks_RecordSkipsWriteWhenDurableEqualsTimestamp(t *testing.T) {
+	now := marksBase.Unix()
+	ts := now + 5
+	dir := t.TempDir()
+	c := marksCache(t, dir, marksBase)
+	m := c.marks
+
+	m.wmu.Lock() // stand in for the concurrent writer
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.record(survivorKeyA, ts, now)
+	}()
+	// record sets cur under mu before it queues on wmu; wait for that, then
+	// let the "concurrent writer" make ts durable.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		m.mu.Lock()
+		seen := m.cur[survivorKeyA] == ts
+		if seen {
+			m.durable[survivorKeyA] = ts
+		}
+		m.mu.Unlock()
+		if seen {
+			break
+		}
+		if time.Now().After(deadline) {
+			m.wmu.Unlock()
+			t.Fatal("record never reached the write lock")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Give record time to block on wmu after its first critical section.
+	time.Sleep(50 * time.Millisecond)
+	m.wmu.Unlock()
+	<-done
+
+	if _, err := os.Stat(filepath.Join(dir, ReplayMarksFileName)); err == nil {
+		t.Fatal("record wrote the marks file although its timestamp was already durable")
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -931,5 +932,125 @@ func TestSIGHUPLogsRotationStatePersistFailure(t *testing.T) {
 	})
 	if logs.find("SIGHUP: authorized_keys reload failed") {
 		t.Fatal("a persist failure was logged as a failed reload")
+	}
+}
+
+// ---- middleware.go: window comparisons at exact equality ----
+
+// ancientFailure is a failure time so far back that Sub saturates at the
+// maximum Duration. With a limiter window of that same maximum, the elapsed
+// time equals the window exactly, which is the one way to land on the
+// boundary without a clock hook. It is not the zero Time, so IsZero is false.
+var ancientFailure = time.Time{}.Add(time.Nanosecond)
+
+// boundaryLimiter returns a limiter whose window equals the saturated elapsed
+// time of ancientFailure, with a failure limit of 3.
+func boundaryLimiter(t *testing.T) *RateLimiter {
+	t.Helper()
+	rl := NewRateLimiter()
+	t.Cleanup(rl.Stop)
+	rl.mu.Lock()
+	rl.window = time.Duration(math.MaxInt64)
+	rl.maxFails = 3
+	rl.mu.Unlock()
+	return rl
+}
+
+// A stall entry whose elapsed time equals the window is still inside it, so
+// the stall budget stays spent and the count is not reset.
+func TestStallWindowBoundaryIsInclusive(t *testing.T) {
+	t.Parallel()
+	const ip = "203.0.113.50"
+	t.Run("recordStall keeps the window open at exactly the window", func(t *testing.T) {
+		t.Parallel()
+		rl := boundaryLimiter(t)
+		rl.mu.Lock()
+		rl.stalls[limiterKey(ip)] = &ipAttempts{count: rl.maxFails, firstFail: ancientFailure}
+		rl.mu.Unlock()
+		if !rl.recordStall(ip) {
+			t.Fatal("a source at its stall limit exactly at the window edge must still be over budget")
+		}
+	})
+	t.Run("stallBudgetSpent counts the window edge as inside", func(t *testing.T) {
+		t.Parallel()
+		rl := boundaryLimiter(t)
+		rl.mu.Lock()
+		rl.stalls[limiterKey(ip)] = &ipAttempts{count: rl.maxFails, firstFail: ancientFailure}
+		rl.mu.Unlock()
+		if !rl.stallBudgetSpent(ip) {
+			t.Fatal("stall budget must read as spent exactly at the window edge")
+		}
+	})
+}
+
+// A failure entry whose elapsed time equals the window is still inside it, so
+// the source stays locked out and its count is not reset.
+func TestAuthFailureWindowBoundaryIsInclusive(t *testing.T) {
+	t.Parallel()
+	const ip = "203.0.113.51"
+	locked := func(t *testing.T) *RateLimiter {
+		rl := boundaryLimiter(t)
+		rl.mu.Lock()
+		rl.attempts[limiterKey(ip)] = &ipAttempts{count: rl.maxFails, firstFail: ancientFailure}
+		rl.mu.Unlock()
+		return rl
+	}
+	t.Run("recordAuthFailure", func(t *testing.T) {
+		t.Parallel()
+		if !locked(t).recordAuthFailure(ip) {
+			t.Fatal("a locked-out source exactly at the window edge must stay locked out")
+		}
+	})
+	t.Run("lockedOut", func(t *testing.T) {
+		t.Parallel()
+		if !locked(t).lockedOut(ip) {
+			t.Fatal("lockedOut must hold exactly at the window edge")
+		}
+	})
+	t.Run("recoveryAvailable", func(t *testing.T) {
+		t.Parallel()
+		if !locked(t).recoveryAvailable(ip) {
+			t.Fatal("an unspent recovery must be offered exactly at the window edge")
+		}
+	})
+}
+
+// ---- middleware.go: grow after a concurrent charge ----
+
+// A grow that waited on the pool lock re-checks what the charge holds. If a
+// concurrent grow already covered the read, it returns without charging more.
+func TestPreAuthBodyChargeGrowRecheckAtExactHeld(t *testing.T) {
+	t.Parallel()
+	rl := NewRateLimiter()
+	defer rl.Stop()
+	c, ok := rl.beginPreAuthBody("203.0.113.52", 1<<20)
+	if !ok {
+		t.Fatal("setup: charge refused")
+	}
+	defer c.release()
+	read := c.held.Load() + 1
+	reservedBefore := func() int64 {
+		rl.bodyBudgetMu.Lock()
+		defer rl.bodyBudgetMu.Unlock()
+		return rl.bodyReserved
+	}
+
+	rl.bodyBudgetMu.Lock()
+	done := make(chan bool, 1)
+	go func() { done <- c.grow(read) }()
+	// Let grow pass its lock-free check and block on the pool lock.
+	time.Sleep(100 * time.Millisecond)
+	c.held.Store(read) // a concurrent grow covered exactly this read
+	before := rl.bodyReserved
+	rl.bodyBudgetMu.Unlock()
+
+	if !<-done {
+		t.Fatal("grow refused a read the charge already covers")
+	}
+	if got := c.held.Load(); got != read {
+		t.Fatalf("held = %d, want %d: grow charged again for a read already covered", got, read)
+	}
+	if got := reservedBefore(); got != before {
+		t.Fatalf("pool reserved = %d, want %d", got, before)
 	}
 }

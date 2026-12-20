@@ -3,10 +3,12 @@
 package audit
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -132,5 +134,25 @@ func TestRingStatsEmptyHasNoOldestCursor(t *testing.T) {
 	logger.ring.push(privilegedRecord(preAuthTestEpoch, 0))
 	if s := logger.Stats(); s.Records != 1 || s.OldestCursor != 1 || s.LatestCursor != 1 {
 		t.Fatalf("one-record stats = %+v, want oldest=latest=1", s)
+	}
+}
+
+// A cursor that starts with the epoch separator has an empty epoch, which is
+// rejected with the bare syntax error before the sequence is parsed. The
+// sequence part is a valid number, so only the empty-epoch check can refuse it.
+func TestParseCursorRejectsLeadingSeparatorWithSyntaxError(t *testing.T) {
+	t.Parallel()
+	epoch, seq, err := parseCursor(".5")
+	if !errors.Is(err, strconv.ErrSyntax) {
+		t.Fatalf("err = %#v, want strconv.ErrSyntax", err)
+	}
+	// ParseUint wraps the same sentinel in a NumError; the empty-epoch check
+	// returns it bare.
+	var numErr *strconv.NumError
+	if errors.As(err, &numErr) {
+		t.Fatalf("err = %#v came from ParseUint, want the empty-epoch rejection", err)
+	}
+	if epoch != "" || seq != 0 {
+		t.Fatalf("got (%q, %d), want empty epoch and zero sequence", epoch, seq)
 	}
 }

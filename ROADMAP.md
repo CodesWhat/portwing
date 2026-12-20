@@ -1,6 +1,6 @@
 # Portwing Roadmap
 
-> Portwing is stable software. The current release line is `v1.8.0`.
+> Portwing is stable software. The current release line is `v1.9.0`.
 > The v1.2 line requires TLS for enrollment by default and uses a glibc-free
 > container runtime.
 > [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published. This roadmap describes
@@ -149,8 +149,7 @@ listener must stay private. Version 1.1.x only warns at startup.
 **In v1.3: optional client certificates.** Native Standard HTTPS can require an
 operator-managed client certificate through `TLS_CLIENT_CA`, in addition to
 existing request authentication. The local healthcheck supports a dedicated
-client certificate and preserves server-leaf verification. Since v1.9 (merged,
-unreleased), `SIGHUP` reloads the certificate, key and client CA without a
+client certificate and preserves server-leaf verification. Since v1.9, `SIGHUP` reloads the certificate, key and client CA without a
 restart. Edge mode and reverse-proxy certificate headers are outside this option.
 
 **In v1.3: unique capability advertisements.** Standard info and Edge hello keep
@@ -203,7 +202,7 @@ files on Docker and Kubernetes secret mounts. Private keys and state files
 accept mode `0640` whether or not that setting is on. See
 [CHANGELOG.md](CHANGELOG.md).
 
-**Merged for v1.9 (unreleased): access control and observability.** `SIGHUP`
+**Shipped in v1.9: access control and observability.** `SIGHUP`
 reloads `TLS_CERT`, `TLS_KEY` and `TLS_CLIENT_CA` in Standard mode, so renewals
 need no restart; an invalid reload is refused and the old material keeps
 serving. `ALLOWED_CIDRS` restricts which source addresses can reach the

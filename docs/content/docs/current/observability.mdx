@@ -208,7 +208,7 @@ increase(portwing_edge_dropped_events_total[15m]) > 0
 ```text
 # HELP portwing_build_info Portwing agent build metadata.
 # TYPE portwing_build_info gauge
-portwing_build_info{version="1.8.0"} 1
+portwing_build_info{version="1.9.0"} 1
 # HELP portwing_uptime_seconds Seconds since the agent started.
 # TYPE portwing_uptime_seconds gauge
 portwing_uptime_seconds 3842.7
@@ -262,7 +262,7 @@ curl http://your-host:3000/health
 Returns HTTP 200 with the full operational shape:
 
 ```json
-{"status":"ok","live":true,"ready":false,"mode":"standard","version":"1.8.0","uptimeSeconds":3842.7,"docker":"unknown","controller":"not_applicable"}
+{"status":"ok","live":true,"ready":false,"mode":"standard","version":"1.9.0","uptimeSeconds":3842.7,"docker":"unknown","controller":"not_applicable"}
 ```
 
 ### GET /ready
@@ -278,19 +278,22 @@ curl http://your-host:3000/ready
 Standard-mode ready response:
 
 ```json
-{"status":"healthy","live":true,"ready":true,"mode":"standard","version":"1.8.0","uptimeSeconds":3842.7,"docker":"connected","controller":"not_applicable"}
+{"status":"healthy","live":true,"ready":true,"mode":"standard","version":"1.9.0","uptimeSeconds":3842.7,"docker":"connected","controller":"not_applicable"}
 ```
 
 Edge-mode not-ready response:
 
 ```json
-{"status":"unhealthy","live":true,"ready":false,"mode":"edge","version":"1.8.0","uptimeSeconds":42.1,"docker":"connected","controller":"disconnected"}
+{"status":"unhealthy","live":true,"ready":false,"mode":"edge","version":"1.9.0","uptimeSeconds":42.1,"docker":"connected","controller":"disconnected"}
 ```
 
 `GET /_portwing/health` remains as a compatibility alias for `/ready`.
 
 The container image's built-in healthcheck uses `/health` and automatically
-selects HTTP or HTTPS from `TLS_CERT`. HTTPS probes require an exact match to
+selects HTTP or HTTPS from `TLS_CERT` (edge mode's operations listener
+serves plain HTTP, so the probe uses HTTP there). It dials `BIND_ADDRESS`
+(`localhost` when it is unset or a wildcard) and always sends `Host: localhost`,
+so a dotted `BIND_ADDRESS` doesn't trip the `Host` guard. HTTPS probes require an exact match to
 the configured leaf certificate, so self-signed certificates and certificates
 without a `localhost` name still work. The Kubernetes examples use `/health`
 for liveness and `/ready` for readiness.
