@@ -46,7 +46,7 @@ const advisoryGroupPackages = new Map([
   ["generic", ["./internal/generic"]],
   [
     "misc-a",
-    ["./internal/adapter", "./internal/adapter/drydock", "./internal/auth", "./internal/audit"],
+    ["./internal/adapter", "./internal/adapter/drydock", "./internal/auth", "./internal/audit", "./internal/ops"],
   ],
   ["misc-b", ["./internal/docker", "./internal/mcp", "./internal/metrics"]],
   [
@@ -98,6 +98,8 @@ const expectedFloors = new Map([
   ["./internal/log", [100, 100]],
   ["./internal/mcp", [93.78, 87.97]],
   ["./internal/metrics", [90, 83.04]],
+  // Inherited from internal/audit, not measured on the split package.
+  ["./internal/ops", [93.67, 100]],
   ["./internal/pool", [50, 80]],
   ["./internal/protocol", [100, 100]],
 ]);
@@ -841,6 +843,7 @@ function assertAdvisorySummaryJob(source) {
     "            misc-a|./internal/adapter/drydock",
     "            misc-a|./internal/auth",
     "            misc-a|./internal/audit",
+    "            misc-a|./internal/ops",
     "            misc-b|./internal/docker",
     "            misc-b|./internal/mcp",
     "            misc-b|./internal/metrics",
@@ -1172,6 +1175,13 @@ test("mutation contract rejects a missing package", () => {
   );
 });
 
+test("mutation contract requires internal/ops in the gating matrix", () => {
+  assertMutationFailure(
+    workflow.replace("./internal/ops", "./internal/missing"),
+    "every real production package must appear exactly once",
+  );
+});
+
 test("mutation contract rejects an undiscovered production package", () => {
   assertMutationFailure(workflow, "every real production package must appear exactly once", [
     ...productionPackagePaths(),
@@ -1499,7 +1509,7 @@ test("mutation contract rejects a hard exit inserted after the advisory floor wa
       '                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n',
       '                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n                exit 1\n',
     ),
-    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 129 lines, found 130',
+    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 130 lines, found 131',
   );
 });
 
@@ -1511,7 +1521,7 @@ test("mutation contract rejects a stray command inserted after the advisory floo
       '                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n',
       '                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n                [ 1 -eq 0 ]\n',
     ),
-    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 129 lines, found 130',
+    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 130 lines, found 131',
   );
 });
 
@@ -1526,7 +1536,7 @@ test("mutation contract rejects a rewrite appended to the same line as the advis
       '                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n',
       '                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"; exit 1\n',
     ),
-    'the advisory summary job\'s "Combine and publish the advisory table" step must match the pinned script exactly, or the wrapping, duplication, or splicing that a region check misses goes unnoticed; line 92 must be "                echo \\"::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%\\"", found "                echo \\"::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%\\"; exit 1"',
+    'the advisory summary job\'s "Combine and publish the advisory table" step must match the pinned script exactly, or the wrapping, duplication, or splicing that a region check misses goes unnoticed; line 93 must be "                echo \\"::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%\\"", found "                echo \\"::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%\\"; exit 1"',
   );
 });
 
@@ -1540,7 +1550,7 @@ test("mutation contract rejects a hard exit inserted before the advisory floor w
       '                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n',
       '                exit 1\n                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n',
     ),
-    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 129 lines, found 130',
+    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 130 lines, found 131',
   );
 });
 
@@ -1554,7 +1564,7 @@ test("mutation contract rejects a line-continuation rewrite of the advisory floo
       '                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n',
       '                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%" \\\n                ; exit 1\n',
     ),
-    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 129 lines, found 130',
+    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 130 lines, found 131',
   );
 });
 
@@ -1569,7 +1579,7 @@ test("mutation contract rejects the floor-compare loop wrapped in a dead conditi
       '          while IFS=\'|\' read -r group floor; do\n            [ -n "${group}" ] || continue\n            [ "${group_present[${group}]:-no}" = "yes" ] || continue\n            killed_sum=0\n            lived_sum=0\n            while IFS=\'|\' read -r _ _ killed lived _ _; do\n              killed="${killed// /}"\n              lived="${lived// /}"\n              case "${killed}" in \'\'|*[!0-9]*) continue ;; esac\n              case "${lived}" in \'\'|*[!0-9]*) continue ;; esac\n              killed_sum=$((killed_sum + killed))\n              lived_sum=$((lived_sum + lived))\n            done < <(sed \'s/^|//;s/|$//\' rows/mutation-advisory-"${group}"-*/mutation-advisory-headline.txt)\n            total=$((killed_sum + lived_sum))\n            if [ "${total}" -gt 0 ]; then\n              efficacy="$(awk -v k="${killed_sum}" -v t="${total}" \'BEGIN { printf "%.2f", (k / t) * 100 }\')"\n              if awk -v e="${efficacy}" -v f="${floor}" \'BEGIN { exit !(e < f) }\'; then\n                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n              fi\n            fi\n          done <<<"${ADVISORY_GROUP_FLOORS}"',
       '          if false; then\n          while IFS=\'|\' read -r group floor; do\n            [ -n "${group}" ] || continue\n            [ "${group_present[${group}]:-no}" = "yes" ] || continue\n            killed_sum=0\n            lived_sum=0\n            while IFS=\'|\' read -r _ _ killed lived _ _; do\n              killed="${killed// /}"\n              lived="${lived// /}"\n              case "${killed}" in \'\'|*[!0-9]*) continue ;; esac\n              case "${lived}" in \'\'|*[!0-9]*) continue ;; esac\n              killed_sum=$((killed_sum + killed))\n              lived_sum=$((lived_sum + lived))\n            done < <(sed \'s/^|//;s/|$//\' rows/mutation-advisory-"${group}"-*/mutation-advisory-headline.txt)\n            total=$((killed_sum + lived_sum))\n            if [ "${total}" -gt 0 ]; then\n              efficacy="$(awk -v k="${killed_sum}" -v t="${total}" \'BEGIN { printf "%.2f", (k / t) * 100 }\')"\n              if awk -v e="${efficacy}" -v f="${floor}" \'BEGIN { exit !(e < f) }\'; then\n                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n              fi\n            fi\n          done <<<"${ADVISORY_GROUP_FLOORS}"\n          fi',
     ),
-    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 129 lines, found 131',
+    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 130 lines, found 132',
   );
 });
 
@@ -1585,7 +1595,7 @@ test("mutation contract rejects a duplicated floor-compare loop whose second cop
       '          while IFS=\'|\' read -r group floor; do\n            [ -n "${group}" ] || continue\n            [ "${group_present[${group}]:-no}" = "yes" ] || continue\n            killed_sum=0\n            lived_sum=0\n            while IFS=\'|\' read -r _ _ killed lived _ _; do\n              killed="${killed// /}"\n              lived="${lived// /}"\n              case "${killed}" in \'\'|*[!0-9]*) continue ;; esac\n              case "${lived}" in \'\'|*[!0-9]*) continue ;; esac\n              killed_sum=$((killed_sum + killed))\n              lived_sum=$((lived_sum + lived))\n            done < <(sed \'s/^|//;s/|$//\' rows/mutation-advisory-"${group}"-*/mutation-advisory-headline.txt)\n            total=$((killed_sum + lived_sum))\n            if [ "${total}" -gt 0 ]; then\n              efficacy="$(awk -v k="${killed_sum}" -v t="${total}" \'BEGIN { printf "%.2f", (k / t) * 100 }\')"\n              if awk -v e="${efficacy}" -v f="${floor}" \'BEGIN { exit !(e < f) }\'; then\n                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n              fi\n            fi\n          done <<<"${ADVISORY_GROUP_FLOORS}"',
       '          while IFS=\'|\' read -r group floor; do\n            [ -n "${group}" ] || continue\n            [ "${group_present[${group}]:-no}" = "yes" ] || continue\n            killed_sum=0\n            lived_sum=0\n            while IFS=\'|\' read -r _ _ killed lived _ _; do\n              killed="${killed// /}"\n              lived="${lived// /}"\n              case "${killed}" in \'\'|*[!0-9]*) continue ;; esac\n              case "${lived}" in \'\'|*[!0-9]*) continue ;; esac\n              killed_sum=$((killed_sum + killed))\n              lived_sum=$((lived_sum + lived))\n            done < <(sed \'s/^|//;s/|$//\' rows/mutation-advisory-"${group}"-*/mutation-advisory-headline.txt)\n            total=$((killed_sum + lived_sum))\n            if [ "${total}" -gt 0 ]; then\n              efficacy="$(awk -v k="${killed_sum}" -v t="${total}" \'BEGIN { printf "%.2f", (k / t) * 100 }\')"\n              if awk -v e="${efficacy}" -v f="${floor}" \'BEGIN { exit !(e < f) }\'; then\n                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n              fi\n            fi\n          done <<<"${ADVISORY_GROUP_FLOORS}"\n          while IFS=\'|\' read -r group floor; do\n            [ -n "${group}" ] || continue\n            [ "${group_present[${group}]:-no}" = "yes" ] || continue\n            killed_sum=0\n            lived_sum=0\n            while IFS=\'|\' read -r _ _ killed lived _ _; do\n              killed="${killed// /}"\n              lived="${lived// /}"\n              case "${killed}" in \'\'|*[!0-9]*) continue ;; esac\n              case "${lived}" in \'\'|*[!0-9]*) continue ;; esac\n              killed_sum=$((killed_sum + killed))\n              lived_sum=$((lived_sum + lived))\n            done < <(sed \'s/^|//;s/|$//\' rows/mutation-advisory-"${group}"-*/mutation-advisory-headline.txt)\n            total=$((killed_sum + lived_sum))\n            if [ "${total}" -gt 0 ]; then\n              efficacy="$(awk -v k="${killed_sum}" -v t="${total}" \'BEGIN { printf "%.2f", (k / t) * 100 }\')"\n              if awk -v e="${efficacy}" -v f="${floor}" \'BEGIN { exit !(e < f) }\'; then\n                true\n              fi\n            fi\n          done <<<"${ADVISORY_GROUP_FLOORS}"',
     ),
-    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 129 lines, found 150',
+    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 130 lines, found 151',
   );
 });
 
@@ -1599,7 +1609,7 @@ test("mutation contract rejects a hard exit spliced in right after the floor-com
       '          while IFS=\'|\' read -r group floor; do\n            [ -n "${group}" ] || continue\n            [ "${group_present[${group}]:-no}" = "yes" ] || continue\n            killed_sum=0\n            lived_sum=0\n            while IFS=\'|\' read -r _ _ killed lived _ _; do\n              killed="${killed// /}"\n              lived="${lived// /}"\n              case "${killed}" in \'\'|*[!0-9]*) continue ;; esac\n              case "${lived}" in \'\'|*[!0-9]*) continue ;; esac\n              killed_sum=$((killed_sum + killed))\n              lived_sum=$((lived_sum + lived))\n            done < <(sed \'s/^|//;s/|$//\' rows/mutation-advisory-"${group}"-*/mutation-advisory-headline.txt)\n            total=$((killed_sum + lived_sum))\n            if [ "${total}" -gt 0 ]; then\n              efficacy="$(awk -v k="${killed_sum}" -v t="${total}" \'BEGIN { printf "%.2f", (k / t) * 100 }\')"\n              if awk -v e="${efficacy}" -v f="${floor}" \'BEGIN { exit !(e < f) }\'; then\n                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n              fi\n            fi\n          done <<<"${ADVISORY_GROUP_FLOORS}"',
       '          while IFS=\'|\' read -r group floor; do\n            [ -n "${group}" ] || continue\n            [ "${group_present[${group}]:-no}" = "yes" ] || continue\n            killed_sum=0\n            lived_sum=0\n            while IFS=\'|\' read -r _ _ killed lived _ _; do\n              killed="${killed// /}"\n              lived="${lived// /}"\n              case "${killed}" in \'\'|*[!0-9]*) continue ;; esac\n              case "${lived}" in \'\'|*[!0-9]*) continue ;; esac\n              killed_sum=$((killed_sum + killed))\n              lived_sum=$((lived_sum + lived))\n            done < <(sed \'s/^|//;s/|$//\' rows/mutation-advisory-"${group}"-*/mutation-advisory-headline.txt)\n            total=$((killed_sum + lived_sum))\n            if [ "${total}" -gt 0 ]; then\n              efficacy="$(awk -v k="${killed_sum}" -v t="${total}" \'BEGIN { printf "%.2f", (k / t) * 100 }\')"\n              if awk -v e="${efficacy}" -v f="${floor}" \'BEGIN { exit !(e < f) }\'; then\n                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n              fi\n            fi\n          done <<<"${ADVISORY_GROUP_FLOORS}"\n          exit 1',
     ),
-    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 129 lines, found 130',
+    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 130 lines, found 131',
   );
 });
 
@@ -1613,7 +1623,7 @@ test("mutation contract rejects a same-length rewrite of the floor-compare loop'
       '          while IFS=\'|\' read -r group floor; do\n            [ -n "${group}" ] || continue\n            [ "${group_present[${group}]:-no}" = "yes" ] || continue\n            killed_sum=0\n            lived_sum=0\n            while IFS=\'|\' read -r _ _ killed lived _ _; do\n              killed="${killed// /}"\n              lived="${lived// /}"\n              case "${killed}" in \'\'|*[!0-9]*) continue ;; esac\n              case "${lived}" in \'\'|*[!0-9]*) continue ;; esac\n              killed_sum=$((killed_sum + killed))\n              lived_sum=$((lived_sum + lived))\n            done < <(sed \'s/^|//;s/|$//\' rows/mutation-advisory-"${group}"-*/mutation-advisory-headline.txt)\n            total=$((killed_sum + lived_sum))\n            if [ "${total}" -gt 0 ]; then\n              efficacy="$(awk -v k="${killed_sum}" -v t="${total}" \'BEGIN { printf "%.2f", (k / t) * 100 }\')"\n              if awk -v e="${efficacy}" -v f="${floor}" \'BEGIN { exit !(e < f) }\'; then\n                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n              fi\n            fi\n          done <<<"${ADVISORY_GROUP_FLOORS}"',
       '          while IFS=\'|\' read -r group floor; do\n            [ -z "${group}" ] || continue\n            [ "${group_present[${group}]:-no}" = "yes" ] || continue\n            killed_sum=0\n            lived_sum=0\n            while IFS=\'|\' read -r _ _ killed lived _ _; do\n              killed="${killed// /}"\n              lived="${lived// /}"\n              case "${killed}" in \'\'|*[!0-9]*) continue ;; esac\n              case "${lived}" in \'\'|*[!0-9]*) continue ;; esac\n              killed_sum=$((killed_sum + killed))\n              lived_sum=$((lived_sum + lived))\n            done < <(sed \'s/^|//;s/|$//\' rows/mutation-advisory-"${group}"-*/mutation-advisory-headline.txt)\n            total=$((killed_sum + lived_sum))\n            if [ "${total}" -gt 0 ]; then\n              efficacy="$(awk -v k="${killed_sum}" -v t="${total}" \'BEGIN { printf "%.2f", (k / t) * 100 }\')"\n              if awk -v e="${efficacy}" -v f="${floor}" \'BEGIN { exit !(e < f) }\'; then\n                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n              fi\n            fi\n          done <<<"${ADVISORY_GROUP_FLOORS}"',
     ),
-    'the advisory summary job\'s "Combine and publish the advisory table" step must match the pinned script exactly, or the wrapping, duplication, or splicing that a region check misses goes unnoticed; line 76 must be "            [ -n \\"${group}\\" ] || continue", found "            [ -z \\"${group}\\" ] || continue"',
+    'the advisory summary job\'s "Combine and publish the advisory table" step must match the pinned script exactly, or the wrapping, duplication, or splicing that a region check misses goes unnoticed; line 77 must be "            [ -n \\"${group}\\" ] || continue", found "            [ -z \\"${group}\\" ] || continue"',
   );
 });
 
@@ -1626,7 +1636,7 @@ test("mutation contract rejects a same-length rewrite of the floor-compare loop'
       '          while IFS=\'|\' read -r group floor; do\n            [ -n "${group}" ] || continue\n            [ "${group_present[${group}]:-no}" = "yes" ] || continue\n            killed_sum=0\n            lived_sum=0\n            while IFS=\'|\' read -r _ _ killed lived _ _; do\n              killed="${killed// /}"\n              lived="${lived// /}"\n              case "${killed}" in \'\'|*[!0-9]*) continue ;; esac\n              case "${lived}" in \'\'|*[!0-9]*) continue ;; esac\n              killed_sum=$((killed_sum + killed))\n              lived_sum=$((lived_sum + lived))\n            done < <(sed \'s/^|//;s/|$//\' rows/mutation-advisory-"${group}"-*/mutation-advisory-headline.txt)\n            total=$((killed_sum + lived_sum))\n            if [ "${total}" -gt 0 ]; then\n              efficacy="$(awk -v k="${killed_sum}" -v t="${total}" \'BEGIN { printf "%.2f", (k / t) * 100 }\')"\n              if awk -v e="${efficacy}" -v f="${floor}" \'BEGIN { exit !(e < f) }\'; then\n                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n              fi\n            fi\n          done <<<"${ADVISORY_GROUP_FLOORS}"',
       '          while IFS=\'|\' read -r group floor; do\n            [ -n "${group}" ] || continue\n            [ "${group_present[${group}]:-no}" = "yes" ] || continue\n            killed_sum=0\n            lived_sum=0\n            while IFS=\'|\' read -r _ _ killed lived _ _; do\n              killed="${killed// /}"\n              lived="${lived// /}"\n              case "${killed}" in \'\'|*[!0-9]*) continue ;; esac\n              case "${lived}" in \'\'|*[!0-9]*) continue ;; esac\n              killed_sum=$((killed_sum + killed))\n              lived_sum=$((lived_sum + lived))\n            done < <(sed \'s/^|//;s/|$//\' rows/mutation-advisory-"${group}"-*/mutation-advisory-headline.txt)\n            total=$((killed_sum + lived_sum))\n            if [ "${total}" -gt 0 ]; then\n              efficacy="$(awk -v k="${killed_sum}" -v t="${total}" \'BEGIN { printf "%.2f", (k / t) * 100 }\')"\n              if awk -v e="${efficacy}" -v f="${floor}" \'BEGIN { exit !(e < f) }\'; then\n                echo "::warning::advisory group ${group} measured ${efficacy}% efficacy on the 6 extra mutators, below its floor of ${floor}%"\n              fi\n            fu\n          done <<<"${ADVISORY_GROUP_FLOORS}"',
     ),
-    'the advisory summary job\'s "Combine and publish the advisory table" step must match the pinned script exactly, or the wrapping, duplication, or splicing that a region check misses goes unnoticed; line 94 must be "            fi", found "            fu"',
+    'the advisory summary job\'s "Combine and publish the advisory table" step must match the pinned script exactly, or the wrapping, duplication, or splicing that a region check misses goes unnoticed; line 95 must be "            fi", found "            fu"',
   );
 });
 
@@ -1656,7 +1666,7 @@ test("mutation contract rejects an advisory summary step that gains an if: false
       "      - name: Combine and publish the advisory table\n        env:",
       "      - name: Combine and publish the advisory table\n        if: false\n        env:",
     ),
-    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 129 lines, found 130',
+    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 130 lines, found 131',
   );
 });
 
@@ -1670,7 +1680,7 @@ test("mutation contract rejects an advisory summary step that gains continue-on-
       "      - name: Combine and publish the advisory table\n        env:",
       "      - name: Combine and publish the advisory table\n        continue-on-error: true\n        env:",
     ),
-    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 129 lines, found 130',
+    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 130 lines, found 131',
   );
 });
 
@@ -1683,7 +1693,7 @@ test("mutation contract rejects an advisory summary step that gains a shell over
       "      - name: Combine and publish the advisory table\n        env:",
       "      - name: Combine and publish the advisory table\n        shell: bash -n {0}\n        env:",
     ),
-    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 129 lines, found 130',
+    'the advisory summary job\'s "Combine and publish the advisory table" step must have exactly 130 lines, found 131',
   );
 });
 
@@ -1745,7 +1755,7 @@ test("mutation contract rejects an advisory job that reverts to a single job", (
       '    name: "Quality: Gremlins advisory mutators"\n    runs-on: ubuntu-26.04\n    timeout-minutes: 120\n',
     )
     .replace(
-      "\n    strategy:\n      fail-fast: false\n      matrix:\n        include:\n          - group: server\n            # PW-6.8: measured 95.77% efficacy on the 6 extra mutators in run\n            # 33901506579 (2026-09-04): killed 68, lived 3 across\n            # ./internal/server. Floor is floor(measured) - 2pp of slack.\n            floor: 93\n            # 35 minute budget: the leg took 19m35s in run 48475118635 and\n            # was cancelled at the 20 minute cap in run 48545796287.\n            timeout_minutes: 35\n            packages: |\n              ./internal/server|server|84.74\n          - group: edge\n            # Measured 82.56% in run 33901506579 (2026-09-04): killed 71,\n            # lived 15 across ./internal/edge.\n            floor: 80\n            # Runs with 2 workers, a 35 minute budget and a cgroup cap on the\n            # whole gremlins process tree (memory_max_gb plus a CPU quota,\n            # applied by the step below). Runs 46801505866, 46969231706 and\n            # 46983642304 (edge jobs 143188820939, 143778868609, 143831320287)\n            # all lost this leg to exit 143 (\"The runner has received a\n            # shutdown signal\") while the gating edge leg stayed up for 34\n            # minutes. Each of those runs timed out exactly two mutants,\n            # client.go:1701:23 INVERT_LOGICAL and client.go:1866:5\n            # INVERT_LOOPCTRL (a break turned into a continue in the response\n            # read loop), and died 2.5 to 5 minutes later with the log silent\n            # between mutant reports. Two workers only moved the kill from\n            # minute 7 to minute 10. Run 46994754694, with the cap on, timed\n            # out the same mutants, never used more than 1.8 GB of the\n            # runner's 16, and finished in 19 minutes. So memory is not what\n            # takes the runner down; the runaway mutants (gremlins cancels only\n            # `go test` at its deadline) most likely starve the runner agent of\n            # CPU, and the quota is what leaves it a vCPU.\n            workers: 2\n            timeout_minutes: 35\n            memory_max_gb: 10\n            packages: |\n              ./internal/edge|edge|85.54\n          - group: generic\n            # Measured 83.33% in run 33901506579 (2026-09-04): killed 5,\n            # lived 1 across ./internal/generic.\n            floor: 81\n            packages: |\n              ./internal/generic|generic|99.00\n          - group: misc-a\n            # adapter-drydock hit the same cliff as pool and protocol: run\n            # 33848880338 generated 32 extra mutants and TIMED OUT 30 of\n            # them under the default timeout coefficient (coverage-gather\n            # time x 3), scoring 0 killed/0 lived with efficacy unmeasured.\n            # drydock's tests are slow relative to its coverage gather, so\n            # it gets the same |40 coefficient.\n            #\n            # Measured 94.02% in run 33901506579 (2026-09-04): killed 110,\n            # lived 7 summed across adapter, adapter-drydock, auth and audit.\n            floor: 92\n            packages: |\n              ./internal/adapter|adapter|93.78\n              ./internal/adapter/drydock|adapter-drydock|85.71|40\n              ./internal/auth|auth|91.77\n              ./internal/audit|audit|93.67\n          - group: misc-b\n            # Measured 94.52% in run 33901506579 (2026-09-04): killed 138,\n            # lived 8 summed across docker, mcp and metrics.\n            floor: 92\n            packages: |\n              ./internal/docker|docker|93.48\n              ./internal/mcp|mcp|93.78\n              ./internal/metrics|metrics|90.00\n          - group: misc-c\n            # Measured 92.86% in run 33901506579 (2026-09-04): killed 39,\n            # lived 3 summed across portwing, banner, config, log, pool and\n            # protocol.\n            #\n            # config needs the |40 coefficient too: run 46324624017 gathered\n            # its coverage in 160 ms, so the default budget (gather x 3) was\n            # under half a second and all 74 mutants TIMED OUT. That left the\n            # advisory entry unmeasured and the survivors record complete:false.\n            floor: 90\n            packages: |\n              ./cmd/portwing|portwing|100\n              ./internal/banner|banner|76.92\n              ./internal/config|config|97.75|40\n              ./internal/log|log|100\n              ./internal/pool|pool|50.00|40\n              ./internal/protocol|protocol|100|40\n",
+      "\n    strategy:\n      fail-fast: false\n      matrix:\n        include:\n          - group: server\n            # PW-6.8: measured 95.77% efficacy on the 6 extra mutators in run\n            # 33901506579 (2026-09-04): killed 68, lived 3 across\n            # ./internal/server. Floor is floor(measured) - 2pp of slack.\n            floor: 93\n            # 35 minute budget: the leg took 19m35s in run 48475118635 and\n            # was cancelled at the 20 minute cap in run 48545796287.\n            timeout_minutes: 35\n            packages: |\n              ./internal/server|server|84.74\n          - group: edge\n            # Measured 82.56% in run 33901506579 (2026-09-04): killed 71,\n            # lived 15 across ./internal/edge.\n            floor: 80\n            # Runs with 2 workers, a 35 minute budget and a cgroup cap on the\n            # whole gremlins process tree (memory_max_gb plus a CPU quota,\n            # applied by the step below). Runs 46801505866, 46969231706 and\n            # 46983642304 (edge jobs 143188820939, 143778868609, 143831320287)\n            # all lost this leg to exit 143 (\"The runner has received a\n            # shutdown signal\") while the gating edge leg stayed up for 34\n            # minutes. Each of those runs timed out exactly two mutants,\n            # client.go:1701:23 INVERT_LOGICAL and client.go:1866:5\n            # INVERT_LOOPCTRL (a break turned into a continue in the response\n            # read loop), and died 2.5 to 5 minutes later with the log silent\n            # between mutant reports. Two workers only moved the kill from\n            # minute 7 to minute 10. Run 46994754694, with the cap on, timed\n            # out the same mutants, never used more than 1.8 GB of the\n            # runner's 16, and finished in 19 minutes. So memory is not what\n            # takes the runner down; the runaway mutants (gremlins cancels only\n            # `go test` at its deadline) most likely starve the runner agent of\n            # CPU, and the quota is what leaves it a vCPU.\n            workers: 2\n            timeout_minutes: 35\n            memory_max_gb: 10\n            packages: |\n              ./internal/edge|edge|85.54\n          - group: generic\n            # Measured 83.33% in run 33901506579 (2026-09-04): killed 5,\n            # lived 1 across ./internal/generic.\n            floor: 81\n            packages: |\n              ./internal/generic|generic|99.00\n          - group: misc-a\n            # adapter-drydock hit the same cliff as pool and protocol: run\n            # 33848880338 generated 32 extra mutants and TIMED OUT 30 of\n            # them under the default timeout coefficient (coverage-gather\n            # time x 3), scoring 0 killed/0 lived with efficacy unmeasured.\n            # drydock's tests are slow relative to its coverage gather, so\n            # it gets the same |40 coefficient.\n            #\n            # Measured 94.02% in run 33901506579 (2026-09-04): killed 110,\n            # lived 7 summed across adapter, adapter-drydock, auth and audit.\n            floor: 92\n            packages: |\n              ./internal/adapter|adapter|93.78\n              ./internal/adapter/drydock|adapter-drydock|85.71|40\n              ./internal/auth|auth|91.77\n              ./internal/audit|audit|93.67\n              ./internal/ops|ops|93.67\n          - group: misc-b\n            # Measured 94.52% in run 33901506579 (2026-09-04): killed 138,\n            # lived 8 summed across docker, mcp and metrics.\n            floor: 92\n            packages: |\n              ./internal/docker|docker|93.48\n              ./internal/mcp|mcp|93.78\n              ./internal/metrics|metrics|90.00\n          - group: misc-c\n            # Measured 92.86% in run 33901506579 (2026-09-04): killed 39,\n            # lived 3 summed across portwing, banner, config, log, pool and\n            # protocol.\n            #\n            # config needs the |40 coefficient too: run 46324624017 gathered\n            # its coverage in 160 ms, so the default budget (gather x 3) was\n            # under half a second and all 74 mutants TIMED OUT. That left the\n            # advisory entry unmeasured and the survivors record complete:false.\n            floor: 90\n            packages: |\n              ./cmd/portwing|portwing|100\n              ./internal/banner|banner|76.92\n              ./internal/config|config|97.75|40\n              ./internal/log|log|100\n              ./internal/pool|pool|50.00|40\n              ./internal/protocol|protocol|100|40\n",
       "",
     );
   assertMutationFailure(source, "the advisory job must be a matrix of package groups");
