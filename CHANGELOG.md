@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Docker request paths are now parsed once into a shared route value (query cut, percent-decoded, version stripped, split into resource, name and action), and the exec gate, readonly allowlist, env redaction, request deadlines and streaming classification all read it instead of each normalising the raw path. Routing behavior is unchanged.
 - Exec start over the Edge tunnel and the Standard-mode exec and attach proxy now share one Docker upgrade handshake in `internal/docker`, so the deadline-bounded write and 101 read live in one place. Behavior is unchanged.
 
+### Fixed
+
+- A volume or network named `logs`, `events`, `stats` or `attach` no longer loses its request deadline. Streaming is now decided from the daemon's real streaming routes (resource and action) instead of a path suffix, so `GET /volumes/logs` is an ordinary inspect call again.
+
+
 ## [v1.9.0] - 2026-12-18
 
 ### Added
@@ -43,7 +48,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A volume or network named `logs`, `events`, `stats` or `attach` no longer loses its request deadline. Streaming is now decided from the daemon's real streaming routes (resource and action) instead of a path suffix, so `GET /volumes/logs` is an ordinary inspect call again.
 - A Docker daemon that accepted an exec or attach upgrade and then never answered no longer holds the connection open. Standard mode now gives the dial and the wait for Docker's response 30 seconds, then answers the client `502` and frees the exec session slot instead of keeping it until the controller gives up.
 - Stop, restart and wait deadlines now apply to containers whose names contain a slash, such as a link alias `webapp/db`, or an encoded slash. A `POST /containers/webapp/db/stop?t=120` used to get the plain default timeout and could be cut off before the daemon finished.
 - In Edge mode, a compose request whose body can't be decoded is now written to the audit log as a `compose_op` record with outcome `error`. It used to get an error frame and no audit record.
