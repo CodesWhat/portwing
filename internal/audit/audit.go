@@ -60,6 +60,12 @@
 // disables the buffer. The buffer is independent of AUDIT_LOG — it works even
 // when slog output is disabled.
 //
+// Caller-supplied string fields are bounded before a record is built, so the
+// sink, the buffer and the export carry the same value: free-form fields (path,
+// container, stack, stack_dir, reason) are cut to 4096 bytes, and the others to
+// 32 to 256. A cut field ends in "[truncated]", counts the marker toward its
+// limit, and is never cut inside a UTF-8 sequence.
+//
 // The buffer coalesces and budgets pre-auth denials (auth_failure, rate_limited
 // and denied api_request records with no key_id) so a flood can't push out
 // privileged records. Identical denials within 10 seconds fold into one record
@@ -125,7 +131,9 @@ type options struct {
 	budgeted      bool
 }
 
-// resolveOptions applies opts to a fresh options value. With no opts it returns
+// resolveOptions applies opts to a fresh options value and bounds its
+// caller-supplied strings, so every record built from it carries the same value
+// in the sink and the ring. With no opts it returns
 // the zero value before declaring the working copy: handing &o to an opaque func
 // makes o escape, so declaring it first would heap-allocate on every call.
 func resolveOptions(opts []Option) options {
@@ -136,6 +144,10 @@ func resolveOptions(opts []Option) options {
 	for _, f := range opts {
 		f(&o)
 	}
+	o.keyID = boundField(o.keyID, maxIDBytes)
+	o.role = boundField(o.role, maxRoleBytes)
+	o.reason = boundField(o.reason, maxTextBytes)
+	o.stackDir = boundField(o.stackDir, maxTextBytes)
 	return o
 }
 
@@ -335,6 +347,7 @@ func (l *Logger) APIRequest(actor, method, path, outcome string, status int, dur
 	if l.log == nil && l.ring == nil {
 		return
 	}
+	actor, method, path = boundField(actor, maxActorBytes), boundField(method, maxMethodBytes), boundField(path, maxTextBytes)
 	if l.log != nil {
 		sinkActor, sinkMethod, sinkPath := actor, method, path
 		if budgeted || (outcome == OutcomeDenied && keyID == "") {
@@ -382,6 +395,7 @@ func (l *Logger) AuthFailure(actor, method, path string) {
 	if l.log == nil && l.ring == nil {
 		return
 	}
+	actor, method, path = boundField(actor, maxActorBytes), boundField(method, maxMethodBytes), boundField(path, maxTextBytes)
 	if l.log != nil {
 		actor, method, path := boundPreAuthSink(actor, method, path)
 		l.log.Info("",
@@ -409,6 +423,7 @@ func (l *Logger) RateLimited(actor, method, path string) {
 	if l.log == nil && l.ring == nil {
 		return
 	}
+	actor, method, path = boundField(actor, maxActorBytes), boundField(method, maxMethodBytes), boundField(path, maxTextBytes)
 	if l.log != nil {
 		actor, method, path := boundPreAuthSink(actor, method, path)
 		l.log.Info("",
@@ -438,6 +453,7 @@ func (l *Logger) ComposeOp(actor, operation, stack, outcome string, opts ...Opti
 	if l.log == nil && l.ring == nil {
 		return
 	}
+	actor, operation, stack = boundField(actor, maxActorBytes), boundField(operation, maxOperationBytes), boundField(stack, maxTextBytes)
 	if l.log != nil {
 		l.log.LogAttrs(context.Background(), slog.LevelInfo, "", keyAttr(
 			keyID, roleAttr(role, reasonAttr(reason, stackDirAttr(o.stackDir, []slog.Attr{
@@ -470,6 +486,7 @@ func (l *Logger) Enrollment(actor, keyID, outcome string) {
 	if l.log == nil && l.ring == nil {
 		return
 	}
+	actor, keyID = boundField(actor, maxActorBytes), boundField(keyID, maxIDBytes)
 	if l.log != nil {
 		l.log.Info("",
 			slog.String("event", EventEnrollment),
@@ -490,6 +507,7 @@ func (l *Logger) Enrollment(actor, keyID, outcome string) {
 }
 
 func (l *Logger) KeyRotation(actor, operation, keyID, outcome string) {
+	actor, operation, keyID = boundField(actor, maxActorBytes), boundField(operation, maxOperationBytes), boundField(keyID, maxIDBytes)
 	if l.log != nil {
 		l.log.Info("", slog.String("event", EventKeyRotation),
 			slog.String("actor", applog.Sanitize(actor)),
@@ -506,6 +524,7 @@ func (l *Logger) KeyRotation(actor, operation, keyID, outcome string) {
 // outcome is OutcomeAllowed when the new material went live and OutcomeError
 // when it was refused and the old material kept. reason is empty on success.
 func (l *Logger) TLSReload(outcome, reason string) {
+	reason = boundField(reason, maxTextBytes)
 	if l.log != nil {
 		attrs := []any{slog.String("event", EventTLSReload),
 			slog.String("actor", "system"),
@@ -526,6 +545,7 @@ func (l *Logger) TLSReload(outcome, reason string) {
 // first verifies a v3 request, "clear" or "clear_all" when an operator removes
 // locks. keyID is empty for "clear_all".
 func (l *Logger) SignatureLock(actor, operation, keyID, outcome string) {
+	actor, operation, keyID = boundField(actor, maxActorBytes), boundField(operation, maxOperationBytes), boundField(keyID, maxIDBytes)
 	if l.log != nil {
 		l.log.Info("", slog.String("event", EventSignatureLock),
 			slog.String("actor", applog.Sanitize(actor)),
@@ -557,6 +577,7 @@ func (l *Logger) ExecStart(actor, container, execID, outcome string, opts ...Opt
 	if l.log == nil && l.ring == nil {
 		return
 	}
+	actor, container, execID = boundField(actor, maxActorBytes), boundField(container, maxTextBytes), boundField(execID, maxIDBytes)
 	if l.log != nil {
 		l.log.LogAttrs(context.Background(), slog.LevelInfo, "", keyAttr(
 			keyID, roleAttr(role, reasonAttr(reason, []slog.Attr{
