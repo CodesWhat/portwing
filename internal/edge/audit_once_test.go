@@ -45,8 +45,7 @@ func cancelledCtx(reason string) context.Context {
 	return ctx
 }
 
-// Every exit path of handleRequestTo and handleComposeRequestTo leaves exactly
-// one audit record, carrying the dispatch-time key id.
+// Each tested request outcome produces one audit record with the dispatch-time key ID.
 func TestEdgeRequestAuditsExactlyOncePerExitPath(t *testing.T) {
 	t.Parallel()
 
@@ -237,8 +236,7 @@ func TestEdgeRequestAuditsExactlyOncePerExitPath(t *testing.T) {
 	}
 }
 
-// The compose handler called directly (not via handleRequestTo) is wrapped on
-// its own and still records once.
+// The Compose handler records once when called directly.
 func TestHandleComposeRequestToAuditsOnceDirect(t *testing.T) {
 	t.Parallel()
 	c, _ := newTestClient(t)
@@ -252,5 +250,77 @@ func TestHandleComposeRequestToAuditsOnceDirect(t *testing.T) {
 	c.handleComposeRequestTo(context.Background(), protocol.RequestMessage{RequestID: "r", Path: composeRequestPrefix, Body: json.RawMessage(`{"operation":"up","stackName":"s"}`)}, c.currentOutboundTarget())
 	if n := len(c.auditor.Records(10)); n != 1 {
 		t.Fatalf("records = %d, want 1", n)
+	}
+}
+
+func TestEdgeAuditsBeforeEnqueue(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name string
+		req  protocol.RequestMessage
+		want string
+	}{
+		{
+			name: "Docker API",
+			req:  protocol.RequestMessage{RequestID: "r", Method: http.MethodGet, Path: "/info"},
+			want: audit.EventAPIRequest,
+		},
+		{
+			name: "Compose",
+			req:  protocol.RequestMessage{RequestID: "r", Method: http.MethodPost, Path: composeRequestPrefix, Body: json.RawMessage(`{"operation":"up","stackName":"web"}`)},
+			want: audit.EventComposeOp,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			c, _ := newHandshakeTestClient(t)
+			auditor, closeAudit, err := audit.New("", 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(closeAudit)
+			c.auditor = auditor
+			c.dockerClient = &fakeDocker{doResp: mkResp(http.StatusOK, "application/json", `{}`)} //nolint:bodyclose // handler closes it
+			c.compose = onceComposeStub{resp: &docker.ComposeResponse{Success: true}}
+			target := outboundTarget{ch: make(chan protocol.Envelope, 1), state: &outboundQueueState{}}
+			done := make(chan struct{})
+
+			// Hold the queue at the point where a terminal reply would be enqueued.
+			target.state.mu.Lock()
+			defer func() {
+				target.state.mu.Unlock()
+				<-done
+			}()
+			go func() {
+				defer close(done)
+				c.handleRequestTo(context.Background(), test.req, target)
+			}()
+			waitFor(t, "completion audit before enqueue", func() bool {
+				recs := auditor.Records(1)
+				return len(recs) == 1 && recs[0].Event == test.want && recs[0].Outcome == audit.OutcomeAllowed
+			})
+		})
+	}
+}
+
+func TestEdgeRawExecKeepsAdmissionAndRequestAudit(t *testing.T) {
+	t.Parallel()
+
+	c, _ := newTestClient(t)
+	auditor, closeAudit, err := audit.New("", 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeAudit)
+	c.auditor = auditor
+	c.dockerClient = &fakeDocker{streamErr: errors.New("upstream unavailable")}
+	req := protocol.RequestMessage{RequestID: "r", Method: http.MethodPost, Path: "/exec/abc/start"}
+	c.handleRequestTo(context.Background(), req, c.currentOutboundTarget())
+
+	records, _ := auditor.RecordsAfter(0, 0)
+	if len(records) != 2 || records[0].Event != audit.EventExecStart || records[0].Outcome != audit.OutcomeAllowed ||
+		records[1].Event != audit.EventAPIRequest || records[1].Outcome != audit.OutcomeError {
+		t.Fatalf("audit records = %+v, want exec admission followed by failed API request", records)
 	}
 }

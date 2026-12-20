@@ -334,3 +334,35 @@ func (*oneContainerClient) ListContainers(context.Context, bool) ([]docker.Conta
 func (c *oneContainerClient) ContainerStats(context.Context, string) (*docker.ContainerStatsResponse, error) {
 	return c.stats, nil
 }
+
+// A container scrape reserves its output size up front: 64 bytes of headroom
+// per container label set, times every series group and a fixed 2 KiB of
+// headers. A mis-sized reservation still renders the same text but regrows the
+// builder, which lands on a different capacity than a single Grow does. A few
+// container counts are tried because one regrow can land on the same capacity
+// as the reservation by chance.
+func TestWriteContainerPrometheusReservesOutputOnce(t *testing.T) {
+	t.Parallel()
+
+	for _, containers := range []int{1, 2, 3, 5, 8, 13, 40, 100} {
+		client := &benchMetricsClient{n: containers}
+		var b strings.Builder
+		WriteContainerPrometheus(context.Background(), &b, NewContainerCollector(client), EscapeLabelValue)
+		if b.Len() == 0 {
+			t.Fatalf("%d containers: scrape wrote nothing", containers)
+		}
+
+		total := 0
+		for i := 0; i < containers; i++ {
+			label := fmt.Sprintf(`id="%064x",name="service-%d",image="registry.example.com/team/service:1.2.3"`, i, i)
+			total += len(label) + 64
+		}
+		need := total*(len(containerStates)+len(containerHealthStatuses)+5) + 2048
+		var ref strings.Builder
+		ref.Grow(need)
+		if b.Cap() != ref.Cap() {
+			t.Errorf("%d containers: builder cap = %d, want %d (the Grow(%d) reservation; output len %d)",
+				containers, b.Cap(), ref.Cap(), need, b.Len())
+		}
+	}
+}

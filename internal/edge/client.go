@@ -1412,18 +1412,17 @@ func (c *Client) handleRequest(ctx context.Context, req protocol.RequestMessage)
 	c.handleRequestTo(ctx, req, c.currentOutboundTarget())
 }
 
-// handleRequestTo runs a request and records exactly one audit entry for it.
-// The body reports its outcome through the requestAudit; paths that audit
-// through their own mechanism (key rotation, a disabled capability, raw exec
-// start admission, compose) leave it unset, so the deferred emit writes
-// nothing for them.
+// handleRequestTo records the Docker API outcome before enqueueing the reply.
+// Raw exec admission is a separate event.
 func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessage, target outboundTarget) {
-	var rec requestAudit
-	defer c.emitRequestAudit(req, target, &rec)
-	c.dispatchRequest(ctx, req, target, &rec)
-}
+	recordAPI := func(outcome string, status int, durationMs float64, reason string) {
+		opts := []audit.Option{target.auditKeyID()}
+		if reason != "" {
+			opts = append(opts, audit.WithReason(reason))
+		}
+		c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), outcome, status, durationMs, opts...)
+	}
 
-func (c *Client) dispatchRequest(ctx context.Context, req protocol.RequestMessage, target outboundTarget, rec *requestAudit) {
 	if c.handleKeyRotationRequest(ctx, req, target) {
 		return
 	}
@@ -1440,7 +1439,7 @@ func (c *Client) dispatchRequest(ctx context.Context, req protocol.RequestMessag
 	// A path with no leading slash would be glued to the API version prefix
 	// and routed by the daemon differently than it was classified here.
 	if err := docker.ValidateAPIPath(req.Path); err != nil {
-		rec.api(audit.OutcomeError, 0, 0, "")
+		recordAPI(audit.OutcomeError, 0, 0, "")
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   err.Error(),
 			RequestID: req.RequestID,
@@ -1494,10 +1493,10 @@ func (c *Client) dispatchRequest(ctx context.Context, req protocol.RequestMessag
 
 	if err != nil {
 		if reason, ok := cancelledByController(ctx); ok {
-			rec.api(audit.OutcomeCancelled, 0, msEdge(start), reason)
+			recordAPI(audit.OutcomeCancelled, 0, msEdge(start), reason)
 			return
 		}
-		rec.api(audit.OutcomeError, 0, msEdge(start), "")
+		recordAPI(audit.OutcomeError, 0, msEdge(start), "")
 		// Best-effort error reply; connection loss will surface on the read pump.
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, dockerErrorMessage(req.RequestID, err))
 		return
@@ -1539,7 +1538,7 @@ func (c *Client) dispatchRequest(ctx context.Context, req protocol.RequestMessag
 			// terminal stream_end is sent by serveRegistered after release.
 			if reason, ok := cancelledByController(ctx); ok {
 				pool.PutStreamBuffer(buf)
-				rec.api(audit.OutcomeCancelled, resp.StatusCode, msEdge(start), reason)
+				recordAPI(audit.OutcomeCancelled, resp.StatusCode, msEdge(start), reason)
 				return
 			}
 			n, readErr := resp.Body.Read(buf)
@@ -1547,14 +1546,14 @@ func (c *Client) dispatchRequest(ctx context.Context, req protocol.RequestMessag
 				if sendErr := c.sendStreamChunkTo(ctx, target, req.RequestID, "", buf[:n]); sendErr != nil {
 					pool.PutStreamBuffer(buf)
 					if reason, ok := cancelledByController(ctx); ok {
-						rec.api(audit.OutcomeCancelled, resp.StatusCode, msEdge(start), reason)
+						recordAPI(audit.OutcomeCancelled, resp.StatusCode, msEdge(start), reason)
 						return
 					}
 					slog.Warn("abandoning docker response stream: send failed",
 						"requestId", requestLogID(ctx, req.RequestID),
 						"path", applog.Sanitize(auditPath(req.Path)),
 						"error", applog.Sanitize(sendErr.Error()))
-					rec.api(audit.OutcomeError, resp.StatusCode, msEdge(start), "")
+					recordAPI(audit.OutcomeError, resp.StatusCode, msEdge(start), "")
 					return
 				}
 			}
@@ -1562,7 +1561,7 @@ func (c *Client) dispatchRequest(ctx context.Context, req protocol.RequestMessag
 				if !errors.Is(readErr, io.EOF) {
 					if reason, ok := cancelledByController(ctx); ok {
 						pool.PutStreamBuffer(buf)
-						rec.api(audit.OutcomeCancelled, resp.StatusCode, msEdge(start), reason)
+						recordAPI(audit.OutcomeCancelled, resp.StatusCode, msEdge(start), reason)
 						return
 					}
 					streamErr = readErr
@@ -1590,7 +1589,7 @@ func (c *Client) dispatchRequest(ctx context.Context, req protocol.RequestMessag
 				"error", applog.Sanitize(streamErr.Error()))
 		}
 
-		rec.api(outcome, resp.StatusCode, msEdge(start), "")
+		recordAPI(outcome, resp.StatusCode, msEdge(start), "")
 		_ = c.sendTypedMessageTo(target, protocol.TypeStreamEnd, protocol.StreamEndMessage{
 			RequestID: req.RequestID,
 			Reason:    reason,
@@ -1602,10 +1601,10 @@ func (c *Client) dispatchRequest(ctx context.Context, req protocol.RequestMessag
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody+1))
 		if err != nil {
 			if reason, ok := cancelledByController(ctx); ok {
-				rec.api(audit.OutcomeCancelled, resp.StatusCode, msEdge(start), reason)
+				recordAPI(audit.OutcomeCancelled, resp.StatusCode, msEdge(start), reason)
 				return
 			}
-			rec.api(audit.OutcomeError, resp.StatusCode, msEdge(start), "")
+			recordAPI(audit.OutcomeError, resp.StatusCode, msEdge(start), "")
 			msg := dockerErrorMessage(req.RequestID, err)
 			if msg.Code == "" {
 				msg.Message = fmt.Sprintf("reading Docker response: %v", err)
@@ -1614,7 +1613,7 @@ func (c *Client) dispatchRequest(ctx context.Context, req protocol.RequestMessag
 			return
 		}
 		if int64(len(body)) > maxResponseBody {
-			rec.api(audit.OutcomeError, resp.StatusCode, msEdge(start), "")
+			recordAPI(audit.OutcomeError, resp.StatusCode, msEdge(start), "")
 			_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 				Message:   fmt.Sprintf("response exceeds %d bytes; use a streaming request", int64(maxResponseBody)),
 				Code:      protocol.ErrorCodeResponseTooLarge,
@@ -1622,7 +1621,7 @@ func (c *Client) dispatchRequest(ctx context.Context, req protocol.RequestMessag
 			})
 			return
 		}
-		rec.api(audit.OutcomeAllowed, resp.StatusCode, msEdge(start), "")
+		recordAPI(audit.OutcomeAllowed, resp.StatusCode, msEdge(start), "")
 
 		respMsg := protocol.ResponseMessage{
 			RequestID:   req.RequestID,
@@ -1669,52 +1668,6 @@ func (c *Client) dispatchRequest(ctx context.Context, req protocol.RequestMessag
 	}
 }
 
-// requestAudit is the one audit record an edge request owes. A handler fills
-// it in where it used to write the record, and the wrapper emits it once on
-// the way out, so a new exit path cannot skip the record or write a second.
-// The zero value means the request audits through its own mechanism.
-type requestAudit struct {
-	set        bool
-	isCompose  bool
-	outcome    string
-	status     int
-	durationMs float64
-	reason     string
-	operation  string
-	stack      string
-	stackDir   string
-}
-
-// api records the api_request entry for this request. The last call wins.
-func (a *requestAudit) api(outcome string, status int, durationMs float64, reason string) {
-	*a = requestAudit{set: true, outcome: outcome, status: status, durationMs: durationMs, reason: reason}
-}
-
-// compose records the compose_op entry for this request. The last call wins.
-func (a *requestAudit) compose(outcome, operation, stack, stackDir, reason string) {
-	*a = requestAudit{set: true, isCompose: true, outcome: outcome, reason: reason, operation: operation, stack: stack, stackDir: stackDir}
-}
-
-// emitRequestAudit writes the record a handler left in a. It is deferred, so
-// it runs on every return.
-func (c *Client) emitRequestAudit(req protocol.RequestMessage, target outboundTarget, a *requestAudit) {
-	if !a.set {
-		return
-	}
-	opts := []audit.Option{target.auditKeyID()}
-	if a.reason != "" {
-		opts = append(opts, audit.WithReason(a.reason))
-	}
-	if a.isCompose {
-		if a.stackDir != "" {
-			opts = append(opts, audit.WithStackDir(a.stackDir))
-		}
-		c.auditor.ComposeOp(c.redactedControllerURL(), a.operation, a.stack, a.outcome, opts...)
-		return
-	}
-	c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), a.outcome, a.status, a.durationMs, opts...)
-}
-
 // dockerErrorMessage builds the error frame for a failed non-stream Docker
 // call. A deadline overrun gets the stable request_timeout code; anything else
 // keeps the uncoded message it always had.
@@ -1739,19 +1692,23 @@ func (c *Client) handleComposeRequest(ctx context.Context, req protocol.RequestM
 	c.handleComposeRequestTo(ctx, req, c.currentOutboundTarget())
 }
 
-// handleComposeRequestTo runs a compose request and records exactly one
-// compose_op entry for it, whichever way it ends.
+// handleComposeRequestTo records the Compose outcome before enqueueing the reply.
 func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.RequestMessage, target outboundTarget) {
-	var rec requestAudit
-	defer c.emitRequestAudit(req, target, &rec)
-	c.runComposeRequest(ctx, req, target, &rec)
-}
+	recordCompose := func(outcome, operation, stack, stackDir, reason string) {
+		opts := []audit.Option{target.auditKeyID()}
+		if reason != "" {
+			opts = append(opts, audit.WithReason(reason))
+		}
+		if stackDir != "" {
+			opts = append(opts, audit.WithStackDir(stackDir))
+		}
+		c.auditor.ComposeOp(c.redactedControllerURL(), operation, stack, outcome, opts...)
+	}
 
-func (c *Client) runComposeRequest(ctx context.Context, req protocol.RequestMessage, target outboundTarget, rec *requestAudit) {
 	var composeReq docker.ComposeRequest
 	if err := json.Unmarshal(req.Body, &composeReq); err != nil {
 		// No operation or stack to name: the body could not be decoded.
-		rec.compose(audit.OutcomeError, "", "", "", "")
+		recordCompose(audit.OutcomeError, "", "", "", "")
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   fmt.Sprintf("invalid compose request: %v", err),
 			RequestID: req.RequestID,
@@ -1767,11 +1724,11 @@ func (c *Client) runComposeRequest(ctx context.Context, req protocol.RequestMess
 	// counts as cancelled.
 	if reason, ok := controllerCancelReason(ctx); ok && (err != nil || resp == nil || resp.Cancelled || !resp.Success) {
 		cancelledByController(ctx)
-		rec.compose(audit.OutcomeCancelled, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), reason)
+		recordCompose(audit.OutcomeCancelled, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), reason)
 		return
 	}
 	if err != nil {
-		rec.compose(audit.OutcomeError, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), "")
+		recordCompose(audit.OutcomeError, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), "")
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   err.Error(),
 			RequestID: req.RequestID,
@@ -1785,7 +1742,7 @@ func (c *Client) runComposeRequest(ctx context.Context, req protocol.RequestMess
 	} else if !resp.Success {
 		outcome = audit.OutcomeError
 	}
-	rec.compose(outcome, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), "")
+	recordCompose(outcome, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), "")
 
 	// ComposeResponse is a plain struct of strings and bools, so Marshal
 	// cannot fail.

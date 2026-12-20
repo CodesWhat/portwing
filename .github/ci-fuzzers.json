@@ -30,5 +30,7 @@
   { "name": "FuzzParseHostAllowlist", "pkg": "./internal/config/" },
   { "name": "FuzzParseOriginAllowlist", "pkg": "./internal/config/" },
   { "name": "FuzzLoadReplayMarks", "pkg": "./internal/auth/" },
-  { "name": "FuzzLoadRotationState", "pkg": "./internal/auth/" }
+  { "name": "FuzzLoadRotationState", "pkg": "./internal/auth/" },
+  { "name": "FuzzServerKeyRotation", "pkg": "./internal/server/" },
+  { "name": "FuzzEdgeKeyRotationRequest", "pkg": "./internal/edge/" }
 ]

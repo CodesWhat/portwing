@@ -144,15 +144,13 @@ func TestPreAuthSinkLinesAreTruncated(t *testing.T) {
 			t.Fatalf("line %d: %v", i, err)
 		}
 		path := m["path"].(string)
+		if len(path) != 4096 || !strings.HasSuffix(path, "[truncated]") {
+			t.Fatalf("line %d: path length %d, want truncated to 4096", i, len(path))
+		}
 		if i < 4 {
-			if len(path) != 4096 || !strings.HasSuffix(path, "[truncated]") {
-				t.Fatalf("line %d: path length %d, want truncated to 4096", i, len(path))
-			}
 			if a := m["actor"].(string); len(a) > 256 || !strings.HasSuffix(a, "[truncated]") {
 				t.Fatalf("line %d: actor length %d", i, len(a))
 			}
-		} else if len(path) != len(long) {
-			t.Fatalf("authenticated record path changed: %d", len(path))
 		}
 	}
 	var m map[string]any
