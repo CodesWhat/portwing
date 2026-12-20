@@ -666,8 +666,6 @@ func (c *Client) CreateExec(ctx context.Context, containerID string, cmd []strin
 // hijacked connection for bidirectional I/O. The Docker API responds with
 // 101 Switching Protocols.
 func (c *Client) StartExec(ctx context.Context, execID string, tty bool) (net.Conn, error) {
-	body := fmt.Sprintf(`{"Detach":false,"Tty":%v}`, tty)
-
 	// Dial through ctx, and fall back to the same timeout the client's other
 	// transports dial with (dialTimeout, set from NewClient's requestTimeout)
 	// when the caller's context carries no deadline of its own.
@@ -685,6 +683,10 @@ func (c *Client) StartExec(ctx context.Context, execID string, tty bool) (net.Co
 	if err != nil {
 		return nil, fmt.Errorf("dial docker socket: %w", err)
 	}
+	return c.startExecOnConn(ctx, conn, deadline, execID, tty)
+}
+
+func (c *Client) startExecOnConn(ctx context.Context, conn net.Conn, deadline time.Time, execID string, tty bool) (net.Conn, error) {
 	// The caller only learns of conn when StartExec returns it, so a panic
 	// from here on would leave it open until the finalizer ran. Close it and
 	// panic again, so the caller's own recover still sees what happened.
@@ -710,6 +712,7 @@ func (c *Client) StartExec(ctx context.Context, execID string, tty bool) (net.Co
 	// The ExecSession stays registered until this call returns, and admission
 	// counts live sessions against maxExecSessions, so enough stuck bring-ups
 	// would otherwise exhaust exec capacity until restart.
+	body := fmt.Sprintf(`{"Detach":false,"Tty":%v}`, tty)
 	path := fmt.Sprintf("/%s/exec/%s/start", c.apiVersion, execID)
 	raw := fmt.Sprintf(
 		"POST %s HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: %d\r\n\r\n%s",

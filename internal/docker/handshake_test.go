@@ -14,6 +14,28 @@ type deadlineFailConn struct{ net.Conn }
 
 func (deadlineFailConn) SetDeadline(time.Time) error { return errors.New("deadline refused") }
 
+func TestStartExecClosesConnWhenHandshakeDeadlineFails(t *testing.T) {
+	client, daemon := net.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+	t.Cleanup(func() { _ = daemon.Close() })
+	deadline := time.Now().Add(time.Second)
+	if err := daemon.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := (&Client{}).startExecOnConn(t.Context(), deadlineFailConn{client}, deadline, "exec-id", false)
+	if conn != nil {
+		t.Fatal("failed handshake returned a connection")
+	}
+	if err == nil || err.Error() != "setting exec start deadline: deadline refused" {
+		t.Fatalf("unexpected handshake error: %v", err)
+	}
+	var b [1]byte
+	if _, err := daemon.Read(b[:]); !errors.Is(err, io.EOF) {
+		t.Fatalf("daemon read after deadline failure = %v, want EOF", err)
+	}
+}
+
 func TestUpgradeHandshakeStages(t *testing.T) {
 	t.Run("deadline failure", func(t *testing.T) {
 		a, b := net.Pipe()
