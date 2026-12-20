@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Edge mode uses one audit writer per handler for Docker API and Compose outcomes and records the outcome before enqueueing the reply. Records keep the dispatching session’s key ID and the same request fields, including the record for an undecodable Compose request. Raw exec admission remains a separate event.
 - Exec start over the Edge tunnel and the Standard-mode exec and attach proxy now share one Docker upgrade handshake in `internal/docker`, so the deadline-bounded write and 101 read live in one place. Behavior is unchanged.
 
 ## [v1.9.0] - 2026-12-18
