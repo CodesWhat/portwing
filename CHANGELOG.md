@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A fuzz target now drives the `container_logs` log tail decoder with arbitrary multiplexed and raw streams. It checks against an independent reference model built from the decoded frames that the kept lines are the newest ones in order, that no line, line count or total size exceeds its bound, that `truncated` is set exactly when a line was dropped or cut, and that only a short frame header or payload produces an error. It runs in every fuzz tier and in ClusterFuzzLite.
+
 ### Changed
 
 - The Host and Origin allowlist parsing, the lazily built container collector and the admission guard now live in one `internal/ops` package that Standard and Edge both use, so a hardening change reaches both listeners. The guard moved out of `internal/audit`. Behavior is unchanged.
