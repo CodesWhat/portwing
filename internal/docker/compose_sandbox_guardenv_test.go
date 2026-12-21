@@ -4,6 +4,7 @@ package docker
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -40,5 +41,40 @@ func TestExecuteSandboxGuardAndChildShareOneEnvironment(t *testing.T) {
 		if strings.HasPrefix(e, "SSH_AUTH_SOCK=") {
 			t.Errorf("guard env has %q though the child gets none", e)
 		}
+	}
+}
+
+func TestPinValidatedStackRefusesInvalidOrChangedPath(t *testing.T) {
+	r := newSandboxRig(t)
+	key := stackKey(t, r.stacks, "app")
+	mkStack(t, filepath.Join(r.stacks, "other"))
+	for _, tc := range []struct{ dir, want string }{
+		{"../outside", "escapes stacks directory"},
+		{"other", "stack directory changed"},
+	} {
+		stack, err := r.cm.pinValidatedStack(tc.dir, key)
+		if stack != nil {
+			_ = stack.Close()
+			t.Fatalf("pinned %q using the key for app", tc.dir)
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("pin %q: got %v, want %q", tc.dir, err, tc.want)
+		}
+	}
+}
+
+func TestExecuteSandboxScratchFailure(t *testing.T) {
+	r := newSandboxRig(t)
+	stubSandbox(t, true, 4, r.self, nil)
+	captureSlog(t)
+	r.cm.WithSandbox("auto")
+	orig := composeScratchMkdirTemp
+	t.Cleanup(func() { composeScratchMkdirTemp = orig })
+	composeScratchMkdirTemp = func(string, string) (string, error) { return "", os.ErrPermission }
+	if resp := r.up(t); resp.Success || !strings.Contains(resp.Error, "creating compose scratch dir") {
+		t.Fatalf("expected scratch creation failure, got %+v", resp)
+	}
+	if _, ran := r.read(t, "self-args"); ran {
+		t.Error("launcher ran without scratch space")
 	}
 }

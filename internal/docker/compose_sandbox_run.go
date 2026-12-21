@@ -26,8 +26,10 @@ const (
 
 // Seams for tests.
 var (
-	sandboxProbe      = sandbox.Probe
-	sandboxExecutable = os.Executable
+	sandboxProbe          = sandbox.Probe
+	sandboxExecutable     = os.Executable
+	marshalSandboxPolicy  = func(p sandbox.Policy) ([]byte, error) { return json.Marshal(p) }
+	openSandboxPolicyPipe = os.Pipe
 )
 
 // ComposeSandboxInfo is the Compose sandbox state reported in capabilities.
@@ -110,15 +112,12 @@ func (cm *ComposeManager) WithSandbox(mode string) *ComposeManager {
 		} else if !filepath.IsAbs(exe) {
 			info.Reason = fmt.Sprintf("the agent executable path %q is not absolute", exe)
 		} else if _, _, err := cm.sandboxPolicy(sandboxPolicyArgs{}); err != nil {
-			switch {
-			case errors.Is(err, errStackControlled):
+			if errors.Is(err, errStackControlled) {
 				// Not a reason to run without the sandbox: refuse in every mode.
 				info.Reason = err.Error()
 				cm.distrust = err.Error()
-			case errors.Is(err, sandbox.ErrUnavailable):
+			} else {
 				info.Reason = strings.TrimPrefix(err.Error(), sandbox.ErrUnavailable.Error()+": ")
-			default:
-				info.Reason = err.Error()
 			}
 		} else if abi < sandbox.FullConfinementABI && mode == ComposeSandboxRequired {
 			info.Reason = fmt.Sprintf("Landlock ABI %d can't confine truncate; COMPOSE_SANDBOX=required needs ABI %d (kernel 6.2)", abi, sandbox.FullConfinementABI)
@@ -284,11 +283,11 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 	if err := l.op.writeDockerConfig(dockerConfig, execs); err != nil {
 		return fmt.Errorf("preparing the Compose docker config: %w", err)
 	}
-	data, err := json.Marshal(pol)
+	data, err := marshalSandboxPolicy(pol)
 	if err != nil {
 		return fmt.Errorf("encoding the Compose sandbox policy: %w", err)
 	}
-	r, w, err := os.Pipe()
+	r, w, err := openSandboxPolicyPipe()
 	if err != nil {
 		return fmt.Errorf("opening the Compose sandbox policy pipe: %w", err)
 	}
@@ -296,16 +295,18 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 	// The write runs apart from the child so a policy larger than the pipe
 	// buffer can't block before the launcher starts reading. It ends when the
 	// data is written or the read end closes.
-	go func() {
-		if _, werr := w.Write(data); werr != nil {
-			slog.Debug("compose sandbox policy write failed", "error", applog.Sanitize(werr.Error()))
-		}
-		_ = w.Close()
-	}()
+	go writeComposeSandboxPolicy(w, data)
 	// The first extra file lands on descriptor 3, where the launcher reads its
 	// policy, and the second on descriptor 4, the stack directory.
 	cmd.ExtraFiles = []*os.File{r, l.stack}
 	cmd.Args = append([]string{cm.sandbox.self, "compose-exec", "--", execs.program()}, cmd.Args[1:]...)
 	cmd.Path = cm.sandbox.self
 	return runInProcessGroup(cmd)
+}
+
+func writeComposeSandboxPolicy(w *os.File, data []byte) {
+	defer func() { _ = w.Close() }()
+	if _, err := w.Write(data); err != nil {
+		slog.Debug("compose sandbox policy write failed", "error", applog.Sanitize(err.Error()))
+	}
 }

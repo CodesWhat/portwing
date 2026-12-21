@@ -659,6 +659,25 @@ func (r ComposeRequest) EffectiveStackDir() string {
 	return r.StackName
 }
 
+func (cm *ComposeManager) pinValidatedStack(stackDir, stackDirKey string) (*os.File, error) {
+	projectDir, err := cm.resolveStackRoot(stackDir)
+	if err != nil {
+		return nil, err
+	}
+	stack, err := cm.pinStackDir(stackDirKey)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			err = refuse("the stack directory does not exist")
+		}
+		return nil, err
+	}
+	if err := pinnedDirIs(stack, projectDir); err != nil {
+		_ = stack.Close()
+		return nil, err
+	}
+	return stack, nil
+}
+
 // Execute dispatches a compose operation and returns the result.
 func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*ComposeResponse, error) {
 	if err := cm.checkExecTrust(); err != nil {
@@ -790,21 +809,11 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	)
 	childEnv := env
 	if cm.sandbox.info.Active {
-		projectDir, err := cm.resolveStackRoot(effectiveStackDir(req))
+		stack, err = cm.pinValidatedStack(effectiveStackDir(req), stackDirKey)
 		if err != nil {
-			return &ComposeResponse{Success: false, Error: err.Error()}, nil
-		}
-		stack, err = cm.pinStackDir(stackDirKey)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				err = refuse("the stack directory does not exist")
-			}
 			return &ComposeResponse{Success: false, Error: err.Error()}, nil
 		}
 		defer func() { _ = stack.Close() }()
-		if err := pinnedDirIs(stack, projectDir); err != nil {
-			return &ComposeResponse{Success: false, Error: err.Error()}, nil
-		}
 		op, err = newComposeOp(cm.stacksDir)
 		if err != nil {
 			return &ComposeResponse{Success: false, Error: err.Error()}, nil

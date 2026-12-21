@@ -720,6 +720,77 @@ func TestRunComposeRefusesAStackControlledDockerConfig(t *testing.T) {
 	}
 }
 
+func TestRunComposeRefusesInvalidDockerConfig(t *testing.T) {
+	r := newSandboxRig(t)
+	stubSandbox(t, true, 4, r.self, nil)
+	captureSlog(t)
+	r.cm.WithSandbox("required")
+	l, done := r.launchFor(t)
+	defer done()
+	l.dockerConfig = t.TempDir()
+	mkfile(t, filepath.Join(l.dockerConfig, "config.json"), []byte("{"), 0o600)
+
+	cmd := exec.CommandContext(t.Context(), r.compose)
+	err := r.cm.runCompose(cmd, l)
+	if err == nil || !strings.Contains(err.Error(), "preparing the Compose docker config") || cmd.Process != nil {
+		t.Fatalf("err = %v, process started = %v, want a Docker config refusal", err, cmd.Process != nil)
+	}
+}
+
+func TestRunComposePolicySetupFailure(t *testing.T) {
+	fault := errors.New("test policy setup failure")
+	tests := []struct {
+		name     string
+		setFault func(t *testing.T)
+		want     string
+	}{
+		{"encoding", func(t *testing.T) {
+			old := marshalSandboxPolicy
+			marshalSandboxPolicy = func(sandbox.Policy) ([]byte, error) { return nil, fault }
+			t.Cleanup(func() { marshalSandboxPolicy = old })
+		}, "encoding the Compose sandbox policy"},
+		{"pipe creation", func(t *testing.T) {
+			old := openSandboxPolicyPipe
+			openSandboxPolicyPipe = func() (*os.File, *os.File, error) { return nil, nil, fault }
+			t.Cleanup(func() { openSandboxPolicyPipe = old })
+		}, "opening the Compose sandbox policy pipe"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSandboxRig(t)
+			stubSandbox(t, true, 4, r.self, nil)
+			captureSlog(t)
+			r.cm.WithSandbox("required")
+			l, done := r.launchFor(t)
+			defer done()
+			l.dockerConfig = t.TempDir()
+			tc.setFault(t)
+
+			cmd := exec.CommandContext(t.Context(), r.compose)
+			err := r.cm.runCompose(cmd, l)
+			if !errors.Is(err, fault) || !strings.Contains(err.Error(), tc.want) || cmd.Process != nil {
+				t.Fatalf("err = %v, process started = %v, want wrapped %s error", err, cmd.Process != nil, tc.want)
+			}
+		})
+	}
+}
+
+func TestWriteComposeSandboxPolicyLogsFailure(t *testing.T) {
+	logs := captureSlog(t)
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	writeComposeSandboxPolicy(w, []byte("{}"))
+	if !strings.Contains(logs.String(), "compose sandbox policy write failed") {
+		t.Fatalf("logs = %q, want the policy write failure", logs.String())
+	}
+}
+
 // P2-8: COMPOSE_SSH_AGENT=deny holds in every mode, not only under an active
 // sandbox, and the guard loads the project with the same environment.
 func TestExecuteSSHAgentDeniedInEveryMode(t *testing.T) {
