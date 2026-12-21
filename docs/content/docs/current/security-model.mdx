@@ -300,6 +300,8 @@ The denylist covers dynamic linker hijacking (`LD_*`), shell init-file injection
 
 These controls structurally prevent the class of root RCE via compose inputs demonstrated in Coolify (CVE-2025-64419 and CVE-2025-66209 through CVE-2025-66213), which are command-injection bugs: CVE-2025-64419 through docker-compose.yaml parameters, the rest through other operator-supplied names and paths. They don't inspect a Compose file for privileged or host-mount directives such as `privileged: true` or a Docker socket bind. Coolify's 2026-12-01 advisory ([GHSA-8g8g-9pv7-8jmg](https://github.com/coollabsio/coolify/security/advisories/GHSA-8g8g-9pv7-8jmg)), "Incomplete Docker Compose validation allows host compromise and cross-tenant access", is in that second class. That class is contained only when Portwing runs behind Sockguard with one of its presets, which inspect container-create bodies and deny host binds by default. Without Sockguard the agent doesn't block it.
 
+The compose input guard is tested against compose-go v2.17.x, and a native install runs the host's own Compose, so Portwing reads that binary's compose-go version at startup and logs it, and `COMPOSE_VERSION_CHECK=require` refuses compose operations when it is outside that range or unknown.
+
 ---
 
 ## Control 9 — Rate limiting
