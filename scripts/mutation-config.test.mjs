@@ -1078,7 +1078,9 @@ function scopeStepScript(source) {
 
 function assertScopedDispatch(source, entries) {
   assert.ok(
-    source.includes(`\nconcurrency:\n  group: mutation-testing-\${{ github.workflow }}-\${{ github.ref }}${mutationConcurrencyScope}\n`),
+    source.includes(
+      `\nconcurrency:\n  group: mutation-testing-\${{ github.workflow }}-\${{ github.ref }}${mutationConcurrencyScope}\n`,
+    ),
     "scoped dispatches must have a separate concurrency group",
   );
   const dispatch = source.match(/^ {2}workflow_dispatch:\n((?: {4}.*\n| *\n)+)/mu);
