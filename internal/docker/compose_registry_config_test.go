@@ -218,13 +218,16 @@ func TestNewRegistryConfigDir_FileStoreOverrideWithoutCredsStore(t *testing.T) {
 
 func TestNewRegistryConfigDir_MalformedOperatorConfigLeavesNothingBehind(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
 	opDir := writeOperatorConfig(t, `{"credHelpers": [`)
 
-	if _, _, err := newRegistryConfigDir(t.TempDir(), opDir, "reg.example.com"); err == nil {
+	if _, _, err := newRegistryConfigDir(tmp, opDir, "reg.example.com"); err == nil {
 		t.Fatal("expected an error for a malformed operator config")
 	}
-	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
 		t.Errorf("temp dir not empty after failure: %v", entries)
 	}
 }

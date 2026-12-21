@@ -143,14 +143,11 @@ func (cm *ComposeManager) pinDocker() {
 	cm.trust.mu.Unlock()
 }
 
-// refreshDocker returns the identity of the docker CLI this operation runs. It
-// is the pinned one while the file at the pinned path is unchanged. When it
-// changed (a package upgrade replaced it, or it moved) docker is resolved the
-// way startup does and, if the result passes the trust check (absolute, not
-// under STACKS_DIR or a stack-writable component, a regular executable), the pin
-// moves to it and one line is logged with both identities. A docker that fails
-// the check is refused and the old pin is kept. A manager that never pinned
-// docker returns the zero identity.
+// refreshDocker resolves Docker on each operation so a package upgrade that
+// retargets a symlink is detected even if the previous executable still exists.
+// If the resolution passes the trust check, the pin moves to the new identity
+// and the change is logged. A failed refresh leaves the old pin in place.
+// A manager that never pinned Docker returns the zero identity.
 //
 // The identity returned is the one the operation launches: callers pass it to
 // verifyDockerID right before each launch, so a swap after this point refuses.
@@ -161,15 +158,6 @@ func (cm *ComposeManager) refreshDocker() (composeBinaryID, error) {
 	cm.trust.mu.Lock()
 	defer cm.trust.mu.Unlock()
 	cur, curErr := cm.trust.docker, cm.trust.dockerErr
-	if curErr == nil {
-		if bin, err := openComposeBinary(cur.path); err == nil {
-			same := bin.id == cur
-			_ = bin.file.Close()
-			if same {
-				return cur, nil
-			}
-		}
-	}
 	written, id, err := resolveDockerCLI()
 	if err != nil {
 		return composeBinaryID{}, err

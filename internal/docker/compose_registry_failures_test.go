@@ -62,16 +62,19 @@ func TestNewRegistryConfigDir_OperatorConfigNotReadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
 
-	dir, cleanup, err := newRegistryConfigDir(t.TempDir(), opDir, "reg.example.com")
+	dir, cleanup, err := newRegistryConfigDir(tmp, opDir, "reg.example.com")
 	if err == nil || !strings.Contains(err.Error(), "reading docker config") {
 		t.Fatalf("err = %v, want a reading error", err)
 	}
 	if dir != "" || cleanup != nil {
 		t.Fatalf("got dir %q, cleanup set %v, want neither on error", dir, cleanup != nil)
 	}
-	if left, _ := os.ReadDir(tmp); len(left) != 0 {
+	left, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 0 {
 		t.Fatalf("temp dir left %d entries behind", len(left))
 	}
 }

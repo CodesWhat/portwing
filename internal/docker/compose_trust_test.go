@@ -218,6 +218,35 @@ func TestRegistryLoginRunsThePinnedDockerAndRepinsAReplacement(t *testing.T) {
 	}
 }
 
+func TestDockerLaunchPathRepinsRetargetedSymlink(t *testing.T) {
+	f := newDockerTrustFixture(t)
+	link := filepath.Join(f.bin, "docker")
+	oldTarget := filepath.Join(f.bin, "docker-old")
+	if err := os.Rename(link, oldTarget); err != nil {
+		t.Fatal(err)
+	}
+	nextTarget := filepath.Join(f.bin, "docker-next")
+	mkfile(t, nextTarget, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	if err := os.Symlink(oldTarget, link); err != nil {
+		t.Fatal(err)
+	}
+	cm := f.manager(t)
+	if got, _, err := cm.dockerLaunchPath(); err != nil || got != resolved(t, oldTarget) {
+		t.Fatalf("initial docker path = %q, %v, want %s", got, err, oldTarget)
+	}
+
+	nextLink := link + ".new"
+	if err := os.Symlink(nextTarget, nextLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(nextLink, link); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := cm.dockerLaunchPath(); err != nil || got != resolved(t, nextTarget) {
+		t.Fatalf("retargeted docker path = %q, %v, want %s", got, err, nextTarget)
+	}
+}
+
 // The identity decided for an operation is the one launched: a swap after the
 // decision refuses instead of re-pinning.
 func TestRegistryLoginAsRefusesASwapAfterTheDecision(t *testing.T) {
