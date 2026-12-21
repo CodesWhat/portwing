@@ -141,7 +141,7 @@ jobs:
       # independently clones the source merge ref before building targets.
       - name: Build fuzzers
         id: build
-        uses: CodesWhat/portwing/.github/actions/cflite-build@44ff5baf85bc2b2635937e9aecd48dc1bafab590  # pinned runtime metadata
+        uses: CodesWhat/portwing/.github/actions/cflite-build@5921b524aa62c913d8df6f789cbda304e37a50ef  # pinned runtime metadata
         env:
           LANGUAGE: go
           SANITIZER: address
@@ -165,7 +165,7 @@ jobs:
 
       - name: Run fuzzers
         id: run
-        uses: CodesWhat/portwing/.github/actions/cflite-run@44ff5baf85bc2b2635937e9aecd48dc1bafab590  # pinned runtime metadata
+        uses: CodesWhat/portwing/.github/actions/cflite-run@5921b524aa62c913d8df6f789cbda304e37a50ef  # pinned runtime metadata
         env:
           LANGUAGE: go
           GITHUB_TOKEN: ${{ github.token }}

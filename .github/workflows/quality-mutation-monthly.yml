@@ -145,6 +145,14 @@ jobs:
             efficacy: 90.00
             mcover: 83.04
             workers: 1
+          - name: ops
+            package: ./internal/ops
+            # Inherited, not measured on the split package: these are the
+            # internal/audit floors (93.67 efficacy, 100 mutator coverage)
+            # carried over as the initial requirement. Record measured ops
+            # results before proposing any ratchet.
+            efficacy: 93.67
+            mcover: 100
           - name: pool
             package: ./internal/pool
             # Same cliff as protocol, found by this gate on its first real
@@ -505,6 +513,7 @@ jobs:
             log|./internal/log
             mcp|./internal/mcp
             metrics|./internal/metrics
+            ops|./internal/ops
             pool|./internal/pool
             protocol|./internal/protocol
         run: |
@@ -816,6 +825,7 @@ jobs:
               ./internal/adapter/drydock|adapter-drydock|85.71|40
               ./internal/auth|auth|91.77
               ./internal/audit|audit|93.67
+              ./internal/ops|ops|93.67
           - group: misc-b
             # Measured 94.52% in run 33901506579 (2026-09-04): killed 138,
             # lived 8 summed across docker, mcp and metrics.
@@ -1179,6 +1189,7 @@ jobs:
             misc-a|./internal/adapter/drydock
             misc-a|./internal/auth
             misc-a|./internal/audit
+            misc-a|./internal/ops
             misc-b|./internal/docker
             misc-b|./internal/mcp
             misc-b|./internal/metrics

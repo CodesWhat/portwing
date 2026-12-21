@@ -20,6 +20,7 @@ build_script="${5:-.clusterfuzzlite/build.sh}"
 nightly_workflow="${6:-.github/workflows/quality-fuzz-nightly.yml}"
 monthly_workflow="${7:-.github/workflows/quality-fuzz-monthly.yml}"
 
+fuzz_image_tag="ubuntu-24-04"
 corpus_branch="clusterfuzzlite-corpus"
 corpus_concurrency_group="quality-fuzz-cflite-corpus"
 batch_cron='30 10 * * 6'
@@ -117,9 +118,11 @@ assert_setting() {
 		fail "${workflow}: step '${step_id}' in job '${job}' must set ${line}"
 }
 
+uses_key_re='^[[:space:]]*(-[[:space:]]+)?uses:'
+
 # Direct Docker action references are rejected by the organization allow-list.
 for workflow in "${pr_workflow}" "${batch_workflow}" "${prune_workflow}"; do
-	if grep -Eq '^[[:space:]]*uses: docker://' "${workflow}"; then
+	if grep -Eq "${uses_key_re} docker://" "${workflow}"; then
 		fail "${workflow}: runtime must use the repository-owned action allowed by org policy"
 	fi
 done
@@ -132,11 +135,11 @@ done
 for workflow in "${pr_workflow}" "${batch_workflow}" "${prune_workflow}"; do
 	while IFS= read -r line; do
 		[ -n "${line}" ] || continue
-		grep -Eq '^[[:space:]]*uses: [^@]+@[0-9a-f]{40}[[:space:]]+# .+$' <<<"${line}" ||
+		grep -Eq "${uses_key_re} [^@]+@[0-9a-f]{40}[[:space:]]+# .+$" <<<"${line}" ||
 			fail "${workflow}: unpinned or uncommented action reference: ${line#"${line%%[![:space:]]*}"}"
-	done < <(grep -E '^[[:space:]]*uses:' "${workflow}")
+	done < <(grep -E "${uses_key_re}" "${workflow}")
 
-	uses_count="$(grep -Ec '^[[:space:]]*uses:' "${workflow}" || true)"
+	uses_count="$(grep -Ec "${uses_key_re}" "${workflow}" || true)"
 	[ "${uses_count}" -gt 0 ] ||
 		fail "${workflow}: expected at least one action reference"
 done
@@ -150,6 +153,24 @@ for workflow in "${pr_workflow}" "${batch_workflow}" "${prune_workflow}"; do
 		fail "${workflow}: must pin the run-fuzzers runtime image"
 done
 
+# A repin moves all six build/run references together. Each one can be a valid
+# immutable SHA and still disagree with the rest, which would run one lane on a
+# different runtime than the others. Compare the SHAs, not their validity.
+runtime_refs=""
+runtime_ref_count=0
+for workflow in "${pr_workflow}" "${batch_workflow}" "${prune_workflow}"; do
+	while IFS= read -r sha; do
+		[ -n "${sha}" ] || continue
+		runtime_refs="${runtime_refs}${sha}"$'\n'
+		runtime_ref_count=$((runtime_ref_count + 1))
+	done < <(grep -Eo "${uses_key_re} CodesWhat/portwing/\.github/actions/cflite-(build|run)@[0-9a-f]{40}" "${workflow}" | sed -E 's/.*@//')
+done
+if [ "${runtime_ref_count}" -ne 6 ]; then
+	fail "expected 6 pinned cflite-build/cflite-run references across the lanes, found ${runtime_ref_count}"
+elif [ "$(printf '%s' "${runtime_refs}" | sort -u | grep -c .)" -ne 1 ]; then
+	fail "build and run actions in every lane must share one pinned SHA, found $(printf '%s' "${runtime_refs}" | sort -u | tr '\n' ' ')"
+fi
+
 # Local metadata carries the immutable runtime, not a floating wrapper image.
 for runtime in build run; do
 	action=".github/actions/cflite-${runtime}/action.yml"
@@ -157,7 +178,7 @@ for runtime in build run; do
 		fail "${action}: runtime action definition is missing"
 		continue
 	fi
-	grep -Eq "^  image: docker://gcr.io/oss-fuzz-base/clusterfuzzlite-${runtime}-fuzzers:v1@sha256:[0-9a-f]{64}[[:space:]]+# v1$" "${action}" ||
+	grep -Eq "^  image: docker://gcr.io/oss-fuzz-base/clusterfuzzlite-${runtime}-fuzzers:${fuzz_image_tag}@sha256:[0-9a-f]{64}[[:space:]]+# ${fuzz_image_tag}$" "${action}" ||
 		fail "${action}: unpinned ClusterFuzzLite runtime image"
 	grep -Eq '^  using: docker$' "${action}" || fail "${action}: must use the official Docker runtime"
 done
@@ -411,8 +432,8 @@ done
 
 # --- build integration ------------------------------------------------------
 
-grep -Eq '^FROM gcr\.io/oss-fuzz-base/base-builder-go:v1@sha256:[0-9a-f]{64}$' "${dockerfile}" ||
-	fail "${dockerfile}: the builder image must be pinned by digest, like every other Dockerfile here"
+grep -Eq "^FROM gcr\.io/oss-fuzz-base/base-builder-go:${fuzz_image_tag}@sha256:[0-9a-f]{64}$" "${dockerfile}" ||
+	fail "${dockerfile}: the builder image must be pinned by digest on ${fuzz_image_tag}"
 
 # shellcheck disable=SC2016 # Asserting the literal text of the file under test.
 grep -Fq 'COPY ./.clusterfuzzlite/build.sh $SRC/' "${dockerfile}" ||
