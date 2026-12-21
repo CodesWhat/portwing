@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The Host and Origin allowlist parsing, the lazily built container collector and the admission guard now live in one `internal/ops` package that Standard and Edge both use, so a hardening change reaches both listeners. The guard moved out of `internal/audit`. Behavior is unchanged.
+- Docker request paths are now parsed once into a shared route value (query cut, percent-decoded, version stripped, split into resource, name and action), and the exec gate, readonly allowlist, env redaction, request deadlines and streaming classification all read it instead of each normalising the raw path. Routing behavior is unchanged.
 - Edge mode uses one audit writer per handler for Docker API and Compose outcomes and records the outcome before enqueueing the reply. Records keep the dispatching session’s key ID and the same request fields, including the record for an undecodable Compose request. Raw exec admission remains a separate event.
 - Exec start over the Edge tunnel and the Standard-mode exec and attach proxy now share one Docker upgrade handshake in `internal/docker`, so the deadline-bounded write and 101 read live in one place. Behavior is unchanged.
 

@@ -40,28 +40,10 @@ func StripAPIVersion(path string) string {
 }
 
 // IsResourceRoute reports whether path, after an optional API version prefix,
-// has the shape of the daemon's route /{resource}/{name}/{action}. The daemon
-// registers these as "/{resource}/{name:.*}/{action}", so the name is any
-// non-empty string and may itself contain slashes: a container linked as
-// "webapp/db" is addressed as /containers/webapp/db/stats. The action may span
-// segments ("attach/ws"). Over-matching an unclean name is harmless because the
-// daemon redirects unclean paths and the proxy returns that redirect rather
-// than following it. The path must be decoded.
+// has the shape of the daemon's route /{resource}/{name}/{action}; see
+// Route.Is. The path must be decoded.
 func IsResourceRoute(path, resource, action string) bool {
-	rest, ok := strings.CutPrefix(StripAPIVersion(path), "/")
-	if !ok {
-		return false
-	}
-	rest, ok = strings.CutPrefix(rest, resource)
-	if !ok {
-		return false
-	}
-	name, ok := strings.CutPrefix(rest, "/")
-	if !ok {
-		return false
-	}
-	i := len(name) - len(action) - 1
-	return i >= 1 && name[i] == '/' && name[i+1:] == action
+	return RouteFromDecoded(path).Is(resource, action)
 }
 
 func isVersionByte(c byte) bool {
@@ -92,14 +74,7 @@ func ValidateAPIPath(path string) error {
 
 // IsExecRoute reports whether path, after an optional API version prefix, is a
 // daemon route that creates, drives or attaches to an exec or container
-// session: /containers/{id}/exec, /exec/{id}/start, /exec/{id}/resize,
-// /exec/{id}/json, /containers/{id}/attach and /containers/{id}/attach/ws. It
-// is what DISABLE_EXEC refuses, whatever the method. The path must be decoded.
+// session; see Route.IsExec. The path must be decoded.
 func IsExecRoute(path string) bool {
-	return IsResourceRoute(path, "containers", "exec") ||
-		IsResourceRoute(path, "exec", "start") ||
-		IsResourceRoute(path, "exec", "resize") ||
-		IsResourceRoute(path, "exec", "json") ||
-		IsResourceRoute(path, "containers", "attach") ||
-		IsResourceRoute(path, "containers", "attach/ws")
+	return RouteFromDecoded(path).IsExec()
 }

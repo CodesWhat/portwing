@@ -620,6 +620,52 @@ func TestRedactEnvSizeHintAndLimit(t *testing.T) {
 	}
 }
 
+// readRedactBody sizes its buffer from the hint plus one spare byte, so a body
+// that matches its hint is read without a regrow. These pin the sizing.
+func TestReadRedactBodyBufferSizing(t *testing.T) {
+	t.Parallel()
+	doc := `{"Config":{"Env":["S=1"],"Image":"x"}}`
+	tests := []struct {
+		name    string
+		hint    int64
+		wantCap int
+	}{
+		{"no hint", -1, 512},
+		{"zero hint", 0, 512},
+		{"exact hint", int64(len(doc)), len(doc) + 1},
+		{"huge hint clamps to the limit", 1 << 62, maxRedactedBody + 1},
+	}
+	for _, tt := range tests {
+		raw, err := readRedactBody(strings.NewReader(doc), tt.hint)
+		if err != nil || string(raw) != doc {
+			t.Fatalf("%s: %q, %v", tt.name, raw, err)
+		}
+		if cap(raw) != tt.wantCap {
+			t.Errorf("%s: cap %d, want %d", tt.name, cap(raw), tt.wantCap)
+		}
+	}
+}
+
+// A body that reports no length must start from the default buffer, not a
+// one-byte one that regrows its way up. Not parallel: AllocsPerRun counts
+// every goroutine's allocations.
+func TestRedactEnvNoLengthUsesDefaultBuffer(t *testing.T) {
+	doc := `{"Config":{"Env":["S=1"],"Image":"` + strings.Repeat("a", 400) + `"}}`
+	withLen := testing.AllocsPerRun(20, func() {
+		if _, err := redactEnv(strings.NewReader(doc)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	noLen := testing.AllocsPerRun(20, func() {
+		if _, err := redactEnv(io.MultiReader(strings.NewReader(doc))); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if noLen > withLen+3 {
+		t.Errorf("a body without a length allocated %v times, one with a length %v", noLen, withLen)
+	}
+}
+
 // Every verified request records a nonce, including ones the role gate then
 // refuses, so a stolen readonly key can fill its share of the nonce cache with
 // requests that do nothing. That must refuse the readonly key alone.
@@ -683,5 +729,53 @@ func TestHasUncleanSegmentRootPaths(t *testing.T) {
 	}
 	if !hasUncleanSegment("//") {
 		t.Error(`hasUncleanSegment("//") = false, want true for its empty segment`)
+	}
+}
+
+// moby routes GET /networks/{id:.+} and /volumes/{name:.+}, so a name may carry
+// slashes and a nested GET is an inspect. connect and disconnect are POST, which
+// the readonly role never gets.
+func TestReadonlyAllowedNestedNetworkAndVolumeNames(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/networks/a/b", "/v1.47/networks/a/b", "/volumes/a/b", "/v1.47/volumes/a/b/c"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			if !readonlyAllowed(method, path) {
+				t.Errorf("readonlyAllowed(%s, %q) = false, want true", method, path)
+			}
+		}
+	}
+	for _, path := range []string{"/networks/a/connect", "/networks/a/disconnect", "/v1.47/networks/a/connect", "/volumes/a/b"} {
+		if readonlyAllowed(http.MethodPost, path) {
+			t.Errorf("readonlyAllowed(POST, %q) = true, want false", path)
+		}
+	}
+}
+
+// Dot segments are judged after one decode, which is the daemon's single
+// decode too. A single-encoded "%2e%2e" decodes to ".." and is refused. A
+// double-encoded one decodes to the literal "%2e%2e", which the daemon decodes
+// only once and so can never turn into "..": it passes the check and is
+// forwarded with RawPath untouched.
+func TestReadonlyAllowedDotSegmentsAreJudgedAfterOneDecode(t *testing.T) {
+	t.Parallel()
+	single := httptest.NewRequest(http.MethodGet, "/networks/%2e%2e/x", nil)
+	if single.URL.Path != "/networks/../x" || readonlyAllowed(http.MethodGet, single.URL.Path) {
+		t.Errorf("single-encoded dots: path %q allowed=%v, want refused", single.URL.Path, readonlyAllowed(http.MethodGet, single.URL.Path))
+	}
+
+	double := httptest.NewRequest(http.MethodGet, "/networks/%252e%252e/x", nil)
+	if double.URL.Path != "/networks/%2e%2e/x" {
+		t.Fatalf("double-encoded path decoded to %q", double.URL.Path)
+	}
+	if !readonlyAllowed(http.MethodGet, double.URL.Path) {
+		t.Errorf("readonlyAllowed(GET, %q) = false, want true", double.URL.Path)
+	}
+	proxyReq, err := newDockerProxyRequest(double, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proxyReq.URL.Path != "/networks/%2e%2e/x" || proxyReq.URL.RawPath != double.URL.RawPath ||
+		proxyReq.URL.EscapedPath() != "/networks/%252e%252e/x" {
+		t.Errorf("forwarded path %q raw %q escaped %q, want RawPath intact", proxyReq.URL.Path, proxyReq.URL.RawPath, proxyReq.URL.EscapedPath())
 	}
 }
