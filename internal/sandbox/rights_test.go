@@ -2,7 +2,11 @@
 
 package sandbox
 
-import "testing"
+import (
+	"math"
+	"strconv"
+	"testing"
+)
 
 func TestHandledAccessFSPerABI(t *testing.T) {
 	tests := []struct {
@@ -162,6 +166,21 @@ func TestPathAccessInvariants(t *testing.T) {
 					t.Errorf("abi %d grant %d: file rule carries directory rights %#x", abi, g, got&^accessFSFileOnly)
 				}
 			}
+		}
+	}
+}
+
+func TestLandlockFDRange(t *testing.T) {
+	if got, ok := landlockFD(math.MaxInt32); !ok || got != math.MaxInt32 {
+		t.Fatalf("maximum descriptor = %d, %t", got, ok)
+	}
+	if _, ok := landlockFD(-1); ok {
+		t.Fatal("negative descriptor accepted")
+	}
+	if strconv.IntSize > 32 {
+		tooLarge := int64(math.MaxInt32) + 1
+		if err := (Policy{ReadFDs: []int{int(tooLarge)}}).validate(); err == nil {
+			t.Fatal("descriptor beyond the kernel's signed range accepted")
 		}
 	}
 }

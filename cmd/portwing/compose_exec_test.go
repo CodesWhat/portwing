@@ -286,9 +286,13 @@ func TestComposeExecRejectsPolicyDescriptorInReadFDs(t *testing.T) {
 type closeTracker struct {
 	io.Reader
 	closed *bool
+	err    error
 }
 
-func (c *closeTracker) Close() error { *c.closed = true; return nil }
+func (c *closeTracker) Close() error {
+	*c.closed = true
+	return c.err
+}
 
 func TestComposeExecClosesPolicyDescriptorBeforeExec(t *testing.T) {
 	call := stubComposeExecRestrict(t, errors.New("stub exec"))
@@ -297,6 +301,17 @@ func TestComposeExecClosesPolicyDescriptorBeforeExec(t *testing.T) {
 	runComposeExec([]string{"--", "/bin/sh"}, func() io.Reader { return &closeTracker{Reader: strings.NewReader(`{}`), closed: &closed} }, &stderr)
 	if *call == nil || !closed {
 		t.Errorf("sandbox called: %v, policy closed: %v; want both so fd 3 can't leak into the child", *call != nil, closed)
+	}
+}
+
+func TestComposeExecStopsIfPolicyDescriptorCannotClose(t *testing.T) {
+	call := stubComposeExecRestrict(t, errors.New("stub exec"))
+	closed := false
+	var stderr bytes.Buffer
+	policy := &closeTracker{Reader: strings.NewReader(`{}`), closed: &closed, err: errors.New("close failed")}
+	code := runComposeExec([]string{"--", "/bin/sh"}, func() io.Reader { return policy }, &stderr)
+	if !closed || *call != nil || code != 1 || !strings.Contains(stderr.String(), "close policy descriptor: close failed") {
+		t.Fatalf("close attempted = %t, sandbox called = %t, exit = %d, stderr = %q", closed, *call != nil, code, stderr.String())
 	}
 }
 

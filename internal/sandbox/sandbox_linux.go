@@ -64,6 +64,7 @@ func RestrictAndExecReport(p Policy, argv0 string, argv, env []string, onSkipped
 	if err := closeInheritedFDs(); err != nil {
 		return err
 	}
+	// #nosec G204 -- this is the launcher entry point, and exec runs directly inside the applied Landlock domain.
 	return syscall.Exec(argv0, argv, env)
 }
 
@@ -94,7 +95,7 @@ func restrictThread(p Policy) (skipped []string, err error) {
 	// Only handled_access_fs is set, so pass just that field's size. The kernel
 	// zero-fills what it doesn't get, which keeps this working on every ABI.
 	fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET,
-		uintptr(unsafe.Pointer(&attr)), unsafe.Offsetof(attr.Handled_access_net), 0)
+		uintptr(unsafe.Pointer(&attr)), unsafe.Offsetof(attr.Handled_access_net), 0) // #nosec G103 -- the kernel copies the filesystem fields from this ABI struct.
 	if errno != 0 {
 		return nil, fmt.Errorf("sandbox: create ruleset: %w", errno)
 	}
@@ -168,9 +169,13 @@ func addFDRule(rulesetFD, abi int, g grant, fd int) error {
 	if access == 0 {
 		return nil
 	}
-	rule := unix.LandlockPathBeneathAttr{Allowed_access: access, Parent_fd: int32(fd)}
+	parent, ok := landlockFD(fd)
+	if !ok {
+		return fmt.Errorf("sandbox: descriptor %d is out of range for Landlock", fd)
+	}
+	rule := unix.LandlockPathBeneathAttr{Allowed_access: access, Parent_fd: parent}
 	if _, _, errno := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE,
-		uintptr(rulesetFD), unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); errno != 0 {
+		uintptr(rulesetFD), unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); errno != 0 { // #nosec G103 -- the kernel copies this ABI struct during the syscall.
 		return fmt.Errorf("sandbox: add rule for descriptor %d: %w", fd, errno)
 	}
 	return nil

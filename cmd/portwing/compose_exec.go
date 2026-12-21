@@ -65,7 +65,9 @@ func runComposeExec(args []string, openPolicy func() io.Reader, stderr io.Writer
 	// Close the policy descriptor before exec so it doesn't leak into the
 	// program being launched.
 	if closer, ok := policy.(io.Closer); ok {
-		closer.Close()
+		if closeErr := closer.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close policy descriptor: %w", closeErr))
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "portwing compose-exec: %v\n", err)

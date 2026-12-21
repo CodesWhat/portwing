@@ -9,6 +9,7 @@ package sandbox
 import (
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 )
 
@@ -76,10 +77,18 @@ func (p Policy) validate() error {
 	}{{"read_fds", p.ReadFDs}, {"read_write_fds", p.ReadWriteFDs}} {
 		for _, fd := range group.fds {
 			// 0 to 2 are stdio. The launcher rejects its own policy descriptor.
-			if fd < 3 {
+			if _, ok := landlockFD(fd); !ok || fd < 3 {
 				return fmt.Errorf("sandbox: %s descriptor %d is not an inherited descriptor", group.name, fd)
 			}
 		}
 	}
 	return nil
+}
+
+// landlockFD checks the signed 32-bit descriptor field in the kernel ABI.
+func landlockFD(fd int) (int32, bool) {
+	if fd < 0 || fd > math.MaxInt32 {
+		return 0, false
+	}
+	return int32(fd), true
 }
