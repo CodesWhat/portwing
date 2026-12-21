@@ -46,7 +46,13 @@ const advisoryGroupPackages = new Map([
   ["generic", ["./internal/generic"]],
   [
     "misc-a",
-    ["./internal/adapter", "./internal/adapter/drydock", "./internal/auth", "./internal/audit", "./internal/ops"],
+    [
+      "./internal/adapter",
+      "./internal/adapter/drydock",
+      "./internal/auth",
+      "./internal/audit",
+      "./internal/ops",
+    ],
   ],
   ["misc-b", ["./internal/docker", "./internal/mcp", "./internal/metrics"]],
   [
