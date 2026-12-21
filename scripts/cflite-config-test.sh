@@ -118,9 +118,11 @@ assert_setting() {
 		fail "${workflow}: step '${step_id}' in job '${job}' must set ${line}"
 }
 
+uses_key_re='^[[:space:]]*(-[[:space:]]+)?uses:'
+
 # Direct Docker action references are rejected by the organization allow-list.
 for workflow in "${pr_workflow}" "${batch_workflow}" "${prune_workflow}"; do
-	if grep -Eq '^[[:space:]]*uses: docker://' "${workflow}"; then
+	if grep -Eq "${uses_key_re} docker://" "${workflow}"; then
 		fail "${workflow}: runtime must use the repository-owned action allowed by org policy"
 	fi
 done
@@ -133,11 +135,11 @@ done
 for workflow in "${pr_workflow}" "${batch_workflow}" "${prune_workflow}"; do
 	while IFS= read -r line; do
 		[ -n "${line}" ] || continue
-		grep -Eq '^[[:space:]]*uses: [^@]+@[0-9a-f]{40}[[:space:]]+# .+$' <<<"${line}" ||
+		grep -Eq "${uses_key_re} [^@]+@[0-9a-f]{40}[[:space:]]+# .+$" <<<"${line}" ||
 			fail "${workflow}: unpinned or uncommented action reference: ${line#"${line%%[![:space:]]*}"}"
-	done < <(grep -E '^[[:space:]]*uses:' "${workflow}")
+	done < <(grep -E "${uses_key_re}" "${workflow}")
 
-	uses_count="$(grep -Ec '^[[:space:]]*uses:' "${workflow}" || true)"
+	uses_count="$(grep -Ec "${uses_key_re}" "${workflow}" || true)"
 	[ "${uses_count}" -gt 0 ] ||
 		fail "${workflow}: expected at least one action reference"
 done
@@ -161,7 +163,7 @@ for workflow in "${pr_workflow}" "${batch_workflow}" "${prune_workflow}"; do
 		[ -n "${sha}" ] || continue
 		runtime_refs="${runtime_refs}${sha}"$'\n'
 		runtime_ref_count=$((runtime_ref_count + 1))
-	done < <(grep -Eo '^[[:space:]]*uses: CodesWhat/portwing/\.github/actions/cflite-(build|run)@[0-9a-f]{40}' "${workflow}" | sed -E 's/.*@//')
+	done < <(grep -Eo "${uses_key_re} CodesWhat/portwing/\.github/actions/cflite-(build|run)@[0-9a-f]{40}" "${workflow}" | sed -E 's/.*@//')
 done
 if [ "${runtime_ref_count}" -ne 6 ]; then
 	fail "expected 6 pinned cflite-build/cflite-run references across the lanes, found ${runtime_ref_count}"

@@ -141,6 +141,13 @@ assert_rejected \
 	"contract must reject a lane pinned to a different valid runtime SHA"
 
 reset_fixtures
+insert_before "${pr_fixture}" "      - name: Build fuzzers" \
+	"      - uses: CodesWhat/portwing/.github/actions/cflite-build@0123456789abcdef0123456789abcdef01234567  # extra runtime"
+assert_rejected \
+	"expected 6 pinned cflite-build/cflite-run references across the lanes, found 7" \
+	"contract must reject an extra runtime action written as an unnamed step"
+
+reset_fixtures
 sed -i.bak 's|uses: CodesWhat/portwing/.github/actions/cflite-build|uses: CodesWhat/portwing/.github/actions/cflite-run|' "${pr_fixture}"
 assert_rejected \
 	"build step must use its matching pinned runtime image" \
