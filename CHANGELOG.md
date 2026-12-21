@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Edge uploads reset the idle timer when a chunk adds decoded bytes. Empty chunks leave the timer running.
+- A volume or network named `logs`, `events`, `stats` or `attach` no longer loses its request deadline. Streaming is now decided from the daemon's real streaming routes (resource and action) instead of a path suffix, so `GET /volumes/logs` is an ordinary inspect call again.
 
 ## [v1.9.0] - 2026-12-18
 

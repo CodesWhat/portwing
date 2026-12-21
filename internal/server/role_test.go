@@ -169,6 +169,8 @@ var roleMatrix = []struct {
 	{"archive GET", "GET", "/containers/abc/archive?path=/etc", false},
 	{"archive HEAD", "HEAD", "/containers/abc/archive?path=/etc", false},
 	{"export", "GET", "/containers/abc/export", false},
+	{"service logs", "GET", "/services/web/logs", false},
+	{"task logs", "GET", "/tasks/abc/logs", false},
 	{"changes", "GET", "/containers/abc/changes", false},
 	{"image get", "GET", "/images/img/get", false},
 	{"images get all", "GET", "/images/get", false},
