@@ -69,7 +69,7 @@ jobs:
 
       - name: Build fuzzers
         id: build
-        uses: CodesWhat/portwing/.github/actions/cflite-build@c255080abf742f59786ed58c4e39a52587291368  # pinned runtime metadata
+        uses: CodesWhat/portwing/.github/actions/cflite-build@5921b524aa62c913d8df6f789cbda304e37a50ef  # pinned runtime metadata
         env:
           LANGUAGE: go
           SANITIZER: address
@@ -88,7 +88,7 @@ jobs:
 
       - name: Run fuzzers
         id: run
-        uses: CodesWhat/portwing/.github/actions/cflite-run@c255080abf742f59786ed58c4e39a52587291368  # pinned runtime metadata
+        uses: CodesWhat/portwing/.github/actions/cflite-run@5921b524aa62c913d8df6f789cbda304e37a50ef  # pinned runtime metadata
         env:
           LANGUAGE: go
           GITHUB_TOKEN: ${{ github.token }}
