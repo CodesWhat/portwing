@@ -48,7 +48,7 @@ func TestDotDotAfterSymlinkMemoryIsLinear(t *testing.T) {
 	t.Run("no dotdot returns without allocating", func(t *testing.T) {
 		plain := long + "file"
 		if allocs := testing.AllocsPerRun(5, func() {
-			if dotDotAfterSymlink(plain) {
+			if dotDotAfterSymlink(plain, os.Lstat) {
 				t.Fatal("reported a symlink")
 			}
 		}); allocs != 0 {
@@ -60,7 +60,7 @@ func TestDotDotAfterSymlinkMemoryIsLinear(t *testing.T) {
 		var before, after runtime.MemStats
 		dotted := long + ".."
 		runtime.ReadMemStats(&before)
-		if dotDotAfterSymlink(dotted) {
+		if dotDotAfterSymlink(dotted, os.Lstat) {
 			t.Fatal("reported a symlink")
 		}
 		runtime.ReadMemStats(&after)
@@ -76,7 +76,7 @@ func TestDotDotAfterSymlinkMemoryIsLinear(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, "real", "sub"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if dotDotAfterSymlink(filepath.Join(dir, "real", "sub") + "/../../real/sub/../x") {
+		if dotDotAfterSymlink(filepath.Join(dir, "real", "sub")+"/../../real/sub/../x", os.Lstat) {
 			t.Fatal("plain directories are not ambiguous")
 		}
 		if runtime.GOOS == "windows" {
@@ -85,10 +85,10 @@ func TestDotDotAfterSymlinkMemoryIsLinear(t *testing.T) {
 		if err := os.Symlink(filepath.Join(dir, "real"), filepath.Join(dir, "link")); err != nil {
 			t.Fatal(err)
 		}
-		if !dotDotAfterSymlink(dir + "/real/../link/../x") {
+		if !dotDotAfterSymlink(dir+"/real/../link/../x", os.Lstat) {
 			t.Fatal("a symlink followed by .. went unnoticed")
 		}
-		if !dotDotAfterSymlink(dir + "/link/sub/../../x") {
+		if !dotDotAfterSymlink(dir+"/link/sub/../../x", os.Lstat) {
 			t.Fatal("a symlink two levels up went unnoticed")
 		}
 	})

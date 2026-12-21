@@ -547,6 +547,9 @@ func TestGuardFindingClasses(t *testing.T) {
 			{name: "included file links outside", compose: "include:\n  - inc.yaml\n", links: map[string]string{"inc.yaml": "%OUT%/x.yaml"}, want: `include.path`},
 			{name: "included file links inside", compose: "include:\n  - inc.yaml\n", files: map[string]string{"real.yaml": "services: {}\n"}, links: map[string]string{"inc.yaml": "%STACK%/real.yaml"}},
 			{name: "extended file links outside", compose: "services:\n  web:\n    extends:\n      file: base.yaml\n      service: a\n", links: map[string]string{"base.yaml": "%OUT%/x.yaml"}, want: `extends.file`},
+			{name: "compose chain ends inside", files: map[string]string{"real.yaml": "services: {}\n"}, links: map[string]string{"compose.yaml": "alias.yaml", "alias.yaml": "%STACK%/real.yaml"}},
+			{name: "compose chain ends outside", links: map[string]string{"compose.yaml": "alias.yaml", "alias.yaml": "%OUT%/x.yaml"}, want: "COMPOSE_FILE"},
+			{name: "compose chain loops", links: map[string]string{"compose.yaml": "alias.yaml", "alias.yaml": "compose.yaml"}, want: "COMPOSE_FILE"},
 			{name: "base compose file links outside", compose: "", links: map[string]string{"compose.yaml": "%OUT%/x.yaml"}, want: `COMPOSE_FILE`},
 			{name: "relative extends from a file reached through a link stays in the stack", compose: "include:\n  - link/inc.yaml\n", files: map[string]string{"real/inc.yaml": "services:\n  web:\n    extends:\n      file: ../base.yaml\n      service: base\n", "base.yaml": "services:\n  base:\n    image: x\n"}, links: map[string]string{"link": "%STACK%/real"}},
 		})

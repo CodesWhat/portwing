@@ -5,6 +5,7 @@ package docker
 import (
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -81,7 +82,7 @@ func (p *composePlan) childEnv(env []string) []string {
 		return env
 	}
 	prefix := consts.ComposeDisableDefaultEnvFile + "="
-	out := make([]string, 0, len(env)+1)
+	out := make([]string, 0, len(env))
 	for _, entry := range env {
 		if !strings.HasPrefix(entry, prefix) {
 			out = append(out, entry)
@@ -139,10 +140,35 @@ func (cm *ComposeManager) guardComposeInputs(ctx context.Context, req ComposeReq
 	if err != nil {
 		return nil, refuse("the stack directory is not valid")
 	}
-	g := &composeGuard{projectDir: stackAbs, root: evalSymlinksOrSelf(stackAbs)}
-	g.classic = classicBuilder(env)
-	if info, err := os.Stat(g.root); err != nil || !info.IsDir() {
+	base, err := filepath.Abs(cm.stacksDir)
+	if err != nil {
+		return nil, refuse("the stacks directory is not valid")
+	}
+	physicalBase := evalSymlinksOrSelf(base)
+	stacks, err := os.OpenRoot(physicalBase)
+	if err != nil {
+		return nil, refuse("the stacks directory could not be opened")
+	}
+	defer func() { _ = stacks.Close() }()
+	stackPath, err := filepath.Rel(base, stackAbs)
+	if err != nil || !filepath.IsLocal(stackPath) {
+		return nil, refuse("the stack directory is not valid")
+	}
+	stacksScope := composeGuard{projectDir: base, root: physicalBase, stack: stacks}
+	links := 0
+	rel, err := stacksScope.resolve(".", stackPath, false, &links)
+	if err != nil {
+		return nil, refuse("the stack directory does not exist or is outside the stacks directory")
+	}
+	stack, err := stacks.OpenRoot(rel)
+	if err != nil {
 		return nil, refuse("the stack directory does not exist")
+	}
+	defer func() { _ = stack.Close() }()
+	g := &composeGuard{
+		projectDir: stackAbs, root: filepath.Join(physicalBase, rel), stack: stack,
+		stacksDir: base, physicalStacks: physicalBase, stacks: stacks,
+		classic: classicBuilder(env),
 	}
 
 	defer func() {
@@ -233,7 +259,11 @@ type composeGuard struct {
 	// projectDir is the lexical stack directory, as --project-directory gets it.
 	projectDir string
 	// root is projectDir with symlinks resolved: the containment boundary.
-	root string
+	root           string
+	stack          *os.Root
+	stacksDir      string
+	physicalStacks string
+	stacks         *os.Root
 
 	// classic is set when the docker CLI will build with the classic builder
 	// (DOCKER_BUILDKIT=0) instead of BuildKit. Buildx's own inputs, such as a
@@ -274,18 +304,145 @@ type guardRef struct {
 	value string
 }
 
-// within reports whether p, cleaned, resolves inside the stack directory once
-// the symlinks of its existing part are followed. A path that can't be
-// resolved (a dangling link, a loop) is not within.
-func (g *composeGuard) within(p string) bool {
-	resolved, ok := resolveThroughSymlinks(filepath.Clean(p))
-	return ok && pathWithin(g.root, resolved)
+var errOutsideComposeStack = errors.New("path outside the compose stack")
+
+func (g *composeGuard) relative(p string) (string, error) {
+	return localComposePath(p, g.projectDir, g.root)
 }
 
-// regularFileWithinCap reports whether p resolves to a regular file within the
-// size cap. The caller checks containment.
-func regularFileWithinCap(p string) bool {
-	info, err := os.Stat(p)
+func localComposePath(p string, bases ...string) (string, error) {
+	for _, base := range bases {
+		rel, err := filepath.Rel(base, p)
+		if err == nil && filepath.IsLocal(rel) {
+			return rel, nil
+		}
+	}
+	return "", errOutsideComposeStack
+}
+
+// resolve checks each existing component within the open stack. For a missing
+// suffix it still validates containment of the existing prefix. Readlink lets
+// us accept absolute symlinks into the stack even though os.Root rejects them
+// when following them automatically.
+func (g *composeGuard) resolve(base, path string, allowMissing bool, links *int) (string, error) {
+	if len(path) >= guardMaxLstatPath {
+		return "", errOutsideComposeStack
+	}
+	for path != "" {
+		var part string
+		part, path, _ = strings.Cut(path, string(filepath.Separator))
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if base == "." {
+				return "", errOutsideComposeStack
+			}
+			base = filepath.Dir(base)
+			continue
+		}
+		next := filepath.Join(base, part)
+		info, err := g.stack.Lstat(next)
+		if allowMissing && errors.Is(err, os.ErrNotExist) {
+			rest := filepath.Join(next, path)
+			if !filepath.IsLocal(rest) {
+				return "", errOutsideComposeStack
+			}
+			return rest, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			base = next
+			continue
+		}
+		(*links)++
+		if *links > 40 {
+			return "", errOutsideComposeStack
+		}
+		target, err := g.stack.Readlink(next)
+		if err != nil {
+			return "", err
+		}
+		if filepath.IsAbs(target) {
+			target, err = g.absoluteLinkPath(target)
+			if err != nil {
+				return "", err
+			}
+			base = "."
+		}
+		base, err = g.resolve(base, target, false, links)
+		if err != nil {
+			return "", errOutsideComposeStack
+		}
+	}
+	return base, nil
+}
+
+// absoluteLinkPath keeps the spelling after the root prefix. Cleaning it
+// would apply ".." before following other symlinks in the link target.
+func (g *composeGuard) absoluteLinkPath(target string) (string, error) {
+	sep := string(filepath.Separator)
+	for _, base := range []string{g.projectDir, g.root} {
+		if target == base {
+			return ".", nil
+		}
+		if rel, ok := strings.CutPrefix(target, strings.TrimSuffix(base, sep)+sep); ok {
+			return rel, nil
+		}
+	}
+	return "", errOutsideComposeStack
+}
+
+func (g *composeGuard) within(p string) bool {
+	rel, err := g.relative(p)
+	if err != nil {
+		return false
+	}
+	links := 0
+	_, err = g.resolve(".", rel, true, &links)
+	return err == nil
+}
+
+func (g *composeGuard) stat(p string) (os.FileInfo, error) {
+	rel, err := g.relative(p)
+	if err != nil {
+		return nil, err
+	}
+	links := 0
+	resolved, err := g.resolve(".", rel, false, &links)
+	if err != nil {
+		return nil, err
+	}
+	return g.stack.Stat(resolved)
+}
+
+func (g *composeGuard) lstat(p string) (os.FileInfo, error) {
+	rel, err := g.relative(p)
+	if err != nil {
+		return nil, err
+	}
+	if rel == "." {
+		if p == g.projectDir && p != g.root {
+			rel, err := localComposePath(p, g.stacksDir, g.physicalStacks)
+			if err != nil {
+				return nil, err
+			}
+			return g.stacks.Lstat(rel)
+		}
+		return g.stack.Lstat(rel)
+	}
+	links := 0
+	parent, err := g.resolve(".", filepath.Dir(rel), false, &links)
+	if err != nil {
+		return nil, err
+	}
+	return g.stack.Lstat(filepath.Join(parent, filepath.Base(rel)))
+}
+
+func (g *composeGuard) regularFileWithinCap(p string) bool {
+	info, err := g.stat(p)
 	return err == nil && info.Mode().IsRegular() && info.Size() <= guardMaxFileBytes
 }
 
@@ -337,7 +494,7 @@ func (g *composeGuard) selectEnvFiles(cm *ComposeManager, req ComposeRequest, en
 			}
 		}
 		def := filepath.Join(g.projectDir, ".env")
-		if info, err := os.Stat(def); err == nil && !info.IsDir() {
+		if info, err := g.stat(def); errors.Is(err, errOutsideComposeStack) || (err == nil && !info.IsDir()) {
 			files = []string{def}
 		}
 	}
@@ -345,7 +502,7 @@ func (g *composeGuard) selectEnvFiles(cm *ComposeManager, req ComposeRequest, en
 		if !g.within(f) {
 			return nil, refuse(key + " references a path outside the stack directory")
 		}
-		if !regularFileWithinCap(f) {
+		if !g.regularFileWithinCap(f) {
 			return nil, refuse(key + " is not a readable file within the size limit")
 		}
 	}
@@ -380,7 +537,7 @@ func (g *composeGuard) selectComposeFiles(env types.Mapping) ([]string, error) {
 	} else {
 		for _, group := range [][]string{composeBaseFiles, composeOverrideFiles} {
 			for _, name := range group {
-				if info, err := os.Stat(filepath.Join(g.projectDir, name)); err == nil && !info.IsDir() {
+				if info, err := g.stat(filepath.Join(g.projectDir, name)); errors.Is(err, errOutsideComposeStack) || (err == nil && !info.IsDir()) {
 					files = append(files, filepath.Join(g.projectDir, name))
 					break
 				}
@@ -394,7 +551,7 @@ func (g *composeGuard) selectComposeFiles(env types.Mapping) ([]string, error) {
 		if !g.within(f) {
 			return nil, refuse("COMPOSE_FILE references a path outside the stack directory")
 		}
-		if !regularFileWithinCap(f) {
+		if !g.regularFileWithinCap(f) {
 			return nil, refuse("a compose file is not a readable file within the size limit")
 		}
 	}
@@ -470,9 +627,9 @@ func (g *composeGuard) observe(kind refKind, value string) error {
 // directory or the directory of a file reached from it, so every value is
 // tried against the stack directory and the directory of every file found so
 // far, to a fixed point. A candidate that lands outside counts only when
-// something exists there, which keeps "../base.yaml" from a subdirectory (it
-// would only leave the stack from the stack directory itself) from being
-// refused for a file that isn't there.
+// something exists there or we cannot safely check it within the configured
+// stacks directory. This allows "../base.yaml" from a subdirectory when the
+// other candidate is missing in the stacks directory.
 func (g *composeGuard) checkOpenedFiles() error {
 	bases := []string{g.projectDir}
 	seen := map[string]bool{g.projectDir: true}
@@ -488,12 +645,16 @@ func (g *composeGuard) checkOpenedFiles() error {
 			for _, base := range bases[:before] {
 				cand := filepath.Join(base, ref.value)
 				if !g.within(cand) {
-					if _, err := os.Lstat(cand); err == nil {
+					rel, err := localComposePath(cand, g.stacksDir, g.physicalStacks)
+					if err != nil {
+						return refuseOutside(ref.kind.key(), "", "")
+					}
+					if _, err := g.stacks.Lstat(rel); !errors.Is(err, os.ErrNotExist) {
 						return refuseOutside(ref.kind.key(), "", "")
 					}
 					continue
 				}
-				info, err := os.Stat(cand)
+				info, err := g.stat(cand)
 				switch {
 				case err != nil:
 				case ref.kind == refIncludeDir && info.IsDir():
@@ -603,7 +764,7 @@ func (g *composeGuard) checkContainer(what, name string, spec types.ContainerSpe
 // a symlink followed by ".." names a different file for each. That path is
 // refused as ambiguous.
 func (g *composeGuard) checkFilePath(key, what, name, p string) error {
-	if dotDotAfterSymlink(p) {
+	if dotDotAfterSymlink(p, g.lstat) {
 		return refuse(fmt.Sprintf("%s of %s %q has a path with a symlink followed by \"..\", which is ambiguous", key, what, name))
 	}
 	return g.checkPath(key, what, name, p)
@@ -611,7 +772,7 @@ func (g *composeGuard) checkFilePath(key, what, name, p string) error {
 
 // dotDotAfterSymlink reports whether any ".." in the absolute path p would
 // step up from a symlink, going by the path's own spelling.
-func dotDotAfterSymlink(p string) bool {
+func dotDotAfterSymlink(p string, lstat func(string) (os.FileInfo, error)) bool {
 	if !filepath.IsAbs(p) {
 		return false
 	}
@@ -640,7 +801,7 @@ func dotDotAfterSymlink(p string) bool {
 			ends = ends[:len(ends)-1]
 			// A path past the OS limit can't be a symlink: Lstat fails on it.
 			if len(top) < guardMaxLstatPath {
-				if info, err := os.Lstat(string(top)); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				if info, err := lstat(string(top)); (err == nil && info.Mode()&os.ModeSymlink != 0) || errors.Is(err, errOutsideComposeStack) {
 					return true
 				}
 			}
@@ -908,28 +1069,4 @@ func envSliceOf(m map[string]string) []string {
 		out = append(out, k+"="+v)
 	}
 	return out
-}
-
-// resolveThroughSymlinks resolves symlinks in the part of p that exists and
-// appends the rest lexically, so a not-yet-created path still resolves
-// through an in-directory symlink to its real parent. It reports false when a
-// component exists but can't be resolved (a dangling link, a loop), because
-// where such a path leads is not known.
-func resolveThroughSymlinks(p string) (string, bool) {
-	var tail []string
-	cur := p
-	for {
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			return filepath.Join(append([]string{resolved}, tail...)...), true
-		}
-		if _, err := os.Lstat(cur); err == nil {
-			return "", false
-		}
-		dir := filepath.Dir(cur)
-		if dir == cur {
-			return filepath.Clean(p), true
-		}
-		tail = append([]string{filepath.Base(cur)}, tail...)
-		cur = dir
-	}
 }
