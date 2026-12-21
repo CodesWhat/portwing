@@ -156,3 +156,34 @@ func TestPinnedGuardNeverOpensAFileOutsideTheStack(t *testing.T) {
 		t.Fatalf("the pinned guard opened or read the outside file (%d events)", n)
 	}
 }
+
+func TestPinnedGuardAcceptsAbsoluteLinkUnderLexicalStackRoot(t *testing.T) {
+	cm, app, _ := guardFixture(t, "services: {}\n", nil)
+	alias := filepath.Join(filepath.Dir(cm.stacksDir), "stacks-alias")
+	if err := os.Symlink(cm.stacksDir, alias); err != nil {
+		t.Fatal(err)
+	}
+	cm.stacksDir = alias
+	lexicalApp := filepath.Join(alias, "app")
+	compose := filepath.Join(app, "compose.yaml")
+	if err := os.Rename(compose, filepath.Join(app, "real.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(lexicalApp, "real.yaml"), compose); err != nil {
+		t.Fatal(err)
+	}
+	stack, err := cm.pinStackDir(canonical(t, app))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stack.Close() })
+	plan, err := cm.guardComposeInputsPinned(t.Context(), guardReq(), cm.buildEnv(), stack, func(*composeGuard, []string) (string, error) {
+		return "app", nil
+	})
+	if err != nil || plan == nil {
+		t.Fatalf("absolute link got plan %v, error %v", plan, err)
+	}
+	if len(plan.files) != 1 || plan.files[0] != filepath.Join(lexicalApp, "compose.yaml") {
+		t.Fatalf("plan files = %v, want compose.yaml under %s", plan.files, lexicalApp)
+	}
+}

@@ -477,7 +477,10 @@ func (g *composeGuard) resolve(base, path string, allowMissing bool, links *int)
 // would apply ".." before following other symlinks in the link target.
 func (g *composeGuard) absoluteLinkPath(target string) (string, error) {
 	sep := string(filepath.Separator)
-	for _, base := range []string{g.projectDir, g.root} {
+	for _, base := range []string{g.projectDir, g.root, g.real} {
+		if base == "" {
+			continue
+		}
 		if target == base {
 			return ".", nil
 		}
@@ -762,6 +765,10 @@ func (g *composeGuard) checkOpenedFiles() error {
 				info, err := g.stat(cand)
 				switch {
 				case err != nil:
+				case matched != nil && ref.kind == refIncludeEnv && info.Mode().IsRegular():
+					// Relative include env files must exist for Compose to load.
+					// The confined loader checks the actual path it opens.
+					matched[i] = true
 				case ref.kind == refIncludeDir && info.IsDir():
 					if matched != nil {
 						matched[i] = true
