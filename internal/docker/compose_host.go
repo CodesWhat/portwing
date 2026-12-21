@@ -149,24 +149,35 @@ func composePluginDirs(configDir string) (dirs []string, ok bool) {
 // openRegularFile opens path for reading without blocking and checks the
 // descriptor: it must be a regular file no larger than maxSize.
 func openRegularFile(path string, maxSize int64) (*os.File, error) {
+	f, _, err := openRegularWithInfo(path, maxSize)
+	return f, err
+}
+
+func openRegularWithInfo(path string, maxSize int64) (*os.File, os.FileInfo, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- resolved policy input path.
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	st, err := f.Stat()
+	st, err := regularFileInfo(f, maxSize)
 	if err != nil {
 		_ = f.Close()
+		return nil, nil, err
+	}
+	return f, st, nil
+}
+
+func regularFileInfo(f *os.File, maxSize int64) (os.FileInfo, error) {
+	st, err := f.Stat()
+	if err != nil {
 		return nil, err
 	}
 	if !st.Mode().IsRegular() {
-		_ = f.Close()
-		return nil, fmt.Errorf("%s is not a regular file", path)
+		return nil, fmt.Errorf("%s is not a regular file", f.Name())
 	}
 	if st.Size() > maxSize {
-		_ = f.Close()
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxSize)
+		return nil, fmt.Errorf("%s is larger than %d bytes", f.Name(), maxSize)
 	}
-	return f, nil
+	return st, nil
 }
 
 // readDockerConfigFile reads dir/config.json through a nonblocking descriptor
@@ -179,7 +190,11 @@ func readDockerConfigFile(dir string) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(f, maxDockerConfigBytes+1))
+	return readDockerConfigBytes(f, dir)
+}
+
+func readDockerConfigBytes(r io.Reader, dir string) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, maxDockerConfigBytes+1))
 	if err != nil {
 		return nil, err
 	}
@@ -244,25 +259,13 @@ type composeBinary struct {
 // the open or the read, and what is inspected is what was opened. A path that
 // doesn't exist returns os.ErrNotExist.
 func openComposeBinary(path string) (*composeBinary, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- resolved Compose candidate path.
+	f, st, err := openRegularWithInfo(path, maxComposeBinaryBytes)
 	if err != nil {
 		return nil, err
 	}
-	st, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	switch {
-	case !st.Mode().IsRegular():
-		_ = f.Close()
-		return nil, fmt.Errorf("%s is not a regular file", path)
-	case st.Mode().Perm()&0o111 == 0:
+	if st.Mode().Perm()&0o111 == 0 {
 		_ = f.Close()
 		return nil, fmt.Errorf("%s is not executable", path)
-	case st.Size() > maxComposeBinaryBytes:
-		_ = f.Close()
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, int64(maxComposeBinaryBytes))
 	}
 	id := composeBinaryID{path: path, size: st.Size(), mtime: st.ModTime().UnixNano()}
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {

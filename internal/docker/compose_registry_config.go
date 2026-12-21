@@ -383,13 +383,19 @@ func operatorDockerConfigDir() string {
 	return ""
 }
 
+// Seams for tests.
+var (
+	userHomeDir = os.UserHomeDir
+	currentUser = user.Current
+)
+
 // accountHomeDir returns $HOME, or the home directory the user database lists
 // for the agent's uid when HOME is unset.
 func accountHomeDir() string {
-	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
+	if home, err := userHomeDir(); err == nil && filepath.IsAbs(home) {
 		return home
 	}
-	if u, err := user.Current(); err == nil && filepath.IsAbs(u.HomeDir) {
+	if u, err := currentUser(); err == nil && filepath.IsAbs(u.HomeDir) {
 		return u.HomeDir
 	}
 	return ""
