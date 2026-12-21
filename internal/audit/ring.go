@@ -391,6 +391,8 @@ func boundFieldSlow(value string, limit int) string {
 			return escaped
 		}
 	}
+	// The escaped value exceeds limit. Every consumed item counts toward the
+	// smaller budget, so the walk must stop before the end of the input.
 	budget := limit - len(truncationMarker)
 	var out strings.Builder
 	out.Grow(limit)
@@ -446,9 +448,6 @@ func boundFieldSlow(value string, limit int) string {
 			} else {
 				lastStart = base + n - 1
 			}
-		}
-		if i >= len(value) {
-			break
 		}
 		if clean >= cleanRunTrigger {
 			// A long stretch with no line break: copy it as a run, the way the
