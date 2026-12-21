@@ -63,6 +63,16 @@ func newSandboxRig(t *testing.T) *sandboxRig {
 		"printf '%s' \"$DOCKER_HOST\" > '"+r.rec+"/self-dockerhost'\n"+
 		"test -d /dev/fd/4 && echo yes > '"+r.rec+"/fd4-isdir'\n"+
 		"test -d \"$TMPDIR\" && echo yes > '"+r.rec+"/tmpdir-existed'\n"), 0o755)
+	// The fake launcher records the policy without executing Compose under Landlock.
+	inspect := elfInspect
+	elfInspect = func(path string) (elfLoaderInfo, error) {
+		info, err := inspect(path)
+		if filepath.Base(path) == "fake-compose" {
+			info.script = false
+		}
+		return info, err
+	}
+	t.Cleanup(func() { elfInspect = inspect })
 	r.cm = &ComposeManager{stacksDir: r.stacks, composeBin: r.compose}
 	return r
 }
@@ -96,6 +106,25 @@ func logLines(buf string) []string {
 		}
 	}
 	return out
+}
+
+func TestWithSandboxScript(t *testing.T) {
+	for _, mode := range []string{"auto", "required"} {
+		t.Run(mode, func(t *testing.T) {
+			r := newSandboxRig(t)
+			wrapper := filepath.Join(r.rec, "docker-compose")
+			mkfile(t, wrapper, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+			r.cm.composeBin = wrapper
+			stubSandbox(t, true, 4, r.self, nil)
+			r.cm.WithSandbox(mode)
+			if info, ok := r.cm.SandboxInfo(); !ok || info.Active || !strings.Contains(info.Reason, "is a script") {
+				t.Fatalf("SandboxInfo = %+v, %v", info, ok)
+			}
+			if resp := r.up(t); resp.Success != (mode == "auto") || (mode == "required" && !strings.Contains(resp.Error, sandboxRequiredRefusal)) {
+				t.Fatalf("unexpected script result: %+v", resp)
+			}
+		})
+	}
 }
 
 func TestWithSandboxStartup(t *testing.T) {

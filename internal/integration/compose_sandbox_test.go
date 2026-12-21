@@ -520,7 +520,7 @@ func (c *sandboxCase) expectDenied(d denial) {
 	if left := c.h.containersFor(d.dir); len(left) != 0 && !resp.Success {
 		c.t.Errorf("a refused stack left containers behind: %+v", left)
 	}
-	if d.img != "" && imageExists(d.img) {
+	if d.img != "" && c.h.imageExists(d.img) {
 		if d.compose {
 			c.t.Errorf("image %s exists although the stack was refused", d.img)
 		}
@@ -577,7 +577,7 @@ func (c *sandboxCase) expectAllowedTwin(r sandboxRoute) {
 			c.t.Errorf("the allowed twin of %s ran but no container has the fixture's contents, so it didn't read the file", r.name)
 		}
 	case r.build:
-		if !imageExists(img) {
+		if !c.h.imageExists(img) {
 			c.t.Errorf("the allowed twin of %s succeeded but image %s doesn't exist", r.name, img)
 		}
 	}
@@ -587,7 +587,7 @@ func (c *sandboxCase) expectAllowedTwin(r sandboxRoute) {
 		}
 	}
 	if r.twinHistorySecret {
-		out, err := exec.Command("docker", "history", "--no-trunc", "--format", "{{.CreatedBy}}", img).CombinedOutput()
+		out, err := c.h.dockerCommand("history", "--no-trunc", "--format", "{{.CreatedBy}}", img).CombinedOutput()
 		if err != nil {
 			c.t.Errorf("docker history %s: %v\n%s", img, err, out)
 		} else if !strings.Contains(string(out), c.secret) {
@@ -596,10 +596,10 @@ func (c *sandboxCase) expectAllowedTwin(r sandboxRoute) {
 	}
 	if r.twinAbsentFile != "" {
 		// The image has to run for the absence to mean anything.
-		if out, err := exec.Command("docker", "run", "--rm", "--entrypoint", "cat", img, "/ctx/Dockerfile").CombinedOutput(); err != nil {
+		if out, err := c.h.dockerCommand("run", "--rm", "--entrypoint", "cat", img, "/ctx/Dockerfile").CombinedOutput(); err != nil {
 			c.t.Errorf("the allowed twin of %s: reading /ctx/Dockerfile in %s: %v\n%s", r.name, img, err, out)
 		}
-		if out, err := exec.Command("docker", "run", "--rm", "--entrypoint", "cat", img, r.twinAbsentFile).CombinedOutput(); err == nil {
+		if out, err := c.h.dockerCommand("run", "--rm", "--entrypoint", "cat", img, r.twinAbsentFile).CombinedOutput(); err == nil {
 			c.t.Errorf("the allowed twin of %s has %s (%q), so its .dockerignore wasn't applied and the denied run's result shows nothing", r.name, r.twinAbsentFile, out)
 		}
 	}
@@ -620,17 +620,17 @@ func (c *sandboxCase) anyContainerHasSecret(dir string) bool {
 	return false
 }
 
-func imageExists(img string) bool {
-	return exec.Command("docker", "image", "inspect", img).Run() == nil
+func (h *composeHarness) imageExists(img string) bool {
+	return h.dockerCommand("image", "inspect", img).Run() == nil
 }
 
 // imageHasFile fails unless the file at path in img holds want.
 func (c *sandboxCase) imageHasFile(img, path, want string) {
 	c.t.Helper()
-	if !imageExists(img) {
+	if !c.h.imageExists(img) {
 		c.t.Fatalf("the build succeeded but image %s doesn't exist", img)
 	}
-	out, err := exec.Command("docker", "run", "--rm", "--entrypoint", "cat", img, path).CombinedOutput()
+	out, err := c.h.dockerCommand("run", "--rm", "--entrypoint", "cat", img, path).CombinedOutput()
 	if err != nil {
 		c.t.Fatalf("reading %s in %s: %v\n%s", path, img, err, out)
 	}
@@ -644,7 +644,7 @@ func (c *sandboxCase) imageHasFile(img, path, want string) {
 func (c *sandboxCase) imageHasNoSecret(img string) {
 	c.t.Helper()
 	save := filepath.Join(c.t.TempDir(), "image.tar")
-	if out, err := exec.Command("docker", "image", "save", "-o", save, img).CombinedOutput(); err != nil {
+	if out, err := c.h.dockerCommand("image", "save", "-o", save, img).CombinedOutput(); err != nil {
 		c.t.Errorf("docker image save %s: %v\n%s", img, err, out)
 		return
 	}
@@ -1076,7 +1076,7 @@ func TestComposeSandbox(t *testing.T) {
 		if !resp.Success {
 			t.Fatalf("sandboxed pull failed: %s\n%s", resp.Error, resp.Output)
 		}
-		if err := exec.Command("docker", "image", "inspect", sandboxPullImage).Run(); err != nil {
+		if err := h.dockerCommand("image", "inspect", sandboxPullImage).Run(); err != nil {
 			t.Errorf("%s is not present after the pull: %v", sandboxPullImage, err)
 		}
 		t.Cleanup(func() { h.dockerQuiet("rmi", "-f", sandboxPullImage) })

@@ -89,6 +89,7 @@ var sandboxLoaderReadPaths = []string{"/etc/ld.so.cache"}
 
 // elfLoaderInfo is what a dynamically linked binary needs the loader for.
 type elfLoaderInfo struct {
+	script  bool
 	interp  string      // PT_INTERP path; "" for a static binary
 	needed  []string    // DT_NEEDED names
 	class   elf.Class   // ELFCLASS32 or ELFCLASS64
@@ -96,7 +97,7 @@ type elfLoaderInfo struct {
 }
 
 // elfInspect returns the loader info of the ELF file at path. A file that
-// isn't an ELF binary reports an empty result and no error. A variable so tests
+// isn't an ELF binary is checked for a script interpreter. A variable so tests
 // can stub it.
 //
 // It inspects an open descriptor it has verified (regular file, not larger than
@@ -113,6 +114,9 @@ var elfInspect = func(path string) (elfLoaderInfo, error) {
 	if err != nil {
 		var fe *elf.FormatError
 		if errors.As(err, &fe) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			var magic [2]byte
+			_, _ = f.ReadAt(magic[:], 0)
+			info.script = string(magic[:]) == "#!"
 			return info, nil
 		}
 		return info, err
@@ -358,6 +362,9 @@ func loaderFiles(bins []string) (execPaths, readPaths []string, err error) {
 		info, err := elfInspect(bin)
 		if err != nil {
 			return nil, nil, err
+		}
+		if info.script {
+			return nil, nil, fmt.Errorf("%s is a script, the Compose sandbox requires native executables", bin)
 		}
 		if info.interp == "" && len(info.needed) == 0 {
 			continue
