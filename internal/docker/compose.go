@@ -9,7 +9,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"os/exec"
@@ -20,6 +22,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
+
+	applog "github.com/codeswhat/portwing/internal/log"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 // composeStopGrace is how long a cancelled compose subprocess gets to wind down
@@ -260,12 +268,12 @@ type ComposeManager struct {
 	apiVersion   string
 	dockerSocket string
 
-	// stackLocks holds one reference-counted semaphore per active stack directory
-	// (canonical, cleaned, absolute path), not per StackName: file and
-	// process operations are keyed by directory, so the lock must be too, or
-	// two requests naming the same directory under different StackNames can
-	// interleave. Entries are removed after the final owner or waiter
-	// releases them.
+	// stackLocks holds one reference-counted shared/exclusive lock per active
+	// stack directory (canonical, cleaned, absolute path), not per StackName:
+	// file and process operations are keyed by directory, so the lock must be
+	// too, or two requests naming the same directory under different
+	// StackNames can interleave. Entries are removed after the final holder or
+	// waiter releases them.
 	stackLocksMu sync.Mutex
 	stackLocks   map[string]*stackLockEntry
 
@@ -278,9 +286,65 @@ type ComposeManager struct {
 	adoptionLogged sync.Map
 }
 
+// stackLockEntry is a reader/writer lock that waiters can abandon on context
+// cancellation. A request takes the lock exclusively for its own stack
+// directory and shared for each ancestor, so a parent excludes its descendants
+// while siblings under one parent run together.
+//
+// Grants are in arrival order. A request is granted only when every request
+// queued before it has been, so a steady stream of parent requests can't hold
+// back a child that arrived earlier, nor the reverse. Consecutive shared
+// requests at the head of the queue are granted together.
 type stackLockEntry struct {
-	sem  chan struct{}
-	refs int
+	refs    int // holders and waiters; the entry is dropped at zero
+	readers int
+	writer  bool
+	queue   []*stackLockWaiter
+}
+
+type stackLockWaiter struct {
+	shared bool
+	// granted is set under stackLocksMu, and ready is closed, once the waiter
+	// holds the lock.
+	granted bool
+	ready   chan struct{}
+}
+
+// grant hands the lock to the waiters at the head of the queue that can have
+// it: a run of shared requests when no writer holds it, or a single exclusive
+// request when nothing holds it. It stops at the first waiter that can't be
+// granted, which keeps arrival order.
+func (e *stackLockEntry) grant() {
+	for len(e.queue) > 0 {
+		w := e.queue[0]
+		if w.shared {
+			if e.writer {
+				return
+			}
+			e.readers++
+		} else {
+			if e.writer || e.readers > 0 {
+				return
+			}
+			e.writer = true
+		}
+		w.granted = true
+		close(w.ready)
+		e.queue[0] = nil
+		e.queue = e.queue[1:]
+	}
+}
+
+// abandon removes a waiter that gave up, then grants whatever its departure
+// let through.
+func (e *stackLockEntry) abandon(w *stackLockWaiter) {
+	for i, q := range e.queue {
+		if q == w {
+			e.queue = append(e.queue[:i], e.queue[i+1:]...)
+			break
+		}
+	}
+	e.grant()
 }
 
 // NewComposeManager creates a ComposeManager. It auto-detects whether the
@@ -347,49 +411,194 @@ func (cm *ComposeManager) detectCompose() {
 	cm.isV2 = true
 }
 
-// lockStack acquires the per-stack-directory semaphore and returns a release
-// function. The key must be a canonical directory path. Canceled waiters drop
-// their references immediately without disturbing the owner or other waiters.
+// lockStack acquires the exclusive per-stack-directory lock and returns a
+// release function. The key must be a canonical directory path, and is folded
+// (foldStackKey) into the lock's identity. Canceled waiters drop their
+// references immediately without disturbing the holders or other waiters.
 func (cm *ComposeManager) lockStack(ctx context.Context, stackDirKey string) (func(), error) {
+	return cm.acquireStack(ctx, stackDirKey, false)
+}
+
+// lockStackShared is lockStack for a shared hold: any number of shared holders
+// of one key coexist, and none coexists with an exclusive holder.
+func (cm *ComposeManager) lockStackShared(ctx context.Context, stackDirKey string) (func(), error) {
+	return cm.acquireStack(ctx, stackDirKey, true)
+}
+
+func (cm *ComposeManager) acquireStack(ctx context.Context, key string, shared bool) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	key = foldStackKey(key)
 	cm.stackLocksMu.Lock()
 	if cm.stackLocks == nil {
 		cm.stackLocks = make(map[string]*stackLockEntry)
 	}
-	entry := cm.stackLocks[stackDirKey]
+	entry := cm.stackLocks[key]
 	if entry == nil {
-		entry = &stackLockEntry{sem: make(chan struct{}, 1)}
-		cm.stackLocks[stackDirKey] = entry
+		entry = &stackLockEntry{}
+		cm.stackLocks[key] = entry
 	}
 	entry.refs++
-	cm.stackLocksMu.Unlock()
-
-	releaseReference := func() {
-		cm.stackLocksMu.Lock()
+	// dropReference runs with stackLocksMu held.
+	dropReference := func() {
 		entry.refs--
-		if entry.refs == 0 && cm.stackLocks[stackDirKey] == entry {
-			delete(cm.stackLocks, stackDirKey)
+		if entry.refs == 0 && cm.stackLocks[key] == entry {
+			delete(cm.stackLocks, key)
 		}
-		cm.stackLocksMu.Unlock()
-	}
-	select {
-	case entry.sem <- struct{}{}:
-	case <-ctx.Done():
-		releaseReference()
-		return nil, ctx.Err()
 	}
 	unlock := func() {
-		<-entry.sem
-		releaseReference()
+		cm.stackLocksMu.Lock()
+		if shared {
+			entry.readers--
+		} else {
+			entry.writer = false
+		}
+		entry.grant()
+		dropReference()
+		cm.stackLocksMu.Unlock()
 	}
-	// Cancellation and a free slot can become ready together.
+
+	w := &stackLockWaiter{shared: shared, ready: make(chan struct{})}
+	entry.queue = append(entry.queue, w)
+	entry.grant()
+	cm.stackLocksMu.Unlock()
+
+	select {
+	case <-w.ready:
+	case <-ctx.Done():
+		cm.stackLocksMu.Lock()
+		if w.granted {
+			// The grant won the race with the cancellation: release it.
+			cm.stackLocksMu.Unlock()
+			unlock()
+			return nil, ctx.Err()
+		}
+		entry.abandon(w)
+		dropReference()
+		cm.stackLocksMu.Unlock()
+		return nil, ctx.Err()
+	}
+	// Cancellation and a free lock can become ready together.
 	if err := ctx.Err(); err != nil {
 		unlock()
 		return nil, err
 	}
 	return unlock, nil
+}
+
+// foldStackKey is the lock identity of a physical stack path: the path in
+// Unicode NFC with its case folded away (and NFC again, since folding can
+// decompose). Case- and normalization-insensitive volumes (APFS, NTFS, exFAT)
+// give one directory to every spelling that folds to the same string, so the
+// identity is a pure function of the path, with no directory reads and no
+// dependence on how the directory happens to be stored: "team/APP", "team/app"
+// and an NFD "Cafe\u0301" all take the same lock, including before the directory
+// exists. On a case-sensitive volume "App" and "app" are two directories that
+// now serialize against each other, which costs a little parallelism and
+// nothing else. The same fold compares journal owners (unresolvedFor).
+//
+// It runs for every lock key and every journal owner a request compares, so
+// the ASCII path (every name Drydock generates) is just a lowercase: NFC leaves
+// ASCII alone and Unicode's full case fold of ASCII is the lowercase. Other
+// names borrow a pooled Caser, which isn't safe for concurrent use.
+//
+// cases.Fold swaps the case of Cherokee letters instead of folding them (U+13A0
+// gives U+AB70 and U+AB70 gives U+13A0), so U+13A0 and U+AB70, one directory on an
+// APFS or NTFS volume, would take two locks. Unicode folds Cherokee to the
+// capital, so foldCherokee puts every Cherokee letter there.
+func foldStackKey(path string) string {
+	if isASCII(path) {
+		return strings.ToLower(path)
+	}
+	c := foldCasers.Get().(*cases.Caser)
+	defer foldCasers.Put(c)
+	return norm.NFC.String(foldCherokee(c.String(norm.NFC.String(path))))
+}
+
+// foldCherokee maps each Cherokee letter in s to its capital form, the one
+// Unicode's case folding table gives, and leaves every other byte alone,
+// invalid UTF-8 included.
+func foldCherokee(s string) string {
+	if strings.IndexFunc(s, isCherokee) < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if isCherokee(r) {
+			b.WriteRune(unicode.ToUpper(r))
+		} else {
+			b.WriteString(s[i : i+w])
+		}
+		i += w
+	}
+	return b.String()
+}
+
+func isCherokee(r rune) bool {
+	return r >= 0x13A0 && unicode.Is(unicode.Cherokee, r)
+}
+
+var foldCasers = sync.Pool{New: func() any {
+	c := cases.Fold()
+	return &c
+}}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// stackLockChain returns the lock keys for the stack at stackDirKey: every
+// directory from the first one below STACKS_DIR down to the stack itself,
+// root-first, so the stack is the last key. STACKS_DIR is not locked, since
+// that would serialize every stack, and validateRequest refuses a stack that
+// resolves to it. Taking the keys in this one order is what keeps a parent's
+// and a child's requests from deadlocking. The keys stay physical paths, which
+// pinStackDir opens; acquireStack folds them into lock identities.
+func (cm *ComposeManager) stackLockChain(stackDirKey string) []string {
+	chain := []string{stackDirKey}
+	base, err := canonicalStackLockPath(cm.stacksDir)
+	if err == nil && pathWithin(base, stackDirKey) {
+		for dir := filepath.Dir(stackDirKey); dir != base && pathWithin(base, dir) && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			chain = append([]string{dir}, chain...)
+		}
+	}
+	return chain
+}
+
+// lockStackChain locks the stack directory exclusively and each of its
+// ancestors below STACKS_DIR shared, root-first, and returns one function that
+// releases them all. A parent's request therefore excludes its descendants and
+// theirs excludes it, while sibling stacks under one parent run together. A
+// failure on any one (a canceled wait) releases the ones already held.
+func (cm *ComposeManager) lockStackChain(ctx context.Context, stackDirKey string) (func(), error) {
+	var unlocks []func()
+	release := func() {
+		for i := len(unlocks) - 1; i >= 0; i-- {
+			unlocks[i]()
+		}
+	}
+	chain := cm.stackLockChain(stackDirKey)
+	for i, key := range chain {
+		lock := cm.lockStackShared
+		if i == len(chain)-1 {
+			lock = cm.lockStack
+		}
+		unlock, err := lock(ctx, key)
+		if err != nil {
+			release()
+			return nil, err
+		}
+		unlocks = append(unlocks, unlock)
+	}
+	return release, nil
 }
 
 // effectiveStackDir returns the stack directory a request operates on: the
@@ -431,7 +640,12 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	// requests are already authenticated with full compose control over this
 	// stack, so the lock is about correctness (deploying the config you
 	// asked for) rather than access control.
-	unlock, err := cm.lockStack(ctx, stackDirKey)
+	//
+	// The directories above the stack, down from STACKS_DIR, are locked too,
+	// root-first. Compose files in a parent stack can include or extend files in
+	// a child stack's directory, so a parent's validation and a child's rewrite
+	// must not interleave.
+	unlock, err := cm.lockStackChain(ctx, stackDirKey)
 	if err != nil {
 		return &ComposeResponse{Success: false, Error: fmt.Sprintf("waiting for stack: %v", err)}, nil
 	}
@@ -440,39 +654,81 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
 
+	// The request's file changes land first so the guard validates the stack as
+	// it will run, and are undone if the guard refuses the result: a refused
+	// update leaves the previous stack on disk.
+	var txn stackTxn
+	defer txn.rollback() // no-op once committed
 	if req.Files != nil || len(req.EnvVars) > 0 {
-		if err := cm.writeStackFiles(req); err != nil {
+		if err := cm.writeStackFilesTxn(req, &txn); err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("writing stack files: %v", err)}, nil
 		}
 	}
 
 	if req.ClearEnvFile {
-		if err := cm.removeEnvFile(req); err != nil {
+		if err := cm.removeEnvFileTxn(req, &txn); err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("clearing env file: %v", err)}, nil
 		}
 	}
 
+	// The environment is final before the guard runs, so the guard loads the
+	// project with exactly what the subprocess will get, including the
+	// DOCKER_CONFIG a registry login selects. Nothing here starts a process.
 	env := cm.buildEnv()
+	var (
+		login     *RegistryAuth
+		configDir string
+		spellings []string
+	)
 	if req.RegistryAuth != nil {
 		// A request that supplies registry credentials logs in and runs
 		// Compose against its own Docker config, removed on every exit, so it
 		// can't replace or inherit another request's registry identity or
 		// touch the operator's config.
-		login := *req.RegistryAuth
-		rawServer := login.Server
-		login.Server = normalizeRegistryServer(rawServer)
+		l := *req.RegistryAuth
+		rawServer := l.Server
+		l.Server = normalizeRegistryServer(rawServer)
+		login = &l
 		// Compose looks credentials up under the exact host an image names,
 		// so other-case spellings of this host in the request's files get
 		// the same pin and login as the lowercase name.
 		texts := append([][]byte{[]byte(rawServer)}, cm.stackRegistryTexts(req)...)
-		spellings := registryHostSpellings(login.Server, texts...)
-		configDir, cleanupConfig, err := newRegistryConfigDir(operatorDockerConfigDir(), login.Server, spellings...)
+		spellings = registryHostSpellings(login.Server, texts...)
+		var cleanupConfig func()
+		var err error
+		configDir, cleanupConfig, err = newRegistryConfigDir(operatorDockerConfigDir(), login.Server, spellings...)
 		if err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 		}
 		defer cleanupConfig()
 		env = withoutRegistryAuthConfig(withDockerConfig(env, configDir), login.Server)
-		if err := cm.registryLogin(ctx, &login, env); err != nil {
+	}
+
+	projectDir, err := cm.resolvePath(effectiveStackDir(req), ".")
+	if err != nil {
+		return &ComposeResponse{Success: false, Error: fmt.Sprintf("resolving project dir: %v", err)}, nil
+	}
+	// The project name is worked out from the compose files the guard validates,
+	// so nothing outside that list is read for it.
+	nameFor := func(files []string) (string, error) {
+		return cm.projectNameForFiles(ctx, effectiveStackDir(req), projectDir, files)
+	}
+
+	// Refuse stack file references outside the stack directory before any
+	// Compose (or docker login) process starts. Every operation loads the
+	// project, so every operation is checked, after the files are written.
+	plan, err := cm.guardComposeInputs(ctx, req, env, nameFor)
+	if err != nil {
+		var refused *composeInputError
+		if errors.As(err, &refused) {
+			slog.Warn("compose input refused", "stack", applog.Sanitize(req.StackName), "operation", applog.Sanitize(req.Operation), "reason", applog.Sanitize(err.Error()))
+		}
+		return &ComposeResponse{Success: false, Error: err.Error()}, nil
+	}
+	txn.commit()
+
+	if login != nil {
+		if err := cm.registryLogin(ctx, login, env); err != nil {
 			return &ComposeResponse{Success: false, Error: fmt.Sprintf("registry login: %v", err)}, nil
 		}
 		// Compose looks Hub credentials up under the image's literal domain,
@@ -485,12 +741,12 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		}
 	}
 
-	cmd, err := cm.buildCommand(ctx, req)
+	cmd, err := cm.commandFor(ctx, req, plan)
 	if err != nil {
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
 
-	cmd.Env = env
+	cmd.Env = plan.childEnv(env)
 
 	// stdout and stderr share one limiter so the combined capture is bounded,
 	// not each stream up to the cap independently.
@@ -593,6 +849,11 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 	if _, err := cm.resolveStackRoot(stackDir); err != nil {
 		return "", fmt.Errorf("invalid stack path: %w", err)
 	}
+	// The stacks directory itself is not a stack: it is no one's ancestor lock,
+	// so an operation on it would share no lock with the stacks below it.
+	if filepath.Clean(stackDir) == "." {
+		return "", errStackIsStacksDir
+	}
 	targets := make(map[string]string, len(req.Files)+1)
 	cleaned := make([]string, 0, len(req.Files)+1)
 	for relPath := range req.Files {
@@ -600,10 +861,16 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 		if relPath == "" || filepath.Clean(relPath) == "." {
 			return "", fmt.Errorf("invalid stack file path %q: names the stack directory, not a file", relPath)
 		}
-		if _, err := cm.resolvePath(stackDir, relPath); err != nil {
+		// Key the target by where it lands inside the stack, not by how it is
+		// spelled: "../app/a.txt" in stack "app" is "a.txt", and the writer
+		// keys its own duplicate and conflict checks by the same location.
+		clean, err := cm.stackFileRel(stackDir, relPath)
+		if err != nil {
 			return "", fmt.Errorf("invalid stack file path %q: %w", relPath, err)
 		}
-		clean := filepath.Clean(relPath)
+		if req.ClearEnvFile && clean == ".env.drydock" {
+			return "", fmt.Errorf("clearEnvFile conflicts with files[%q]", relPath)
+		}
 		if other, dup := targets[clean]; dup {
 			return "", fmt.Errorf("invalid stack file path: %q and %q resolve to the same file", other, relPath)
 		}
@@ -634,8 +901,30 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("stack path is not accessible within stacks directory")
 	}
+	// A symlink inside the stacks directory can point back at it.
+	if lockKey == physicalBase {
+		return "", errStackIsStacksDir
+	}
+	// So can a bind mount of it, which resolves to another path. The directory
+	// is the same one, so compare identity, not spelling.
+	if sameDirectoryAsRoot(root, physicalBase, filepath.Clean(stackDir)) {
+		return "", errStackIsStacksDir
+	}
 	return lockKey, nil
 }
+
+// sameDirectoryAsRoot reports whether relative, looked up inside root, is the
+// directory at base itself, however it is spelled or reached.
+func sameDirectoryAsRoot(root *os.Root, base, relative string) bool {
+	target, err := root.Stat(relative)
+	if err != nil {
+		return false
+	}
+	rootInfo, err := os.Stat(base)
+	return err == nil && os.SameFile(target, rootInfo)
+}
+
+var errStackIsStacksDir = fmt.Errorf("invalid stack path: the stack directory is the stacks directory itself")
 
 func rootedStackLockPath(root *os.Root, base, relative string) (string, error) {
 	current, suffix := relative, ""
@@ -819,6 +1108,9 @@ func (cm *ComposeManager) prepareStackWrites(req ComposeRequest) ([]stackWrite, 
 
 	for _, relPath := range relPaths {
 		content := req.Files[relPath]
+		if _, err := cm.stackFileRel(stackDir, relPath); err != nil {
+			return nil, fmt.Errorf("resolving path %q: %w", relPath, err)
+		}
 		rootedPath, err := cm.rootedPath(stackDir, relPath)
 		if err != nil {
 			return nil, fmt.Errorf("resolving path %q: %w", relPath, err)
@@ -887,6 +1179,20 @@ func checkStackPathConflicts(names map[string]string, rels []string) error {
 // file beside its target and renames them into place, so a bad request changes
 // nothing and a failed write doesn't leave a half-updated stack behind.
 func (cm *ComposeManager) writeStackFiles(req ComposeRequest) error {
+	var txn stackTxn
+	if err := cm.writeStackFilesTxn(req, &txn); err != nil {
+		txn.rollback()
+		return err
+	}
+	txn.commit()
+	return nil
+}
+
+// writeStackFilesTxn is writeStackFiles with the replaced files recorded in
+// txn, so the caller can still undo the whole update with txn.rollback. On an
+// error it has staged nothing the caller needs to clean up, but may leave
+// applied changes in txn for the caller to roll back.
+func (cm *ComposeManager) writeStackFilesTxn(req ComposeRequest, txn *stackTxn) error {
 	writes, err := cm.prepareStackWrites(req)
 	if err != nil {
 		return err
@@ -894,16 +1200,23 @@ func (cm *ComposeManager) writeStackFiles(req ComposeRequest) error {
 	if err := os.MkdirAll(cm.stacksDir, 0o750); err != nil {
 		return fmt.Errorf("creating stacks directory: %w", err)
 	}
-	root, err := os.OpenRoot(cm.stacksDir)
+	root, err := txn.open(cm.stacksDir)
 	if err != nil {
 		return fmt.Errorf("opening stacks directory: %w", err)
 	}
-	defer func() { _ = root.Close() }()
 
 	for _, w := range writes {
 		if err := checkRootedTarget(root, w.rel); err != nil {
 			return fmt.Errorf("writing %q: %w", w.rel, err)
 		}
+	}
+	own, err := cm.rootedPath(effectiveStackDir(req), ".")
+	if err != nil {
+		return fmt.Errorf("resolving stack directory: %w", err)
+	}
+	txn.own = own
+	for _, w := range writes {
+		txn.noteMissingDirs(root, filepath.Dir(w.rel))
 	}
 
 	staged := make([]string, 0, len(writes))
@@ -921,7 +1234,7 @@ func (cm *ComposeManager) writeStackFiles(req ComposeRequest) error {
 		staged = append(staged, tmp)
 	}
 	for i, w := range writes {
-		if err := root.Rename(staged[i], w.rel); err != nil {
+		if err := txn.replace(root, staged[i], w.rel); err != nil {
 			cleanup()
 			return fmt.Errorf("writing %q: %w", w.rel, err)
 		}
@@ -1063,6 +1376,13 @@ func mkdirRootedNoSymlinks(root *os.Root, dir string) error {
 			return fmt.Errorf("checking directory %q: %w", current, err)
 		}
 		if err := root.Mkdir(current, 0o750); err != nil {
+			// A sibling stack deploying into the same parent can create it
+			// first. That's fine when what's there is a real directory.
+			if os.IsExist(err) {
+				if info, statErr := root.Lstat(current); statErr == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+					continue
+				}
+			}
 			return fmt.Errorf("creating directory %q: %w", current, err)
 		}
 	}
@@ -1072,26 +1392,30 @@ func mkdirRootedNoSymlinks(root *os.Root, dir string) error {
 // removeEnvFile deletes the stack's .env.drydock through os.Root. A missing
 // file (or stacks directory) is not an error.
 func (cm *ComposeManager) removeEnvFile(req ComposeRequest) error {
-	stackDir := req.StackDir
-	if stackDir == "" {
-		stackDir = req.StackName
+	var txn stackTxn
+	if err := cm.removeEnvFileTxn(req, &txn); err != nil {
+		txn.rollback()
+		return err
 	}
-	rel, err := cm.rootedPath(stackDir, ".env.drydock")
+	txn.commit()
+	return nil
+}
+
+// removeEnvFileTxn is removeEnvFile with the removal recorded in txn, so the
+// caller can put the file back with txn.rollback.
+func (cm *ComposeManager) removeEnvFileTxn(req ComposeRequest, txn *stackTxn) error {
+	rel, err := cm.rootedPath(effectiveStackDir(req), ".env.drydock")
 	if err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(cm.stacksDir)
+	root, err := txn.open(cm.stacksDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return fmt.Errorf("opening stacks directory: %w", err)
 	}
-	defer func() { _ = root.Close() }()
-	if err := root.Remove(rel); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
+	return txn.remove(root, rel)
 }
 
 // statRootedEnvFile reports the absolute path of the stack's .env.drydock file
@@ -1125,26 +1449,19 @@ func (cm *ComposeManager) statRootedEnvFile(stackDir string) (string, error) {
 	return filepath.Join(absRoot, rootedEnv), nil
 }
 
-// buildCommand constructs the exec.Cmd for the requested compose operation.
+// buildCommand constructs the exec.Cmd for the requested compose operation,
+// working out the project name itself and leaving Compose to find its own
+// files. Execute runs commandFor with the plan the compose input guard
+// validated instead.
 func (cm *ComposeManager) buildCommand(ctx context.Context, req ComposeRequest) (*exec.Cmd, error) {
 	if err := validateComposeOperation(req.Operation); err != nil {
 		return nil, err
 	}
 
-	stackDir := req.StackDir
-	if stackDir == "" {
-		stackDir = req.StackName
-	}
-
+	stackDir := effectiveStackDir(req)
 	projectDir, err := cm.resolvePath(stackDir, ".")
 	if err != nil {
 		return nil, fmt.Errorf("resolving project dir: %w", err)
-	}
-
-	var args []string
-
-	if cm.isV2 {
-		args = append(args, "compose")
 	}
 
 	// Project name. Compose would otherwise derive it from the directory
@@ -1155,17 +1472,46 @@ func (cm *ComposeManager) buildCommand(ctx context.Context, req ComposeRequest) 
 	if err != nil {
 		return nil, err
 	}
-	if projectName != "" {
-		args = append(args, "-p", projectName)
+	return cm.commandFor(ctx, req, &composePlan{projectDir: projectDir, projectName: projectName})
+}
+
+// commandFor builds the compose invocation for plan. A plan from the guard
+// (explicit) names the compose files and env files Compose must use, so it
+// can't discover or select others. Any other plan leaves file discovery to
+// Compose and passes the stack's .env.drydock when it exists.
+func (cm *ComposeManager) commandFor(ctx context.Context, req ComposeRequest, plan *composePlan) (*exec.Cmd, error) {
+	if err := validateComposeOperation(req.Operation); err != nil {
+		return nil, err
+	}
+
+	stackDir := effectiveStackDir(req)
+	projectDir := plan.projectDir
+
+	var args []string
+
+	if cm.isV2 {
+		args = append(args, "compose")
+	}
+
+	if plan.projectName != "" {
+		args = append(args, "-p", plan.projectName)
+	}
+
+	for _, f := range plan.files {
+		args = append(args, "-f", f)
 	}
 
 	// Project directory.
 	args = append(args, "--project-directory", projectDir)
 
-	// Env file if it exists. The existence check goes through os.Root so a
-	// swapped symlink cannot make it stat a file outside STACKS_DIR.
-	// clearEnvFile skips it for this run.
-	if envFile, err := cm.statRootedEnvFile(stackDir); !req.ClearEnvFile && err == nil && envFile != "" {
+	if plan.explicit {
+		for _, f := range plan.envFiles {
+			args = append(args, "--env-file", f)
+		}
+	} else if envFile, err := cm.statRootedEnvFile(stackDir); !req.ClearEnvFile && err == nil && envFile != "" {
+		// Env file if it exists. The existence check goes through os.Root so a
+		// swapped symlink cannot make it stat a file outside STACKS_DIR.
+		// clearEnvFile skips it for this run.
 		args = append(args, "--env-file", envFile)
 	}
 
@@ -1262,6 +1608,26 @@ func (cm *ComposeManager) resolvePath(stackDir, path string) (string, error) {
 		return "", fmt.Errorf("path %q escapes stack directory", path)
 	}
 	return full, nil
+}
+
+// stackFileRel resolves path to a file inside the stack and returns it relative
+// to the stack directory. A path that climbs out and back in ("../app/a.txt")
+// resolves to the same file as its plain spelling, and one that lands on the
+// stack directory itself ("../app") names no file at all, however it is spelled.
+func (cm *ComposeManager) stackFileRel(stackDir, path string) (string, error) {
+	base, err := cm.resolveStackRoot(stackDir)
+	if err != nil {
+		return "", err
+	}
+	full, err := cm.resolvePath(stackDir, path)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(base, full)
+	if err != nil || rel == "." {
+		return "", fmt.Errorf("path %q names the stack directory, not a file", path)
+	}
+	return rel, nil
 }
 
 func (cm *ComposeManager) resolveStackRoot(stackDir string) (string, error) {

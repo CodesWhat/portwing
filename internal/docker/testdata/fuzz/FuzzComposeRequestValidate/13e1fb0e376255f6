@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"stACkNAme\":\"\xa5\",\"files\":{\"../\xd3\":\"\"}}")
