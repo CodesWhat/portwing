@@ -17,11 +17,9 @@
 # `ubuntu-24-04` tag so the builder stays on the same base OS as the two runtime
 # images in .github/actions/cflite-*. A builder newer than the runner fails the
 # bad-build check with `GLIBC_2.xx not found`, so all three move together.
-# Renovate tracks it. Note this is the only ClusterFuzzLite image that CAN be
-# pinned: the two actions are Docker container actions whose `runs.image` is a
-# floating `gcr.io/oss-fuzz-base/clusterfuzzlite-*:v1` tag inside Google's
-# action definition, so pinning the action to a commit SHA does not pin what
-# actually executes.
+# Renovate groups this digest with the two local runtime action digests.
+# After a runtime action changes, refresh the workflow references to the
+# commit containing the new runtime digests before verifying a fuzz run.
 FROM gcr.io/oss-fuzz-base/base-builder-go:ubuntu-24-04@sha256:d8d5d20bfaa5cab49ab4bdd652e693955f1f6ae0b66fe5ad02f4fca6072b1dc5
 
 COPY . $SRC/portwing

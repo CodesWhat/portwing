@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-package audit
+package ops
 
 import (
 	"net/http"
@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/config"
 	"github.com/codeswhat/portwing/internal/metrics"
 )
@@ -40,7 +41,7 @@ func TestOriginGuardSourceAllowlist(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			auditor, _, err := New("", 16)
+			auditor, _, err := audit.New("", 16)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -69,7 +70,7 @@ func TestOriginGuardSourceRejectionBoundsThePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	auditor, _, err := New("", 16)
+	auditor, _, err := audit.New("", 16)
 	if err != nil {
 		t.Fatal(err)
 	}
