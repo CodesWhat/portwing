@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
+	"time"
 )
 
 func TestComposeHostDescriptorErrors(t *testing.T) {
@@ -148,5 +150,68 @@ func TestExecuteRefusesComposeChangedAfterVersionCheck(t *testing.T) {
 	resp, err := cm.Execute(t.Context(), ComposeRequest{Operation: "ps", StackName: "app"})
 	if err != nil || resp.Success || !strings.Contains(resp.Error, "Compose executable changed") {
 		t.Fatalf("Execute = %+v, %v, want a changed executable refusal", resp, err)
+	}
+}
+
+func TestExecuteChecksComposeVersionAfterWaitingForStack(t *testing.T) {
+	cm, stacks, cfg := trustFixture(t)
+	cm.versionCheck = ComposeVersionCheckRequire
+	mkStack(t, filepath.Join(stacks, "app"))
+	req := ComposeRequest{Operation: "ps", StackName: "app"}
+	lockKey, err := cm.validateRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	unlock, err := cm.lockStackChain(ctx, lockKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(unlock)
+	defer release()
+
+	orig := readBuildInfo
+	readBuildInfo = func(r io.ReaderAt) (*debug.BuildInfo, error) {
+		buf := make([]byte, len("plugin"))
+		_, err := r.ReadAt(buf, 0)
+		if err != nil {
+			return nil, err
+		}
+		version := "v2.17.0"
+		if string(buf) == "update" {
+			version = "v2.14.1"
+		}
+		return fakeBuildInfo(version)(r)
+	}
+	t.Cleanup(func() { readBuildInfo = orig })
+	type result struct {
+		resp *ComposeResponse
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		resp, err := cm.Execute(ctx, req)
+		done <- result{resp: resp, err: err}
+	}()
+	defer func() {
+		cancel()
+		release()
+		<-done
+	}()
+	waitQueued(t, cm, lockKey, 1)
+	plugin := filepath.Join(cfg, "cli-plugins", "docker-compose")
+	if err := os.Rename(pluginAt(t, t.TempDir(), []byte("update")), plugin); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	select {
+	case got := <-done:
+		close(done)
+		if got.err != nil || got.resp.Success || !strings.Contains(got.resp.Error, "v2.14.1") {
+			t.Fatalf("Execute = %+v, %v, want a refusal naming the new version", got.resp, got.err)
+		}
+	case <-ctx.Done():
+		t.Fatal("Execute did not complete after lock release")
 	}
 }

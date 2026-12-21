@@ -7,6 +7,7 @@ import (
 	"io"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -147,25 +148,28 @@ func TestIdleBodyFiredTimerSurfacesAsFailure(t *testing.T) {
 	}
 }
 
-// A timer that fires while the body is being retired must not cancel: the
-// callback blocks on the mutex, retire marks the body done, and the callback
-// then sees done and returns.
+// A timer callback that observes a retired body must leave the request alone.
 func TestIdleBodyTimerFiringAfterRetireDoesNotCancel(t *testing.T) {
 	t.Parallel()
 
-	var cancels atomic.Int32
-	b := newIdleTimeoutBody(time.Millisecond, func() { cancels.Add(1) })
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = time.Millisecond
+		var cancels atomic.Int32
+		b := newIdleTimeoutBody(timeout, func() { cancels.Add(1) })
 
-	b.mu.Lock()
-	time.Sleep(30 * time.Millisecond) // the callback is now parked on b.mu
-	b.done = true
-	b.mu.Unlock()
-	time.Sleep(30 * time.Millisecond)
+		// Model retirement winning the lock with the timer callback still
+		// pending. Keep the timer armed so the callback runs.
+		b.mu.Lock()
+		b.done = true
+		b.mu.Unlock()
+		time.Sleep(timeout)
+		synctest.Wait()
 
-	if b.timedOut() {
-		t.Fatal("timer marked a retired body as timed out")
-	}
-	if got := cancels.Load(); got != 0 {
-		t.Fatalf("cancel called %d times, want 0", got)
-	}
+		if b.timedOut() {
+			t.Fatal("timer marked a retired body as timed out")
+		}
+		if got := cancels.Load(); got != 0 {
+			t.Fatalf("cancel called %d times, want 0", got)
+		}
+	})
 }
