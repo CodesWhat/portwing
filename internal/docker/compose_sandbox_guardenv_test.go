@@ -21,7 +21,7 @@ func TestExecuteSandboxGuardAndChildShareOneEnvironment(t *testing.T) {
 
 	var guardEnv []string
 	orig := guardInputs
-	guardInputs = func(cm *ComposeManager, ctx context.Context, req ComposeRequest, env []string, nameFor func([]string) (string, error)) (*composePlan, error) {
+	guardInputs = func(cm *ComposeManager, ctx context.Context, req ComposeRequest, env []string, nameFor func(string, []string) (string, error)) (*composePlan, error) {
 		guardEnv = slices.Clone(env)
 		return orig(cm, ctx, req, env, nameFor)
 	}

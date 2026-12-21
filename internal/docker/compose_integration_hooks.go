@@ -23,7 +23,7 @@ func DisableComposeGuardForTest() (restore func()) {
 
 // unguardedPlan is the plan Compose gets when the guard is off: the project
 // directory and the project name, with file discovery left to Compose.
-func unguardedPlan(cm *ComposeManager, ctx context.Context, req ComposeRequest, _ []string, _ func([]string) (string, error)) (*composePlan, error) {
+func unguardedPlan(cm *ComposeManager, ctx context.Context, req ComposeRequest, _ []string, _ func(string, []string) (string, error)) (*composePlan, error) {
 	stackDir := effectiveStackDir(req)
 	projectDir, err := cm.resolvePath(stackDir, ".")
 	if err != nil {

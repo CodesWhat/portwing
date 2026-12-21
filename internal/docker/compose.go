@@ -785,6 +785,10 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	)
 	childEnv := env
 	if cm.sandbox.info.Active {
+		projectDir, err := cm.resolveStackRoot(effectiveStackDir(req))
+		if err != nil {
+			return &ComposeResponse{Success: false, Error: err.Error()}, nil
+		}
 		stack, err = cm.pinStackDir(stackDirKey)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
