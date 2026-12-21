@@ -135,9 +135,9 @@ func (p *composePlan) childEnv(env []string) []string {
 //
 // Every operation loads the project, so every operation is guarded. Any load
 // error, size cap or loader panic is a refusal with a generic reason.
-func (cm *ComposeManager) guardComposeInputs(ctx context.Context, req ComposeRequest, env []string, nameFor func(files []string) (string, error)) (plan *composePlan, err error) {
-	stackAbs, err := cm.resolveStackRoot(effectiveStackDir(req))
-	if err != nil {
+func (cm *ComposeManager) guardComposeInputs(ctx context.Context, req ComposeRequest, env []string, nameFor func(projectDir string, files []string) (string, error)) (plan *composePlan, err error) {
+	stackDir := effectiveStackDir(req)
+	if filepath.IsAbs(stackDir) {
 		return nil, refuse("the stack directory is not valid")
 	}
 	base, err := filepath.Abs(cm.stacksDir)
@@ -150,8 +150,9 @@ func (cm *ComposeManager) guardComposeInputs(ctx context.Context, req ComposeReq
 		return nil, refuse("the stacks directory could not be opened")
 	}
 	defer func() { _ = stacks.Close() }()
-	stackPath, err := filepath.Rel(base, stackAbs)
-	if err != nil || !filepath.IsLocal(stackPath) {
+	stackAbs := filepath.Join(base, stackDir)
+	stackPath, err := localComposePath(stackAbs, base)
+	if err != nil {
 		return nil, refuse("the stack directory is not valid")
 	}
 	stacksScope := composeGuard{projectDir: base, root: physicalBase, stack: stacks}
@@ -209,7 +210,7 @@ func (cm *ComposeManager) guardComposeInputs(ctx context.Context, req ComposeReq
 
 	// The project name comes from the files just validated, so a file the
 	// guard didn't select is never read for it.
-	projectName, err := nameFor(files)
+	projectName, err := nameFor(stackAbs, files)
 	if err != nil {
 		return nil, err
 	}

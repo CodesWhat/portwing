@@ -3,8 +3,10 @@
 package docker
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,12 +129,16 @@ func (t *stackTxn) remove(root *os.Root, rel string) error {
 	return nil
 }
 
-func copyRooted(root *os.Root, src, dst string) (err error) {
+func copyRooted(root *os.Root, src, dst string) error {
 	in, err := root.Open(src)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = in.Close() }()
+	return writeStackBackup(root, dst, in)
+}
+
+func writeStackBackup(root *os.Root, dst string, in fs.File) error {
 	info, err := in.Stat()
 	if err != nil {
 		return err
@@ -141,12 +147,9 @@ func copyRooted(root *os.Root, src, dst string) (err error) {
 	if err != nil {
 		return err
 	}
-	if _, err = io.Copy(out, in); err != nil {
-		_ = out.Close()
-		_ = root.Remove(dst)
-		return err
-	}
-	if err = out.Close(); err != nil {
+	_, copyErr := io.Copy(out, in)
+	err = errors.Join(copyErr, out.Close())
+	if err != nil {
 		_ = root.Remove(dst)
 	}
 	return err

@@ -704,13 +704,9 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		env = withoutRegistryAuthConfig(withDockerConfig(env, configDir), login.Server)
 	}
 
-	projectDir, err := cm.resolvePath(effectiveStackDir(req), ".")
-	if err != nil {
-		return &ComposeResponse{Success: false, Error: fmt.Sprintf("resolving project dir: %v", err)}, nil
-	}
 	// The project name is worked out from the compose files the guard validates,
 	// so nothing outside that list is read for it.
-	nameFor := func(files []string) (string, error) {
+	nameFor := func(projectDir string, files []string) (string, error) {
 		return cm.projectNameForFiles(ctx, effectiveStackDir(req), projectDir, files)
 	}
 
