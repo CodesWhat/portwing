@@ -20,6 +20,7 @@ build_script="${5:-.clusterfuzzlite/build.sh}"
 nightly_workflow="${6:-.github/workflows/quality-fuzz-nightly.yml}"
 monthly_workflow="${7:-.github/workflows/quality-fuzz-monthly.yml}"
 
+fuzz_image_tag="ubuntu-24-04"
 corpus_branch="clusterfuzzlite-corpus"
 corpus_concurrency_group="quality-fuzz-cflite-corpus"
 batch_cron='30 10 * * 6'
@@ -157,7 +158,7 @@ for runtime in build run; do
 		fail "${action}: runtime action definition is missing"
 		continue
 	fi
-	grep -Eq "^  image: docker://gcr.io/oss-fuzz-base/clusterfuzzlite-${runtime}-fuzzers:v1@sha256:[0-9a-f]{64}[[:space:]]+# v1$" "${action}" ||
+	grep -Eq "^  image: docker://gcr.io/oss-fuzz-base/clusterfuzzlite-${runtime}-fuzzers:${fuzz_image_tag}@sha256:[0-9a-f]{64}[[:space:]]+# ${fuzz_image_tag}$" "${action}" ||
 		fail "${action}: unpinned ClusterFuzzLite runtime image"
 	grep -Eq '^  using: docker$' "${action}" || fail "${action}: must use the official Docker runtime"
 done
@@ -411,8 +412,8 @@ done
 
 # --- build integration ------------------------------------------------------
 
-grep -Eq '^FROM gcr\.io/oss-fuzz-base/base-builder-go:v1@sha256:[0-9a-f]{64}$' "${dockerfile}" ||
-	fail "${dockerfile}: the builder image must be pinned by digest, like every other Dockerfile here"
+grep -Eq "^FROM gcr\.io/oss-fuzz-base/base-builder-go:${fuzz_image_tag}@sha256:[0-9a-f]{64}$" "${dockerfile}" ||
+	fail "${dockerfile}: the builder image must be pinned by digest on ${fuzz_image_tag}"
 
 # shellcheck disable=SC2016 # Asserting the literal text of the file under test.
 grep -Fq 'COPY ./.clusterfuzzlite/build.sh $SRC/' "${dockerfile}" ||

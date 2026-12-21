@@ -1819,7 +1819,17 @@ func (c *Client) handleRequest(ctx context.Context, req protocol.RequestMessage)
 	c.handleRequestTo(ctx, req, c.currentOutboundTarget())
 }
 
+// handleRequestTo records the Docker API outcome before enqueueing the reply.
+// Raw exec admission is a separate event.
 func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessage, target outboundTarget) {
+	recordAPI := func(outcome string, status int, durationMs float64, reason string) {
+		opts := []audit.Option{target.auditKeyID()}
+		if reason != "" {
+			opts = append(opts, audit.WithReason(reason))
+		}
+		c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), outcome, status, durationMs, opts...)
+	}
+
 	if c.handleKeyRotationRequest(ctx, req, target) {
 		return
 	}
@@ -1836,7 +1846,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 	// A path with no leading slash would be glued to the API version prefix
 	// and routed by the daemon differently than it was classified here.
 	if err := docker.ValidateAPIPath(req.Path); err != nil {
-		c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeError, 0, 0, target.auditKeyID())
+		recordAPI(audit.OutcomeError, 0, 0, "")
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   err.Error(),
 			RequestID: req.RequestID,
@@ -1890,10 +1900,10 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 
 	if err != nil {
 		if reason, ok := cancelledByController(ctx); ok {
-			c.auditCancelledAPI(req, 0, msEdge(start), target, reason)
+			recordAPI(audit.OutcomeCancelled, 0, msEdge(start), reason)
 			return
 		}
-		c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeError, 0, msEdge(start), target.auditKeyID())
+		recordAPI(audit.OutcomeError, 0, msEdge(start), "")
 		// Best-effort error reply; connection loss will surface on the read pump.
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, dockerErrorMessage(req.RequestID, err))
 		return
@@ -1935,7 +1945,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 			// terminal stream_end is sent by serveRegistered after release.
 			if reason, ok := cancelledByController(ctx); ok {
 				pool.PutStreamBuffer(buf)
-				c.auditCancelledAPI(req, resp.StatusCode, msEdge(start), target, reason)
+				recordAPI(audit.OutcomeCancelled, resp.StatusCode, msEdge(start), reason)
 				return
 			}
 			n, readErr := resp.Body.Read(buf)
@@ -1943,14 +1953,14 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 				if sendErr := c.sendStreamChunkTo(ctx, target, req.RequestID, "", buf[:n]); sendErr != nil {
 					pool.PutStreamBuffer(buf)
 					if reason, ok := cancelledByController(ctx); ok {
-						c.auditCancelledAPI(req, resp.StatusCode, msEdge(start), target, reason)
+						recordAPI(audit.OutcomeCancelled, resp.StatusCode, msEdge(start), reason)
 						return
 					}
 					slog.Warn("abandoning docker response stream: send failed",
 						"requestId", requestLogID(ctx, req.RequestID),
 						"path", applog.Sanitize(auditPath(req.Path)),
 						"error", applog.Sanitize(sendErr.Error()))
-					c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeError, resp.StatusCode, msEdge(start), target.auditKeyID())
+					recordAPI(audit.OutcomeError, resp.StatusCode, msEdge(start), "")
 					return
 				}
 			}
@@ -1958,7 +1968,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 				if !errors.Is(readErr, io.EOF) {
 					if reason, ok := cancelledByController(ctx); ok {
 						pool.PutStreamBuffer(buf)
-						c.auditCancelledAPI(req, resp.StatusCode, msEdge(start), target, reason)
+						recordAPI(audit.OutcomeCancelled, resp.StatusCode, msEdge(start), reason)
 						return
 					}
 					streamErr = readErr
@@ -1986,7 +1996,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 				"error", applog.Sanitize(streamErr.Error()))
 		}
 
-		c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), outcome, resp.StatusCode, msEdge(start), target.auditKeyID())
+		recordAPI(outcome, resp.StatusCode, msEdge(start), "")
 		_ = c.sendTypedMessageTo(target, protocol.TypeStreamEnd, protocol.StreamEndMessage{
 			RequestID: req.RequestID,
 			Reason:    reason,
@@ -1998,10 +2008,10 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody+1))
 		if err != nil {
 			if reason, ok := cancelledByController(ctx); ok {
-				c.auditCancelledAPI(req, resp.StatusCode, msEdge(start), target, reason)
+				recordAPI(audit.OutcomeCancelled, resp.StatusCode, msEdge(start), reason)
 				return
 			}
-			c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeError, resp.StatusCode, msEdge(start), target.auditKeyID())
+			recordAPI(audit.OutcomeError, resp.StatusCode, msEdge(start), "")
 			msg := dockerErrorMessage(req.RequestID, err)
 			if msg.Code == "" {
 				msg.Message = fmt.Sprintf("reading Docker response: %v", err)
@@ -2010,7 +2020,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 			return
 		}
 		if int64(len(body)) > maxResponseBody {
-			c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeError, resp.StatusCode, msEdge(start), target.auditKeyID())
+			recordAPI(audit.OutcomeError, resp.StatusCode, msEdge(start), "")
 			_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 				Message:   fmt.Sprintf("response exceeds %d bytes; use a streaming request", int64(maxResponseBody)),
 				Code:      protocol.ErrorCodeResponseTooLarge,
@@ -2018,7 +2028,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 			})
 			return
 		}
-		c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeAllowed, resp.StatusCode, msEdge(start), target.auditKeyID())
+		recordAPI(audit.OutcomeAllowed, resp.StatusCode, msEdge(start), "")
 
 		respMsg := protocol.ResponseMessage{
 			RequestID:   req.RequestID,
@@ -2089,11 +2099,23 @@ func (c *Client) handleComposeRequest(ctx context.Context, req protocol.RequestM
 	c.handleComposeRequestTo(ctx, req, c.currentOutboundTarget())
 }
 
+// handleComposeRequestTo records the Compose outcome before enqueueing the reply.
 func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.RequestMessage, target outboundTarget) {
+	recordCompose := func(outcome, operation, stack, stackDir, reason string) {
+		opts := []audit.Option{target.auditKeyID()}
+		if reason != "" {
+			opts = append(opts, audit.WithReason(reason))
+		}
+		if stackDir != "" {
+			opts = append(opts, audit.WithStackDir(stackDir))
+		}
+		c.auditor.ComposeOp(c.redactedControllerURL(), operation, stack, outcome, opts...)
+	}
+
 	var composeReq docker.ComposeRequest
 	if err := json.Unmarshal(req.Body, &composeReq); err != nil {
 		// No operation or stack to name: the body could not be decoded.
-		c.auditor.ComposeOp(c.redactedControllerURL(), "", "", audit.OutcomeError, target.auditKeyID())
+		recordCompose(audit.OutcomeError, "", "", "", "")
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   fmt.Sprintf("invalid compose request: %v", err),
 			RequestID: req.RequestID,
@@ -2109,11 +2131,11 @@ func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.Reques
 	// counts as cancelled.
 	if reason, ok := controllerCancelReason(ctx); ok && (err != nil || resp == nil || resp.Cancelled || !resp.Success) {
 		cancelledByController(ctx)
-		c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, audit.OutcomeCancelled, target.auditKeyID(), audit.WithReason(reason), audit.WithStackDir(composeReq.EffectiveStackDir()))
+		recordCompose(audit.OutcomeCancelled, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), reason)
 		return
 	}
 	if err != nil {
-		c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, audit.OutcomeError, target.auditKeyID(), audit.WithStackDir(composeReq.EffectiveStackDir()))
+		recordCompose(audit.OutcomeError, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), "")
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   err.Error(),
 			RequestID: req.RequestID,
@@ -2127,7 +2149,7 @@ func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.Reques
 	} else if !resp.Success {
 		outcome = audit.OutcomeError
 	}
-	c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, outcome, target.auditKeyID(), audit.WithStackDir(composeReq.EffectiveStackDir()))
+	recordCompose(outcome, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), "")
 
 	// ComposeResponse is a plain struct of strings and bools, so Marshal
 	// cannot fail.
