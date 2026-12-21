@@ -111,10 +111,10 @@ assert_passes "the real ClusterFuzzLite configuration must pass its own contract
 # --- immutable runtime and action references ---------------------------------
 
 reset_fixtures
-sed -E -i.bak 's|(clusterfuzzlite-run-fuzzers:v1)@sha256:[0-9a-f]{64}|\1|' "${test_root}/.github/actions/cflite-run/action.yml"
+sed -E -i.bak 's|(clusterfuzzlite-run-fuzzers:ubuntu-24-04)@sha256:[0-9a-f]{64}|\1|' "${test_root}/.github/actions/cflite-run/action.yml"
 assert_rejected \
 	"unpinned ClusterFuzzLite runtime image" \
-	"contract must reject a mutable runtime hidden behind a v1 label"
+	"contract must reject a mutable runtime hidden behind the Ubuntu label"
 
 reset_fixtures
 sed -E -i.bak 's|(uses: step-security/harden-runner@[0-9a-f]{40})[[:space:]]+#.*|\1|' "${batch_fixture}"
@@ -127,6 +127,12 @@ sed -E -i.bak 's|@sha256:[0-9a-f]{64}|@sha256:deadbeef|' "${test_root}/.github/a
 assert_rejected \
 	"unpinned ClusterFuzzLite runtime image" \
 	"contract must reject a malformed runtime digest"
+
+reset_fixtures
+sed -i.bak 's/ubuntu-24-04/ubuntu-20-04/g' "${test_root}/.github/actions/cflite-run/action.yml"
+assert_rejected \
+	"unpinned ClusterFuzzLite runtime image" \
+	"contract must reject a digest-pinned runtime on a different Ubuntu base"
 
 reset_fixtures
 sed -i.bak 's|uses: CodesWhat/portwing/.github/actions/cflite-build|uses: CodesWhat/portwing/.github/actions/cflite-run|' "${pr_fixture}"
@@ -371,7 +377,7 @@ assert_rejected \
 	"contract must reject linking without the Go startup barrier"
 
 reset_fixtures
-sed -i.bak 's|^FROM gcr.io/oss-fuzz-base/base-builder-go:v1@sha256:[0-9a-f]*$|FROM gcr.io/oss-fuzz-base/base-builder-go:v1|' "${dockerfile_fixture}"
+sed -i.bak 's|^FROM gcr.io/oss-fuzz-base/base-builder-go:ubuntu-24-04@sha256:[0-9a-f]*$|FROM gcr.io/oss-fuzz-base/base-builder-go:ubuntu-24-04|' "${dockerfile_fixture}"
 assert_rejected \
 	"builder image must be pinned by digest" \
 	"contract must reject an unpinned builder image"
