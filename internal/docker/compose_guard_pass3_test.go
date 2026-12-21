@@ -148,7 +148,8 @@ func TestProjectNameScanUsesTheValidatedFiles(t *testing.T) {
 	})
 
 	t.Run("an over-limit file is refused, not scanned in part", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "big.yaml")
+		dir := t.TempDir()
+		path := filepath.Join(dir, "big.yaml")
 		f, err := os.Create(path)
 		if err != nil {
 			t.Fatal(err)
@@ -157,7 +158,7 @@ func TestProjectNameScanUsesTheValidatedFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = f.Close()
-		_, err = declaresNameInFiles([]string{path})
+		_, err = declaresNameInFiles(dir, dir, []string{path})
 		if err == nil || !strings.HasPrefix(err.Error(), "refusing compose input: ") {
 			t.Fatalf("err = %v, want a refusal", err)
 		}
@@ -181,6 +182,40 @@ func TestProjectNameScanUsesTheValidatedFiles(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestProjectNameScanUsesTheStackRoot(t *testing.T) {
+	base := t.TempDir()
+	stack := filepath.Join(base, "app")
+	if err := os.Mkdir(stack, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(stack, "compose.yaml")
+	if err := os.WriteFile(file, []byte("name: custom\nservices: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	for _, tc := range []struct {
+		name, base, stack, file string
+		wantName                bool
+		wantError               bool
+	}{
+		{"nested stack", base, stack, file, true, false},
+		{"missing stacks directory", filepath.Join(base, "missing"), stack, file, false, true},
+		{"relative project directory", base, "app", file, false, true},
+		{"different project directory", base, outside, file, false, true},
+		{"missing project directory", base, filepath.Join(base, "missing"), file, false, true},
+		{"missing file in stack", base, stack, filepath.Join(stack, "missing.yaml"), false, true},
+		{"file in a different directory", base, stack, filepath.Join(outside, "compose.yaml"), false, true},
+		{"path names a directory", base, stack, stack, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := declaresNameInFiles(tc.base, tc.stack, []string{tc.file})
+			if got != tc.wantName || (err != nil) != tc.wantError {
+				t.Fatalf("declared = %t, err = %v, want declared %t, error %t", got, err, tc.wantName, tc.wantError)
+			}
+		})
+	}
 }
 
 func TestClearEnvFileRefusesADirectoryTarget(t *testing.T) {

@@ -243,7 +243,7 @@ func (cm *ComposeManager) projectNameFor(ctx context.Context, stackDir, projectD
 // a generic refusal: it never carries a YAML diagnostic, which could quote a
 // file the request has no business reading.
 func (cm *ComposeManager) projectNameForFiles(ctx context.Context, stackDir, projectDir string, files []string) (string, error) {
-	declared, err := declaresNameInFiles(files)
+	declared, err := declaresNameInFiles(cm.stacksDir, projectDir, files)
 	if err != nil {
 		return "", err
 	}
@@ -252,10 +252,37 @@ func (cm *ComposeManager) projectNameForFiles(ctx context.Context, stackDir, pro
 
 // declaresNameInFiles reports whether any of the validated compose files sets
 // a top-level "name:". Each file is read whole, under the guard's size limit.
-func declaresNameInFiles(files []string) (bool, error) {
+func declaresNameInFiles(stacksDir, projectDir string, files []string) (bool, error) {
+	root, err := os.OpenRoot(stacksDir)
+	if err != nil {
+		return false, refuse("the stacks directory could not be opened to find the project name")
+	}
+	defer func() { _ = root.Close() }()
+	base, err := filepath.Abs(stacksDir)
+	if err != nil || !filepath.IsAbs(projectDir) {
+		return false, refuse("the stacks directory could not be resolved to find the project name")
+	}
+	// Resolve existing aliases before deriving the relative names. The actual
+	// reads still run through the open roots if a path changes after resolution.
+	base = evalSymlinksOrSelf(base)
+	projectDir = evalSymlinksOrSelf(projectDir)
+	stackPath, err := filepath.Rel(base, projectDir)
+	if err != nil || !filepath.IsLocal(stackPath) {
+		return false, refuse("the stack directory could not be resolved to find the project name")
+	}
+	stack, err := root.OpenRoot(stackPath)
+	if err != nil {
+		return false, refuse("the stack directory could not be opened to find the project name")
+	}
+	defer func() { _ = stack.Close() }()
+
 	declared := false
 	for _, file := range files {
-		data, err := readCappedFile(file, guardMaxFileBytes)
+		rel, err := filepath.Rel(projectDir, evalSymlinksOrSelf(file))
+		if err != nil || !filepath.IsLocal(rel) {
+			return false, refuse("a compose file could not be resolved to find the project name")
+		}
+		data, err := readCappedFile(stack, rel, guardMaxFileBytes)
 		if err != nil {
 			return false, refuse("a compose file could not be read to find the project name")
 		}
@@ -272,8 +299,8 @@ func declaresNameInFiles(files []string) (bool, error) {
 
 // readCappedFile reads a regular file in full, refusing one over limit bytes
 // instead of returning a prefix of it.
-func readCappedFile(path string, limit int64) ([]byte, error) {
-	f, err := os.Open(path)
+func readCappedFile(root *os.Root, path string, limit int64) ([]byte, error) {
+	f, err := root.Open(path)
 	if err != nil {
 		return nil, err
 	}
