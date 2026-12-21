@@ -14,12 +14,42 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Keep the kernel entry points together so launcher error paths can be tested
+// without confining the Go test process.
+var (
+	landlockVersionSyscall = func() (uintptr, unix.Errno) {
+		r, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION)
+		return r, errno
+	}
+	landlockCreateRuleset = func(attr *unix.LandlockRulesetAttr) (uintptr, unix.Errno) {
+		// Pass only the filesystem field. The kernel zero-fills the rest.
+		// #nosec G103 -- the kernel copies the filesystem field during the syscall.
+		fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET,
+			uintptr(unsafe.Pointer(attr)), unsafe.Offsetof(attr.Handled_access_net), 0)
+		return fd, errno
+	}
+	landlockRestrictSelf = func(fd int) unix.Errno {
+		_, _, errno := unix.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, uintptr(fd), 0, 0)
+		return errno
+	}
+	landlockAddRule = func(fd int, rule *unix.LandlockPathBeneathAttr) unix.Errno {
+		// #nosec G103 -- the kernel copies the rule during the syscall.
+		_, _, errno := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, uintptr(fd),
+			unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(rule)), 0, 0, 0)
+		return errno
+	}
+	landlockPrctl = unix.Prctl
+	landlockFstat = unix.Fstat
+	closeRange    = unix.CloseRange
+	landlockExec  = syscall.Exec
+)
+
 // Probe returns the Landlock ABI version the running kernel supports. ok is
 // false when Landlock can't be used: the syscall is missing (ENOSYS, a kernel
 // before 5.13), the kernel was built without it or it is absent from the LSM
 // list (EOPNOTSUPP), or it reports a nonsense version.
 func Probe() (abi int, ok bool) {
-	r, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION)
+	r, errno := landlockVersionSyscall()
 	if errno != 0 || int(r) < 1 {
 		return 0, false
 	}
@@ -52,9 +82,7 @@ func RestrictAndExecReport(p Policy, argv0 string, argv, env []string, onSkipped
 	if err != nil {
 		return err
 	}
-	if onSkipped != nil && len(skipped) > 0 {
-		onSkipped(skipped)
-	}
+	reportSkipped(onSkipped, skipped)
 	for _, fd := range p.ReadFDs {
 		_ = unix.Close(fd)
 	}
@@ -65,7 +93,13 @@ func RestrictAndExecReport(p Policy, argv0 string, argv, env []string, onSkipped
 		return err
 	}
 	// #nosec G204 -- this is the launcher entry point, and exec runs directly inside the applied Landlock domain.
-	return syscall.Exec(argv0, argv, env)
+	return landlockExec(argv0, argv, env)
+}
+
+func reportSkipped(onSkipped func([]string), skipped []string) {
+	if onSkipped != nil && len(skipped) > 0 {
+		onSkipped(skipped)
+	}
 }
 
 // closeInheritedFDs marks every descriptor from 3 up close-on-exec, so nothing
@@ -73,7 +107,7 @@ func RestrictAndExecReport(p Policy, argv0 string, argv, env []string, onSkipped
 // keep, say, a readable credential file or a connected socket the launcher was
 // started with, and the ruleset can't take that back. It fails closed.
 func closeInheritedFDs() error {
-	if err := unix.CloseRange(3, ^uint(0), unix.CLOSE_RANGE_CLOEXEC); err != nil {
+	if err := closeRange(3, ^uint(0), unix.CLOSE_RANGE_CLOEXEC); err != nil {
 		return fmt.Errorf("sandbox: marking inherited descriptors close-on-exec: %w", err)
 	}
 	return nil
@@ -87,17 +121,12 @@ func restrictThread(p Policy) (skipped []string, err error) {
 	if !ok {
 		return nil, ErrUnavailable
 	}
-	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+	if err := landlockPrctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return nil, fmt.Errorf("sandbox: set no_new_privs: %w", err)
 	}
 
 	attr := unix.LandlockRulesetAttr{Handled_access_fs: handledAccessFS(abi)}
-	// Only handled_access_fs is set, so pass just that field's size. The kernel
-	// zero-fills what it doesn't get, which keeps this working on every ABI.
-	// #nosec G103 -- the kernel copies the filesystem fields from this ABI struct.
-	//nolint:gosec // G103: the pointer is valid throughout the syscall.
-	fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET,
-		uintptr(unsafe.Pointer(&attr)), unsafe.Offsetof(attr.Handled_access_net), 0)
+	fd, errno := landlockCreateRuleset(&attr)
 	if errno != 0 {
 		return nil, fmt.Errorf("sandbox: create ruleset: %w", errno)
 	}
@@ -130,7 +159,7 @@ func restrictThread(p Policy) (skipped []string, err error) {
 		}
 	}
 
-	if _, _, errno := unix.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, uintptr(rulesetFD), 0, 0); errno != 0 {
+	if errno := landlockRestrictSelf(rulesetFD); errno != 0 {
 		return nil, fmt.Errorf("sandbox: restrict self: %w", errno)
 	}
 	return skipped, nil
@@ -161,7 +190,7 @@ func addPathRule(rulesetFD, abi int, g grant, path string) (added bool, err erro
 // error whatever the ABI.
 func addFDRule(rulesetFD, abi int, g grant, fd int) error {
 	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
+	if err := landlockFstat(fd, &st); err != nil {
 		return fmt.Errorf("sandbox: stat descriptor %d: %w", fd, err)
 	}
 	if g == grantUnixSocket && st.Mode&unix.S_IFMT != unix.S_IFSOCK {
@@ -176,10 +205,7 @@ func addFDRule(rulesetFD, abi int, g grant, fd int) error {
 		return fmt.Errorf("sandbox: descriptor %d is out of range for Landlock", fd)
 	}
 	rule := unix.LandlockPathBeneathAttr{Allowed_access: access, Parent_fd: parent}
-	// #nosec G103 -- the kernel copies this ABI struct during the syscall.
-	//nolint:gosec // G103: the pointer is valid throughout the syscall.
-	if _, _, errno := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE,
-		uintptr(rulesetFD), unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); errno != 0 {
+	if errno := landlockAddRule(rulesetFD, &rule); errno != 0 {
 		return fmt.Errorf("sandbox: add rule for descriptor %d: %w", fd, errno)
 	}
 	return nil

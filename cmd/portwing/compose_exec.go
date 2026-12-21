@@ -118,12 +118,13 @@ func readComposeExecPolicy(r io.Reader) (sandbox.Policy, error) {
 	if r == nil {
 		return p, errors.New("no policy descriptor")
 	}
-	dec := json.NewDecoder(io.LimitReader(r, maxComposeExecPolicy))
+	limited := &io.LimitedReader{R: r, N: maxComposeExecPolicy + 1}
+	dec := json.NewDecoder(limited)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
 		return p, fmt.Errorf("invalid policy: %w", err)
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) || limited.N == 0 {
 		return p, errors.New("invalid policy: unexpected data after the JSON object")
 	}
 	return p, nil
