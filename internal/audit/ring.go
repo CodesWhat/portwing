@@ -428,7 +428,7 @@ func boundFieldSlow(value string, limit int) string {
 			if adv == 0 {
 				break
 			}
-			binary.LittleEndian.PutUint16(scratch[n&(walkScratchLen-1):], uint16(t))
+			binary.LittleEndian.PutUint16(scratch[n&(walkScratchLen-1):], uint16(t&0xffff))
 			n += adv
 			i++
 		}
