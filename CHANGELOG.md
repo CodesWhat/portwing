@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Edge uploads reset the idle timer when a chunk adds decoded bytes. Empty chunks leave the timer running.
 - A volume or network named `logs`, `events`, `stats` or `attach` no longer loses its request deadline. Streaming is now decided from the daemon's real streaming routes (resource and action) instead of a path suffix, so `GET /volumes/logs` is an ordinary inspect call again.
 - The audit ring, the export and the file sink now hold the same value for a capped field. The sink escaped line breaks after the cap, so a field with an LF or CR came out a byte or more over its cap there while the ring and export kept the raw break. Fields are now escaped first and then capped, with the escape bytes counted, so no value goes over its cap. The cut never splits a `\n` or `\r` pair or a UTF-8 rune, and `[truncated]` stays inside the cap. A ring or export field that held a raw line break now shows `\n` or `\r` instead.
 

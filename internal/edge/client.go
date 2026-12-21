@@ -126,11 +126,8 @@ var maxPendingRequestBodies = maxStreams
 var maxStreamedRequestBodyBytes int64 = 1024 * 1024 * 1024 // 1 GB
 
 // requestBodyStreamIdleTimeout bounds how long a pending BodyStream
-// reassembly waits for the next stream frame (or stream_end) before it is
-// abandoned. Reset on every chunk received, so it only fires against a
-// controller that stalls mid-upload, not a slow-but-steady one. A var, not a
-// const, so tests can shrink it instead of running the idle-timeout path at
-// the real 30s.
+// reassembly waits for more decoded bytes or stream_end. Tests can shorten
+// the timeout to exercise expiration without waiting the full 30 seconds.
 var requestBodyStreamIdleTimeout = 30 * time.Second
 
 // reconnectWait is the timer the reconnect-retry loop waits on between

@@ -143,6 +143,11 @@ func (c *Client) appendPendingBody(requestID, encodedChunk string) bool {
 		return true
 	}
 
+	if len(decoded) == 0 {
+		c.pendingBodiesMu.Unlock()
+		return true
+	}
+
 	// Two ceilings: this body on its own, and every streamed body the agent
 	// is holding added together. The aggregate one is what bounds agent
 	// memory, since the per-request cap multiplies by however many requests
@@ -358,7 +363,7 @@ func (c *Client) releaseDispatchingBody(reservation uint64) {
 // comparison.
 //
 // The generation covers what identity cannot: the same entry re-arming its
-// timer on every chunk. Reset cannot recall an AfterFunc whose deadline
+// timer on each nonempty chunk. Reset cannot recall an AfterFunc whose deadline
 // already elapsed, so a callback queued before the chunk landed still points
 // at the live entry and must drop its firing.
 //

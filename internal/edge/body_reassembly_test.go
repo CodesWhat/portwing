@@ -306,3 +306,31 @@ func TestNextBodyCap(t *testing.T) {
 		}
 	}
 }
+
+func TestPendingBodyIdleTimerRequiresDecodedBytes(t *testing.T) {
+	c := &Client{}
+	const id = "upload"
+	c.registerPendingBody(protocol.RequestMessage{RequestID: id, BodyStream: true}, outboundTarget{})
+	defer c.cancelPendingBody(id)
+
+	pb := pendingBody(c, id)
+	timer, gen := pb.timer, pb.gen
+	for _, chunk := range []string{"", "\r\n"} {
+		if !c.appendPendingBody(id, chunk) {
+			t.Fatalf("empty chunk %q was not consumed", chunk)
+		}
+		if pendingBody(c, id) != pb || pb.timer != timer || pb.gen != gen || len(pb.buf) != 0 {
+			t.Fatalf("empty chunk %q changed the pending body or idle timer", chunk)
+		}
+	}
+
+	if !c.appendPendingBody(id, base64.StdEncoding.EncodeToString([]byte("ok"))) {
+		t.Fatal("nonempty chunk was not consumed")
+	}
+	if pendingBody(c, id) != pb || string(pb.buf) != "ok" {
+		t.Fatal("nonempty chunk was not appended")
+	}
+	if pb.timer == nil || pb.timer == timer || pb.gen != gen+1 {
+		t.Fatal("nonempty chunk did not re-arm the idle timer once")
+	}
+}
