@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-//go:build integration
+//go:build integration && linux
 
 package integration
 

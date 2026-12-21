@@ -2219,10 +2219,17 @@ test("mutation gate rejects a floor that is not a number", () => {
 });
 
 test("scoped dispatch selects every package when the input is empty", () => {
-  for (const requested of ["", "   ", " , "]) {
+  const result = runScopeStep(workflow, "");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.output, "selected=all\n");
+});
+
+test("scoped dispatch rejects input containing only separators", () => {
+  for (const requested of ["   ", " , ", "\t", ",,,"]) {
     const result = runScopeStep(workflow, requested);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.output, "selected=all\n");
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout, /::error::The packages input must list at least one package/u);
+    assert.equal(result.output, "");
   }
 });
 

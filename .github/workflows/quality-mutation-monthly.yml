@@ -103,12 +103,16 @@ jobs:
         run: |
           set -euo pipefail
           set -f
-          requested="${REQUESTED_PACKAGES//,/ }"
-          read -r -a items <<<"${requested}"
-          if [ "${#items[@]}" -eq 0 ]; then
+          if [ -z "${REQUESTED_PACKAGES}" ]; then
             echo "selected=all" >>"${GITHUB_OUTPUT}"
             echo "Full run: every package in the matrix."
             exit 0
+          fi
+          requested="${REQUESTED_PACKAGES//,/ }"
+          read -r -a items <<<"${requested}"
+          if [ "${#items[@]}" -eq 0 ]; then
+            echo "::error::The packages input must list at least one package or be empty for a full run."
+            exit 1
           fi
           known="$(cut -d'|' -f2 <<<"${MUTATION_PACKAGES}")"
           selected="|"
