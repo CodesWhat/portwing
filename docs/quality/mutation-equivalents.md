@@ -110,8 +110,8 @@ killed by `TestReportSkipped`, and `closeInheritedFDs` is killed by
 | Location | Mutant | Why |
 | --- | --- | --- |
 | rights.go:61 | CONDITIONALS_BOUNDARY | `abi > maxKnownABI` against `>=` in `handledAccessFS`. At `abi == maxKnownABI` the clamp assigns the value it already holds |
-| sandbox_linux.go:63 | CONDITIONALS_NEGATION | `closeInheritedFDs()` error check in `RestrictAndExecReport`. It only runs after `restrictThread` has locked the process into a Landlock domain, so it runs in the re-exec'd launch child, whose coverage the parent run doesn't attribute. The failure it handles needs `close_range` to fail |
-| sandbox_linux.go:129 | CONDITIONALS_NEGATION | `landlock_restrict_self` `errno != 0` in `restrictThread`. Same child-only path, and a kernel that passes the probe, `no_new_privs`, `create_ruleset` and every `add_rule` can't be made to fail here |
+| sandbox_linux.go:63 | CONDITIONALS_NEGATION | `closeInheritedFDs()` error check in `RestrictAndExecReport`. `TestRestrictAndExecReportsAndClosesBeforeExec` injects a `closeRange` failure and checks that exec never runs |
+| sandbox_linux.go:129 | CONDITIONALS_NEGATION | `landlock_restrict_self` `errno != 0` in `restrictThread`. `TestRestrictThreadKernelFailures` injects `EPERM` into `landlockRestrictSelf` and checks that the failure is returned |
 | pool buffer.go:13 | ARITHMETIC_BASE | Listed in the same run's report, but it is `internal/pool`'s `StreamBufferSize` initializer, already recorded in the pool section above |
 
 ## adapter

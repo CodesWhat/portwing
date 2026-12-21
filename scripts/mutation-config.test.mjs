@@ -1059,6 +1059,7 @@ function assertMutationSurvivorsRecordStep(source, entries) {
 // the ratchet reads, so every path that records one is gated on the input
 // being empty as well as on the event.
 const scopedGate = "inputs.packages == ''";
+const mutationConcurrencyScope = "-${{ inputs.packages == '' && 'full' || 'scoped' }}";
 
 function scopeStepScript(source) {
   const scope = jobBlock(source, "scope", "the scope job is missing");
@@ -1076,6 +1077,10 @@ function scopeStepScript(source) {
 }
 
 function assertScopedDispatch(source, entries) {
+  assert.ok(
+    source.includes(`\nconcurrency:\n  group: mutation-testing-\${{ github.workflow }}-\${{ github.ref }}${mutationConcurrencyScope}\n`),
+    "scoped dispatches must have a separate concurrency group",
+  );
   const dispatch = source.match(/^ {2}workflow_dispatch:\n((?: {4}.*\n| *\n)+)/mu);
   assert.ok(dispatch, "workflow_dispatch must declare inputs");
   assert.match(
@@ -2225,7 +2230,7 @@ test("scoped dispatch selects every package when the input is empty", () => {
 });
 
 test("scoped dispatch rejects input containing only separators", () => {
-  for (const requested of ["   ", " , ", "\t", ",,,"]) {
+  for (const requested of ["   ", " , ", "\t", ",,,", " \r\n , "]) {
     const result = runScopeStep(workflow, requested);
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stdout, /::error::The packages input must list at least one package/u);
@@ -2238,6 +2243,8 @@ test("scoped dispatch selects only the listed directories", () => {
     ["internal/sandbox", "selected=|./internal/sandbox|\n"],
     ["./internal/sandbox", "selected=|./internal/sandbox|\n"],
     ["internal/sandbox,internal/auth", "selected=|./internal/sandbox|./internal/auth|\n"],
+    ["internal/sandbox,\ninternal/auth", "selected=|./internal/sandbox|./internal/auth|\n"],
+    ["internal/sandbox\r\ninternal/auth", "selected=|./internal/sandbox|./internal/auth|\n"],
     [
       " internal/sandbox  internal/auth ,internal/sandbox ",
       "selected=|./internal/sandbox|./internal/auth|\n",
@@ -2256,6 +2263,7 @@ test("scoped dispatch rejects an unknown package and names the valid ones", () =
   for (const requested of [
     "internal/nope",
     "internal/sandbox,internal/nope",
+    "internal/sandbox,\ninternal/nope",
     "internal",
     "internal/*",
     "sandbox",
@@ -2267,6 +2275,13 @@ test("scoped dispatch rejects an unknown package and names the valid ones", () =
     assert.match(result.stderr, /\.\/internal\/sandbox/u, requested);
     assert.equal(result.output, "", `${requested} must select nothing`);
   }
+});
+
+test("scoped dispatch contract rejects sharing the full run's concurrency group", () => {
+  assertMutationFailure(
+    workflow.replace(mutationConcurrencyScope, ""),
+    "scoped dispatches must have a separate concurrency group",
+  );
 });
 
 test("scoped dispatch contract rejects a history path that ignores the input", () => {

@@ -41,7 +41,7 @@ env:
   GREMLINS_VERSION: v0.6.0
 
 concurrency:
-  group: mutation-testing-${{ github.workflow }}-${{ github.ref }}
+  group: mutation-testing-${{ github.workflow }}-${{ github.ref }}-${{ inputs.packages == '' && 'full' || 'scoped' }}
   cancel-in-progress: true
 
 jobs:
@@ -109,6 +109,8 @@ jobs:
             exit 0
           fi
           requested="${REQUESTED_PACKAGES//,/ }"
+          requested="${requested//$'\r'/ }"
+          requested="${requested//$'\n'/ }"
           read -r -a items <<<"${requested}"
           if [ "${#items[@]}" -eq 0 ]; then
             echo "::error::The packages input must list at least one package or be empty for a full run."
@@ -291,13 +293,12 @@ jobs:
             package: ./internal/sandbox
             # MUT-SANDBOX: first measured in run 48957729154 (Linux, Landlock
             # ABI 8): efficacy 87.50% (28 killed, 4 lived), mutator coverage
-            # 84.21%. The tests added after it kill the three Probe survivors
-            # and cover the skipped-path report and close_range error path.
-            # What's left is one equivalent mutant (rights.go `abi >
-            # maxKnownABI` clamp) and two error paths that only run in the
-            # post-restrict child, so efficacy is floored at 90 and mcover at
-            # the measured value minus 2. docs/quality/mutation-equivalents.md
-            # has the per-mutant reasons. Landlock only exists on Linux and
+            # 84.21%. The floors of 90% efficacy and 82% mutator coverage
+            # were set from that run. Tests added since then cover the Probe
+            # survivors, the skipped-path report and the restriction and
+            # close_range error checks through seams. The equivalent ABI
+            # clamp is documented in docs/quality/mutation-equivalents.md.
+            # Landlock only exists on Linux and
             # the enforcement tests re-exec the test binary, so it can only be
             # measured here, never on the Mac. Dispatch it alone with
             # packages=internal/sandbox. The coefficient matches the other
