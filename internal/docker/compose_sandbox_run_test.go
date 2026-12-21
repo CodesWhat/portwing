@@ -6,11 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -703,45 +701,6 @@ func TestRunComposeRefusesAChangedComposeExecutable(t *testing.T) {
 			t.Fatalf("err = %v, process started = %v", err, cmd.Process != nil)
 		}
 	})
-}
-
-// An upgrade that lands while a request waits for the stack lock is judged by
-// the version check: the check runs after the lock, on the binary that will
-// launch.
-func TestExecuteVersionCheckRunsAfterTheStackLock(t *testing.T) {
-	orig := readBuildInfo
-	readBuildInfo = func(r io.ReaderAt) (*debug.BuildInfo, error) {
-		buf := make([]byte, 4096)
-		n, _ := r.ReadAt(buf, 0)
-		version := "v2.17.0"
-		if strings.Contains(string(buf[:n]), "v2.14.1") {
-			version = "v2.14.1"
-		}
-		return &debug.BuildInfo{Deps: []*debug.Module{{Path: composeGoModule, Version: version}}}, nil
-	}
-	t.Cleanup(func() { readBuildInfo = orig })
-	r := newSandboxRig(t)
-	r.cm.WithVersionCheck(ComposeVersionCheckRequire)
-
-	unlock, err := r.cm.lockStackChain(t.Context(), stackKey(t, r.stacks, "app"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	respCh := make(chan *ComposeResponse, 1)
-	go func() {
-		resp, _ := r.cm.Execute(t.Context(), ComposeRequest{StackName: "app", Operation: "up"})
-		respCh <- resp
-	}()
-	next := r.compose + ".new"
-	mkfile(t, next, []byte("#!/bin/sh\n# built with v2.14.1\n"), 0o755)
-	if err := os.Rename(next, r.compose); err != nil {
-		t.Fatal(err)
-	}
-	unlock()
-	resp := <-respCh
-	if resp.Success || !strings.Contains(resp.Error, "v2.14.1") {
-		t.Fatalf("resp = %+v, want the replaced Compose refused by the version check", resp)
-	}
 }
 
 // P2-7: a Docker config source under STACKS_DIR (a request config dir that

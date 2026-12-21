@@ -65,10 +65,11 @@ const maxDockerConfigBytes = 1 << 20
 // version after the executable was replaced.
 const composeVersionProbeTimeout = 10 * time.Second
 
-// composeVersionProbe runs `docker compose version` and returns its output. A
-// variable so tests can stub it.
-var composeVersionProbe = func(ctx context.Context) (string, error) {
-	out, err := exec.CommandContext(ctx, "docker", "compose", "version").CombinedOutput()
+// composeVersionProbe runs the Compose version subcommand. A variable so
+// tests can stub it.
+var composeVersionProbe = func(ctx context.Context, executable string, args ...string) (string, error) {
+	// #nosec G204 -- the caller checks local executable trust and passes fixed version arguments.
+	out, err := exec.CommandContext(ctx, executable, args...).CombinedOutput()
 	return string(out), err
 }
 
@@ -151,24 +152,35 @@ func composePluginDirs(configDir string) (dirs []string, ok bool) {
 // openRegularFile opens path for reading without blocking and checks the
 // descriptor: it must be a regular file no larger than maxSize.
 func openRegularFile(path string, maxSize int64) (*os.File, error) {
+	f, _, err := openRegularWithInfo(path, maxSize)
+	return f, err
+}
+
+func openRegularWithInfo(path string, maxSize int64) (*os.File, os.FileInfo, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- resolved policy input path.
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	st, err := f.Stat()
+	st, err := regularFileInfo(f, maxSize)
 	if err != nil {
 		_ = f.Close()
+		return nil, nil, err
+	}
+	return f, st, nil
+}
+
+func regularFileInfo(f *os.File, maxSize int64) (os.FileInfo, error) {
+	st, err := f.Stat()
+	if err != nil {
 		return nil, err
 	}
 	if !st.Mode().IsRegular() {
-		_ = f.Close()
-		return nil, fmt.Errorf("%s is not a regular file", path)
+		return nil, fmt.Errorf("%s is not a regular file", f.Name())
 	}
 	if st.Size() > maxSize {
-		_ = f.Close()
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxSize)
+		return nil, fmt.Errorf("%s is larger than %d bytes", f.Name(), maxSize)
 	}
-	return f, nil
+	return st, nil
 }
 
 // readDockerConfigFile reads dir/config.json through a nonblocking descriptor
@@ -181,7 +193,11 @@ func readDockerConfigFile(dir string) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(f, maxDockerConfigBytes+1))
+	return readDockerConfigBytes(f, dir)
+}
+
+func readDockerConfigBytes(r io.Reader, dir string) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, maxDockerConfigBytes+1))
 	if err != nil {
 		return nil, err
 	}
@@ -246,25 +262,13 @@ type composeBinary struct {
 // the open or the read, and what is inspected is what was opened. A path that
 // doesn't exist returns os.ErrNotExist.
 func openComposeBinary(path string) (*composeBinary, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- resolved Compose candidate path.
+	f, st, err := openRegularWithInfo(path, maxComposeBinaryBytes)
 	if err != nil {
 		return nil, err
 	}
-	st, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	switch {
-	case !st.Mode().IsRegular():
-		_ = f.Close()
-		return nil, fmt.Errorf("%s is not a regular file", path)
-	case st.Mode().Perm()&0o111 == 0:
+	if st.Mode().Perm()&0o111 == 0 {
 		_ = f.Close()
 		return nil, fmt.Errorf("%s is not executable", path)
-	case st.Size() > maxComposeBinaryBytes:
-		_ = f.Close()
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, int64(maxComposeBinaryBytes))
 	}
 	id := composeBinaryID{path: path, size: st.Size(), mtime: st.ModTime().UnixNano()}
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
@@ -372,11 +376,10 @@ func (cm *ComposeManager) currentHostLocked() ComposeHost {
 // stripped binary, an ambiguous or unresolvable selection (bin is nil), or a
 // replaced compose-go module.
 //
-// The Compose version comes from running `docker compose version` once at
-// startup, so a replaced executable would otherwise pair the new compose-go
-// with the old version. When the identity differs from the one the version was
-// read for, the version is read again (and cleared when that fails). cm.hostMu
-// is held.
+// Plugin detection records the Compose version at startup. For a standalone
+// install the first read probes it. When the identity differs from the one
+// the version was read for, the version is read again after checking trust
+// (and cleared when the check or probe fails). cm.hostMu is held.
 func (cm *ComposeManager) hostForLocked(bin *composeBinary) ComposeHost {
 	var id composeBinaryID
 	if bin != nil {
@@ -387,9 +390,13 @@ func (cm *ComposeManager) hostForLocked(bin *composeBinary) ComposeHost {
 	}
 	if cm.versionIDSet && cm.versionID != id {
 		cm.composeVersion = ""
-		if bin != nil && cm.distrust == "" {
+		if bin != nil && cm.checkExecTrust() == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), composeVersionProbeTimeout)
-			if out, err := composeVersionProbe(ctx); err == nil {
+			executable, args := bin.id.path, []string{"version"}
+			if cm.composeBin == "docker" {
+				executable, args = "docker", []string{"compose", "version"}
+			}
+			if out, err := composeVersionProbe(ctx, executable, args...); err == nil {
 				cm.composeVersion = parseComposeVersion(out)
 			}
 			cancel()
@@ -427,6 +434,9 @@ func (cm *ComposeManager) verifyHostCompose() (composeBinaryID, error) {
 // file verifyHostCompose approved: an upgrade or a swap between the version
 // decision and the launch.
 func (cm *ComposeManager) verifyComposeIdentity(want composeBinaryID) error {
+	if err := cm.checkExecTrust(); err != nil {
+		return err
+	}
 	bin := cm.selectComposeBinary()
 	var got composeBinaryID
 	if bin != nil {
@@ -573,6 +583,9 @@ func (cm *ComposeManager) execTrustProblem() string {
 func (cm *ComposeManager) checkExecTrust() error {
 	if cm.distrust != "" {
 		return refuse("Compose is refused: " + cm.distrust)
+	}
+	if problem := cm.execTrustProblem(); problem != "" {
+		return refuse("Compose is refused: " + problem)
 	}
 	return nil
 }

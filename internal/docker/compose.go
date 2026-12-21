@@ -443,6 +443,8 @@ func (cm *ComposeManager) detectCompose() {
 	if _, err := exec.LookPath("docker-compose"); err == nil {
 		cm.composeBin = "docker-compose"
 		cm.isV2 = false
+		// HostInfo probes the resolved standalone binary on its first read.
+		cm.versionIDSet = true
 		return
 	}
 
@@ -699,9 +701,12 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	if err := ctx.Err(); err != nil {
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
-	// One Compose executable decides the version check and the launch: its
-	// identity is taken here, after the wait for the lock (an upgrade during the
-	// wait is seen), and runCompose and the sandbox policy refuse another.
+
+	if err := cm.checkExecTrust(); err != nil {
+		return &ComposeResponse{Success: false, Error: err.Error()}, nil
+	}
+	// A replacement while the request waited for the stack lock must pass
+	// the same version check as the original executable.
 	composeID, err := cm.verifyHostCompose()
 	if err != nil {
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil

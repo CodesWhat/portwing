@@ -46,8 +46,20 @@ const maxInterpBytes = 4096
 
 // Seams for tests.
 var (
-	composeTmpBase = os.TempDir
-	composeTmpUID  = os.Getuid
+	composeTmpBase              = os.TempDir
+	composeTmpUID               = os.Getuid
+	composeScratchMkdir         = os.Mkdir
+	composeScratchMkdirTemp     = os.MkdirTemp
+	composeScratchOpen          = os.Open
+	composeScratchWrite         = os.WriteFile
+	composeScratchLink          = os.Symlink
+	composeScratchLstat         = os.Lstat
+	composeScratchOpenBase      = os.OpenFile
+	composeScratchOpenEntry     = (*os.Root).Open
+	composeSandboxELFFile       = elf.NewFile
+	composeSandboxResolveDocker = filepath.EvalSymlinks
+	composeSandboxOpenBuildx    = openComposeBinary
+	composeScratchEntryInfo     = (*os.Root).Lstat
 )
 
 // sandboxReadPaths are the system files and dirs Compose and its children read
@@ -97,7 +109,7 @@ var elfInspect = func(path string) (elfLoaderInfo, error) {
 		return info, err
 	}
 	defer func() { _ = f.Close() }()
-	ef, err := elf.NewFile(f)
+	ef, err := composeSandboxELFFile(f)
 	if err != nil {
 		var fe *elf.FormatError
 		if errors.As(err, &fe) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
@@ -193,7 +205,7 @@ func (cm *ComposeManager) resolveSandboxExecs(want *composeBinaryID) (sandboxExe
 		if cm.stackControlled(p) {
 			return e, fmt.Errorf("%w: docker at %s", errStackControlled, p)
 		}
-		if e.docker, err = filepath.EvalSymlinks(p); err != nil {
+		if e.docker, err = composeSandboxResolveDocker(p); err != nil {
 			return e, fmt.Errorf("%w: the docker CLI can't be resolved", sandbox.ErrUnavailable)
 		}
 		if e.buildx, err = cm.hostBuildxPlugin(); err != nil {
@@ -232,7 +244,7 @@ func (cm *ComposeManager) hostBuildxPlugin() (string, error) {
 			}
 			return "", fmt.Errorf("%w: the buildx plugin %s can't be resolved: %w", sandbox.ErrUnavailable, candidate, err)
 		}
-		bin, err := openComposeBinary(resolved)
+		bin, err := composeSandboxOpenBuildx(resolved)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -575,11 +587,11 @@ func newComposeOp(stacksDir string) (*composeOp, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp(root, composeOpPrefix)
+	dir, err := composeScratchMkdirTemp(root, composeOpPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("creating compose scratch dir: %w", err)
 	}
-	lock, err := os.Open(dir) // #nosec G304 -- dir was just created by this process.
+	lock, err := composeScratchOpen(dir)
 	if err == nil {
 		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 	}
@@ -688,24 +700,24 @@ func (op *composeOp) writeDockerConfig(srcDir string, execs sandboxExecs) error 
 		}
 	}
 	dir := op.dockerConfigDir()
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	if err := composeScratchMkdir(dir, 0o700); err != nil {
 		return fmt.Errorf("creating the scratch docker config: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "config.json"), cfg.marshal(), 0o600); err != nil {
+	if err := composeScratchWrite(filepath.Join(dir, "config.json"), cfg.marshal(), 0o600); err != nil {
 		return fmt.Errorf("writing the scratch docker config: %w", err)
 	}
 	if execs.docker == "" {
 		return nil
 	}
 	plugins := filepath.Join(dir, "cli-plugins")
-	if err := os.Mkdir(plugins, 0o700); err != nil {
+	if err := composeScratchMkdir(plugins, 0o700); err != nil {
 		return fmt.Errorf("creating the scratch cli-plugins dir: %w", err)
 	}
 	for name, target := range map[string]string{"docker-compose": execs.compose, "docker-buildx": execs.buildx} {
 		if target == "" {
 			continue
 		}
-		if err := os.Symlink(target, filepath.Join(plugins, name)); err != nil {
+		if err := composeScratchLink(target, filepath.Join(plugins, name)); err != nil {
 			return fmt.Errorf("linking %s: %w", name, err)
 		}
 	}
@@ -720,7 +732,7 @@ func ensureScratchRoot() (string, error) {
 	if err := os.Mkdir(root, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return "", fmt.Errorf("creating compose scratch root: %w", err)
 	}
-	st, err := os.Lstat(root)
+	st, err := composeScratchLstat(root)
 	if err != nil {
 		return "", fmt.Errorf("checking compose scratch root: %w", err)
 	}
@@ -751,7 +763,7 @@ func ensureScratchRoot() (string, error) {
 // the number removed.
 func sweepComposeTmpDirs(now time.Time) int {
 	rootPath := filepath.Join(composeTmpBase(), composeScratchDir)
-	opened, err := os.OpenFile(rootPath, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- the private scratch root under the temp dir.
+	opened, err := composeScratchOpenBase(rootPath, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			slog.Warn("compose temp sweep: the scratch root can't be opened as a plain directory", "dir", rootPath, "error", err)
@@ -785,13 +797,7 @@ func sweepComposeTmpDirs(now time.Time) int {
 		slog.Warn("compose temp sweep: the scratch root changed while it was being opened", "dir", rootPath)
 		return 0
 	}
-	listing, err := root.Open(".")
-	if err != nil {
-		slog.Warn("compose temp sweep: reading the scratch root failed", "dir", rootPath, "error", err)
-		return 0
-	}
-	entries, err := listing.ReadDir(-1)
-	_ = listing.Close()
+	entries, err := readComposeScratchDir(root)
 	if err != nil {
 		slog.Warn("compose temp sweep: reading the scratch root failed", "dir", rootPath, "error", err)
 		return 0
@@ -802,7 +808,7 @@ func sweepComposeTmpDirs(now time.Time) int {
 		if !strings.HasPrefix(name, composeOpPrefix) || name == composeOpPrefix {
 			continue
 		}
-		st, err := root.Lstat(name)
+		st, err := composeScratchEntryInfo(root, name)
 		if err != nil || !st.IsDir() {
 			continue
 		}
@@ -813,7 +819,7 @@ func sweepComposeTmpDirs(now time.Time) int {
 		if now.Sub(st.ModTime()) <= composeTmpMaxAge {
 			continue
 		}
-		lock, err := root.Open(name)
+		lock, err := composeScratchOpenEntry(root, name)
 		if err != nil {
 			continue
 		}
@@ -854,12 +860,7 @@ func removeTreeInRoot(r *os.Root, name string, dev uint64) error {
 			return err
 		}
 		defer func() { _ = sub.Close() }()
-		listing, err := sub.Open(".")
-		if err != nil {
-			return err
-		}
-		entries, err := listing.ReadDir(-1)
-		_ = listing.Close()
+		entries, err := readComposeScratchDir(sub)
 		if err != nil {
 			return err
 		}
@@ -874,4 +875,13 @@ func removeTreeInRoot(r *os.Root, name string, dev uint64) error {
 		}
 	}
 	return r.Remove(name)
+}
+
+func readComposeScratchDir(root *os.Root) ([]os.DirEntry, error) {
+	listing, err := composeScratchOpenEntry(root, ".")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = listing.Close() }()
+	return listing.ReadDir(-1)
 }

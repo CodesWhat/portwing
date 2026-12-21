@@ -338,3 +338,15 @@ func TestWithoutEnv(t *testing.T) {
 		t.Errorf("withoutEnv = %q, want %q", got, want)
 	}
 }
+
+func TestComposeExecPolicySizeLimit(t *testing.T) {
+	atLimit := "{}" + strings.Repeat(" ", maxComposeExecPolicy-2)
+	if _, err := readComposeExecPolicy(strings.NewReader(atLimit)); err != nil {
+		t.Fatalf("exact limit: %v", err)
+	}
+	for _, suffix := range []string{" ", "{}"} {
+		if _, err := readComposeExecPolicy(strings.NewReader(atLimit + suffix)); err == nil {
+			t.Fatalf("accepted extra %q beyond policy limit", suffix)
+		}
+	}
+}
