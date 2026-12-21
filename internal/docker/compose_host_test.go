@@ -744,7 +744,8 @@ func TestNewComposeManagerChecksTrustBeforeRunningAnything(t *testing.T) {
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\ntouch " + marker + "\necho 'Docker Compose version v5.8.1'\n"
+	t.Setenv("MARKER", marker)
+	script := "#!/bin/sh\n: > \"$MARKER\"\necho 'Docker Compose version v5.8.1'\n"
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -757,6 +758,14 @@ func TestNewComposeManagerChecksTrustBeforeRunningAnything(t *testing.T) {
 	}
 	if err := cm.checkExecTrust(); err == nil || !strings.Contains(err.Error(), "STACKS_DIR") {
 		t.Errorf("checkExecTrust = %v, want a refusal naming STACKS_DIR", err)
+	}
+	mkStack(t, filepath.Join(stacks, "app"))
+	resp, err := cm.Execute(t.Context(), ComposeRequest{Operation: "ps", StackName: "app"})
+	if err != nil || resp.Success || !strings.Contains(resp.Error, "STACKS_DIR") {
+		t.Fatalf("Execute = %+v, %v, want a refusal naming STACKS_DIR", resp, err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("checking the execution marker after Execute: %v, want no marker", err)
 	}
 }
 
@@ -825,7 +834,7 @@ func TestHostInfoRefreshesComposeVersionWhenTheExecutableChanges(t *testing.T) {
 	probes := 0
 	probeOut, probeErr := "Docker Compose version v5.9.0", error(nil)
 	origProbe := composeVersionProbe
-	composeVersionProbe = func(context.Context) (string, error) { probes++; return probeOut, probeErr }
+	composeVersionProbe = func(context.Context, string, ...string) (string, error) { probes++; return probeOut, probeErr }
 	t.Cleanup(func() { composeVersionProbe = origProbe })
 
 	cm := hostFixture(t, []byte("one"))
@@ -869,7 +878,7 @@ func TestHostInfoDoesNotProbeWithoutADetectedVersion(t *testing.T) {
 	readBuildInfo = fakeBuildInfo("v2.17.0")
 	t.Cleanup(func() { readBuildInfo = orig })
 	origProbe := composeVersionProbe
-	composeVersionProbe = func(context.Context) (string, error) {
+	composeVersionProbe = func(context.Context, string, ...string) (string, error) {
 		t.Error("the version probe ran")
 		return "", nil
 	}

@@ -63,10 +63,11 @@ const maxDockerConfigBytes = 1 << 20
 // version after the executable was replaced.
 const composeVersionProbeTimeout = 10 * time.Second
 
-// composeVersionProbe runs `docker compose version` and returns its output. A
-// variable so tests can stub it.
-var composeVersionProbe = func(ctx context.Context) (string, error) {
-	out, err := exec.CommandContext(ctx, "docker", "compose", "version").CombinedOutput()
+// composeVersionProbe runs the Compose version subcommand. A variable so
+// tests can stub it.
+var composeVersionProbe = func(ctx context.Context, executable string, args ...string) (string, error) {
+	// #nosec G204 -- the caller checks local executable trust and passes fixed version arguments.
+	out, err := exec.CommandContext(ctx, executable, args...).CombinedOutput()
 	return string(out), err
 }
 
@@ -368,11 +369,10 @@ func (cm *ComposeManager) currentHostLocked() ComposeHost {
 // stripped binary, an ambiguous or unresolvable selection (bin is nil), or a
 // replaced compose-go module.
 //
-// The Compose version comes from running `docker compose version` once at
-// startup, so a replaced executable would otherwise pair the new compose-go
-// with the old version. When the identity differs from the one the version was
-// read for, the version is read again (and cleared when that fails). cm.hostMu
-// is held.
+// Plugin detection records the Compose version at startup. For a standalone
+// install the first read probes it. When the identity differs from the one
+// the version was read for, the version is read again after checking trust
+// (and cleared when the check or probe fails). cm.hostMu is held.
 func (cm *ComposeManager) hostForLocked(bin *composeBinary) ComposeHost {
 	var id composeBinaryID
 	if bin != nil {
@@ -383,9 +383,13 @@ func (cm *ComposeManager) hostForLocked(bin *composeBinary) ComposeHost {
 	}
 	if cm.versionIDSet && cm.versionID != id {
 		cm.composeVersion = ""
-		if bin != nil && cm.distrust == "" {
+		if bin != nil && cm.checkExecTrust() == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), composeVersionProbeTimeout)
-			if out, err := composeVersionProbe(ctx); err == nil {
+			executable, args := bin.id.path, []string{"version"}
+			if cm.composeBin == "docker" {
+				executable, args = "docker", []string{"compose", "version"}
+			}
+			if out, err := composeVersionProbe(ctx, executable, args...); err == nil {
 				cm.composeVersion = parseComposeVersion(out)
 			}
 			cancel()
@@ -423,6 +427,9 @@ func (cm *ComposeManager) verifyHostCompose() (composeBinaryID, error) {
 // file verifyHostCompose approved: an upgrade or a swap between the version
 // decision and the launch.
 func (cm *ComposeManager) verifyComposeIdentity(want composeBinaryID) error {
+	if err := cm.checkExecTrust(); err != nil {
+		return err
+	}
 	bin := cm.selectComposeBinary()
 	var got composeBinaryID
 	if bin != nil {
@@ -569,6 +576,9 @@ func (cm *ComposeManager) execTrustProblem() string {
 func (cm *ComposeManager) checkExecTrust() error {
 	if cm.distrust != "" {
 		return refuse("Compose is refused: " + cm.distrust)
+	}
+	if problem := cm.execTrustProblem(); problem != "" {
+		return refuse("Compose is refused: " + problem)
 	}
 	return nil
 }

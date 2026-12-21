@@ -436,6 +436,8 @@ func (cm *ComposeManager) detectCompose() {
 	if _, err := exec.LookPath("docker-compose"); err == nil {
 		cm.composeBin = "docker-compose"
 		cm.isV2 = false
+		// HostInfo probes the resolved standalone binary on its first read.
+		cm.versionIDSet = true
 		return
 	}
 
@@ -652,9 +654,6 @@ func (r ComposeRequest) EffectiveStackDir() string {
 
 // Execute dispatches a compose operation and returns the result.
 func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*ComposeResponse, error) {
-	if err := cm.checkHostVersion(); err != nil {
-		return &ComposeResponse{Success: false, Error: err.Error()}, nil
-	}
 	if err := validateComposeOperation(req.Operation); err != nil {
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
@@ -687,6 +686,16 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	}
 	defer unlock()
 	if err := ctx.Err(); err != nil {
+		return &ComposeResponse{Success: false, Error: err.Error()}, nil
+	}
+
+	if err := cm.checkExecTrust(); err != nil {
+		return &ComposeResponse{Success: false, Error: err.Error()}, nil
+	}
+	// A replacement while the request waited for the stack lock must pass
+	// the same version check as the original executable.
+	composeID, err := cm.verifyHostCompose()
+	if err != nil {
 		return &ComposeResponse{Success: false, Error: err.Error()}, nil
 	}
 
@@ -787,6 +796,10 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	stderr := &boundedWriter{limiter: limiter}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
+
+	if err := cm.verifyComposeIdentity(composeID); err != nil {
+		return &ComposeResponse{Success: false, Error: err.Error()}, nil
+	}
 
 	// The run returns only once the subprocess and its whole process group are
 	// gone, so the per-stack lock stays held until then even when the request

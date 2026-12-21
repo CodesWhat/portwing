@@ -3,11 +3,13 @@
 package docker
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -40,7 +42,7 @@ func TestComposeHostProbeAndUnknownPluginOrder(t *testing.T) {
 	bin := t.TempDir()
 	mkfile(t, filepath.Join(bin, "docker"), []byte("#!/bin/sh\necho \"$@\"\n"), 0o755)
 	t.Setenv("PATH", bin)
-	got, err := composeVersionProbe(t.Context())
+	got, err := composeVersionProbe(t.Context(), "docker", "compose", "version")
 	if err != nil || strings.TrimSpace(got) != "compose version" {
 		t.Fatalf("probe = %q, %v", got, err)
 	}
@@ -78,5 +80,73 @@ func TestOperatorConfigRelativeToRemovedDirectory(t *testing.T) {
 	t.Setenv("DOCKER_CONFIG", "relative-config")
 	if got := operatorDockerConfigDir(); got != "" {
 		t.Fatalf("config directory = %q, want none", got)
+	}
+}
+
+func TestStandaloneComposeVersionRefresh(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("DOCKER_CONFIG", t.TempDir())
+	writeVersion := func(dir, version string) string {
+		return pluginAt(t, dir, []byte("#!/bin/sh\n[ \"$*\" = version ] || exit 1\necho 'docker-compose version "+version+"'\n"))
+	}
+	executable := writeVersion(bin, "1.29.2")
+	cm := NewComposeManager(t.TempDir(), "1.45", "")
+	if got := cm.HostInfo().Version; got != "1.29.2" {
+		t.Fatalf("standalone version = %q, want 1.29.2", got)
+	}
+	if err := os.Rename(writeVersion(t.TempDir(), "1.29.3"), executable); err != nil {
+		t.Fatal(err)
+	}
+	if got := cm.HostInfo().Version; got != "1.29.3" {
+		t.Fatalf("updated standalone version = %q, want 1.29.3", got)
+	}
+}
+
+func TestChangedComposeIsCheckedForTrustBeforeVersionProbe(t *testing.T) {
+	cm, stacks, cfg := trustFixture(t)
+	plugin := cm.selectComposeBinary()
+	cm.versionID, cm.versionIDSet = plugin.id, true
+	if err := plugin.file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	target := pluginAt(t, stacks, []byte("untrusted"))
+	replacement := filepath.Join(cfg, "cli-plugins", "docker-compose.new")
+	if err := os.Symlink(target, replacement); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, filepath.Join(cfg, "cli-plugins", "docker-compose")); err != nil {
+		t.Fatal(err)
+	}
+	orig := composeVersionProbe
+	composeVersionProbe = func(context.Context, string, ...string) (string, error) {
+		t.Fatal("probed a stack-controlled executable")
+		return "", nil
+	}
+	t.Cleanup(func() { composeVersionProbe = orig })
+	if got := cm.HostInfo().Version; got != "" {
+		t.Fatalf("untrusted Compose version = %q, want unknown", got)
+	}
+	if err := cm.verifyComposeIdentity(cm.versionID); err == nil || !strings.Contains(err.Error(), "STACKS_DIR") {
+		t.Fatalf("verifyComposeIdentity = %v, want an executable trust refusal", err)
+	}
+}
+
+func TestExecuteRefusesComposeChangedAfterVersionCheck(t *testing.T) {
+	cm, stacks, cfg := trustFixture(t)
+	mkStack(t, filepath.Join(stacks, "app"))
+	plugin := filepath.Join(cfg, "cli-plugins", "docker-compose")
+	next := pluginAt(t, t.TempDir(), []byte("new plugin"))
+	orig := readBuildInfo
+	readBuildInfo = func(r io.ReaderAt) (*debug.BuildInfo, error) {
+		if err := os.Rename(next, plugin); err != nil {
+			t.Fatal(err)
+		}
+		return fakeBuildInfo("v2.17.0")(r)
+	}
+	t.Cleanup(func() { readBuildInfo = orig })
+	resp, err := cm.Execute(t.Context(), ComposeRequest{Operation: "ps", StackName: "app"})
+	if err != nil || resp.Success || !strings.Contains(resp.Error, "Compose executable changed") {
+		t.Fatalf("Execute = %+v, %v, want a changed executable refusal", resp, err)
 	}
 }
