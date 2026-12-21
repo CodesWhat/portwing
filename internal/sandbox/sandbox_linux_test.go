@@ -654,6 +654,7 @@ func TestUnixSocketRuleRequiresASocket(t *testing.T) {
 	}
 
 	attr := unix.LandlockRulesetAttr{Handled_access_fs: handledAccessFS(abi)}
+	//nolint:gosec // G103: the kernel copies the test ruleset ABI struct during this syscall.
 	fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET,
 		uintptr(unsafe.Pointer(&attr)), unsafe.Offsetof(attr.Handled_access_net), 0)
 	if errno != 0 {

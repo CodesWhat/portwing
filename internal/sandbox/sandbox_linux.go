@@ -94,13 +94,15 @@ func restrictThread(p Policy) (skipped []string, err error) {
 	attr := unix.LandlockRulesetAttr{Handled_access_fs: handledAccessFS(abi)}
 	// Only handled_access_fs is set, so pass just that field's size. The kernel
 	// zero-fills what it doesn't get, which keeps this working on every ABI.
+	// #nosec G103 -- the kernel copies the filesystem fields from this ABI struct.
+	//nolint:gosec // G103: the pointer is valid throughout the syscall.
 	fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET,
-		uintptr(unsafe.Pointer(&attr)), unsafe.Offsetof(attr.Handled_access_net), 0) // #nosec G103 -- the kernel copies the filesystem fields from this ABI struct.
+		uintptr(unsafe.Pointer(&attr)), unsafe.Offsetof(attr.Handled_access_net), 0)
 	if errno != 0 {
 		return nil, fmt.Errorf("sandbox: create ruleset: %w", errno)
 	}
 	rulesetFD := int(fd)
-	defer unix.Close(rulesetFD)
+	defer func() { _ = unix.Close(rulesetFD) }()
 
 	for _, rule := range []struct {
 		grant grant
@@ -144,7 +146,7 @@ func addPathRule(rulesetFD, abi int, g grant, path string) (added bool, err erro
 		}
 		return false, fmt.Errorf("sandbox: open %q: %w", path, err)
 	}
-	defer unix.Close(pathFD)
+	defer func() { _ = unix.Close(pathFD) }()
 
 	if err := addFDRule(rulesetFD, abi, g, pathFD); err != nil {
 		return false, fmt.Errorf("%w (path %q)", err, path)
@@ -174,8 +176,10 @@ func addFDRule(rulesetFD, abi int, g grant, fd int) error {
 		return fmt.Errorf("sandbox: descriptor %d is out of range for Landlock", fd)
 	}
 	rule := unix.LandlockPathBeneathAttr{Allowed_access: access, Parent_fd: parent}
+	// #nosec G103 -- the kernel copies this ABI struct during the syscall.
+	//nolint:gosec // G103: the pointer is valid throughout the syscall.
 	if _, _, errno := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE,
-		uintptr(rulesetFD), unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); errno != 0 { // #nosec G103 -- the kernel copies this ABI struct during the syscall.
+		uintptr(rulesetFD), unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(&rule)), 0, 0, 0); errno != 0 {
 		return fmt.Errorf("sandbox: add rule for descriptor %d: %w", fd, errno)
 	}
 	return nil
