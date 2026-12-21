@@ -112,7 +112,7 @@ the victim's DNS search suffix or local name resolution (hostile DHCP, LLMNR,
 NBNS) can still rebind; and behind a reverse proxy that rewrites `Host` to the
 upstream address the Host check can't help, so the proxy must restrict its own
 server names (`X-Forwarded-Host` is not consulted). Evidence: [`internal/config/origins.go`](internal/config/origins.go) and
-[`internal/audit/origin_guard.go`](internal/audit/origin_guard.go).
+[`internal/ops/origin_guard.go`](internal/ops/origin_guard.go).
 
 Evidence: [`Dockerfile`](Dockerfile), [`SECURITY.md`](SECURITY.md),
 [`examples/docker-compose.with-sockguard.yml`](examples/docker-compose.with-sockguard.yml),
