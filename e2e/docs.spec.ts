@@ -81,6 +81,25 @@ test.describe("docs on desktop", () => {
   });
 });
 
+test("the current docs explain the Compose setup", async ({ page }) => {
+  await page.goto("/docs");
+  await expect(
+    page.getByText(/initial Compose setup gives Portwing a mounted Docker secret/),
+  ).toBeVisible();
+  await expect(page.getByText(/Sockguard mounts the raw Docker socket/)).toBeVisible();
+  await expect(page.getByText(/Portwing connects\s+to the filtered socket/)).toBeVisible();
+  await expect(page.getByText(/upgrade to Ed25519 key authentication/)).toBeVisible();
+});
+
+test("the native installation guide renders the verification instructions", async ({ page }) => {
+  const response = await page.goto("/docs/installation");
+  expect(response?.status()).toBe(200);
+  await expect(
+    page.getByRole("heading", { name: "Native Installation", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Verify before installing" })).toBeVisible();
+});
+
 const currentVersion = JSON.parse(
   readFileSync(path.join(__dirname, "../docs/content/docs/current/meta.json"), "utf8"),
 ).title;
