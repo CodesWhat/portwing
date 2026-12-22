@@ -62,6 +62,7 @@ type eventPipeline struct {
 	// caller waiting for space.
 	room    chan struct{}
 	running bool
+	stopped chan struct{}
 	// inline makes dispatchEvent record each event before it returns, waiting
 	// for a die's inspect. Tests that assert on one event at a time set it; the
 	// agent never does.
@@ -99,7 +100,7 @@ func (a *Adapter) dispatchEvent(ctx context.Context, event docker.DockerEvent, a
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for len(p.queue) >= maxQueuedEvents {
+	for p.stopped == nil && len(p.queue) >= maxQueuedEvents {
 		if p.room == nil {
 			p.room = make(chan struct{})
 		}
@@ -113,6 +114,9 @@ func (a *Adapter) dispatchEvent(ctx context.Context, event docker.DockerEvent, a
 			p.mu.Lock()
 		}
 		break
+	}
+	if p.stopped != nil {
+		return
 	}
 	inspect := a.needsInspect(msg, event)
 	if !inspect && !p.running && len(p.queue) == 0 {
@@ -153,13 +157,9 @@ func (a *Adapter) startInspectsLocked() {
 	}
 }
 
-// inspectQueued runs the inspect behind one queued die. An inspect reads the
-// container's current state, so a die seen more than one round late can get a
-// later death's exit code (a restart-policy container); the window keeps that
-// delay to about one inspect.
 func (a *Adapter) inspectQueued(item *pipedEvent) {
 	defer close(item.done)
-	item.code = a.inspectedExitCode(item.ctx, item.msg.ContainerID)
+	item.code = a.inspectedExitCode(item.ctx, item.event)
 }
 
 // drainEvents records the queue head first until the queue is empty. The head
@@ -171,6 +171,9 @@ func (a *Adapter) drainEvents() {
 		p.mu.Lock()
 		if len(p.queue) == 0 {
 			p.running = false
+			if p.stopped != nil {
+				close(p.stopped)
+			}
 			p.mu.Unlock()
 			return
 		}
@@ -213,4 +216,29 @@ func pickExitCode(attr, inspected *int) *int {
 		return inspected
 	}
 	return attr
+}
+
+// DrainEvents stops admission and waits for accepted events to reach their
+// delivery callbacks while the transport is still available.
+func (a *Adapter) DrainEvents(ctx context.Context) error {
+	p := &a.pipe
+	p.mu.Lock()
+	if p.stopped == nil {
+		p.stopped = make(chan struct{})
+		if !p.running {
+			close(p.stopped)
+		}
+		if p.room != nil {
+			close(p.room)
+			p.room = nil
+		}
+	}
+	stopped := p.stopped
+	p.mu.Unlock()
+	select {
+	case <-stopped:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

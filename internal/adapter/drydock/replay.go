@@ -189,7 +189,7 @@ func (a *Adapter) recordEvent(ctx context.Context, event docker.DockerEvent) (re
 		return replayEntry{}, false
 	}
 	if a.needsInspect(msg, event) {
-		msg.ExitCode = pickExitCode(msg.ExitCode, a.inspectedExitCode(ctx, msg.ContainerID))
+		msg.ExitCode = pickExitCode(msg.ExitCode, a.inspectedExitCode(ctx, event))
 	}
 	return a.eventRing().add(msg, event.TimeNano != 0)
 }
@@ -202,18 +202,28 @@ const dieInspectTimeout = 3 * time.Second
 // event's exit code. The event attributes aren't reliable: Docker copies
 // container labels into them after exitCode, so a label named exitCode wins, and
 // Podman's compat stream overwrites the attribute. It returns nil, keeping the
-// attribute, when inspect fails (an auto-removed container is already gone) or
-// when the container is running again, whose State.ExitCode was reset by the
-// new start.
-func (a *Adapter) inspectedExitCode(ctx context.Context, containerID string) *int {
+// attribute, when inspect fails (an auto-removed container is already gone),
+// the container is running again, or its latest run started after the event.
+func (a *Adapter) inspectedExitCode(ctx context.Context, event docker.DockerEvent) *int {
 	if a.dockerClient == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, dieInspectTimeout)
 	defer cancel()
-	info, err := a.dockerClient.InspectContainer(ctx, containerID)
+	info, err := a.dockerClient.InspectContainer(ctx, event.ContainerID())
 	if err != nil || (info.State.Running && !info.State.Restarting) {
 		return nil
+	}
+	if startedAt, err := time.Parse(time.RFC3339Nano, info.State.StartedAt); err == nil {
+		// Older daemons may only report the event's whole second. A start
+		// in that same second could belong to the event's run.
+		if event.TimeNano != 0 {
+			if startedAt.After(time.Unix(0, event.TimeNano)) {
+				return nil
+			}
+		} else if event.Time != 0 && startedAt.Unix() > event.Time {
+			return nil
+		}
 	}
 	code := info.State.ExitCode
 	return &code

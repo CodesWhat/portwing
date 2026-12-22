@@ -127,6 +127,19 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	defer signal.Stop(sigCh)
 	signalsReady()
 
+	stop := func() {
+		slog.Info("shutting down...")
+		if drainer, ok := a.(interface{ DrainEvents(context.Context) error }); ok {
+			// Allow one full three-second inspect plus time for dispatch.
+			drainCtx, finish := context.WithTimeout(ctx, 4*time.Second)
+			defer finish()
+			if err := drainer.DrainEvents(drainCtx); err != nil {
+				slog.Warn("container events still pending at shutdown", "error", err)
+			}
+		}
+		cancel()
+	}
+
 	if cfg.IsEdgeMode() {
 		slog.Info("starting in edge mode", "url", applog.RedactURL(cfg.DrydockURL))
 		auditor, auditClose, err := audit.New(cfg.AuditLog, cfg.AuditBufferSize)
@@ -139,8 +152,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		go func() {
 			select {
 			case <-sigCh:
-				slog.Info("shutting down...")
-				cancel()
+				stop()
 			case <-ctx.Done():
 			}
 		}()
@@ -170,8 +182,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			// event stream instead of leaving them running.
 			select {
 			case <-sigCh:
-				slog.Info("shutting down...")
-				cancel()
+				stop()
 			case <-ctx.Done():
 			}
 			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)

@@ -5,6 +5,7 @@ package drydock
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -324,5 +325,32 @@ func TestDieInspectLookaheadWindow(t *testing.T) {
 	}
 	if got := int(started.Load()); got != dies {
 		t.Fatalf("%d inspects started in all, want %d", got, dies)
+	}
+}
+
+func TestDrainEventsStopsAdmissionAndWaitsForDispatch(t *testing.T) {
+	t.Parallel()
+	client, _, release := newGatedInspectDaemon(t)
+	defer release()
+	a := NewAdapter(client, "test-agent", AgentInfo{})
+	rec := &recorder{}
+	a.dispatchEvent(t.Context(), dieAt(0), rec.after)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := a.DrainEvents(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("blocked drain returned %v", err)
+	}
+	a.dispatchEvent(t.Context(), dieAt(1), rec.after)
+	release()
+	wait, finish := context.WithTimeout(t.Context(), 5*time.Second)
+	defer finish()
+	if err := a.DrainEvents(wait); err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.snapshot(); len(got) != 1 || got[0].msg.ContainerID != "c0" {
+		t.Fatalf("dispatched %v", got)
+	}
+	if err := NewAdapter(client, "idle", AgentInfo{}).DrainEvents(wait); err != nil {
+		t.Fatal(err)
 	}
 }

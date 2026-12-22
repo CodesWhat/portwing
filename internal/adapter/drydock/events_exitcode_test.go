@@ -145,6 +145,47 @@ func TestReplayedDieKeepsAttributeExitCode(t *testing.T) {
 	}
 }
 
+func TestDieExitCodeInspectMatchesEventRun(t *testing.T) {
+	t.Parallel()
+	diedAt := time.Unix(1700000000, 123456789)
+	for _, tt := range []struct {
+		name      string
+		startedAt time.Time
+		seconds   bool
+		wantCode  int
+	}{
+		{name: "start before event", startedAt: diedAt.Add(-time.Second), wantCode: 9},
+		{name: "start at event", startedAt: diedAt, wantCode: 9},
+		{name: "later run already exited", startedAt: diedAt.Add(time.Nanosecond), wantCode: 137},
+		{name: "same second with seconds-only event", startedAt: diedAt, seconds: true, wantCode: 9},
+		{name: "later second with seconds-only event", startedAt: diedAt.Add(time.Second), seconds: true, wantCode: 137},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			client, _ := newInspectFakeDaemon(t, map[string]docker.ContainerState{
+				"abc": {Status: "exited", ExitCode: 9, StartedAt: tt.startedAt.UTC().Format(time.RFC3339Nano)},
+			})
+			ev := containerEvent("die", "abc", map[string]string{"exitCode": "137"})
+			ev.Time = diedAt.Unix()
+			ev.TimeNano = diedAt.UnixNano()
+			if tt.seconds {
+				ev.TimeNano = 0
+			}
+			for _, inline := range []bool{false, true} {
+				a := NewAdapter(client, "test-agent", AgentInfo{})
+				a.pipe.inline = inline
+				got := recordedExitCode(t, a, ev)
+				if got == nil {
+					t.Fatalf("inline=%t: no exit code, want %d", inline, tt.wantCode)
+				}
+				if *got != tt.wantCode {
+					t.Errorf("inline=%t: exit code = %d, want %d", inline, *got, tt.wantCode)
+				}
+			}
+		})
+	}
+}
+
 func TestNonDieEventsNeverInspect(t *testing.T) {
 	t.Parallel()
 	for _, action := range []string{"start", "stop", "restart", "oom"} {

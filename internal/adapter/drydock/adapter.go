@@ -256,7 +256,8 @@ func (a *Adapter) OnContainerRefresh(ctx context.Context, sender adapter.Message
 
 // OnDockerEvent forwards one raw Docker container event as dd:container_event.
 // Edge mode (sender non-nil) sends it over the tunnel; standard mode broadcasts
-// it over SSE. Neither path blocks. The forwarded set matches the inventory:
+// it over SSE. Both paths wait for space when the event queue fills.
+// The forwarded set matches the inventory:
 // BuildInventory and Refresh apply no filter, so neither does this. Every
 // forwarded event is also kept in the replay ring (see replay.go).
 func (a *Adapter) OnDockerEvent(ctx context.Context, sender adapter.MessageSender, event docker.DockerEvent) {
