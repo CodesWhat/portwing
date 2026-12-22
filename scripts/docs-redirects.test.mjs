@@ -14,7 +14,8 @@ const ROOT = path.resolve(import.meta.dirname, "..");
 const DOCS_CONTENT = path.join(ROOT, "docs/content/docs");
 const WEBSITE_APP = path.join(ROOT, "website/src/app");
 const WEBSITE_PUBLIC = path.join(ROOT, "website/public");
-const redirects = JSON.parse(fs.readFileSync(path.join(ROOT, "vercel.json"), "utf8")).redirects ?? [];
+const redirects =
+  JSON.parse(fs.readFileSync(path.join(ROOT, "vercel.json"), "utf8")).redirects ?? [];
 
 const VERSION_SOURCES = ["/:version(v\\d+\\.\\d+)", "/:version(v\\d+\\.\\d+)/:path*"];
 const versionRedirects = redirects.filter((redirect) => VERSION_SOURCES.includes(redirect.source));
@@ -49,7 +50,9 @@ function websiteRoutes() {
       } else if (/^(page|route)\.[jt]sx?$/u.test(entry.name)) {
         routes.add(prefix || "/");
       } else if (/\.[jt]sx?$/u.test(entry.name) && /^(robots|sitemap)\./u.test(entry.name)) {
-        routes.add(`${prefix}/${entry.name.replace(/\.[jt]sx?$/u, "")}${entry.name.startsWith("robots") ? ".txt" : ".xml"}`);
+        routes.add(
+          `${prefix}/${entry.name.replace(/\.[jt]sx?$/u, "")}${entry.name.startsWith("robots") ? ".txt" : ".xml"}`,
+        );
       }
     }
   };
@@ -108,7 +111,10 @@ test("no redirect source shadows a website route or a public file", () => {
   const reserved = reservedFirstSegments();
   for (const redirect of currentRedirects) {
     const first = redirect.source.split("/")[1];
-    assert.ok(!reserved.has(first), `${redirect.source} collides with a website route or public file`);
+    assert.ok(
+      !reserved.has(first),
+      `${redirect.source} collides with a website route or public file`,
+    );
   }
   assert.ok(reserved.has("compare"), "route discovery must find /compare");
   assert.ok(reserved.has("llms.txt"), "public file discovery must find llms.txt");
@@ -128,7 +134,17 @@ test("version redirects match every docs version and nothing else", () => {
     assert.match(version, versionRegex, `${version} must be covered by the version pattern`);
     assert.match(`${version}/authentication`, new RegExp(`^${pattern}/.+$`, "u"));
   }
-  for (const segment of ["v1", "v1.x", "1.2", "version", "v1.2.3", "vx.y", "compare", "docs", "installation"]) {
+  for (const segment of [
+    "v1",
+    "v1.x",
+    "1.2",
+    "version",
+    "v1.2.3",
+    "vx.y",
+    "compare",
+    "docs",
+    "installation",
+  ]) {
     assert.doesNotMatch(segment, versionRegex, `${segment} must not match the version pattern`);
   }
 });
