@@ -1823,19 +1823,28 @@ func (cm *ComposeManager) stackFileRel(stackDir, path string) (string, error) {
 }
 
 func (cm *ComposeManager) resolveStackRoot(stackDir string) (string, error) {
-	if filepath.IsAbs(stackDir) {
-		return "", fmt.Errorf("stack path %q must be relative", stackDir)
-	}
-	cleanStackDir := filepath.Clean(stackDir)
-	absBase, err := filepath.Abs(cm.stacksDir)
+	base, rel, err := cm.resolveStackRootRelative(stackDir)
 	if err != nil {
-		return "", fmt.Errorf("resolving stacks dir: %w", err)
+		return "", err
 	}
-	resolved := filepath.Join(absBase, cleanStackDir)
-	if !pathWithin(absBase, resolved) {
-		return "", fmt.Errorf("stack path %q escapes stacks directory", stackDir)
+	return filepath.Join(base, rel), nil
+}
+
+// resolveStackRootRelative returns the absolute stacks directory and the
+// validated path below it so callers can use either a pathname or an open root.
+func (cm *ComposeManager) resolveStackRootRelative(stackDir string) (string, string, error) {
+	if filepath.IsAbs(stackDir) {
+		return "", "", fmt.Errorf("stack path %q must be relative", stackDir)
 	}
-	return resolved, nil
+	base, err := filepath.Abs(cm.stacksDir)
+	if err != nil {
+		return "", "", fmt.Errorf("resolving stacks dir: %w", err)
+	}
+	rel, err := localComposePath(filepath.Join(base, filepath.Clean(stackDir)), base)
+	if err != nil {
+		return "", "", fmt.Errorf("stack path %q escapes stacks directory", stackDir)
+	}
+	return base, rel, nil
 }
 
 func pathWithin(base, target string) bool {

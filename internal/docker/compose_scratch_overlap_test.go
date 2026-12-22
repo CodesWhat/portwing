@@ -137,3 +137,36 @@ func TestRegistryRequestRefusedWhenScratchOverlapsStacks(t *testing.T) {
 		t.Errorf("a scratch dir was created inside STACKS_DIR: %v", err)
 	}
 }
+
+func TestScratchBackingCheckRefusesAliasAndStatError(t *testing.T) {
+	root := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := scratchBackingCheck(alias, root); !errors.Is(err, errScratchOverlap) {
+		t.Errorf("scratchBackingCheck with an alias = %v, want an overlap", err)
+	}
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := scratchBackingCheck(filepath.Join(file, "child"), root); err == nil || !strings.Contains(err.Error(), "checking the Compose scratch root") {
+		t.Errorf("scratchBackingCheck through a regular file = %v, want a wrapped stat error", err)
+	}
+}
+
+type noDirectoryIdentity struct{ os.FileInfo }
+
+func (noDirectoryIdentity) Sys() any { return nil }
+
+func TestExistingChainRejectsMissingIdentity(t *testing.T) {
+	dir := t.TempDir()
+	_, _, err := existingChainWithStat(dir, func(path string) (os.FileInfo, error) {
+		info, err := os.Stat(path)
+		return noDirectoryIdentity{info}, err
+	})
+	if err == nil || !strings.Contains(err.Error(), "no device and inode") {
+		t.Errorf("existingChain with foreign metadata = %v, want an identity error", err)
+	}
+}

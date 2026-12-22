@@ -291,3 +291,14 @@ func TestExecuteSandboxRecordsTheOwner(t *testing.T) {
 		t.Errorf("child's pgid = %d, want its own pid", pgid)
 	}
 }
+
+func TestReadComposeOwnerFileRejectsDirectory(t *testing.T) {
+	f, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, ok := readComposeOwnerFile(f); ok {
+		t.Fatal("accepted a directory in place of the owner file")
+	}
+}

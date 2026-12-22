@@ -4,9 +4,13 @@ package docker
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/codeswhat/portwing/internal/sandbox"
 )
 
 // A compose file the loader can't parse for the project name is a refusal the
@@ -70,4 +74,95 @@ func TestGuardConfinedRefusesWhenTheLoaderPolicyCannotBeBuilt(t *testing.T) {
 		t.Fatalf("plan = %+v, want none", plan)
 	}
 	wantInputRefusal(t, err, refusalPrefix+composeLoadFailed)
+}
+
+func TestGuardConfinedRefusesAnUnresolvableStacksDir(t *testing.T) {
+	r := newLoadRig(t)
+	pin := r.pin(t, "app")
+	gone := t.TempDir()
+	t.Chdir(gone)
+	if err := os.Remove(gone); err != nil {
+		t.Skipf("cannot remove current directory: %v", err)
+	}
+	if _, err := os.Getwd(); err == nil {
+		t.Skip("removed working directory still resolves")
+	}
+	r.cm.stacksDir = "relative-stacks"
+	plan, err := r.cm.guardConfined(t.Context(), ComposeRequest{StackName: "app", Operation: "up"}, nil, pin, nil)
+	if plan != nil {
+		t.Fatalf("plan = %+v, want none", plan)
+	}
+	wantInputRefusal(t, err, refusalPrefix+"the stack directory is not valid")
+}
+
+func TestValidateLoadPlanRefusesAnUnavailableRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "missing")
+	p := &ComposeLoadPlan{ProjectDir: root, Files: []string{filepath.Join(root, "compose.yaml")}}
+	plan, err := validateLoadPlan(p, root, root, "", false, nil)
+	if plan != nil {
+		t.Fatalf("plan = %+v, want none", plan)
+	}
+	wantInputRefusal(t, err, refusalPrefix+composeLoadFailed)
+}
+
+func TestLoadSandboxPolicyIncludesTheResolvedExecutable(t *testing.T) {
+	r := newLoadRig(t)
+	resolved, err := filepath.EvalSymlinks(r.self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), filepath.Base(r.self))
+	if err := os.Symlink(resolved, link); err != nil {
+		t.Fatal(err)
+	}
+	r.cm.sandbox.self = link
+	pol, err := r.cm.loadSandboxPolicy(composeSandboxStackFD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{link, resolved} {
+		if !slices.Contains(pol.ReadExec, path) {
+			t.Errorf("read and execute grants %v lack %q", pol.ReadExec, path)
+		}
+	}
+}
+
+func TestRunComposeLoadSetupFailures(t *testing.T) {
+	fault := errors.New("test loader setup failure")
+	for _, tc := range []struct {
+		name string
+		fail func(t *testing.T)
+		want string
+	}{
+		{"policy encoding", func(t *testing.T) {
+			old := marshalSandboxPolicy
+			marshalSandboxPolicy = func(sandbox.Policy) ([]byte, error) { return nil, fault }
+			t.Cleanup(func() { marshalSandboxPolicy = old })
+		}, "encoding the compose loader policy"},
+		{"request encoding", func(t *testing.T) {
+			old := marshalComposeLoadRequest
+			marshalComposeLoadRequest = func(ComposeLoadRequest) ([]byte, error) { return nil, fault }
+			t.Cleanup(func() { marshalComposeLoadRequest = old })
+		}, "encoding the compose loader request"},
+		{"pipe creation", func(t *testing.T) {
+			old := openSandboxPolicyPipe
+			openSandboxPolicyPipe = func() (*os.File, *os.File, error) { return nil, nil, fault }
+			t.Cleanup(func() { openSandboxPolicyPipe = old })
+		}, "opening the compose loader policy pipe"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newLoadRig(t)
+			r.loader(t, "true")
+			pin := r.pin(t, "app")
+			req := ComposeLoadRequest{StacksDir: r.stacks, StackDir: "app"}
+			tc.fail(t)
+			out, err := r.cm.runComposeLoad(t.Context(), req, pin, r.cm.buildEnv())
+			if out != nil || !errors.Is(err, fault) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("output = %q, err = %v, want wrapped %s error", out, err, tc.want)
+			}
+			if _, ok := r.read(t, "load-args"); ok {
+				t.Error("the loader started after setup failed")
+			}
+		})
+	}
 }

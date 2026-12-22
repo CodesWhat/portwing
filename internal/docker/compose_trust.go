@@ -19,6 +19,12 @@ import (
 // same limit the kernel applies.
 const maxTrustLinkHops = 40
 
+var (
+	resolveDockerSymlinks = filepath.EvalSymlinks
+	openDockerForVerify   = openComposeBinary
+	readDockerTrustLink   = os.Readlink
+)
+
 // dockerTrust is what the manager pins at startup about the Docker the agent
 // runs outside the Compose sandbox: the docker CLI file (one absolute path and
 // its identity) and the one absolute Docker config dir. A manager built
@@ -84,26 +90,22 @@ func (cm *ComposeManager) initTrust() {
 // is an error.
 func resolveDockerCLI() (written string, id composeBinaryID, err error) {
 	p, err := exec.LookPath("docker")
+	if errors.Is(err, exec.ErrDot) || (err == nil && !filepath.IsAbs(p)) {
+		return "", composeBinaryID{}, fmt.Errorf("docker resolves through a relative PATH entry (%s)", p)
+	}
 	if err != nil {
-		if errors.Is(err, exec.ErrDot) {
-			return "", composeBinaryID{}, fmt.Errorf("docker resolves through a relative PATH entry (%s)", p)
-		}
 		return "", composeBinaryID{}, fmt.Errorf("the docker CLI can't be found: %w", err)
 	}
-	abs, err := filepath.Abs(p)
+	resolved, err := resolveDockerSymlinks(p)
 	if err != nil {
-		return "", composeBinaryID{}, err
-	}
-	resolved, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return "", composeBinaryID{}, fmt.Errorf("the docker CLI %s can't be resolved: %w", abs, err)
+		return "", composeBinaryID{}, fmt.Errorf("the docker CLI %s can't be resolved: %w", p, err)
 	}
 	bin, err := openComposeBinary(resolved)
 	if err != nil {
 		return "", composeBinaryID{}, fmt.Errorf("the docker CLI %s: %w", resolved, err)
 	}
 	_ = bin.file.Close()
-	return abs, bin.id, nil
+	return p, bin.id, nil
 }
 
 // dockerPathProblem is the trust check a docker CLI must pass to be pinned: the
@@ -175,7 +177,7 @@ func (cm *ComposeManager) refreshDocker() (composeBinaryID, error) {
 // verifyDockerID refuses unless the file at want's path is still the file with
 // identity want: the one the operation decided to trust is the one launched.
 func verifyDockerID(want composeBinaryID) error {
-	bin, err := openComposeBinary(want.path)
+	bin, err := openDockerForVerify(want.path)
 	if err != nil {
 		return fmt.Errorf("the docker executable %s can't be verified: %w", want.path, err)
 	}
@@ -313,7 +315,7 @@ func stackTouchedChain(stacksDir, path string) string {
 		if hops > maxTrustLinkHops {
 			return next
 		}
-		target, err := os.Readlink(next)
+		target, err := readDockerTrustLink(next)
 		if err != nil {
 			return next
 		}

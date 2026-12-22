@@ -164,10 +164,11 @@ func (cm *ComposeManager) guardComposeInputsPinned(ctx context.Context, req Comp
 }
 
 func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock string, env []string, pinned *os.File, confined bool, nameFor composeNameFor) (plan *composePlan, err error) {
-	stackAbs, err := cm.resolveStackRoot(stackDir)
+	stacksDir, stackPath, err := cm.resolveStackRootRelative(stackDir)
 	if err != nil {
 		return nil, refuse("the stack directory is not valid")
 	}
+	stackAbs := filepath.Join(stacksDir, stackPath)
 	loadDir := stackAbs
 	if pinned != nil {
 		if path := pinnedLoadDir(pinned); path != "" {
@@ -179,10 +180,7 @@ func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock strin
 		g.root = evalSymlinksOrSelf(loadDir)
 		g.stack, err = os.OpenRoot(g.root)
 	} else {
-		g.stacksDir, err = filepath.Abs(cm.stacksDir)
-		if err != nil {
-			return nil, refuse("the stacks directory is not valid")
-		}
+		g.stacksDir = stacksDir
 		g.physicalStacks = evalSymlinksOrSelf(g.stacksDir)
 		g.stacks, err = os.OpenRoot(g.physicalStacks)
 		if err != nil {
@@ -194,10 +192,6 @@ func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock strin
 			g.stack, err = os.OpenRoot(loadDir)
 		} else {
 			scope := composeGuard{projectDir: g.stacksDir, root: g.physicalStacks, stack: g.stacks}
-			stackPath, pathErr := localComposePath(stackAbs, g.stacksDir)
-			if pathErr != nil {
-				return nil, refuse("the stack directory is not valid")
-			}
 			links := 0
 			rel, resolveErr := scope.resolve(".", stackPath, false, &links)
 			if resolveErr != nil {
@@ -393,10 +387,7 @@ func rebase(p, from, to string) string {
 	if p == "" || from == "" || to == "" || from == to || !filepath.IsAbs(p) {
 		return p
 	}
-	if !pathWithin(from, p) {
-		return p
-	}
-	rel, err := filepath.Rel(from, p)
+	rel, err := localComposePath(p, from)
 	if err != nil {
 		return p
 	}

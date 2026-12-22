@@ -49,6 +49,26 @@ func TestResolveDockerCLIRefusals(t *testing.T) {
 			t.Fatalf("err = %v, want the relative PATH refusal", err)
 		}
 	})
+	t.Run("a relative PATH entry with execerrdot disabled", func(t *testing.T) {
+		work := t.TempDir()
+		mkfile(t, filepath.Join(work, "rel", "docker"), []byte("#!/bin/sh\n"), 0o755)
+		t.Chdir(work)
+		t.Setenv("PATH", "rel")
+		t.Setenv("GODEBUG", "execerrdot=0")
+		if _, _, err := resolveDockerCLI(); err == nil || !strings.Contains(err.Error(), "relative PATH entry") {
+			t.Fatalf("err = %v, want the relative PATH refusal", err)
+		}
+	})
+	t.Run("a docker whose path disappears during resolution", func(t *testing.T) {
+		f := newDockerTrustFixture(t)
+		replaceScratchCall(t, &resolveDockerSymlinks, func(string) (string, error) {
+			return "", os.ErrNotExist
+		})
+		t.Setenv("PATH", f.bin)
+		if _, _, err := resolveDockerCLI(); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "can't be resolved") {
+			t.Fatalf("err = %v, want the path resolution failure", err)
+		}
+	})
 	t.Run("a docker that can't be opened", func(t *testing.T) {
 		skipIfRoot(t)
 		bin := t.TempDir()
@@ -132,6 +152,18 @@ func TestDockerLaunchPathFailures(t *testing.T) {
 	path, pinned, err := cm.dockerLaunchPath()
 	if err == nil || !pinned || path != "" {
 		t.Fatalf("dockerLaunchPath = %q, %v, %v, want a pinned failure", path, pinned, err)
+	}
+}
+
+func TestDockerLaunchPathVerificationFailure(t *testing.T) {
+	f := newDockerTrustFixture(t)
+	cm := f.manager(t)
+	replaceScratchCall(t, &openDockerForVerify, func(string) (*composeBinary, error) {
+		return nil, os.ErrNotExist
+	})
+	path, pinned, err := cm.dockerLaunchPath()
+	if path != "" || !pinned || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dockerLaunchPath = %q, %v, %v, want a pinned verification failure", path, pinned, err)
 	}
 }
 
@@ -234,6 +266,31 @@ func TestStackTouchedChainEdges(t *testing.T) {
 		lockDir(t, locked, 0o000)
 		if got := stackTouchedChain(stacks, filepath.Join(locked, "docker")); !strings.HasSuffix(got, filepath.Join("locked", "docker")) {
 			t.Errorf("chain = %q, want it to stop at the unsearchable component", got)
+		}
+	})
+	t.Run("the working directory disappears", func(t *testing.T) {
+		vanishedCwd(t)
+		if got := stackTouchedChain(stacks, "docker"); got != "docker" {
+			t.Errorf("chain = %q, want the unresolved path", got)
+		}
+	})
+	t.Run("a link disappears during the walk", func(t *testing.T) {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(base, "docker")
+		if err := os.Symlink(filepath.Join(base, "target"), link); err != nil {
+			t.Fatal(err)
+		}
+		replaceScratchCall(t, &readDockerTrustLink, func(path string) (string, error) {
+			if path == link {
+				return "", os.ErrNotExist
+			}
+			return os.Readlink(path)
+		})
+		if got := stackTouchedChain(stacks, link); got != link {
+			t.Errorf("chain = %q, want it to stop at %q", got, link)
 		}
 	})
 	t.Run("a link loop", func(t *testing.T) {

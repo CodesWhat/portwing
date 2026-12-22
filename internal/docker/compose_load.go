@@ -47,6 +47,8 @@ const (
 // process instead.
 var confinedGuard = (*ComposeManager).guardConfined
 
+var marshalComposeLoadRequest = func(req ComposeLoadRequest) ([]byte, error) { return json.Marshal(req) }
+
 // ComposeLoadRequest is the JSON `portwing compose-load` reads from stdin: what
 // the guard needs besides the process environment, which the loader gets as its
 // own. Everything the loader can't look up without opening the stacks directory
@@ -149,10 +151,11 @@ func (cm *ComposeManager) guardPlan(ctx context.Context, req ComposeRequest, env
 // apply once the files are known.
 func (cm *ComposeManager) guardConfined(ctx context.Context, req ComposeRequest, env []string, stack *os.File, _ composeNameFor) (*composePlan, error) {
 	stackDir := effectiveStackDir(req)
-	stackAbs, err := cm.resolveStackRoot(stackDir)
+	stacksAbs, stackRel, err := cm.resolveStackRootRelative(stackDir)
 	if err != nil {
 		return nil, refuse("the stack directory is not valid")
 	}
+	stackAbs := filepath.Join(stacksAbs, stackRel)
 	root := evalSymlinksOrSelf(stackAbs)
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		return nil, refuse("the stack directory does not exist")
@@ -161,10 +164,6 @@ func (cm *ComposeManager) guardConfined(ctx context.Context, req ComposeRequest,
 		return nil, refuse("the Compose sandbox needs the pinned stack directory")
 	}
 
-	stacksAbs, err := filepath.Abs(cm.stacksDir)
-	if err != nil {
-		return nil, refuse("the stack directory is not valid")
-	}
 	lreq := ComposeLoadRequest{StacksDir: stacksAbs, StackDir: stackDir}
 	if !req.ClearEnvFile {
 		if p, err := cm.statRootedEnvFile(stackDir); err == nil {
@@ -346,25 +345,20 @@ func (cm *ComposeManager) runComposeLoad(ctx context.Context, lreq ComposeLoadRe
 	if err != nil {
 		return nil, fmt.Errorf("building the compose loader policy: %w", err)
 	}
-	policy, err := json.Marshal(pol)
+	policy, err := marshalSandboxPolicy(pol)
 	if err != nil {
 		return nil, fmt.Errorf("encoding the compose loader policy: %w", err)
 	}
-	request, err := json.Marshal(lreq)
+	request, err := marshalComposeLoadRequest(lreq)
 	if err != nil {
 		return nil, fmt.Errorf("encoding the compose loader request: %w", err)
 	}
-	r, w, err := os.Pipe()
+	r, w, err := openSandboxPolicyPipe()
 	if err != nil {
 		return nil, fmt.Errorf("opening the compose loader policy pipe: %w", err)
 	}
 	defer func() { _ = r.Close() }()
-	go func() {
-		if _, werr := w.Write(policy); werr != nil {
-			slog.Debug("compose loader policy write failed", "error", applog.Sanitize(werr.Error()))
-		}
-		_ = w.Close()
-	}()
+	go writeComposeSandboxPolicy(w, policy)
 
 	self := cm.sandbox.self
 	cmd := exec.CommandContext(ctx, self, "compose-exec", "--", self, "compose-load") // #nosec G204 -- the agent's own resolved executable.
