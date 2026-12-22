@@ -86,6 +86,50 @@ test.describe("home on desktop", () => {
   });
 });
 
+test("the Native tab links the package and bundle used by each verification command", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const nativeTab = page.getByRole("tab", { name: "Native" });
+  const panel = page.getByRole("tabpanel", { name: "Native" });
+  await expect(async () => {
+    await nativeTab.click();
+    await expect(panel).toBeVisible({ timeout: 500 });
+  }).toPass();
+
+  const commands = panel.locator("pre code");
+  const releaseRoot = "https://github.com/CodesWhat/portwing/releases/download";
+  for (const format of ["deb", "rpm"]) {
+    const link = panel.getByRole("link", { name: `.${format} package` });
+    const bundle = panel.getByRole("link", {
+      name: `.${format} signature bundle`,
+    });
+    await expect(link).toBeVisible();
+    await expect(bundle).toBeVisible();
+
+    const verifiedAsset = (await commands.textContent())?.match(
+      new RegExp(
+        `--bundle=(portwing_(\\d+\\.\\d+\\.\\d+)_linux_amd64\\.${format})\\.bundle \\1\\s`,
+      ),
+    );
+    expect(verifiedAsset, `verification command for .${format}`).not.toBeNull();
+    const [, filename, release] = verifiedAsset ?? [];
+    await expect(link).toHaveAttribute("href", `${releaseRoot}/v${release}/${filename}`);
+    await expect(bundle).toHaveAttribute("href", `${releaseRoot}/v${release}/${filename}.bundle`);
+
+    for (const download of [link, bundle]) {
+      expect(
+        await download.evaluate((element) => {
+          const code = element.closest('[role="tabpanel"]')?.querySelector("pre code");
+          return Boolean(
+            code && element.compareDocumentPosition(code) & Node.DOCUMENT_POSITION_FOLLOWING,
+          );
+        }),
+      ).toBe(true);
+    }
+  }
+});
+
 test.describe("home with reduced motion", () => {
   test.use({ reducedMotion: "reduce" });
 
