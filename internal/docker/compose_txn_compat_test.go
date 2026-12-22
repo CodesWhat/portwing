@@ -317,3 +317,91 @@ func TestRecoveryPutsBackTheNewestOfSeveralEntriesOfOneChange(t *testing.T) {
 	}
 	requireKept(t, state, logs, "nothing restored")
 }
+
+func TestDisplacedRecoveryKeepsPendingOnLookupFailures(t *testing.T) {
+	root := t.TempDir()
+	pin, err := os.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pin.Close() })
+	const aside = compatDisplacedPrefix + "op-0"
+	writeTestFile(t, filepath.Join(root, aside), "saved", 0o600)
+	writeTestFile(t, filepath.Join(root, "blocked"), "regular file", 0o600)
+	for _, c := range []stackChange{
+		{Rel: "blocked/file", Backup: "backup", Restore: "blocked/tmp"},
+		{Rel: "file", Backup: "backup", Restore: "blocked/tmp"},
+		{Rel: strings.Repeat("a", 400), Backup: "backup", Restore: "blocked"},
+	} {
+		j := txnJournal{Backed: 1, Changes: []stackChange{c}}
+		if putBackStranded(pin, "op", &j) {
+			t.Fatalf("finished recovery despite failed lookup of %+v", c)
+		}
+	}
+	if putBackIfAbsent(pin, "blocked", aside, "file") || putBackIfAbsent(pin, ".", "missing", "file") {
+		t.Fatal("reported success after losing the parent or source")
+	}
+	if got, err := os.ReadFile(filepath.Join(root, aside)); err != nil || string(got) != "saved" {
+		t.Fatalf("displaced copy = %q, %v", got, err)
+	}
+	if _, err := opDirHasKeptCopies(filepath.Join(root, "blocked")); err == nil {
+		t.Fatal("treated unreadable kept copies as absent")
+	}
+	if err := pin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listDisplacedNames(pin, "op", "."); err == nil {
+		t.Fatal("listed a closed stack")
+	}
+}
+
+func TestDisplacedRecoveryRespectsMissingRestoreAndNewFiles(t *testing.T) {
+	root := t.TempDir()
+	pin, err := os.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pin.Close() }()
+	for _, path := range []string{"missing/tmp", "tmp"} {
+		if gone, err := restoreTempAbsent(pin, stackChange{Restore: path}); err != nil || !gone {
+			t.Fatalf("%s absent = %t, %v", path, gone, err)
+		}
+	}
+	const aside = compatDisplacedPrefix + "op-0"
+	writeTestFile(t, filepath.Join(root, aside), "old", 0o600)
+	writeTestFile(t, filepath.Join(root, "live"), "new", 0o600)
+	ref, err := walkDir(pin, ".", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ref.close()
+	if err := putBackDisplaced(ref, aside, "live"); err != nil {
+		t.Fatal(err)
+	}
+	if !putBackIfAbsent(pin, ".", aside, "live") {
+		t.Fatal("existing save blocked recovery")
+	}
+	j := txnJournal{Backed: 1, Changes: []stackChange{{Rel: "absent"}}}
+	if !putBackStranded(pin, "op", &j) {
+		t.Fatal("no backup to recover")
+	}
+	for name, want := range map[string]string{aside: "old", "live": "new"} {
+		if got, err := os.ReadFile(filepath.Join(root, name)); err != nil || string(got) != want {
+			t.Fatalf("%s = %q, %v", name, got, err)
+		}
+	}
+}
+
+func TestClosedStackDescriptorCannotBeDuplicated(t *testing.T) {
+	pin, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if dup, err := dupFile(pin); err == nil {
+		_ = dup.Close()
+		t.Fatal("duplicated a closed stack descriptor")
+	}
+}

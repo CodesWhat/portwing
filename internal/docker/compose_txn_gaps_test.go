@@ -491,8 +491,9 @@ func TestArmRefusesWhenADurabilityStepFails(t *testing.T) {
 		}
 		gapsNoSync(t)
 		txn.rollback()
-		if _, err := os.Lstat(filepath.Join(stacks, "fresh")); !errors.Is(err, fs.ErrNotExist) {
-			t.Fatalf("the stack directory the transaction made is still there: %v", err)
+		entries, err := os.ReadDir(filepath.Join(stacks, "fresh"))
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("rollback should keep the stack directory empty, got %v, %v", entries, err)
 		}
 	})
 
@@ -1228,60 +1229,6 @@ func TestPinBelowRefusals(t *testing.T) {
 	if _, err := pinBelow(stacks, "missing"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a missing component: %v", err)
 	}
-}
-
-func TestRemoveOwnedDirEdges(t *testing.T) {
-	stacks, _ := journalFixture(t)
-	id := &dirID{Dev: 1, Ino: 2}
-
-	if err := removeOwnedDir(stacks, "gone/x", id); err != nil {
-		t.Fatalf("a parent that is gone: %v", err)
-	}
-	if err := removeOwnedDir(filepath.Join(gapsBlocker(t), "stacks"), "x", id); err == nil {
-		t.Fatal("removed below a stacks directory that can't be resolved")
-	}
-	if err := removeOwnedDir(stacks, "nope", id); err != nil {
-		t.Fatalf("a directory that is gone: %v", err)
-	}
-
-	t.Run("the directory vanishes before it is removed", func(t *testing.T) {
-		own := filepath.Join(stacks, "vanishing")
-		if err := os.Mkdir(own, 0o750); err != nil {
-			t.Fatal(err)
-		}
-		info, err := os.Stat(own)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, _ := dirIDOf(info)
-		orig := ownedDirBeforeRemove
-		ownedDirBeforeRemove = func() { _ = os.Remove(own) }
-		t.Cleanup(func() { ownedDirBeforeRemove = orig })
-		if err := removeOwnedDir(stacks, "vanishing", &got); err != nil {
-			t.Fatal(err)
-		}
-	})
-
-	t.Run("the directory can't be unlinked", func(t *testing.T) {
-		gapsSkipAsRoot(t)
-		parent := filepath.Join(stacks, "parent")
-		own := filepath.Join(parent, "own")
-		if err := os.MkdirAll(own, 0o750); err != nil {
-			t.Fatal(err)
-		}
-		info, err := os.Stat(own)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, _ := dirIDOf(info)
-		if err := os.Chmod(parent, 0o500); err != nil { // #nosec G302 -- the test needs a directory mode that denies access.
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(parent, 0o750) }) // #nosec G302 -- the test needs a directory mode that denies access.
-		if err := removeOwnedDir(stacks, "parent/own", &got); err == nil {
-			t.Fatal("removed a directory out of one that can't be written")
-		}
-	})
 }
 
 // An unsynced directory is found by any spelling the stack lock treats as the

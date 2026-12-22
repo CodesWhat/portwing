@@ -337,9 +337,7 @@ func TestRollbackCleanupDoesNotFollowAnInteriorLink(t *testing.T) {
 	}
 }
 
-// K4: a stack directory is removed by a rollback only when it is the one the
-// transaction created.
-func TestOwnCreatedDirectoryIsRemovedOnlyWhenItsIdentityWasRecorded(t *testing.T) {
+func TestRollbackLeavesTheStackDirectoryInPlace(t *testing.T) {
 	// crash runs a request that creates the stack "fresh" and panics at the
 	// named step.
 	crash := func(t *testing.T, step string) (stacks, state string) {
@@ -390,17 +388,26 @@ func TestOwnCreatedDirectoryIsRemovedOnlyWhenItsIdentityWasRecorded(t *testing.T
 		}
 	})
 
-	t.Run("the directory it created is removed", func(t *testing.T) {
+	t.Run("the directory it created is ready for a retry", func(t *testing.T) {
 		stacks, state := crash(t, "pinned")
-		if _, err := os.Stat(filepath.Join(stacks, "fresh")); err != nil {
+		fresh := filepath.Join(stacks, "fresh")
+		if _, err := os.Stat(fresh); err != nil {
 			t.Fatal(err)
 		}
-		journalManager(stacks, state)
-		if _, err := os.Stat(filepath.Join(stacks, "fresh")); !errors.Is(err, fs.ErrNotExist) {
-			t.Fatalf("the created directory is still there: %v", err)
+		cm := journalManager(stacks, state)
+		entries, err := os.ReadDir(fresh)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("rollback should keep the stack directory empty, got %v, %v", entries, err)
 		}
 		if len(opDirs(t, state)) != 0 {
 			t.Fatalf("op dirs = %v", opDirs(t, state))
+		}
+		const next = "services: {}\n"
+		if err := cm.writeStackFiles(ComposeRequest{StackName: "fresh", Files: map[string]string{"compose.yaml": next}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := readText(t, filepath.Join(fresh, "compose.yaml")); got != next {
+			t.Fatalf("retried compose.yaml = %q, want %q", got, next)
 		}
 	})
 

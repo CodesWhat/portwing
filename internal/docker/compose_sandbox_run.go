@@ -249,14 +249,10 @@ type composeLaunch struct {
 	docker *composeBinaryID
 	// beforeStart runs after every check that can refuse the launch, right
 	// before the process starts, and refuses the launch with its error. started
-	// runs once Compose is known to be running: after the start on the direct
-	// path, and under the sandbox once the launcher's status descriptor reads
-	// end of file, which is its exec of Compose having gone through. The
-	// launcher having started proves nothing about that. started doesn't run
-	// when the launcher reported a failure, when the run was cancelled before
-	// the confirmation, or when the launcher died without a word (a kill before
-	// its exec closes the descriptor the same way the exec does). ctx is the
-	// request's, for that cancellation check.
+	// runs after a direct start or after a clean EOF on the sandbox launcher's
+	// status pipe. That EOF can also mean abrupt launcher death before exec.
+	// A setup failure reported on the pipe or cancellation before confirmation
+	// keeps started from running. ctx is the request's cancellation context.
 	beforeStart func() error
 	started     func()
 	ctx         context.Context
@@ -376,8 +372,8 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 	// data is written or the read end closes.
 	go writeComposeSandboxPolicy(w, data)
 	// The launcher reports a setup or exec failure on a status pipe. Its write
-	// end is marked close-on-exec by the launcher, so end of file with nothing
-	// written means the exec of Compose went through.
+	// end is marked close-on-exec by the launcher. A clean EOF is the
+	// launch signal, although abrupt launcher death also closes the pipe.
 	sr, sw, err := os.Pipe()
 	if err != nil {
 		return fmt.Errorf("opening the Compose sandbox status pipe: %w", err)
@@ -472,9 +468,9 @@ func (l composeLaunch) ctxErr() error {
 }
 
 // readLauncherStatus reads the status pipe to its end, and confirms the launch
-// on a clean end of file: nothing written, the exec went through, and the run
-// not cancelled meanwhile. It runs the launch's started hook then. runCompose
-// waits for the result before it returns, so what the hook changes is the
+// on a clean end of file when the run has not been cancelled, then runs the
+// launch's started hook. runCompose waits for the result before it returns,
+// so what the hook changes is the
 // caller's again by then.
 func readLauncherStatus(sr *os.File, l composeLaunch, out chan<- launcherStatus) {
 	data, err := io.ReadAll(io.LimitReader(sr, 4<<10))
@@ -495,7 +491,11 @@ func launcherMessage(data []byte, err error) string {
 		if _, rest, ok := strings.Cut(line, " "); ok {
 			line = rest
 		}
-		return applog.Sanitize(line)
+		msg := applog.Sanitize(line)
+		if strings.TrimSpace(msg) == "" {
+			return "its status pipe contained an empty failure message"
+		}
+		return msg
 	}
 	if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
 		return "its status pipe could not be read: " + err.Error()

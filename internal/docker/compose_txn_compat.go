@@ -73,11 +73,11 @@ func putBackDisplaced(dir dirRef, aside, name string) error {
 	if !compatNoHardLinks(err) {
 		return err
 	}
-	var st unix.Stat_t
-	if unix.Fstatat(dir.fd, name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil {
+	err = renameDisplacedNoReplace(dir.fd, aside, name)
+	if errors.Is(err, unix.EEXIST) {
 		return nil
 	}
-	return unix.Renameat(dir.fd, aside, dir.fd, name)
+	return err
 }
 
 // listDisplacedNames returns the names in dirRel that are displaced entries of

@@ -387,6 +387,8 @@ func checkRetainedOverlap(retained, stacksDir string) error {
 	return checkDirOverlap("retained", retained, stacksDir)
 }
 
+var errTxnDirOverlap = errors.New("overlap")
+
 func checkDirOverlap(label, dir, stacksDir string) error {
 	if stacksDir == "" {
 		return nil
@@ -400,7 +402,7 @@ func checkDirOverlap(label, dir, stacksDir string) error {
 		return fmt.Errorf("resolving the stacks directory: %w", err)
 	}
 	if pathWithin(stacks, resolved) || pathWithin(resolved, stacks) {
-		return fmt.Errorf("the %s directory %s and STACKS_DIR %s overlap", label, resolved, stacks)
+		return fmt.Errorf("the %s directory %s and STACKS_DIR %s %w", label, resolved, stacks, errTxnDirOverlap)
 	}
 	return nil
 }
@@ -774,8 +776,13 @@ func (t *stackTxn) encodeJournal(state string) ([]byte, error) {
 // the rename happened, so a caller can tell a failure that left the old file
 // from one that may have left the new.
 func writeFileDurably(path string, data []byte, mode os.FileMode) (renamed bool, err error) {
+	dir, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = dir.Close() }()
 	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	f, err := dir.OpenFile(filepath.Base(tmp), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 	if err != nil {
 		return false, err
 	}
@@ -1094,9 +1101,14 @@ func (t *stackTxn) saveBackup(c *stackChange) (err error) {
 	if st, ok := info.Sys().(*syscall.Stat_t); ok {
 		c.HasOwner, c.UID, c.GID = true, st.Uid, st.Gid
 	}
+	dir, err := os.OpenRoot(t.opDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
 	final := filepath.Join(t.opDir, c.Backup)
 	tmp := final + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	out, err := dir.OpenFile(c.Backup+".tmp", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -1538,8 +1550,9 @@ func (t *stackTxn) finish() {
 // it, stops the undo and leaves the journal in place.
 //
 // verify is set for recovery, which may run long after the update: the stack
-// is then decided as a whole, see planRecovery. A live rollback runs under the stack
-// lock right after the update, so it undoes every change.
+// is then decided as a whole, see planRecovery. The stack lock only serializes
+// Portwing operations. A save by an external writer after inspection can still
+// be overwritten by the restore. A live rollback undoes every change.
 func undoTxn(pin *os.File, opDir string, j *txnJournal, verify bool) bool {
 	ok, _ := undoTxnKeep(pin, opDir, j, verify)
 	return ok
@@ -1613,11 +1626,8 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool) (ok, ke
 	if !ok {
 		return false, false
 	}
-	if j.OwnCreated {
-		if err := removeOwnedDir(j.StacksDir, j.Own, j.OwnID); err != nil {
-			slog.Warn("a compose stack directory the transaction created was left in place", "dir", applog.Sanitize(j.Own), "error", applog.Sanitize(err.Error()))
-		}
-	}
+	// Leave a stack directory that rollback emptied. Unlinking it by name
+	// could remove a different directory installed by another writer.
 	if err := syncAffected(j.StacksDir, pin, j, true); err != nil {
 		slog.Error("syncing a rolled back compose stack failed", "error", applog.Sanitize(err.Error()))
 		return false, false
@@ -2357,7 +2367,7 @@ func (cm *ComposeManager) scanTxns() bool {
 	}()
 	if err := checkTxnOverlap(cm.txnDir, cm.stacksDir); err != nil {
 		slog.Error("compose transaction directory is not scanned", "dir", applog.Sanitize(cm.txnDir), "error", applog.Sanitize(err.Error()))
-		return true
+		return errors.Is(err, errTxnDirOverlap)
 	}
 	if err := checkRetainedOverlap(cm.retainedDir(), cm.stacksDir); err != nil {
 		slog.Error("retained compose transactions are not reconciled", "dir", applog.Sanitize(cm.retainedDir()), "error", applog.Sanitize(err.Error()))

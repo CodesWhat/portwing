@@ -1129,3 +1129,22 @@ func TestComposeLauncherFilesMatchPolicyNumbering(t *testing.T) {
 		t.Errorf("the policy the agent builds is rejected by its own validation: %v", err)
 	}
 }
+
+func TestLauncherStatusRejectsBlankFailureMessage(t *testing.T) {
+	sr, sw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sr.Close(); _ = sw.Close() })
+	if _, err := sw.WriteString("\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan launcherStatus, 1)
+	readLauncherStatus(sr, composeLaunch{started: func() { t.Error("a malformed failure record confirmed the launch") }}, out)
+	if res := <-out; res.confirmed || res.message != "its status pipe contained an empty failure message" {
+		t.Fatalf("status = %+v, want a failure message", res)
+	}
+}

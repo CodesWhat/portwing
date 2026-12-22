@@ -425,6 +425,60 @@ func TestIncompleteStartupScanBlocksAdmissionUntilItCompletes(t *testing.T) {
 	}
 }
 
+func TestWriteFileDurablyRefusesAnExternalTempLink(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "untouched")
+	writeTestFile(t, target, "untouched", 0o600)
+	path := filepath.Join(t.TempDir(), txnJournalName)
+	if err := os.Symlink(target, path+".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if renamed, err := writeFileDurably(path, []byte("journal"), 0o600); err == nil || renamed {
+		t.Fatalf("renamed = %v, err = %v, want the escaped temp file refused", renamed, err)
+	}
+	if got := readText(t, target); got != "untouched" {
+		t.Fatalf("temp link target was changed to %q", got)
+	}
+}
+
+func TestUnresolvedTransactionDirectoryBlocksAdmissionUntilItRecovers(t *testing.T) {
+	stacks, state := journalFixture(t)
+	before := txnTreeSnapshot(t, stacks)
+	crashMidApply(t, stacks, state)
+
+	txnDir := filepath.Join(state, composeTxnDirName)
+	saved := txnDir + ".saved"
+	if err := os.Rename(txnDir, saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(txnDir+".missing", txnDir); err != nil {
+		t.Fatal(err)
+	}
+	cm := journalManager(stacks, state)
+	key := pwKey(t, cm, "sibling")
+	if unlock, err := cm.lockStackAdmitted(t.Context(), key); !errors.Is(err, errTxnScanIncomplete) {
+		if err == nil {
+			unlock()
+		}
+		t.Fatalf("admission while transaction directory cannot be resolved = %v", err)
+	}
+
+	if err := os.Remove(txnDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(saved, txnDir); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := cm.lockStackAdmitted(t.Context(), key)
+	if err != nil {
+		t.Fatalf("admission after transaction directory was restored: %v", err)
+	}
+	unlock()
+	requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
+	if dirs := opDirs(t, state); len(dirs) != 0 {
+		t.Fatalf("unfinished operation directories: %v", dirs)
+	}
+}
+
 // L7: a missing stack's journal is kept whenever an armed change has a backup,
 // whatever the journal says about who made the directory.
 func TestMissingStackKeepsTheJournalWhenAnArmedChangeHasABackup(t *testing.T) {
@@ -595,29 +649,6 @@ func TestClearedEnvFileJoinsTheFileVersusDirectoryCheck(t *testing.T) {
 	req.ClearEnvFile = false
 	if _, err := cm.prepareStackWrites(req); err != nil {
 		t.Fatalf("without the clear the same upload is fine: %v", err)
-	}
-}
-
-// L12: a directory swapped in after the last identity check is not removed.
-func TestOwnedDirectorySwappedBeforeItsRemovalIsLeftInPlace(t *testing.T) {
-	stacks, state := journalFixture(t)
-	crashFreshStack(t, stacks, state, "pinned")
-	fresh := filepath.Join(stacks, "fresh")
-
-	orig := ownedDirBeforeRemove
-	ownedDirBeforeRemove = func() {
-		if err := os.Rename(fresh, fresh+".moved"); err != nil {
-			t.Error(err)
-		}
-		if err := os.Mkdir(fresh, 0o750); err != nil {
-			t.Error(err)
-		}
-	}
-	t.Cleanup(func() { ownedDirBeforeRemove = orig })
-	journalManager(stacks, state)
-
-	if _, err := os.Stat(fresh); err != nil {
-		t.Fatalf("the directory swapped in during the removal was removed: %v", err)
 	}
 }
 

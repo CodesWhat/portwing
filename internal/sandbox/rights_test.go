@@ -248,7 +248,7 @@ func TestPolicyValidateRejectsOverlappingDescriptors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := tt.p.validate()
+			err := tt.p.Validate()
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("validate() = %v, want an error containing %q", err, tt.want)
 			}

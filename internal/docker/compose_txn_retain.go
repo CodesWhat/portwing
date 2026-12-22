@@ -338,6 +338,7 @@ func removeRetained(retained, name string) error {
 	}
 	if err := syncRetrying(retained); err != nil {
 		slog.Warn("a retained compose transaction was renamed for removal but the rename could not be made durable", "op", name, "error", applog.Sanitize(err.Error()))
+		return nil
 	}
 	if err := txnRemoveAll(pruning); err != nil {
 		slog.Error("could not finish removing an old retained compose transaction, the next pass will", "op", name, "error", applog.Sanitize(err.Error()))
@@ -350,6 +351,10 @@ func removeRetained(retained, name string) error {
 // directory with the exact name is touched, and no link is followed. The
 // caller holds the lock. A failure only logs, and the next pass tries again.
 func sweepPruned(retained string) {
+	info, err := os.Lstat(retained)
+	if err != nil || !info.IsDir() {
+		return
+	}
 	entries, err := os.ReadDir(retained)
 	if err != nil {
 		return
@@ -362,6 +367,10 @@ func sweepPruned(retained string) {
 		path := filepath.Join(retained, e.Name())
 		if info, err := os.Lstat(path); err != nil || !info.IsDir() {
 			continue
+		}
+		if err := syncRetrying(retained); err != nil {
+			slog.Warn("could not make the retained compose transaction's pruning rename durable", "op", rest, "error", applog.Sanitize(err.Error()))
+			return
 		}
 		if err := txnRemoveAll(path); err != nil {
 			slog.Error("could not finish removing a retained compose transaction", "op", rest, "error", applog.Sanitize(err.Error()))

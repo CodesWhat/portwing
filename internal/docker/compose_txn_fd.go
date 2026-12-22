@@ -172,69 +172,6 @@ func pinBelow(stacksDir, rel string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), filepath.Join(base, rel)), nil // #nosec G115 -- a descriptor is not negative here.
 }
 
-// ownedDirBeforeRemove runs between the last identity check of removeOwnedDir
-// and the removal, a variable so tests can swap the directory in that window.
-var ownedDirBeforeRemove = func() {}
-
-// removeOwnedDir removes the stack directory a transaction created, only when
-// the directory at that path is the one whose identity the journal recorded,
-// and only if it is empty. It goes through a pinned parent and removes
-// directories only, so a file or another directory placed at the path since is
-// never touched. A directory whose identity was never recorded (the crash came
-// before it was) is left in place.
-//
-// The directory is held open through the removal, and the entry that
-// unlinkat is about to remove is checked against the recorded identity once
-// more right before it: unlinkat names the entry, not the descriptor, so a
-// directory swapped in after that check can't be told from ours. When the
-// identity can't be held through the removal the empty directory stays.
-func removeOwnedDir(stacksDir, own string, id *dirID) error {
-	if id == nil {
-		return nil
-	}
-	parent, err := pinBelow(stacksDir, filepath.Dir(own))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer func() { _ = parent.Close() }()
-	pfd := int(parent.Fd()) // #nosec G115 -- a descriptor fits an int.
-	name := filepath.Base(own)
-	fd, err := unix.Openat(pfd, name, pinOpenFlags, 0)
-	if errors.Is(err, unix.ENOENT) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("opening %q: %w", own, err)
-	}
-	held := os.NewFile(uintptr(fd), own) // #nosec G115 -- a descriptor is not negative here.
-	defer func() { _ = held.Close() }()
-	info, err := held.Stat()
-	if err != nil {
-		return err
-	}
-	if got, ok := dirIDOf(info); !ok || got != *id {
-		return fmt.Errorf("%q is not the directory the transaction created", own)
-	}
-	ownedDirBeforeRemove()
-	var st unix.Stat_t
-	if err := unix.Fstatat(pfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		if errors.Is(err, unix.ENOENT) {
-			return nil
-		}
-		return err
-	}
-	if now := (dirID{Dev: uint64(st.Dev), Ino: uint64(st.Ino)}); now != *id { // #nosec G115 -- identities are only compared.
-		return fmt.Errorf("%q was replaced while it was being removed, left in place", own)
-	}
-	if err := unix.Unlinkat(pfd, name, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ENOTEMPTY) && !errors.Is(err, unix.EEXIST) {
-		return err
-	}
-	return nil
-}
-
 // dupFile returns a second descriptor on f's open file, which stays usable
 // after f is closed.
 func dupFile(f *os.File) (*os.File, error) {

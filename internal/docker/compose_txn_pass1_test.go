@@ -462,7 +462,7 @@ func TestRunComposeHooksAroundTheStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	marker := filepath.Join(t.TempDir(), "ran")
+	marker := filepath.Join(t.TempDir(), "ran successfully")
 
 	t.Run("a refusing hook starts nothing", func(t *testing.T) {
 		started := false
@@ -515,5 +515,5 @@ func TestRunComposeHooksAroundTheStart(t *testing.T) {
 func newTouchCmd(t *testing.T, marker string) *exec.Cmd {
 	t.Helper()
 	_ = os.Remove(marker)
-	return exec.CommandContext(t.Context(), "/bin/sh", "-c", "touch "+marker)
+	return exec.CommandContext(t.Context(), "/bin/sh", "-c", `touch "$1"`, "sh", marker)
 }
