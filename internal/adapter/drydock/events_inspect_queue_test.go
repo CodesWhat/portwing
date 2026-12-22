@@ -354,3 +354,55 @@ func TestDrainEventsStopsAdmissionAndWaitsForDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDrainEventsWakesBlockedSender(t *testing.T) {
+	t.Parallel()
+	client, _, release := newGatedInspectDaemon(t)
+	defer release()
+	a := NewAdapter(client, "test-agent", AgentInfo{})
+	rec := &recorder{}
+	a.dispatchEvent(t.Context(), dieAt(0), rec.after)
+	for i := 1; i < maxQueuedEvents; i++ {
+		a.dispatchEvent(t.Context(), containerEvent("stop", fmt.Sprintf("n%d", i), nil), rec.after)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.dispatchEvent(t.Context(), dieAt(maxQueuedEvents), rec.after)
+	}()
+	waitFor(t, "sender blocked on full queue", func() bool {
+		a.pipe.mu.Lock()
+		defer a.pipe.mu.Unlock()
+		return a.pipe.room != nil
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := a.DrainEvents(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("blocked drain returned %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("sender still waiting after shutdown")
+	}
+	release()
+	wait, finish := context.WithTimeout(t.Context(), 5*time.Second)
+	defer finish()
+	if err := a.DrainEvents(wait); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(rec.snapshot()); got != maxQueuedEvents {
+		t.Fatalf("delivered %d events, want %d", got, maxQueuedEvents)
+	}
+}
+
+func TestEventWithoutInspectClient(t *testing.T) {
+	t.Parallel()
+	a := NewAdapter(nil, "test-agent", AgentInfo{})
+	if got := a.inspectedExitCode(t.Context(), dieAt(0)); got != nil {
+		t.Fatalf("unexpected exit code %d", *got)
+	}
+	if _, ok := a.recordEvent(t.Context(), docker.DockerEvent{}); ok {
+		t.Fatal("recorded empty event")
+	}
+}

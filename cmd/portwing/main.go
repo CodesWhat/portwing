@@ -129,13 +129,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	stop := func() {
 		slog.Info("shutting down...")
-		if drainer, ok := a.(interface{ DrainEvents(context.Context) error }); ok {
-			// Allow one full three-second inspect plus time for dispatch.
-			drainCtx, finish := context.WithTimeout(ctx, 4*time.Second)
-			defer finish()
-			if err := drainer.DrainEvents(drainCtx); err != nil {
-				slog.Warn("container events still pending at shutdown", "error", err)
-			}
+		if drainer, ok := a.(eventDrainer); ok {
+			drainBeforeShutdown(ctx, drainer)
 		}
 		cancel()
 	}
@@ -237,6 +232,17 @@ func printUsage(w io.Writer) {
 func logDisabledCapabilities(cfg *config.Config) {
 	if disabled := cfg.DisabledCapabilities(); len(disabled) > 0 {
 		slog.Info("capabilities disabled by configuration", "disabled", strings.Join(disabled, ","))
+	}
+}
+
+type eventDrainer interface{ DrainEvents(context.Context) error }
+
+func drainBeforeShutdown(ctx context.Context, drainer eventDrainer) {
+	// Allow one full three-second inspect plus time for dispatch.
+	drainCtx, finish := context.WithTimeout(ctx, 4*time.Second)
+	defer finish()
+	if err := drainer.DrainEvents(drainCtx); err != nil {
+		slog.Warn("container events still pending at shutdown", "error", err)
 	}
 }
 
