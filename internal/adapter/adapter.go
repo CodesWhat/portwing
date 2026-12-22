@@ -158,7 +158,8 @@ type Adapter interface {
 type ContainerEventAdapter interface {
 	// OnDockerEvent maps and forwards one Docker event. In edge mode sender is
 	// the live tunnel sender; in standard mode it is nil and the adapter uses
-	// its in-process transport. It must not block the caller.
+	// its in-process transport. A full queue may block the shared reader
+	// until space opens or ctx ends, delaying metrics for later events.
 	OnDockerEvent(ctx context.Context, sender MessageSender, event docker.DockerEvent)
 }
 
@@ -193,7 +194,8 @@ func DockerEventSubscriber(client *docker.Client) EventSubscribe {
 
 // RunContainerEvents subscribes once and calls handle for every event until ctx
 // is cancelled or the stream closes. It blocks; callers run it in a goroutine,
-// once per process.
+// once per process. Both modes count events here, so handler backpressure
+// also delays the next counter update.
 func RunContainerEvents(ctx context.Context, subscribe EventSubscribe, handle func(docker.DockerEvent)) {
 	if subscribe == nil || ctx.Err() != nil {
 		return

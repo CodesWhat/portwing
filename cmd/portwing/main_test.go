@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1110,5 +1111,20 @@ func TestVersionHonoursReleaseLinkerOverride(t *testing.T) {
 	}
 	if got, want := string(out), sentinel+"\n"; got != want {
 		t.Fatalf("version output = %q, want %q (the -X override did not take effect)", got, want)
+	}
+}
+
+type failedDrainer struct{}
+
+func (failedDrainer) DrainEvents(context.Context) error { return context.DeadlineExceeded }
+
+func TestDrainBeforeShutdownWarnsOnTimeout(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	defer slog.SetDefault(previous)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	drainBeforeShutdown(t.Context(), failedDrainer{})
+	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, context.DeadlineExceeded.Error()) {
+		t.Fatalf("missing drain timeout warning in %q", got)
 	}
 }
