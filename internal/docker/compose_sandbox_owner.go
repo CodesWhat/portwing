@@ -107,6 +107,11 @@ func readComposeOwner(root *os.Root, name string) (composeOwner, bool) {
 		return owner, false
 	}
 	defer func() { _ = f.Close() }()
+	return readComposeOwnerFile(f)
+}
+
+func readComposeOwnerFile(f *os.File) (composeOwner, bool) {
+	var owner composeOwner
 	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
 		return owner, false
 	}

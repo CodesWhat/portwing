@@ -745,6 +745,10 @@ func scratchOverlapsStacks(stacksDir string) error {
 	if hop := stackTouchedChain(stacksDir, scratchPath); hop != "" {
 		return fmt.Errorf("%w: the scratch root path %s passes through %s, which a stack can write; set TMPDIR to a directory outside %s", errScratchOverlap, scratchPath, hop, stacks)
 	}
+	return scratchBackingCheck(scratch, stacks)
+}
+
+func scratchBackingCheck(scratch, stacks string) error {
 	overlap, err := backingDirsOverlap(scratch, stacks)
 	if err != nil {
 		return fmt.Errorf("checking the Compose scratch root against the stacks directory: %w", err)
@@ -763,10 +767,14 @@ type dirIdentity struct{ dev, ino uint64 }
 // (path itself when it exists) and of every ancestor of it, and whether path
 // itself exists. path is absolute and already resolved.
 func existingChain(path string) (self *dirIdentity, chain []dirIdentity, err error) {
+	return existingChainWithStat(path, os.Stat)
+}
+
+func existingChainWithStat(path string, stat func(string) (os.FileInfo, error)) (self *dirIdentity, chain []dirIdentity, err error) {
 	cur := filepath.Clean(path)
 	exists := true
 	for {
-		st, serr := os.Stat(cur)
+		st, serr := stat(cur)
 		if serr == nil {
 			sys, ok := st.Sys().(*syscall.Stat_t)
 			if !ok {
