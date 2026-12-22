@@ -95,6 +95,25 @@ The cap comparisons in `compose.go` (logs tail), `compose_project.go` (name pref
 | --- | --- | --- |
 | buffer.go:13 | ARITHMETIC_BASE | `StreamBufferSize` const initializer. A test asserts it is 32 KiB |
 
+## sandbox
+
+Source: run 48957729154 (Linux, Landlock ABI 8, first measured run of
+`internal/sandbox`): 28 killed, 4 lived, 6 not covered. The three `Probe`
+survivors (`errno != 0 || int(r) < 1`) are killed by
+`TestProbeReadsTheKernelVersionResult`, which feeds the `landlockVersionSyscall`
+seam ENOSYS, EOPNOTSUPP, 0, 1, 2, 9, 1000 and a result that wraps negative.
+`sandbox_linux.go:55` (skipped-path report) is now the `reportSkipped` helper,
+killed by `TestReportSkipped`, and `closeInheritedFDs` is killed by
+`TestCloseInheritedFDsMarksEverythingFromThreeUp` and
+`TestCloseInheritedFDsFailsClosed` through the `closeRange` seam.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| rights.go:61 | CONDITIONALS_BOUNDARY | `abi > maxKnownABI` against `>=` in `handledAccessFS`. At `abi == maxKnownABI` the clamp assigns the value it already holds |
+| sandbox_linux.go:63 | CONDITIONALS_NEGATION | `closeInheritedFDs()` error check in `RestrictAndExecReport`. `TestRestrictAndExecReportsAndClosesBeforeExec` injects a `closeRange` failure and checks that exec never runs |
+| sandbox_linux.go:129 | CONDITIONALS_NEGATION | `landlock_restrict_self` `errno != 0` in `restrictThread`. `TestRestrictThreadKernelFailures` injects `EPERM` into `landlockRestrictSelf` and checks that the failure is returned |
+| pool buffer.go:13 | ARITHMETIC_BASE | Listed in the same run's report, but it is `internal/pool`'s `StreamBufferSize` initializer, already recorded in the pool section above |
+
 ## adapter
 
 | Location | Mutant | Why |

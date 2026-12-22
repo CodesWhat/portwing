@@ -136,7 +136,7 @@ func TestGuardHandlesLoadPreparationFailures(t *testing.T) {
 	})
 	t.Run("load preparation panic returns a generic refusal", func(t *testing.T) {
 		cm, _, _ := guardFixture(t, "services: {}\n", nil)
-		plan, err := cm.guardComposeInputs(t.Context(), guardReq(), cm.buildEnv(), func(string, []string) (string, error) {
+		plan, err := cm.guardComposeInputs(t.Context(), guardReq(), cm.buildEnv(), func([]string) (string, error) {
 			panic("private parser state")
 		})
 		if plan != nil || err == nil || err.Error() != "refusing compose input: the compose project could not be loaded" {
@@ -209,5 +209,39 @@ func TestGuardDotDotAtVolumeBoundary(t *testing.T) {
 	}
 	if dotDotAfterSymlink(volume+sep+".."+sep+"missing"+sep+".."+sep+"entry", lstat) || calls != 1 {
 		t.Fatalf("volume-boundary cancellation used %d metadata lookups, want 1", calls)
+	}
+}
+
+func TestConfinedGuardResolvesNestedIncludeEnvFromDeclaringDirectory(t *testing.T) {
+	const entry = "include:\n  - sub/entry.yaml\n"
+	const nested = "include:\n  - path: service.yaml\n    env_file: "
+	const service = "services:\n  app:\n    image: x\n"
+	for _, tc := range []struct {
+		name, envFile string
+		wantRefusal   bool
+	}{
+		{name: "stack root", envFile: "../vars.env"},
+		{name: "outside stack", envFile: "../../vars.env", wantRefusal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cm, stack, _ := guardFixture(t, entry, map[string]string{
+				"sub/entry.yaml":   nested + tc.envFile + "\n",
+				"sub/service.yaml": service,
+				"vars.env":         "A=1\n",
+			})
+			// Exercise the guard's own checks even when the fixture runs without
+			// Landlock and the loader can read the file next to the stack.
+			mkfile(t, filepath.Join(filepath.Dir(stack), "vars.env"), []byte("A=2\n"), 0o600)
+			plan, err := cm.guardLoad(t.Context(), "app", "", cm.buildEnv(), nil, true, func(*composeGuard, []string) (string, error) {
+				return "app", nil
+			})
+			if tc.wantRefusal {
+				if plan != nil || err == nil || !strings.Contains(err.Error(), "include.env_file") {
+					t.Fatalf("outside env_file got plan %v, error %v", plan, err)
+				}
+			} else if err != nil || plan == nil {
+				t.Fatalf("in-stack env_file got plan %v, error %v", plan, err)
+			}
+		})
 	}
 }

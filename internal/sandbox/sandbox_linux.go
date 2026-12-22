@@ -69,7 +69,7 @@ func RestrictAndExec(p Policy, argv0 string, argv, env []string) error {
 // from p, restricts that thread, then execs from it so the new program starts
 // inside the domain. Landlock doesn't revoke access through a descriptor that
 // is already open, so once the rules are in it closes p.ReadFDs and
-// p.ReadWriteFDs and marks every other descriptor above stderr close-on-exec; if that fails it returns
+// p.ReadWriteFDs (and p.ReadExecFDs) and marks every other descriptor above stderr close-on-exec; if that fails it returns
 // the error and never execs. It returns only on failure, and an error from the
 // exec itself leaves the thread restricted: the goroutine stays locked so the
 // runtime retires the thread instead of reusing it.
@@ -83,11 +83,10 @@ func RestrictAndExecReport(p Policy, argv0 string, argv, env []string, onSkipped
 		return err
 	}
 	reportSkipped(onSkipped, skipped)
-	for _, fd := range p.ReadFDs {
-		_ = unix.Close(fd)
-	}
-	for _, fd := range p.ReadWriteFDs {
-		_ = unix.Close(fd)
+	for _, fds := range [][]int{p.ReadExecFDs, p.ReadFDs, p.ReadWriteFDs} {
+		for _, fd := range fds {
+			_ = unix.Close(fd)
+		}
 	}
 	if err := closeInheritedFDs(); err != nil {
 		return err
@@ -151,7 +150,7 @@ func restrictThread(p Policy) (skipped []string, err error) {
 	for _, rule := range []struct {
 		grant grant
 		fds   []int
-	}{{grantRead, p.ReadFDs}, {grantReadWrite, p.ReadWriteFDs}} {
+	}{{grantReadExec, p.ReadExecFDs}, {grantRead, p.ReadFDs}, {grantReadWrite, p.ReadWriteFDs}} {
 		for _, fd := range rule.fds {
 			if err := addFDRule(rulesetFD, abi, rule.grant, fd); err != nil {
 				return nil, err

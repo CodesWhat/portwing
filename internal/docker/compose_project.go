@@ -239,16 +239,27 @@ func (cm *ComposeManager) projectNameFor(ctx context.Context, stackDir, projectD
 	return cm.projectNameGiven(ctx, stackDir, projectDir, declared)
 }
 
-// projectNameForFiles is projectNameFor for the compose files the input guard
-// validated, instead of the default discovery list. A read or parse failure is
-// a generic refusal: it never carries a YAML diagnostic, which could quote a
-// file the request has no business reading.
-func (cm *ComposeManager) projectNameForFiles(ctx context.Context, stackDir, projectDir string, files []string) (string, error) {
-	declared, err := declaresNameInFiles(cm.stacksDir, projectDir, files)
-	if err != nil {
-		return "", err
+// declaresName reads only the Compose files selected through the same open
+// stack directory used for metadata, including when that directory is pinned.
+func (g *composeGuard) declaresName(files []string) (bool, error) {
+	declared := false
+	for _, file := range files {
+		rel, err := g.relative(file)
+		if err != nil {
+			return false, refuse("a compose file could not be resolved to find the project name")
+		}
+		links := 0
+		rel, err = g.resolve(".", rel, false, &links)
+		if err != nil {
+			return false, refuse("a compose file could not be resolved to find the project name")
+		}
+		named, err := composeFileDeclaresName(g.stack, rel)
+		if err != nil {
+			return false, err
+		}
+		declared = declared || named
 	}
-	return cm.projectNameGiven(ctx, stackDir, projectDir, declared)
+	return declared, nil
 }
 
 // declaresNameInFiles reports whether any of the validated compose files sets
@@ -276,26 +287,35 @@ func declaresNameInFiles(stacksDir, projectDir string, files []string) (bool, er
 		return false, refuse("the stack directory could not be opened to find the project name")
 	}
 	defer func() { _ = stack.Close() }()
+	return declaresNameAtStackRoot(stack, projectDir, files)
+}
 
+func declaresNameAtStackRoot(stack *os.Root, projectDir string, files []string) (bool, error) {
 	declared := false
 	for _, file := range files {
 		rel, err := filepath.Rel(projectDir, evalSymlinksOrSelf(file))
 		if err != nil || !filepath.IsLocal(rel) {
 			return false, refuse("a compose file could not be resolved to find the project name")
 		}
-		data, err := readCappedFile(stack, rel, guardMaxFileBytes)
+		named, err := composeFileDeclaresName(stack, rel)
 		if err != nil {
-			return false, refuse("a compose file could not be read to find the project name")
+			return false, err
 		}
-		name, err := composeFileName(data)
-		if err != nil {
-			return false, refuse("a compose file could not be parsed to find the project name")
-		}
-		if name != "" {
-			declared = true
-		}
+		declared = declared || named
 	}
 	return declared, nil
+}
+
+func composeFileDeclaresName(stack *os.Root, rel string) (bool, error) {
+	data, err := readCappedFile(stack, rel, guardMaxFileBytes)
+	if err != nil {
+		return false, refuse("a compose file could not be read to find the project name")
+	}
+	name, err := composeFileName(data)
+	if err != nil {
+		return false, refuse("a compose file could not be parsed to find the project name")
+	}
+	return name != "", nil
 }
 
 // readCappedFile reads a regular file in full, refusing one over limit bytes

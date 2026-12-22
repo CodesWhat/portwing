@@ -46,6 +46,10 @@ type sandboxRig struct {
 
 func newSandboxRig(t *testing.T) *sandboxRig {
 	t.Helper()
+	// The fake launcher below stands in for the Compose run only: it can't load
+	// a project, so the guard runs in process here. compose_load_test.go fakes
+	// the loader itself.
+	useInProcessGuard(t)
 	r := &sandboxRig{stacks: t.TempDir(), rec: t.TempDir(), tmpBase: useTmpBase(t)}
 	mkStack(t, filepath.Join(r.stacks, "app"))
 	r.compose = filepath.Join(r.rec, "fake-compose")
@@ -62,6 +66,7 @@ func newSandboxRig(t *testing.T) *sandboxRig {
 		"printf '%s' \"${PORTWING_COMPOSE_EXEC_DEBUG-unset}\" > '"+r.rec+"/self-debug'\n"+
 		"printf '%s' \"$DOCKER_HOST\" > '"+r.rec+"/self-dockerhost'\n"+
 		"test -d /dev/fd/4 && echo yes > '"+r.rec+"/fd4-isdir'\n"+
+		"test -f /dev/fd/5 && echo yes > '"+r.rec+"/fd5-isfile'\n"+
 		"test -d \"$TMPDIR\" && echo yes > '"+r.rec+"/tmpdir-existed'\n"), 0o755)
 	// The fake launcher records the policy without executing Compose under Landlock.
 	inspect := elfInspect
@@ -365,8 +370,13 @@ func TestExecuteSandboxActiveRunsLauncher(t *testing.T) {
 	if isDir, _ := r.read(t, "fd4-isdir"); !strings.Contains(isDir, "yes") {
 		t.Error("descriptor 4 wasn't an open directory in the launcher")
 	}
-	if !slices.Contains(pol.ReadExec, resolved(t, r.compose)) {
-		t.Errorf("ReadExec = %v, want the compose binary", pol.ReadExec)
+	if isFile, _ := r.read(t, "fd5-isfile"); !strings.Contains(isFile, "yes") {
+		t.Error("descriptor 5 wasn't the approved executable in the launcher")
+	}
+	// The approved executables travel as descriptors the launcher builds its
+	// execute rules from, not as paths it opens again.
+	if slices.Contains(pol.ReadExec, resolved(t, r.compose)) || len(pol.ReadExecFDs) == 0 || pol.ReadExecFDs[0] != composeSandboxExecFDBase {
+		t.Errorf("ReadExec = %v, ReadExecFDs = %v, want the compose binary as descriptor %d", pol.ReadExec, pol.ReadExecFDs, composeSandboxExecFDBase)
 	}
 
 	if existed, _ := r.read(t, "tmpdir-existed"); !strings.Contains(existed, "yes") {
