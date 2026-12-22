@@ -28,10 +28,10 @@ const (
 
 // Seams for tests.
 var (
-	sandboxProbe          = sandbox.Probe
-	sandboxExecutable     = os.Executable
-	marshalSandboxPolicy  = func(p sandbox.Policy) ([]byte, error) { return json.Marshal(p) }
-	openSandboxPolicyPipe = os.Pipe
+	sandboxProbe           = sandbox.Probe
+	sandboxExecutable      = os.Executable
+	marshalSandboxPolicy   = func(p sandbox.Policy) ([]byte, error) { return json.Marshal(p) }
+	openComposeSandboxPipe = os.Pipe
 )
 
 // ComposeSandboxInfo is the Compose sandbox state reported in capabilities.
@@ -362,7 +362,7 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 	if err != nil {
 		return fmt.Errorf("encoding the Compose sandbox policy: %w", err)
 	}
-	r, w, err := openSandboxPolicyPipe()
+	r, w, err := openComposeSandboxPipe()
 	if err != nil {
 		return fmt.Errorf("opening the Compose sandbox policy pipe: %w", err)
 	}
@@ -374,7 +374,7 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 	// The launcher reports a setup or exec failure on a status pipe. Its write
 	// end is marked close-on-exec by the launcher. A clean EOF is the
 	// launch signal, although abrupt launcher death also closes the pipe.
-	sr, sw, err := os.Pipe()
+	sr, sw, err := openComposeSandboxPipe()
 	if err != nil {
 		return fmt.Errorf("opening the Compose sandbox status pipe: %w", err)
 	}

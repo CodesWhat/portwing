@@ -51,6 +51,33 @@ func TestStageNamedFileDescriptorFailures(t *testing.T) {
 	}
 }
 
+func TestClearEnvReportsInaccessibleStack(t *testing.T) {
+	gapsSkipAsRoot(t)
+	stacks, state := journalFixture(t)
+	cm := journalManager(stacks, state)
+	dir := filepath.Join(stacks, "app")
+	original, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, original.Mode().Perm()); err != nil {
+			t.Error(err)
+		}
+	})
+
+	var txn stackTxn
+	defer txn.rollback()
+	err = cm.updateStackTxn(ComposeRequest{StackName: "app", ClearEnvFile: true}, &txn)
+	var pathErr *os.PathError
+	if !errors.Is(err, fs.ErrPermission) || !errors.As(err, &pathErr) || pathErr.Path != "app/.env.drydock" {
+		t.Fatalf("clear env error = %v, want permission error looking up app/.env.drydock", err)
+	}
+}
+
 func TestClearEnvUnlinkFailureRollsBack(t *testing.T) {
 	stacks, state := journalFixture(t)
 	cm := journalManager(stacks, state)

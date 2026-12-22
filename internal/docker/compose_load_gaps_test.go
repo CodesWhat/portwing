@@ -145,9 +145,9 @@ func TestRunComposeLoadSetupFailures(t *testing.T) {
 			t.Cleanup(func() { marshalComposeLoadRequest = old })
 		}, "encoding the compose loader request"},
 		{"pipe creation", func(t *testing.T) {
-			old := openSandboxPolicyPipe
-			openSandboxPolicyPipe = func() (*os.File, *os.File, error) { return nil, nil, fault }
-			t.Cleanup(func() { openSandboxPolicyPipe = old })
+			old := openComposeSandboxPipe
+			openComposeSandboxPipe = func() (*os.File, *os.File, error) { return nil, nil, fault }
+			t.Cleanup(func() { openComposeSandboxPipe = old })
 		}, "opening the compose loader policy pipe"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

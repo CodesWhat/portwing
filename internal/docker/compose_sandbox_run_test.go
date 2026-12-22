@@ -793,10 +793,22 @@ func TestRunComposePolicySetupFailure(t *testing.T) {
 			t.Cleanup(func() { marshalSandboxPolicy = old })
 		}, "encoding the Compose sandbox policy"},
 		{"pipe creation", func(t *testing.T) {
-			old := openSandboxPolicyPipe
-			openSandboxPolicyPipe = func() (*os.File, *os.File, error) { return nil, nil, fault }
-			t.Cleanup(func() { openSandboxPolicyPipe = old })
+			old := openComposeSandboxPipe
+			openComposeSandboxPipe = func() (*os.File, *os.File, error) { return nil, nil, fault }
+			t.Cleanup(func() { openComposeSandboxPipe = old })
 		}, "opening the Compose sandbox policy pipe"},
+		{"status pipe creation", func(t *testing.T) {
+			old := openComposeSandboxPipe
+			t.Cleanup(func() { openComposeSandboxPipe = old })
+			calls := 0
+			openComposeSandboxPipe = func() (*os.File, *os.File, error) {
+				calls++
+				if calls == 2 {
+					return nil, nil, fault
+				}
+				return old()
+			}
+		}, "opening the Compose sandbox status pipe"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
