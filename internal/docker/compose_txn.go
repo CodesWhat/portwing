@@ -2048,12 +2048,12 @@ func (cm *ComposeManager) WithTxnDir(stateDir string) *ComposeManager {
 }
 
 // ProbeTxnDir checks, without taking a lock or leaving an operation directory
-// behind, that <stateDir>/compose-txn can be created and made durable and that
-// an operation directory can be made in it. The compose-txn directory itself
-// stays.
+// behind, that an existing state directory can hold a durable compose-txn
+// directory and that an operation directory can be made in it. The compose-txn
+// directory itself stays.
 func ProbeTxnDir(stateDir string) error {
 	base := filepath.Join(stateDir, composeTxnDirName)
-	if err := mkdirAllDurable(base, 0o700); err != nil {
+	if err := os.Mkdir(base, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
 	if err := syncDirPath(filepath.Dir(base)); err != nil {
@@ -2072,8 +2072,8 @@ func ProbeTxnDir(stateDir string) error {
 // TxnStateDir picks the state directory a ComposeManager journals under (see
 // WithTxnDir). A directory the operator set (STATE_DIR or KEY_ROTATION_DIR) is
 // used as is, so an update is refused when it can't hold the journal, which is
-// the recovery they asked for. The default is probed once: when it can't hold
-// the journal, as on a bare binary install with no /data volume, it logs one
+// the recovery they asked for. The default is probed once without creating
+// the state directory itself. When it can't hold the journal, it logs one
 // warning and returns "", which keeps the backups in a temporary directory so
 // Compose updates still work.
 func TxnStateDir(stateDir string, explicit bool) string {

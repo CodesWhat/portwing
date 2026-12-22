@@ -97,6 +97,10 @@ func listDisplacedNames(pin *os.File, opID, dirRel string) ([]string, error) {
 	}
 	f := os.NewFile(uintptr(fd), dirRel) // #nosec G115 -- a descriptor is not negative here.
 	defer func() { _ = f.Close() }()
+	return readDisplacedNames(f, opID)
+}
+
+func readDisplacedNames(f *os.File, opID string) ([]string, error) {
 	var names []string
 	for {
 		entries, err := f.ReadDir(txnReadBatch)

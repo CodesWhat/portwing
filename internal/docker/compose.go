@@ -1562,14 +1562,14 @@ func checkRootedTarget(root *os.Root, name string) error {
 	return nil
 }
 
-// stagingSuffix and writeStaged are variables so tests can force a temp-name
-// collision and a write failure after the temp file exists.
+// Tests can force name collisions and descriptor or write failures during staging.
 var (
 	stagingSuffix = func() string {
 		var suffix [6]byte
 		_, _ = rand.Read(suffix[:]) // never returns an error (crypto/rand docs)
 		return hex.EncodeToString(suffix[:])
 	}
+	dupStaged   = dupFile
 	writeStaged = writeAndClose
 )
 
@@ -1604,7 +1604,7 @@ func stageNamedFile(root *os.Root, tmp string, data []byte, mode os.FileMode) (o
 	if err != nil {
 		return 0, err
 	}
-	probe, err := dupFile(f)
+	probe, err := dupStaged(f)
 	if err != nil {
 		_ = f.Close()
 		_ = root.Remove(tmp)
@@ -1615,7 +1615,7 @@ func stageNamedFile(root *os.Root, tmp string, data []byte, mode os.FileMode) (o
 		_ = root.Remove(tmp)
 		return 0, err
 	}
-	info, err := probe.Stat()
+	info, err := txnFstat(probe)
 	if err != nil {
 		_ = root.Remove(tmp)
 		return 0, err

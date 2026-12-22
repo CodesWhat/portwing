@@ -78,6 +78,10 @@ func lockRetainedWait(retained string, wait time.Duration) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	return lockRetainedFile(f, wait)
+}
+
+func lockRetainedFile(f *os.File, wait time.Duration) (*os.File, error) {
 	deadline := time.Now().Add(wait)
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) // #nosec G115 -- a descriptor fits an int.
@@ -115,7 +119,7 @@ func loadRetainedMarker(dir string) (m retainedMarker, exists bool, err error) {
 		return m, true, err
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
+	info, err := txnFstat(f)
 	if err != nil {
 		return m, true, err
 	}

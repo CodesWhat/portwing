@@ -61,6 +61,20 @@ func TestDefaultStateDirThatIsntWritableKeepsTheTemporaryJournal(t *testing.T) {
 	}
 }
 
+func TestMissingDefaultStateDirIsNotCreated(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "credentials")
+	logs := captureWarnings(t)
+	if got := TxnStateDir(state, false); got != "" {
+		t.Errorf("TxnStateDir = %q, want the temporary journal", got)
+	}
+	if _, err := os.Lstat(state); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stat default state directory = %v, want it to remain missing", err)
+	}
+	if got := strings.Count(logs.String(), "the state directory is not writable"); got != 1 {
+		t.Errorf("warned %d times, want once:\n%s", got, logs)
+	}
+}
+
 func TestDefaultStateDirThatIsWritableKeepsTheJournalUnderIt(t *testing.T) {
 	stacks, state := journalFixture(t)
 	logs := captureWarnings(t)
