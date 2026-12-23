@@ -30,13 +30,13 @@ export default async function Page(props: { params: Promise<{ slug?: string[] }>
   const page = getDocsPage(params.slug);
   if (!page) notFound();
 
-  const MDX = page.data.body;
+  const { body: MDX, toc } = await page.data.load();
   const version = archiveVersionOf(page.path);
   const counterpart = version ? currentSlugs(page.slugs) : [];
   const hasCounterpart = version !== undefined && getDocsPage(counterpart) !== undefined;
 
   return (
-    <DocsPage toc={page.data.toc} full={page.data.full} breadcrumb={{ enabled: true }}>
+    <DocsPage toc={toc} full={page.data.full} breadcrumb={{ enabled: true }}>
       {version && (
         <Callout type="warn" title={`Archived documentation for ${version}`}>
           This page is a frozen reference for Portwing {version} and is not updated. Check the{" "}

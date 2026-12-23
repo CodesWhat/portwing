@@ -5,7 +5,6 @@ import { RootProvider } from "fumadocs-ui/provider/next";
 import type { Metadata, Viewport } from "next";
 import { AnalyticsRuntime } from "@/components/analytics-runtime";
 import { Footer } from "@/components/footer";
-import { IconSprite } from "@/components/icons";
 import { SiteHeader } from "@/components/site-header";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { versionTabsOption } from "@/lib/docs-versions";
@@ -64,7 +63,6 @@ export default function RootLayout({
         <a className="skip" href="#main-content">
           Skip to content
         </a>
-        <IconSprite />
         {/*
          * RootProvider (fumadocs-ui/provider/next) initialises next-themes. The mode is mirrored
          * onto <html data-mode> for the shared skin and onto the `dark` class for Fumadocs. With
