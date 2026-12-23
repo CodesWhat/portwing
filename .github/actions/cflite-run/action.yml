@@ -2,4 +2,4 @@ name: ClusterFuzzLite run runtime
 description: Run the official ClusterFuzzLite run entrypoint at a fixed image digest.
 runs:
   using: docker
-  image: docker://gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers:ubuntu-24-04@sha256:15d7a6812cb469e459f0c50b3823e721c64fdd31e9198ff238857e995ae687ba  # ubuntu-24-04
+  image: docker://gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers:ubuntu-24-04@sha256:ecd73710b42a0bc713fcaa7a31a6103347390c68c61d6a224b09bafa62c5cabb  # ubuntu-24-04
