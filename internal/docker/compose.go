@@ -1080,7 +1080,9 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolving physical stacks directory: %w", err)
 	}
-	if err := checkNameMax(stackDir); err != nil {
+	// Lengths are checked on the cleaned paths, which are what gets written: a
+	// long component that ".." removes never reaches the filesystem.
+	if err := checkNameMax(filepath.Clean(stackDir)); err != nil {
 		return "", fmt.Errorf("invalid stack path %q: %w", stackDir, err)
 	}
 	if _, err := cm.resolveStackRoot(stackDir); err != nil {
@@ -1098,14 +1100,14 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 		if relPath == "" || filepath.Clean(relPath) == "." {
 			return "", fmt.Errorf("invalid stack file path %q: names the stack directory, not a file", relPath)
 		}
-		if err := checkNameMax(relPath); err != nil {
-			return "", fmt.Errorf("invalid stack file path %q: %w", relPath, err)
-		}
 		// Key the target by where it lands inside the stack, not by how it is
 		// spelled: "../app/a.txt" in stack "app" is "a.txt", and the writer
 		// keys its own duplicate and conflict checks by the same location.
 		clean, err := cm.stackFileRel(stackDir, relPath)
 		if err != nil {
+			return "", fmt.Errorf("invalid stack file path %q: %w", relPath, err)
+		}
+		if err := checkNameMax(clean); err != nil {
 			return "", fmt.Errorf("invalid stack file path %q: %w", relPath, err)
 		}
 		if req.ClearEnvFile && clean == ".env.drydock" {

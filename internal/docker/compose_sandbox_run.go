@@ -282,6 +282,18 @@ func (l composeLaunch) beforeLaunch() error {
 	return l.beforeStart()
 }
 
+// checkStackUnmoved refuses when the stack path no longer reaches the pinned
+// directory. runCompose checks on entry, to skip a pointless sync, and again
+// right before the start, because the directory can be replaced while
+// beforeStart syncs it. The refusal there fails the launch, so the update rolls
+// back. A replacement between this check and the exec isn't caught.
+func (l composeLaunch) checkStackUnmoved() error {
+	if l.stack == nil {
+		return nil
+	}
+	return pinnedDirIs(l.stack, l.projectDir)
+}
+
 // onStart is the start hook of the process group on the direct path: started
 // runs once the process has started.
 func (l composeLaunch) onStart() func(int) {
@@ -303,15 +315,14 @@ func (l composeLaunch) onStart() func(int) {
 // group are gone.
 //
 // Both ways, it refuses when the Compose executable is no longer the one the
-// version check approved, and under the sandbox when the stack path no longer
-// reaches the pinned directory or the Docker config comes from STACKS_DIR.
+// version check approved or the stack path no longer reaches the pinned
+// directory, and under the sandbox when the Docker config comes from
+// STACKS_DIR.
 func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
-	if l.stack != nil {
-		// The path the guard validated and Compose is given still reaches the
-		// directory that was pinned before the guard ran.
-		if err := pinnedDirIs(l.stack, l.projectDir); err != nil {
-			return err
-		}
+	// The path the guard validated and Compose is given still reaches the
+	// directory that was pinned before the guard ran.
+	if err := l.checkStackUnmoved(); err != nil {
+		return err
 	}
 	if l.op == nil {
 		// The journal sync goes first: a binary swapped while it runs is caught
@@ -339,6 +350,9 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 			if pinned {
 				cmd.Path, cmd.Err = docker, nil
 			}
+		}
+		if err := l.checkStackUnmoved(); err != nil {
+			return err
 		}
 		return runInProcessGroupWith(cmd, l.onStart())
 	}
@@ -413,6 +427,9 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 	cmd.ExtraFiles = composeLauncherFiles(r, l.stack, sw, execs.files)
 	cmd.Args = append([]string{cm.sandbox.self, "compose-exec", "--", execs.program()}, cmd.Args[1:]...)
 	cmd.Path = cm.sandbox.self
+	if err := l.checkStackUnmoved(); err != nil {
+		return err
+	}
 	// Record the group so a restarted agent's sweep keeps this scratch while
 	// Compose is still building. The parent's copy of the status pipe's write
 	// end closes now, so the read ends when the launcher's does.

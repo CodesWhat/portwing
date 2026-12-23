@@ -346,6 +346,11 @@ func TestValidateRequestRejectsComponentsOverNameMax(t *testing.T) {
 		{"stack name at 255", ComposeRequest{StackName: ok}, true},
 		{"stack name at 256", ComposeRequest{StackName: long}, false},
 		{"stack dir at 256", ComposeRequest{StackName: "a", StackDir: long}, false},
+		{"file component removed by dot-dot", ComposeRequest{StackName: "a", Files: map[string]string{long + "/../b": "x"}}, true},
+		{"file leaves the stack and returns", ComposeRequest{StackName: "a", Files: map[string]string{"../" + long + "/../a/b": "x"}}, true},
+		{"file component left after dot-dot", ComposeRequest{StackName: "a", Files: map[string]string{"d/../" + long: "x"}}, false},
+		{"stack dir component removed by dot-dot", ComposeRequest{StackName: "a", StackDir: long + "/../b"}, true},
+		{"stack dir component left after dot-dot", ComposeRequest{StackName: "a", StackDir: "b/../" + long}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := cm.validateRequest(tc.req)
