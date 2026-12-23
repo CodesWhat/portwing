@@ -1,10 +1,15 @@
 /* SPDX-License-Identifier: MIT */
 @import "tailwindcss";
 @import "fumadocs-ui/css/neutral.css";
-@import "fumadocs-ui/css/preset.css";
+/* The parts of fumadocs-ui/css/preset.css the docs layout uses. The preset also carries the home,
+ * notebook and flux layouts, which would add unused rules to every page. */
+@import "fumadocs-ui/css/lib/base.css";
+@import "fumadocs-ui/css/lib/shiki.css";
+@import "fumadocs-ui/css/generated/docs.css";
+@import "fumadocs-ui/css/generated/shared.css";
 @import "./shell.css";
 
-@source "../../node_modules/fumadocs-ui/dist/**/*.js";
+@plugin "@fumadocs/tailwind/typography";
 
 /*
  * Portwing docs wear the same skin as website/ (skin-portwing.css, the --dd-* tokens) and restyle
