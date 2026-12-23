@@ -19,7 +19,7 @@ require_text() {
 
 # grep -Fq matches anywhere in the file, comments included, which is a false
 # pass waiting to happen for a pinned release value: a stale
-# `# was GRYPE_VERSION: "0.118.0"` line satisfies it while the active
+# `# was GRYPE_VERSION: "0.122.1"` line satisfies it while the active
 # assignment says something else, and so does a second assignment that YAML
 # would actually be the one to use. Match active lines only and require exactly
 # one, so a stale comment and a duplicate key both fail here.
@@ -557,7 +557,7 @@ for dockerfile in Dockerfile Dockerfile.armv7 Dockerfile.release; do
 		echo "FAIL: ${dockerfile} must use the shell-free Portwing healthcheck" >&2
 		failures=$((failures + 1))
 	fi
-	if ! grep -Fq 'github.com/containerd/containerd/v2@v2.4.2' "${dockerfile}"; then
+	if ! grep -Fq 'github.com/containerd/containerd/v2@v2.4.3' "${dockerfile}"; then
 		echo "FAIL: ${dockerfile} Compose must build with patched containerd" >&2
 		failures=$((failures + 1))
 	fi
@@ -881,9 +881,9 @@ require_text ".github/workflows/release.yml" "fedora:42@sha256:" "the rpm smoke 
 require_text ".github/workflows/release.yml" 'release.yml@refs/tags/${GITHUB_REF_NAME}' "release verification must bind the signer identity to the exact release tag"
 reject_text ".github/workflows/release.yml" "certificate-identity-regexp" "release verification must not accept an unanchored signer identity"
 
-expected_scan_action_ref="anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439"
+expected_scan_action_ref="anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6"
 scan_action_count="$(awk -v expected="${expected_scan_action_ref}" \
-	'$1 == "uses:" && $2 == expected && $3 == "#" && $4 == "v7.4.2" { count++ } END { print count + 0 }' \
+	'$1 == "uses:" && $2 == expected && $3 == "#" && $4 == "v7.4.3" { count++ } END { print count + 0 }' \
 	.github/workflows/security-grype.yml)"
 # Counting only the lines that match would still pass with a fourth scanner lane
 # pinned to an older scan-action sitting beside the three correct ones, which is
@@ -900,17 +900,24 @@ scan_action_total="$(awk \
 	'$1 == "uses:" && $2 ~ /^anchore\/scan-action@/ { count++ } END { print count + 0 }' \
 	.github/workflows/security-grype.yml)"
 if [ "${scan_action_count}" -ne 4 ] || [ "${scan_action_total}" -ne 4 ]; then
-	echo "FAIL: security-grype.yml must use anchore/scan-action v7.4.2 at the reviewed pin in all three scanner lanes" >&2
+	echo "FAIL: security-grype.yml must use anchore/scan-action v7.4.3 at the reviewed pin in all three scanner lanes" >&2
 	failures=$((failures + 1))
 fi
 require_exactly_one_active ".github/workflows/release.yml" \
 	'^[[:space:]]*GRYPE_VERSION:' \
-	'GRYPE_VERSION: "0.118.0"' \
-	"release Grype version must match anchore/scan-action@v7.4.2's Grype v0.118.0"
+	'GRYPE_VERSION: "0.122.1"' \
+	"release Grype version must match anchore/scan-action@v7.4.3's Grype v0.122.1"
 require_exactly_one_active ".github/workflows/release.yml" \
 	'--certificate-identity[= ]"?https://github\.com/anchore/grype/' \
 	'--certificate-identity "https://github.com/anchore/grype/.github/workflows/release.yaml@refs/heads/main"' \
 	"release Grype checksum verification must use the exact Anchore Grype release workflow identity"
+
+# Match the shell variable as source text. The workflow expands it at runtime.
+# shellcheck disable=SC2016
+require_exactly_one_active ".github/workflows/release.yml" \
+	'--bundle[[:space:]]+"[$][{]sums[}][.]sigstore[.]json"' \
+	'--bundle "${sums}.sigstore.json"' \
+	"release Grype checksums must be verified with their published Sigstore bundle"
 
 # Publishing holds contents, packages, identity, and attestation write access.
 # Keep all provenance checks in a separate read-only job, then make the
