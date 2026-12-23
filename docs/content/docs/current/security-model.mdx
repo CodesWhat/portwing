@@ -288,6 +288,8 @@ the stacks directory.
 
 This guard checks the references the loaded Compose model declares and refuses them early, with a clear message, before Compose runs. It isn't what holds the boundary. Files that Compose or Buildx open while they run, such as an include's own relative paths or an implicit `.dockerignore`, aren't covered by it. The Compose sandbox below is what closes that gap.
 
+**YAML alias bombs.** A compose file whose merge keys refer to themselves, or whose aliases fan out like a billion-laughs list, is refused as a cyclic merge or excessive aliasing before the loader expands it. It takes under a millisecond and allocates nothing noticeable, and a test holds that to a 5 s and 64 MiB bound.
+
 ### Compose sandbox
 
 **The guarantee.** On Linux with Landlock, Compose and everything it starts (the docker CLI, Buildx, the classic builder) can't open agent files outside the stack directory, whatever the stack says. An `env_file`, `include`, build context or `.dockerignore` symlink that points at `/data/credentials` fails with `permission denied` from the kernel, not from Portwing's own check. Portwing launches Compose through its hidden `compose-exec` subcommand, which restricts its own thread with Landlock, sets `no_new_privs` and then execs Compose, so the whole process tree inherits the restriction and can't lift it.

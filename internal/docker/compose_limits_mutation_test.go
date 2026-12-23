@@ -49,12 +49,9 @@ func TestOpenRegularFileAtTheExactSize(t *testing.T) {
 
 func TestReadCappedFileAtTheExactLimit(t *testing.T) {
 	dir := t.TempDir()
-	writeSized(t, filepath.Join(dir, "f"), 10)
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = root.Close() })
+	root := openTestRoot(t, dir)
+	path := filepath.Join(dir, "f")
+	writeSized(t, path, 10)
 	data, err := readCappedFile(root, "f", 10)
 	if err != nil || len(data) != 10 {
 		t.Fatalf("readCappedFile at the limit = %d bytes, %v", len(data), err)
