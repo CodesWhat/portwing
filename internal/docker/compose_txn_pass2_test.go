@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -893,6 +894,7 @@ func TestSandboxPromotesTheUpdateWhenTheStatusDescriptorCloses(t *testing.T) {
 	mkfile(t, r.self, []byte("#!/bin/sh\n"+
 		"cat <&3 > '"+r.rec+"/policy.json'\n"+
 		"cat '"+opParent+"'/*/journal.json > '"+r.rec+"/journal-before'\n"+
+		fakeLauncherExecs+
 		"exec 5>&-\n"+
 		"i=0\n"+
 		"while [ -n \"$(ls '"+opParent+"')\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done\n"+
@@ -924,6 +926,7 @@ func TestSandboxCancelBeforeTheExecIsConfirmedRollsBack(t *testing.T) {
 	state := t.TempDir()
 	mkfile(t, r.self, []byte("#!/bin/sh\n"+
 		"cat <&3 > '"+r.rec+"/policy.json'\n"+
+		fakeLauncherExecs+
 		"echo up > '"+r.rec+"/ready'\n"+
 		"sleep 30\n"), 0o755)
 	stubSandbox(t, true, 4, r.self, nil)
@@ -1196,4 +1199,70 @@ func TestEmptyFilesObjectSkipsTheUploadPath(t *testing.T) {
 		}
 		requireSameTxnTree(t, txnTreeSnapshot(t, stack), before)
 	})
+}
+
+// A launcher that ends before it writes the exec marker never ran Compose, so
+// the update is rolled back and never promoted. One killed after the marker
+// can't be told from a Compose that was killed, so its files stay.
+func TestSandboxLauncherThatDiesBeforeTheExecRollsTheUpdateBack(t *testing.T) {
+	const ended = "the Compose sandbox launcher ended before it ran Compose"
+	for _, tc := range []struct {
+		name     string
+		body     string
+		promoted bool
+		want     []string
+	}{
+		{"killed with SIGKILL", "kill -9 $$\n", false, []string{ended, "signal: killed"}},
+		{"exits with an error", "exit 3\n", false, []string{ended, "exit status 3"}},
+		{"exits successfully", "exit 0\n", false, []string{ended}},
+		{"killed part way through the marker", "printf 'exe' >&5\nkill -9 $$\n", false, []string{ended, "signal: killed"}},
+		{"killed after the marker", fakeLauncherExecs + "kill -9 $$\n", true, []string{"signal: killed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSandboxRig(t)
+			mkfile(t, r.self, []byte("#!/bin/sh\ncat <&3 > '"+r.rec+"/policy.json'\n"+tc.body), 0o755)
+			stubSandbox(t, true, 4, r.self, nil)
+			captureSlog(t)
+			r.cm.WithSandbox("auto")
+			state := t.TempDir()
+			r.cm.WithTxnDir(state)
+			appDir := filepath.Join(r.stacks, "app")
+			before := txnTreeSnapshot(t, appDir)
+			var promoted atomic.Bool
+			setTxnStep(t, func(step, _ string) {
+				if step == "promote" {
+					promoted.Store(true)
+				}
+			})
+
+			resp, err := r.cm.Execute(t.Context(), ComposeRequest{StackName: "app", Operation: "up", Files: map[string]string{"added.txt": "new\n", "compose.yaml": "services: {}\n"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Success || resp.Cancelled {
+				t.Fatalf("resp = %+v, want a failure that isn't a cancellation", resp)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(resp.Error, want) {
+					t.Errorf("error %q lacks %q", resp.Error, want)
+				}
+			}
+			if promoted.Load() != tc.promoted {
+				t.Errorf("promoted = %v, want %v", promoted.Load(), tc.promoted)
+			}
+			if tc.promoted {
+				if strings.Contains(resp.Error, ended) {
+					t.Errorf("error %q says Compose never ran", resp.Error)
+				}
+				if got := readText(t, filepath.Join(appDir, "added.txt")); got != "new\n" {
+					t.Errorf("added.txt = %q, want the committed file", got)
+				}
+			} else {
+				requireSameTxnTree(t, txnTreeSnapshot(t, appDir), before)
+			}
+			if left := opDirs(t, state); len(left) != 0 {
+				t.Fatalf("op dirs = %v, want the transaction finished", left)
+			}
+		})
+	}
 }

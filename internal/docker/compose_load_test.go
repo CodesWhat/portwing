@@ -427,7 +427,7 @@ func TestGuardPlanInactiveRunsInProcess(t *testing.T) {
 
 func TestExecuteGuardHookStillReplacesTheConfinedGuard(t *testing.T) {
 	r := newLoadRig(t)
-	r.loader(t, `if [ "$4" = compose-load ]; then echo ran > '`+r.rec+`/load-ran'; exit 1; fi`)
+	r.loader(t, `if [ "$4" = compose-load ]; then echo ran > '`+r.rec+`/load-ran'; exit 1; fi`+"\n"+fakeLauncherExecs)
 	orig := guardInputs
 	guardInputs = func(cm *ComposeManager, ctx context.Context, req ComposeRequest, _ []string, _ *os.File, _ composeNameFor) (*composePlan, error) {
 		return &composePlan{projectDir: filepath.Join(cm.stacksDir, "app")}, nil

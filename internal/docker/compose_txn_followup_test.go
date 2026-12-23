@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/codeswhat/portwing/internal/sandbox"
 )
 
 // These tests swap the txn hooks, so none of them runs in parallel.
@@ -660,6 +662,7 @@ func TestSandboxCancelAfterTheProcessReturnedIsNotASuccess(t *testing.T) {
 	state := t.TempDir()
 	mkfile(t, r.self, []byte("#!/bin/sh\n"+
 		"cat <&3 > '"+r.rec+"/policy.json'\n"+
+		fakeLauncherExecs+
 		"exit 0\n"), 0o755)
 	stubSandbox(t, true, 4, r.self, nil)
 	captureSlog(t)
@@ -730,12 +733,15 @@ func TestLauncherStatusDeadlineIsNotAConfirmation(t *testing.T) {
 		t.Fatalf("result = %+v, started = %v, want neither a failure message nor a confirmation", res, started)
 	}
 
-	// The same pipe closed cleanly is a confirmation and runs the hook once.
+	// The marker and then a clean close is a confirmation and runs the hook once.
 	sr2, sw2, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = sr2.Close() }()
+	if _, err := sw2.WriteString(sandbox.ExecMarker); err != nil {
+		t.Fatal(err)
+	}
 	_ = sw2.Close()
 	readLauncherStatus(sr2, composeLaunch{started: func() { started = true }}, out)
 	if res := <-out; !res.confirmed || !started {

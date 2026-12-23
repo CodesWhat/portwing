@@ -3,6 +3,7 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -249,10 +250,12 @@ type composeLaunch struct {
 	docker *composeBinaryID
 	// beforeStart runs after every check that can refuse the launch, right
 	// before the process starts, and refuses the launch with its error. started
-	// runs after a direct start or after a clean EOF on the sandbox launcher's
-	// status pipe. That EOF can also mean abrupt launcher death before exec.
-	// A setup failure reported on the pipe or cancellation before confirmation
-	// keeps started from running. ctx is the request's cancellation context.
+	// runs after a direct start or after the sandbox launcher's status pipe held
+	// the exec marker and then reached a clean EOF. A launcher killed between
+	// writing the marker and the exec reads the same way and counts as started.
+	// A pipe that closes without the marker, a failure reported on it or
+	// cancellation before confirmation keeps started from running. ctx is the
+	// request's cancellation context.
 	beforeStart func() error
 	started     func()
 	ctx         context.Context
@@ -371,9 +374,10 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 	// buffer can't block before the launcher starts reading. It ends when the
 	// data is written or the read end closes.
 	go writeComposeSandboxPolicy(w, data)
-	// The launcher reports a setup or exec failure on a status pipe. Its write
-	// end is marked close-on-exec by the launcher. A clean EOF is the
-	// launch signal, although abrupt launcher death also closes the pipe.
+	// The launcher reports on a status pipe: a marker right before its exec, or
+	// a setup or exec failure. It marks the write end close-on-exec, so the
+	// marker followed by a clean EOF is the launch signal. A clean EOF without
+	// the marker is a launcher that ended before the exec.
 	sr, sw, err := openComposeSandboxPipe()
 	if err != nil {
 		return fmt.Errorf("opening the Compose sandbox status pipe: %w", err)
@@ -415,6 +419,14 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 		}
 		return fmt.Errorf("the Compose sandbox launcher failed before it ran Compose: %s", res.message)
 	}
+	if res.unmarked && l.ctxErr() == nil {
+		// The pipe closed without the marker: the launcher was killed, or
+		// otherwise ended, before its exec.
+		if err != nil {
+			return fmt.Errorf("the Compose sandbox launcher ended before it ran Compose: %w", err)
+		}
+		return errors.New("the Compose sandbox launcher ended before it ran Compose")
+	}
 	if err != nil {
 		return err
 	}
@@ -444,14 +456,16 @@ func composeLauncherFiles(policy, stack, status *os.File, execs []*os.File) []*o
 // can outlast the process group.
 var composeStatusDrain = 2 * time.Second
 
-// launcherStatus is what came over the launcher's status pipe: a failure
-// message, or end of file with nothing before it. confirmed is the explicit
-// confirmation that Compose started: a clean end of file, read before the
-// run was cancelled, with the launch's started hook run. A read that hit its
-// deadline, or ended after cancellation, has no message and isn't confirmed.
+// launcherStatus is what came over the launcher's status pipe. message is a
+// failure. confirmed is the explicit confirmation that Compose started: the
+// exec marker and then a clean end of file, read before the run was cancelled,
+// with the launch's started hook run. unmarked is a clean end of file with
+// neither the marker nor a failure. A read that hit its deadline, or ended
+// after cancellation, has no message and isn't confirmed.
 type launcherStatus struct {
 	message   string
 	confirmed bool
+	unmarked  bool
 }
 
 // statusConfirmHook runs after the status pipe has been read to its end and
@@ -468,39 +482,42 @@ func (l composeLaunch) ctxErr() error {
 }
 
 // readLauncherStatus reads the status pipe to its end, and confirms the launch
-// on a clean end of file when the run has not been cancelled, then runs the
-// launch's started hook. runCompose waits for the result before it returns,
-// so what the hook changes is the
-// caller's again by then.
+// on the exec marker followed by a clean end of file when the run has not been
+// cancelled, then runs the launch's started hook. runCompose waits for the
+// result before it returns, so what the hook changes is the caller's again by
+// then.
 func readLauncherStatus(sr *os.File, l composeLaunch, out chan<- launcherStatus) {
 	data, err := io.ReadAll(io.LimitReader(sr, 4<<10))
 	statusConfirmHook()
-	msg := launcherMessage(data, err)
-	confirmed := msg == "" && err == nil && l.ctxErr() == nil
+	marked, msg := parseLauncherStatus(data, err)
+	confirmed := marked && msg == "" && err == nil && l.ctxErr() == nil
 	if confirmed && l.started != nil {
 		l.started()
 	}
-	out <- launcherStatus{message: msg, confirmed: confirmed}
+	out <- launcherStatus{message: msg, confirmed: confirmed, unmarked: !marked && msg == "" && err == nil}
 }
 
-// launcherMessage turns what the status pipe held into a failure message, "" for
-// a clean end of file. A read that failed is not a confirmation either.
-func launcherMessage(data []byte, err error) string {
-	if len(data) > 0 {
-		line := strings.TrimSpace(string(data))
-		if _, rest, ok := strings.Cut(line, " "); ok {
-			line = rest
+// parseLauncherStatus splits what the status pipe held into whether it began
+// with the exec marker and a failure message, "" for none. A marker cut short
+// is neither. A read that failed, other than on the drain deadline, is a
+// failure too.
+func parseLauncherStatus(data []byte, err error) (marked bool, message string) {
+	rest, marked := bytes.CutPrefix(data, []byte(sandbox.ExecMarker))
+	if len(rest) > 0 && (marked || !strings.HasPrefix(sandbox.ExecMarker, string(rest))) {
+		line := strings.TrimSpace(string(rest))
+		if _, after, ok := strings.Cut(line, " "); ok {
+			line = after
 		}
 		msg := applog.Sanitize(line)
 		if strings.TrimSpace(msg) == "" {
-			return "its status pipe contained an empty failure message"
+			return marked, "its status pipe contained an empty failure message"
 		}
-		return msg
+		return marked, msg
 	}
 	if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
-		return "its status pipe could not be read: " + err.Error()
+		return marked, "its status pipe could not be read: " + err.Error()
 	}
-	return ""
+	return marked, ""
 }
 
 func writeComposeSandboxPolicy(w *os.File, data []byte) {

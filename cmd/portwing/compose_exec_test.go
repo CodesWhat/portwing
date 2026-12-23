@@ -24,11 +24,12 @@ func reader(s string) func() io.Reader {
 }
 
 type composeExecCall struct {
-	policy    sandbox.Policy
-	argv0     string
-	argv      []string
-	env       []string
-	onSkipped func([]string)
+	policy     sandbox.Policy
+	argv0      string
+	argv       []string
+	env        []string
+	onSkipped  func([]string)
+	beforeExec func() error
 }
 
 // stubComposeExecRestrict swaps in a recorder that returns err instead of
@@ -38,8 +39,8 @@ func stubComposeExecRestrict(t *testing.T, err error) **composeExecCall {
 	t.Helper()
 	var got *composeExecCall
 	old := composeExecRestrict
-	composeExecRestrict = func(p sandbox.Policy, argv0 string, argv, env []string, onSkipped func([]string)) error {
-		got = &composeExecCall{p, argv0, argv, env, onSkipped}
+	composeExecRestrict = func(p sandbox.Policy, argv0 string, argv, env []string, onSkipped func([]string), beforeExec func() error) error {
+		got = &composeExecCall{p, argv0, argv, env, onSkipped, beforeExec}
 		return err
 	}
 	t.Cleanup(func() { composeExecRestrict = old })
@@ -422,7 +423,7 @@ func TestComposeExecMarksTheStatusDescriptorCloseOnExec(t *testing.T) {
 	fd, r := statusPipe(t)
 	var flags int
 	old := composeExecRestrict
-	composeExecRestrict = func(sandbox.Policy, string, []string, []string, func([]string)) error {
+	composeExecRestrict = func(sandbox.Policy, string, []string, []string, func([]string), func() error) error {
 		var err error
 		flags, err = unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
 		if err != nil {
@@ -616,5 +617,99 @@ func TestComposeExecTruncatesALongFailureOnTheStatusDescriptor(t *testing.T) {
 	}
 	if strings.Count(got, "\n") != 1 {
 		t.Fatalf("status = %q, want exactly one line", got)
+	}
+}
+
+// The marker is on the pipe before the exec is attempted, without closing the
+// descriptor, so a failed exec appends its failure line after it.
+func TestComposeExecWritesTheMarkerBeforeExec(t *testing.T) {
+	fd, r := statusPipe(t)
+	old := composeExecRestrict
+	composeExecRestrict = func(_ sandbox.Policy, _ string, _, _ []string, _ func([]string), beforeExec func() error) error {
+		if beforeExec == nil {
+			t.Error("a policy that names status_fd got no beforeExec")
+			return syscall.ENOENT
+		}
+		if err := beforeExec(); err != nil {
+			t.Error(err)
+		}
+		buf := make([]byte, maxComposeExecStatus)
+		n, err := r.Read(buf)
+		if err != nil || string(buf[:n]) != sandbox.ExecMarker {
+			t.Errorf("status before the exec = %q, %v, want the marker", buf[:n], err)
+		}
+		return syscall.ENOENT
+	}
+	t.Cleanup(func() { composeExecRestrict = old })
+	var stderr bytes.Buffer
+	if code := runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), fd, &stderr); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	want := fmt.Sprintf("%d %v\n", int(syscall.ENOENT), syscall.ENOENT)
+	if got := readStatus(t, r); got != want {
+		t.Fatalf("status after the failed exec = %q, want %q", got, want)
+	}
+}
+
+func TestComposeExecRefusesTheExecWhenTheMarkerCantBeWritten(t *testing.T) {
+	fd, r := statusPipe(t)
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var markErr error
+	old := composeExecRestrict
+	composeExecRestrict = func(_ sandbox.Policy, _ string, _, _ []string, _ func([]string), beforeExec func() error) error {
+		markErr = beforeExec()
+		return markErr
+	}
+	t.Cleanup(func() { composeExecRestrict = old })
+	var stderr bytes.Buffer
+	if code := runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), fd, &stderr); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if !errors.Is(markErr, syscall.EPIPE) || !strings.Contains(stderr.String(), "write the exec marker") {
+		t.Fatalf("beforeExec = %v, stderr = %q, want the failed marker write", markErr, stderr.String())
+	}
+}
+
+// A policy without status_fd, the compose loader's, has no reader for the
+// marker: descriptor 5 isn't the caller's and is left alone.
+func TestComposeExecWritesNoMarkerWithoutAStatusFD(t *testing.T) {
+	fd, r := statusPipe(t)
+	call := stubComposeExecRestrict(t, errors.New("stub exec"))
+	var stderr bytes.Buffer
+	runComposeExec([]string{"--", "/bin/sh"}, reader(`{}`), fd, &stderr)
+	if *call == nil || (*call).beforeExec != nil {
+		t.Fatal("a policy without status_fd got a beforeExec hook")
+	}
+	if got := readStatus(t, r); strings.HasPrefix(got, sandbox.ExecMarker) {
+		t.Fatalf("status = %q, want no marker", got)
+	}
+}
+
+// A named status descriptor that isn't open refuses the exec, since the caller
+// would read an unmarked one as never started.
+func TestComposeExecMarkerNeedsAnOpenStatusDescriptor(t *testing.T) {
+	if err := (composeExecStatus{}).markExec(); err == nil || !strings.Contains(err.Error(), "not open") {
+		t.Fatalf("markExec with no status descriptor = %v, want a refusal", err)
+	}
+}
+
+// Through a real exec, the status pipe holds the marker and then ends, and
+// nothing at all for a policy without status_fd.
+func TestComposeExecProcessStatusAcrossARealExec(t *testing.T) {
+	if _, ok := sandbox.Probe(); !ok {
+		t.Skip("needs Landlock")
+	}
+	for name, tc := range map[string]struct{ policy, want string }{
+		"status_fd named":    {`{"read_exec":["/"],"status_fd":5}`, sandbox.ExecMarker},
+		"no status_fd named": {`{"read_exec":["/"]}`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			status, code := runLauncherProcess(t, tc.policy)
+			if code != 0 || status != tc.want {
+				t.Fatalf("exit %d, status = %q, want 0 and %q", code, status, tc.want)
+			}
+		})
 	}
 }

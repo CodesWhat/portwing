@@ -263,7 +263,8 @@ func TestExecuteSandboxRecordsTheOwner(t *testing.T) {
 		"i=0\n"+
 		"while [ ! -f \"$TMPDIR/owner.json\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done\n"+
 		"cat \"$TMPDIR/owner.json\" > '"+r.rec+"/owner-seen'\n"+
-		"printf '%s' $$ > '"+r.rec+"/self-pid'\n"), 0o755)
+		"printf '%s' $$ > '"+r.rec+"/self-pid'\n"+
+		fakeLauncherExecs), 0o755)
 	stubSandbox(t, true, 4, r.self, nil)
 	captureSlog(t)
 	r.cm.WithSandbox("auto")

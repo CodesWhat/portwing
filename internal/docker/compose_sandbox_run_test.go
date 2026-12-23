@@ -44,6 +44,10 @@ type sandboxRig struct {
 	tmpBase string
 }
 
+// fakeLauncherExecs is the line a fake launcher runs to report, as the real one
+// does, that its next step is the exec.
+const fakeLauncherExecs = "printf 'exec\\n' >&5\n"
+
 func newSandboxRig(t *testing.T) *sandboxRig {
 	t.Helper()
 	// The fake launcher below stands in for the Compose run only: it can't load
@@ -68,6 +72,7 @@ func newSandboxRig(t *testing.T) *sandboxRig {
 		"test -d /dev/fd/4 && echo yes > '"+r.rec+"/fd4-isdir'\n"+
 		"test -p /dev/fd/5 && echo yes > '"+r.rec+"/fd5-ispipe'\n"+
 		"test -f /dev/fd/6 && echo yes > '"+r.rec+"/fd6-isfile'\n"+
+		fakeLauncherExecs+
 		"test -d \"$TMPDIR\" && echo yes > '"+r.rec+"/tmpdir-existed'\n"), 0o755)
 	// The fake launcher records the policy without executing Compose under Landlock.
 	inspect := elfInspect
@@ -482,6 +487,7 @@ func TestExecuteSandboxKeepsPidAndTimeout(t *testing.T) {
 		r := newSandboxRig(t)
 		mkfile(t, r.self, []byte("#!/bin/sh\n"+
 			"echo $$ > '"+r.rec+"/pid-before'\n"+
+			fakeLauncherExecs+
 			"exec sh -c 'echo $$ > \""+r.rec+"/pid-after\"'\n"), 0o755)
 		stubSandbox(t, true, 4, r.self, nil)
 		captureSlog(t)
@@ -1158,5 +1164,75 @@ func TestLauncherStatusRejectsBlankFailureMessage(t *testing.T) {
 	readLauncherStatus(sr, composeLaunch{started: func() { t.Error("a malformed failure record confirmed the launch") }}, out)
 	if res := <-out; res.confirmed || res.message != "its status pipe contained an empty failure message" {
 		t.Fatalf("status = %+v, want a failure message", res)
+	}
+}
+
+// The status pipe confirms a launch only when it held the exec marker and then
+// closed cleanly. Everything else leaves the started hook unrun.
+func TestLauncherStatusParsing(t *testing.T) {
+	const marker = sandbox.ExecMarker
+	for _, tc := range []struct {
+		name      string
+		data      string
+		holdOpen  bool
+		closeRead bool
+		cancelled bool
+		confirmed bool
+		unmarked  bool
+		message   string
+	}{
+		{name: "marker then end of file", data: marker, confirmed: true},
+		{name: "end of file with nothing", unmarked: true},
+		{name: "one byte of the marker", data: "e", unmarked: true},
+		{name: "marker without its newline", data: "exec", unmarked: true},
+		{name: "marker then a failure", data: marker + "13 permission denied\n", message: "permission denied"},
+		{name: "failure without a marker", data: "13 permission denied\n", message: "permission denied"},
+		{name: "marker then a blank failure", data: marker + "\n", message: "its status pipe contained an empty failure message"},
+		{name: "read error", closeRead: true, message: "its status pipe could not be read"},
+		{name: "marker but no end of file", data: marker, holdOpen: true},
+		{name: "partial marker but no end of file", data: "exe", holdOpen: true},
+		{name: "cancelled after the marker", data: marker, cancelled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sr, sw, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = sr.Close(); _ = sw.Close() })
+			if _, err := sw.WriteString(tc.data); err != nil {
+				t.Fatal(err)
+			}
+			if tc.holdOpen {
+				if err := sr.SetReadDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := sw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.closeRead {
+				if err := sr.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancelled {
+				cancel()
+			}
+			started := 0
+			out := make(chan launcherStatus, 1)
+			readLauncherStatus(sr, composeLaunch{ctx: ctx, started: func() { started++ }}, out)
+			res := <-out
+			want := 0
+			if tc.confirmed {
+				want = 1
+			}
+			if res.confirmed != tc.confirmed || started != want || res.unmarked != tc.unmarked {
+				t.Fatalf("status = %+v, started ran %d times, want confirmed %v and unmarked %v", res, started, tc.confirmed, tc.unmarked)
+			}
+			if (tc.message == "") != (res.message == "") || !strings.Contains(res.message, tc.message) {
+				t.Fatalf("message = %q, want %q", res.message, tc.message)
+			}
+		})
 	}
 }

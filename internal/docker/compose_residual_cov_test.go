@@ -70,9 +70,10 @@ func TestRunComposeSandboxedRefusesAnUnconfirmedLaunch(t *testing.T) {
 		t.Skip("needs perl to leave the process group")
 	}
 	r := newSandboxRig(t)
-	// The launcher inherits the status pipe as descriptor 5 and hands it to a
-	// session of its own, then exits cleanly without ever execing Compose.
-	mkfile(t, r.self, []byte("#!/bin/sh\n\""+perl+"\" -MPOSIX -e 'defined(my $pid = fork()) or die $!; exit if $pid; POSIX::setsid() > 0 or die $!; print \"ready\\n\"; close STDOUT; sleep 2' | read -r ready\n"), 0o755)
+	// The launcher inherits the status pipe as descriptor 5, writes the exec
+	// marker, hands the descriptor to a session of its own and exits cleanly, so
+	// the pipe never reaches its end.
+	mkfile(t, r.self, []byte("#!/bin/sh\n"+fakeLauncherExecs+"\""+perl+"\" -MPOSIX -e 'defined(my $pid = fork()) or die $!; exit if $pid; POSIX::setsid() > 0 or die $!; print \"ready\\n\"; close STDOUT; sleep 2' | read -r ready\n"), 0o755)
 	stubSandbox(t, true, 4, r.self, nil)
 	captureSlog(t)
 	r.cm.WithSandbox("auto")

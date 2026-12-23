@@ -21,10 +21,10 @@ import (
 // policy from. The caller passes it as the first extra file of the child.
 const composeExecPolicyFD = 3
 
-// composeExecStatusFD is the inherited descriptor the launcher reports a
-// failure on, the third extra file of the child. It is fixed, not read from the
-// policy, so a policy that can't be read or decoded can still be reported. It
-// must match composeSandboxStatusFD in internal/docker.
+// composeExecStatusFD is the inherited descriptor the launcher reports its exec
+// or a failure on, the third extra file of the child. It is fixed, not read from
+// the policy, so a policy that can't be read or decoded can still be reported.
+// It must match composeSandboxStatusFD in internal/docker.
 const composeExecStatusFD = 5
 
 // composeExecDebugEnv names the agent variable that asks for the policy paths
@@ -49,16 +49,21 @@ var composeExecRestrict = sandbox.RestrictAndExecReport
 // policy and execs the program. Before it reads the policy, the launcher marks
 // the status descriptor (the fixed descriptor 5, the caller's status pipe)
 // close-on-exec and, on any failure from there on, writes one line to it, the
-// errno and the message, before it exits: a successful exec closes it with
-// nothing written, which is how the caller learns the program started. A
-// policy that can't be read or decoded, truncated JSON included, reports on it
-// like any other failure. The policy's status_fd, when it names one, has to be
-// that descriptor. A descriptor the policy lists in read_exec_fds, read_fds or
-// read_write_fds (the caller passes the stack directory as descriptor 4, in
-// read_write_fds, and each approved executable from descriptor 6 on, in
-// read_exec_fds) becomes a ReadExec, Read or ReadWrite rule and is closed, and every other inherited descriptor is marked close-on-exec, so
-// nothing the launcher was started with reaches the program. It never runs the
-// program unsandboxed: any
+// errno and the message, before it exits. A policy that can't be read or
+// decoded, truncated JSON included, reports on it like any other failure. When
+// the policy's status_fd names it (it can name no other), the launcher also
+// writes sandbox.ExecMarker right before the exec, and refuses to exec if it
+// can't: a successful exec then closes the descriptor after the marker, which
+// is how the caller learns the program started. A launcher that dies without
+// writing the marker reads as never started. One killed between the marker and
+// the exec still reads as started.
+//
+// A descriptor the policy lists in read_exec_fds, read_fds or read_write_fds
+// (the caller passes the stack directory as descriptor 4, in read_write_fds, and
+// each approved executable from descriptor 6 on, in read_exec_fds) becomes a
+// ReadExec, Read or ReadWrite rule and is closed, and every other inherited
+// descriptor is marked close-on-exec, so nothing the launcher was started with
+// reaches the program. It never runs the program unsandboxed: any
 // setup failure exits non-zero with a short message, and the caller decides
 // what to do about it. The subcommand is left out of the usage text on
 // purpose. Usage errors exit 2, setup failures exit 1.
@@ -134,7 +139,15 @@ func runComposeExec(args []string, openPolicy func() io.Reader, statusFD int, st
 		}
 	}
 
-	err = composeExecRestrict(p, path, argv, env, onSkipped)
+	// Only a policy that names status_fd has a reader waiting for the marker.
+	// Without it (the compose loader's) descriptor 5 isn't the caller's, and may
+	// be a file the launcher's own runtime opened.
+	var beforeExec func() error
+	if p.StatusFD != 0 {
+		beforeExec = status.markExec
+	}
+
+	err = composeExecRestrict(p, path, argv, env, onSkipped, beforeExec)
 	if errors.Is(err, sandbox.ErrUnavailable) {
 		fmt.Fprintln(stderr, "portwing compose-exec: landlock is unavailable on this host")
 		status.report(errors.New("landlock is unavailable on this host"))
@@ -162,8 +175,8 @@ func readComposeExecPolicy(r io.Reader) (sandbox.Policy, error) {
 	return p, nil
 }
 
-// composeExecStatus is the descriptor a launcher failure is reported on. The
-// zero value reports nothing.
+// composeExecStatus is the descriptor the launcher's exec or failure is
+// reported on. The zero value reports nothing.
 type composeExecStatus struct{ f *os.File }
 
 // openComposeExecStatus takes the inherited status descriptor and marks it
@@ -183,6 +196,21 @@ func openComposeExecStatus(fd int) composeExecStatus {
 // maxComposeExecStatus bounds the line written, well under a pipe's atomic
 // write size, so the caller reads it whole.
 const maxComposeExecStatus = 512
+
+// markExec writes the marker that says the exec is the launcher's next step. It
+// leaves the descriptor open: the exec closes it, and a failed exec still has
+// to report on it. It is only used when the policy names the descriptor, so one
+// that couldn't be opened is an error: an unmarked exec reads as never started,
+// and the caller would undo files Compose is using.
+func (s composeExecStatus) markExec() error {
+	if s.f == nil {
+		return errors.New("write the exec marker: the status descriptor is not open")
+	}
+	if _, err := io.WriteString(s.f, sandbox.ExecMarker); err != nil {
+		return fmt.Errorf("write the exec marker: %w", err)
+	}
+	return nil
+}
 
 // report writes the failure as one line, "<errno> <message>", where errno is 0
 // when the error carries none.

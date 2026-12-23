@@ -51,12 +51,15 @@ type Policy struct {
 	// device nodes. Each is closed before exec.
 	ReadWriteFDs []int `json:"read_write_fds,omitempty"`
 	// StatusFD is an inherited descriptor, the write end of a pipe the caller
-	// reads, on which the launcher reports a failure to set up or exec instead
-	// of only exiting non-zero: it writes the error's errno and a short message,
-	// and nothing when the exec goes through. The launcher marks it
-	// close-on-exec, so a successful exec closes it and the caller reads end of
-	// file. Zero is none. It is not closed before the exec and is not granted
-	// any access.
+	// reads, on which the launcher reports how far it got. Right before the exec
+	// it writes ExecMarker, and on a failure to set up or exec it writes the
+	// error's errno and a short message, after the marker when the exec itself
+	// is what failed. The launcher marks it close-on-exec, so a successful exec
+	// closes it and the caller reads the marker and then end of file. End of
+	// file without the marker means the launcher ended before the exec. A
+	// launcher killed after it wrote the marker and before the exec took hold
+	// reads the same as a successful exec. Zero is none. It is not closed before
+	// the exec and is not granted any access.
 	StatusFD int `json:"status_fd,omitempty"`
 	// Debug makes the launcher report the policy paths it skipped for not
 	// existing. The caller sets it here, out of band, instead of through the
@@ -69,6 +72,10 @@ type Policy struct {
 // read by the caller that builds the policy and never reaches the launcher or
 // the program it execs.
 const DebugEnv = "PORTWING_COMPOSE_EXEC_DEBUG"
+
+// ExecMarker is the line the launcher writes to Policy.StatusFD right before it
+// execs. It can't be mistaken for a failure line, which starts with a digit.
+const ExecMarker = "exec\n"
 
 // Validate reports whether the policy is well formed: no empty or relative
 // path, no descriptor below 3, and no descriptor named twice across status_fd,
