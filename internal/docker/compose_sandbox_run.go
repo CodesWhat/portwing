@@ -248,14 +248,27 @@ type composeLaunch struct {
 	// docker is the docker CLI identity the operation decided to trust, nil when
 	// the manager never pinned docker. The launch refuses if the file changed.
 	docker *composeBinaryID
-	// beforeStart runs after every check that can refuse the launch, right
-	// before the process starts, and refuses the launch with its error. started
-	// runs after a direct start or after the sandbox launcher's status pipe held
-	// the exec marker and then reached a clean EOF. A launcher killed between
-	// writing the marker and the exec reads the same way and counts as started.
-	// A pipe that closes without the marker, a failure reported on it or
+	// beforeStart is the slow durable work the launch waits on (the journal
+	// prepare, which syncs the stack), and refuses the launch with its error. It
+	// runs before the executable identity checks and the sandbox policy's
+	// descriptor opens, so the trust verification is the last thing before the
+	// start and no slow I/O sits between verifying an executable and running it.
+	// A refusal after it, an executable that changed during the sync included,
+	// fails the launch like any other, and started never runs.
+	//
+	// started runs after a direct start or after the sandbox launcher's status
+	// pipe held the exec marker and then reached a clean EOF. A launcher killed
+	// between writing the marker and the exec reads the same way and counts as
+	// started. A pipe that closes without the marker, a failure reported on it or
 	// cancellation before confirmation keeps started from running. ctx is the
 	// request's cancellation context.
+	//
+	// In plugin mode the confirmation covers docker's exec, not the plugin's: the
+	// docker-compose plugin is exec'd by docker after the status pipe has closed,
+	// and only then does Landlock apply to it. A plugin replaced in the window
+	// that remains, from the policy opening it to docker exec'ing it, fails after
+	// the journal is promoted, the same as any Compose failure after launch. That
+	// is the documented limit, next to the killed-after-the-marker case above.
 	beforeStart func() error
 	started     func()
 	ctx         context.Context
@@ -267,6 +280,18 @@ func (l composeLaunch) beforeLaunch() error {
 		return nil
 	}
 	return l.beforeStart()
+}
+
+// checkStackUnmoved refuses when the stack path no longer reaches the pinned
+// directory. runCompose checks on entry, to skip a pointless sync, and again
+// right before the start, because the directory can be replaced while
+// beforeStart syncs it. The refusal there fails the launch, so the update rolls
+// back. A replacement between this check and the exec isn't caught.
+func (l composeLaunch) checkStackUnmoved() error {
+	if l.stack == nil {
+		return nil
+	}
+	return pinnedDirIs(l.stack, l.projectDir)
 }
 
 // onStart is the start hook of the process group on the direct path: started
@@ -290,17 +315,21 @@ func (l composeLaunch) onStart() func(int) {
 // group are gone.
 //
 // Both ways, it refuses when the Compose executable is no longer the one the
-// version check approved, and under the sandbox when the stack path no longer
-// reaches the pinned directory or the Docker config comes from STACKS_DIR.
+// version check approved or the stack path no longer reaches the pinned
+// directory, and under the sandbox when the Docker config comes from
+// STACKS_DIR.
 func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
-	if l.stack != nil {
-		// The path the guard validated and Compose is given still reaches the
-		// directory that was pinned before the guard ran.
-		if err := pinnedDirIs(l.stack, l.projectDir); err != nil {
-			return err
-		}
+	// The path the guard validated and Compose is given still reaches the
+	// directory that was pinned before the guard ran.
+	if err := l.checkStackUnmoved(); err != nil {
+		return err
 	}
 	if l.op == nil {
+		// The journal sync goes first: a binary swapped while it runs is caught
+		// by the identity checks below, which sit right before the start.
+		if err := l.beforeLaunch(); err != nil {
+			return err
+		}
 		if err := cm.verifyComposeIdentity(l.compose); err != nil {
 			return err
 		}
@@ -322,13 +351,19 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 				cmd.Path, cmd.Err = docker, nil
 			}
 		}
-		if err := l.beforeLaunch(); err != nil {
+		if err := l.checkStackUnmoved(); err != nil {
 			return err
 		}
 		return runInProcessGroupWith(cmd, l.onStart())
 	}
 	if l.stack == nil {
 		return errors.New("the Compose sandbox needs the pinned stack directory")
+	}
+	// The journal sync goes before the policy opens the verified executables, so
+	// the verification isn't followed by slow I/O. See composeLaunch.beforeStart
+	// for the plugin-mode limit that remains.
+	if err := l.beforeLaunch(); err != nil {
+		return err
 	}
 
 	pol, execs, err := cm.sandboxPolicy(sandboxPolicyArgs{
@@ -392,7 +427,7 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 	cmd.ExtraFiles = composeLauncherFiles(r, l.stack, sw, execs.files)
 	cmd.Args = append([]string{cm.sandbox.self, "compose-exec", "--", execs.program()}, cmd.Args[1:]...)
 	cmd.Path = cm.sandbox.self
-	if err := l.beforeLaunch(); err != nil {
+	if err := l.checkStackUnmoved(); err != nil {
 		return err
 	}
 	// Record the group so a restarted agent's sweep keeps this scratch while

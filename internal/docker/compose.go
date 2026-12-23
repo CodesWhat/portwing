@@ -958,9 +958,10 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		ctx:          ctx,
 		// The new files become the stack's revision once the process is known
 		// to be running, and the backups go then. Until then the journal says
-		// applying: a login, an identity check, the policy, the start or the
-		// launcher's own setup failing, and a crash anywhere before the
-		// journal is promoted, leave the previous files to be put back.
+		// applying: the prepare (which runs ahead of the identity checks), an
+		// identity check, the policy, the start or the launcher's own setup
+		// failing, and a crash anywhere before the journal is promoted, leave
+		// the previous files to be put back.
 		beforeStart: txn.prepare,
 		started: func() {
 			if err := txn.launched(); err != nil {
@@ -1006,6 +1007,20 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		Success: true,
 		Output:  output,
 	}, nil
+}
+
+// maxNameBytes is NAME_MAX: the longest single path component the filesystem
+// accepts. A longer one fails at write time with ENAMETOOLONG.
+const maxNameBytes = 255
+
+// checkNameMax rejects a path with a "/"-separated component over maxNameBytes.
+func checkNameMax(p string) error {
+	for _, part := range strings.Split(p, "/") {
+		if len(part) > maxNameBytes {
+			return fmt.Errorf("a path component is longer than %d bytes", maxNameBytes)
+		}
+	}
+	return nil
 }
 
 // validateRequest checks the request for invalid or dangerous inputs. On
@@ -1065,6 +1080,11 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolving physical stacks directory: %w", err)
 	}
+	// Lengths are checked on the cleaned paths, which are what gets written: a
+	// long component that ".." removes never reaches the filesystem.
+	if err := checkNameMax(filepath.Clean(stackDir)); err != nil {
+		return "", fmt.Errorf("invalid stack path %q: %w", stackDir, err)
+	}
 	if _, err := cm.resolveStackRoot(stackDir); err != nil {
 		return "", fmt.Errorf("invalid stack path: %w", err)
 	}
@@ -1085,6 +1105,9 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 		// keys its own duplicate and conflict checks by the same location.
 		clean, err := cm.stackFileRel(stackDir, relPath)
 		if err != nil {
+			return "", fmt.Errorf("invalid stack file path %q: %w", relPath, err)
+		}
+		if err := checkNameMax(clean); err != nil {
 			return "", fmt.Errorf("invalid stack file path %q: %w", relPath, err)
 		}
 		if req.ClearEnvFile && clean == ".env.drydock" {
