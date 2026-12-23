@@ -238,15 +238,16 @@ func TestMkdirRootedNoSymlinksStillRefusesAWinningSymlinkOrFile(t *testing.T) {
 // A refused deploy takes back only what is the stack's own. The parent a
 // sibling may be using stays, and so do the sibling's files.
 func TestRefusedDeployDoesNotRemoveAParentDirectory(t *testing.T) {
-	t.Run("rolling back the stack's own directory leaves the new parent", func(t *testing.T) {
+	t.Run("rolling back the files leaves the stack directory and its parent", func(t *testing.T) {
 		cm := &ComposeManager{stacksDir: t.TempDir()}
 		var txn stackTxn
 		if err := cm.writeStackFilesTxn(siblingRequest("team/zz"), &txn); err != nil {
 			t.Fatal(err)
 		}
 		txn.rollback()
-		if _, err := os.Stat(filepath.Join(cm.stacksDir, "team", "zz")); err == nil {
-			t.Fatal("the stack's own directory survived the rollback")
+		entries, err := os.ReadDir(filepath.Join(cm.stacksDir, "team", "zz"))
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("the refused stack directory must be empty, got %v, %v", entries, err)
 		}
 		if info, err := os.Stat(filepath.Join(cm.stacksDir, "team")); err != nil || !info.IsDir() {
 			t.Fatalf("the parent was removed: %v", err)
@@ -271,8 +272,9 @@ func TestRefusedDeployDoesNotRemoveAParentDirectory(t *testing.T) {
 		if resp.Success || !strings.HasPrefix(resp.Error, "refusing compose input: ") {
 			t.Fatalf("resp = %+v", resp)
 		}
-		if _, err := os.Stat(filepath.Join(cm.stacksDir, "team", "zz")); err == nil {
-			t.Fatal("the refused stack's directory is still there")
+		entries, err := os.ReadDir(filepath.Join(cm.stacksDir, "team", "zz"))
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("the refused stack directory must be empty, got %v, %v", entries, err)
 		}
 		if _, err := os.Stat(filepath.Join(cm.stacksDir, "team", "eu", "compose.yaml")); err != nil {
 			t.Fatalf("the sibling was disturbed: %v", err)

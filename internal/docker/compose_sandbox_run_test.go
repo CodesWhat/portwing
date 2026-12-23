@@ -44,6 +44,10 @@ type sandboxRig struct {
 	tmpBase string
 }
 
+// fakeLauncherExecs is the line a fake launcher runs to report, as the real one
+// does, that its next step is the exec.
+const fakeLauncherExecs = "printf 'exec\\n' >&5\n"
+
 func newSandboxRig(t *testing.T) *sandboxRig {
 	t.Helper()
 	// The fake launcher below stands in for the Compose run only: it can't load
@@ -66,7 +70,9 @@ func newSandboxRig(t *testing.T) *sandboxRig {
 		"printf '%s' \"${PORTWING_COMPOSE_EXEC_DEBUG-unset}\" > '"+r.rec+"/self-debug'\n"+
 		"printf '%s' \"$DOCKER_HOST\" > '"+r.rec+"/self-dockerhost'\n"+
 		"test -d /dev/fd/4 && echo yes > '"+r.rec+"/fd4-isdir'\n"+
-		"test -f /dev/fd/5 && echo yes > '"+r.rec+"/fd5-isfile'\n"+
+		"test -p /dev/fd/5 && echo yes > '"+r.rec+"/fd5-ispipe'\n"+
+		"test -f /dev/fd/6 && echo yes > '"+r.rec+"/fd6-isfile'\n"+
+		fakeLauncherExecs+
 		"test -d \"$TMPDIR\" && echo yes > '"+r.rec+"/tmpdir-existed'\n"), 0o755)
 	// The fake launcher records the policy without executing Compose under Landlock.
 	inspect := elfInspect
@@ -370,8 +376,11 @@ func TestExecuteSandboxActiveRunsLauncher(t *testing.T) {
 	if isDir, _ := r.read(t, "fd4-isdir"); !strings.Contains(isDir, "yes") {
 		t.Error("descriptor 4 wasn't an open directory in the launcher")
 	}
-	if isFile, _ := r.read(t, "fd5-isfile"); !strings.Contains(isFile, "yes") {
-		t.Error("descriptor 5 wasn't the approved executable in the launcher")
+	if isPipe, _ := r.read(t, "fd5-ispipe"); !strings.Contains(isPipe, "yes") {
+		t.Error("descriptor 5 wasn't the status pipe in the launcher")
+	}
+	if isFile, _ := r.read(t, "fd6-isfile"); !strings.Contains(isFile, "yes") {
+		t.Error("descriptor 6 wasn't the approved executable in the launcher")
 	}
 	// The approved executables travel as descriptors the launcher builds its
 	// execute rules from, not as paths it opens again.
@@ -478,6 +487,7 @@ func TestExecuteSandboxKeepsPidAndTimeout(t *testing.T) {
 		r := newSandboxRig(t)
 		mkfile(t, r.self, []byte("#!/bin/sh\n"+
 			"echo $$ > '"+r.rec+"/pid-before'\n"+
+			fakeLauncherExecs+
 			"exec sh -c 'echo $$ > \""+r.rec+"/pid-after\"'\n"), 0o755)
 		stubSandbox(t, true, 4, r.self, nil)
 		captureSlog(t)
@@ -789,10 +799,22 @@ func TestRunComposePolicySetupFailure(t *testing.T) {
 			t.Cleanup(func() { marshalSandboxPolicy = old })
 		}, "encoding the Compose sandbox policy"},
 		{"pipe creation", func(t *testing.T) {
-			old := openSandboxPolicyPipe
-			openSandboxPolicyPipe = func() (*os.File, *os.File, error) { return nil, nil, fault }
-			t.Cleanup(func() { openSandboxPolicyPipe = old })
+			old := openComposeSandboxPipe
+			openComposeSandboxPipe = func() (*os.File, *os.File, error) { return nil, nil, fault }
+			t.Cleanup(func() { openComposeSandboxPipe = old })
 		}, "opening the Compose sandbox policy pipe"},
+		{"status pipe creation", func(t *testing.T) {
+			old := openComposeSandboxPipe
+			t.Cleanup(func() { openComposeSandboxPipe = old })
+			calls := 0
+			openComposeSandboxPipe = func() (*os.File, *os.File, error) {
+				calls++
+				if calls == 2 {
+					return nil, nil, fault
+				}
+				return old()
+			}
+		}, "opening the Compose sandbox status pipe"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1061,5 +1083,156 @@ func TestSandboxSockets(t *testing.T) {
 	}
 	if got := cm.sandboxSockets([]string{"DOCKER_HOST=tcp://h:2375", "SSH_AUTH_SOCK=relative"}); len(got) != 0 {
 		t.Errorf("tcp host and a relative agent path = %v, want none", got)
+	}
+}
+
+// The launcher child's extra files land on descriptors 3, 4, 5, 6 and up, and
+// the policy names the same numbers: the stack at 4, the status pipe at 5 (the
+// descriptor the launcher opens before it reads the policy) and the verified
+// executables from 6, with nothing shared between them.
+func TestComposeLauncherFilesMatchPolicyNumbering(t *testing.T) {
+	e := newPolicyEnv(t)
+	cm, _, _ := e.pluginManager(t)
+	pol, execs, err := cm.sandboxPolicy(sandboxPolicyArgs{stackFD: composeSandboxStackFD, execFDBase: composeSandboxExecFDBase})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer execs.close()
+	pol.StatusFD = composeSandboxStatusFD
+	if len(execs.files) < 2 {
+		t.Fatalf("%d verified executables, want the layout exercised with several", len(execs.files))
+	}
+
+	dir := t.TempDir()
+	open := func(name string) *os.File {
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		return f
+	}
+	policy, stack, status := open("policy"), open("stack"), open("status")
+	files := composeLauncherFiles(policy, stack, status, execs.files)
+
+	// ExtraFiles[i] is descriptor 3+i in the child.
+	fdMap := map[int]*os.File{}
+	for i, f := range files {
+		fdMap[3+i] = f
+	}
+	if len(fdMap) != 3+len(execs.files) {
+		t.Fatalf("%d extra files, want %d", len(fdMap), 3+len(execs.files))
+	}
+	if fdMap[3] != policy {
+		t.Error("descriptor 3 isn't the policy")
+	}
+	if fdMap[composeSandboxStackFD] != stack || !slices.Equal(pol.ReadWriteFDs, []int{composeSandboxStackFD}) {
+		t.Errorf("descriptor %d isn't the stack, or the policy's read_write_fds %v doesn't name it", composeSandboxStackFD, pol.ReadWriteFDs)
+	}
+	if fdMap[composeSandboxStatusFD] != status || pol.StatusFD != composeSandboxStatusFD {
+		t.Errorf("descriptor %d isn't the status pipe, or the policy's status_fd is %d", composeSandboxStatusFD, pol.StatusFD)
+	}
+	if len(pol.ReadExecFDs) != len(execs.files) {
+		t.Fatalf("read_exec_fds %v for %d executables", pol.ReadExecFDs, len(execs.files))
+	}
+	for i, fd := range pol.ReadExecFDs {
+		if fd != composeSandboxExecFDBase+i || fdMap[fd] != execs.files[i] {
+			t.Errorf("read_exec_fds[%d] = %d, which isn't the verified executable %d (fd %d)", i, fd, i, composeSandboxExecFDBase+i)
+		}
+	}
+	if composeSandboxExecFDBase != composeSandboxStatusFD+1 || composeSandboxStatusFD != composeSandboxStackFD+1 {
+		t.Errorf("layout is stack %d, status %d, executables from %d, want consecutive descriptors", composeSandboxStackFD, composeSandboxStatusFD, composeSandboxExecFDBase)
+	}
+	if err := pol.Validate(); err != nil {
+		t.Errorf("the policy the agent builds is rejected by its own validation: %v", err)
+	}
+}
+
+func TestLauncherStatusRejectsBlankFailureMessage(t *testing.T) {
+	sr, sw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sr.Close(); _ = sw.Close() })
+	if _, err := sw.WriteString("\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan launcherStatus, 1)
+	readLauncherStatus(sr, composeLaunch{started: func() { t.Error("a malformed failure record confirmed the launch") }}, out)
+	if res := <-out; res.confirmed || res.message != "its status pipe contained an empty failure message" {
+		t.Fatalf("status = %+v, want a failure message", res)
+	}
+}
+
+// The status pipe confirms a launch only when it held the exec marker and then
+// closed cleanly. Everything else leaves the started hook unrun.
+func TestLauncherStatusParsing(t *testing.T) {
+	const marker = sandbox.ExecMarker
+	for _, tc := range []struct {
+		name      string
+		data      string
+		holdOpen  bool
+		closeRead bool
+		cancelled bool
+		confirmed bool
+		unmarked  bool
+		message   string
+	}{
+		{name: "marker then end of file", data: marker, confirmed: true},
+		{name: "end of file with nothing", unmarked: true},
+		{name: "one byte of the marker", data: "e", unmarked: true},
+		{name: "marker without its newline", data: "exec", unmarked: true},
+		{name: "marker then a failure", data: marker + "13 permission denied\n", message: "permission denied"},
+		{name: "failure without a marker", data: "13 permission denied\n", message: "permission denied"},
+		{name: "marker then a blank failure", data: marker + "\n", message: "its status pipe contained an empty failure message"},
+		{name: "read error", closeRead: true, message: "its status pipe could not be read"},
+		{name: "marker but no end of file", data: marker, holdOpen: true},
+		{name: "partial marker but no end of file", data: "exe", holdOpen: true},
+		{name: "cancelled after the marker", data: marker, cancelled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sr, sw, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = sr.Close(); _ = sw.Close() })
+			if _, err := sw.WriteString(tc.data); err != nil {
+				t.Fatal(err)
+			}
+			if tc.holdOpen {
+				if err := sr.SetReadDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := sw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.closeRead {
+				if err := sr.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancelled {
+				cancel()
+			}
+			started := 0
+			out := make(chan launcherStatus, 1)
+			readLauncherStatus(sr, composeLaunch{ctx: ctx, started: func() { started++ }}, out)
+			res := <-out
+			want := 0
+			if tc.confirmed {
+				want = 1
+			}
+			if res.confirmed != tc.confirmed || started != want || res.unmarked != tc.unmarked {
+				t.Fatalf("status = %+v, started ran %d times, want confirmed %v and unmarked %v", res, started, tc.confirmed, tc.unmarked)
+			}
+			if (tc.message == "") != (res.message == "") || !strings.Contains(res.message, tc.message) {
+				t.Fatalf("message = %q, want %q", res.message, tc.message)
+			}
+		})
 	}
 }

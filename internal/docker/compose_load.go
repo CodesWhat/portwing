@@ -353,7 +353,7 @@ func (cm *ComposeManager) runComposeLoad(ctx context.Context, lreq ComposeLoadRe
 	if err != nil {
 		return nil, fmt.Errorf("encoding the compose loader request: %w", err)
 	}
-	r, w, err := openSandboxPolicyPipe()
+	r, w, err := openComposeSandboxPipe()
 	if err != nil {
 		return nil, fmt.Errorf("opening the compose loader policy pipe: %w", err)
 	}

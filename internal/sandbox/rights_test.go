@@ -5,6 +5,7 @@ package sandbox
 import (
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -195,6 +196,19 @@ func TestPolicyValidate(t *testing.T) {
 	if err := (Policy{}).validate(); err != nil {
 		t.Errorf("empty policy rejected: %v", err)
 	}
+	if err := (Policy{ReadFDs: []int{4}, ReadWriteFDs: []int{5}, StatusFD: 6}).validate(); err != nil {
+		t.Errorf("valid status descriptor rejected: %v", err)
+	}
+	for name, p := range map[string]Policy{
+		"stdio status fd":      {StatusFD: 2},
+		"negative status fd":   {StatusFD: -1},
+		"status fd read fd":    {ReadFDs: []int{5}, StatusFD: 5},
+		"status fd read_write": {ReadWriteFDs: []int{5}, StatusFD: 5},
+	} {
+		if err := p.validate(); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
 	for name, p := range map[string]Policy{
 		"empty read_exec":     {ReadExec: []string{""}},
 		"relative read":       {Read: []string{"etc/hosts"}},
@@ -211,5 +225,39 @@ func TestPolicyValidate(t *testing.T) {
 		if err := p.validate(); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
+	}
+}
+
+func TestPolicyValidateRejectsOverlappingDescriptors(t *testing.T) {
+	tests := []struct {
+		name string
+		p    Policy
+		want string
+	}{
+		{"status vs read-exec", Policy{StatusFD: 5, ReadExecFDs: []int{5, 6}}, "status descriptor"},
+		{"status vs read", Policy{StatusFD: 5, ReadFDs: []int{5}}, "status descriptor"},
+		{"status vs read-write", Policy{StatusFD: 5, ReadWriteFDs: []int{5}}, "status descriptor"},
+		{"read-exec vs read-write", Policy{ReadExecFDs: []int{6}, ReadWriteFDs: []int{4, 6}}, "both"},
+		{"read-exec vs read", Policy{ReadExecFDs: []int{6}, ReadFDs: []int{6}}, "both"},
+		{"read vs read-write", Policy{ReadFDs: []int{4}, ReadWriteFDs: []int{4}}, "both"},
+		{"duplicate read-exec", Policy{ReadExecFDs: []int{6, 7, 6}}, "twice"},
+		{"duplicate read", Policy{ReadFDs: []int{4, 4}}, "twice"},
+		{"duplicate read-write", Policy{ReadWriteFDs: []int{4, 4}}, "twice"},
+		{"stdio status", Policy{StatusFD: 2}, "not an inherited descriptor"},
+		{"stdio read-exec", Policy{StatusFD: 5, ReadExecFDs: []int{2}}, "not an inherited descriptor"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.p.Validate()
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("validate() = %v, want an error containing %q", err, tt.want)
+			}
+		})
+	}
+	// The layout the agent builds, with the status descriptor next to the
+	// verified executables, is well formed.
+	ok := Policy{StatusFD: 5, ReadWriteFDs: []int{4}, ReadExecFDs: []int{6, 7, 8}}
+	if err := ok.validate(); err != nil {
+		t.Errorf("the compose layout was rejected: %v", err)
 	}
 }

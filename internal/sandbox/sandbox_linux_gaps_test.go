@@ -24,7 +24,7 @@ func TestRestrictThreadReportsAKernelWithoutLandlock(t *testing.T) {
 	if _, err := restrictThread(Policy{}); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("restrictThread = %v, want ErrUnavailable", err)
 	}
-	err := RestrictAndExecReport(Policy{}, "/bin/true", []string{"true"}, nil, nil)
+	err := RestrictAndExecReport(Policy{}, "/bin/true", []string{"true"}, nil, nil, nil)
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("RestrictAndExecReport = %v, want ErrUnavailable", err)
 	}

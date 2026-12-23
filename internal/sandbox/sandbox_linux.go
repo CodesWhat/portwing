@@ -57,13 +57,16 @@ func Probe() (abi int, ok bool) {
 }
 
 // RestrictAndExec confines the calling thread to p and replaces the process
-// with argv0. See RestrictAndExecReport; this drops the skipped-path list.
+// with argv0. See RestrictAndExecReport; this drops the skipped-path list and
+// runs no beforeExec hook.
 func RestrictAndExec(p Policy, argv0 string, argv, env []string) error {
-	return RestrictAndExecReport(p, argv0, argv, env, nil)
+	return RestrictAndExecReport(p, argv0, argv, env, nil, nil)
 }
 
 // RestrictAndExecReport is RestrictAndExec, and calls onSkipped (when non-nil)
-// with the policy paths that don't exist, before the exec.
+// with the policy paths that don't exist, before the exec. beforeExec (when
+// non-nil) runs last, on the restricted thread with the exec as the next step;
+// its error is returned, wrapped, and nothing is execed.
 //
 // It pins the goroutine to its OS thread, sets no_new_privs, builds a ruleset
 // from p, restricts that thread, then execs from it so the new program starts
@@ -73,7 +76,7 @@ func RestrictAndExec(p Policy, argv0 string, argv, env []string) error {
 // the error and never execs. It returns only on failure, and an error from the
 // exec itself leaves the thread restricted: the goroutine stays locked so the
 // runtime retires the thread instead of reusing it.
-func RestrictAndExecReport(p Policy, argv0 string, argv, env []string, onSkipped func(skipped []string)) error {
+func RestrictAndExecReport(p Policy, argv0 string, argv, env []string, onSkipped func(skipped []string), beforeExec func() error) error {
 	if err := p.validate(); err != nil {
 		return err
 	}
@@ -90,6 +93,11 @@ func RestrictAndExecReport(p Policy, argv0 string, argv, env []string, onSkipped
 	}
 	if err := closeInheritedFDs(); err != nil {
 		return err
+	}
+	if beforeExec != nil {
+		if err := beforeExec(); err != nil {
+			return fmt.Errorf("sandbox: before exec: %w", err)
+		}
 	}
 	// #nosec G204 -- this is the launcher entry point, and exec runs directly inside the applied Landlock domain.
 	return landlockExec(argv0, argv, env)

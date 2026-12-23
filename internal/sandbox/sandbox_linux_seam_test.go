@@ -213,7 +213,7 @@ func TestRestrictAndExecReportsAndClosesBeforeExec(t *testing.T) {
 				done <- RestrictAndExecReport(
 					Policy{Read: []string{dir, missing}, ReadFDs: []int{*readFD}, ReadWriteFDs: []int{*writeFD}},
 					"/bin/true", []string{"true"}, nil,
-					func(skipped []string) { reported = slices.Clone(skipped) })
+					func(skipped []string) { reported = slices.Clone(skipped) }, nil)
 			}()
 			err := <-done
 			want := unix.EACCES
@@ -244,5 +244,50 @@ func TestLandlockKernelEntryPointsRejectInvalidArguments(t *testing.T) {
 	}
 	if errno := landlockRestrictSelf(-1); errno == 0 {
 		t.Error("kernel accepted an invalid ruleset descriptor")
+	}
+}
+
+// beforeExec runs once the inherited descriptors are marked and before the
+// exec, and its error stops the exec.
+func TestRestrictAndExecReportRunsBeforeExecLast(t *testing.T) {
+	hookFault := errors.New("no marker")
+	for _, tc := range []struct {
+		name     string
+		closeErr error
+		hookErr  error
+		want     error
+		steps    []string
+	}{
+		{"then execs", nil, nil, unix.EACCES, []string{"close_range", "before_exec", "exec"}},
+		{"error stops the exec", nil, hookFault, hookFault, []string{"close_range", "before_exec"}},
+		{"close_range failure skips it", unix.EPERM, nil, unix.EPERM, []string{"close_range"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubLandlockKernel(t)
+			closeOrig, execOrig := closeRange, landlockExec
+			t.Cleanup(func() { closeRange, landlockExec = closeOrig, execOrig })
+			var steps []string
+			closeRange = func(uint, uint, uint) error {
+				steps = append(steps, "close_range")
+				return tc.closeErr
+			}
+			landlockExec = func(string, []string, []string) error {
+				steps = append(steps, "exec")
+				return unix.EACCES
+			}
+			done := make(chan error, 1)
+			go func() {
+				done <- RestrictAndExecReport(Policy{}, "/bin/true", []string{"true"}, nil, nil, func() error {
+					steps = append(steps, "before_exec")
+					return tc.hookErr
+				})
+			}()
+			if err := <-done; !errors.Is(err, tc.want) {
+				t.Errorf("error = %v, want %v", err, tc.want)
+			}
+			if !slices.Equal(steps, tc.steps) {
+				t.Errorf("steps = %q, want %q", steps, tc.steps)
+			}
+		})
 	}
 }

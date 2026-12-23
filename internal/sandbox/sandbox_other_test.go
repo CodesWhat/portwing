@@ -18,7 +18,7 @@ func TestStubReportsUnavailable(t *testing.T) {
 		t.Errorf("RestrictAndExec error = %v, want ErrUnavailable", err)
 	}
 	called := false
-	err := RestrictAndExecReport(p, "/bin/true", []string{"true"}, nil, func([]string) { called = true })
+	err := RestrictAndExecReport(p, "/bin/true", []string{"true"}, nil, func([]string) { called = true }, func() error { called = true; return nil })
 	if !errors.Is(err, ErrUnavailable) || called {
 		t.Errorf("RestrictAndExecReport = %v (callback called: %v), want ErrUnavailable and no callback", err, called)
 	}

@@ -74,7 +74,7 @@ func launchRole() int {
 		for _, s := range skipped {
 			fmt.Fprintln(os.Stderr, "skipped:"+s)
 		}
-	})
+	}, nil)
 	fmt.Fprintln(os.Stderr, "launch: exec failed:", err)
 	return 3
 }

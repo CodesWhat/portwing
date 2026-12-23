@@ -13,6 +13,6 @@ func RestrictAndExec(p Policy, argv0 string, argv, env []string) error {
 }
 
 // RestrictAndExecReport always returns ErrUnavailable. It never execs.
-func RestrictAndExecReport(p Policy, argv0 string, argv, env []string, onSkipped func(skipped []string)) error {
+func RestrictAndExecReport(p Policy, argv0 string, argv, env []string, onSkipped func(skipped []string), beforeExec func() error) error {
 	return ErrUnavailable
 }
