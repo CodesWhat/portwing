@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-import { defineConfig, defineDocs } from "fumadocs-mdx/config";
+import { defineConfig } from "fumadocs-mdx/config";
 import { remarkVersionedLinks } from "./src/lib/remark-versioned-links.ts";
-
-export const docs = defineDocs({
-  dir: "content/docs",
-});
 
 // Global, not on the collection: a collection's own `mdxOptions` is used as-is,
 // without the Fumadocs preset, which silently drops syntax highlighting and the

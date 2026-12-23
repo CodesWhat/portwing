@@ -28,12 +28,12 @@
     "@biomejs/biome": "2.6.10",
     "@playwright/test": "1.65.2",
     "chrome-launcher": "1.2.3",
-    "knip": "6.51.0",
+    "knip": "6.54.0",
     "lighthouse": "13.7.0",
     "remark-mdx": "3.1.1",
     "remark-parse": "11.0.0",
     "remark-stringify": "11.0.0",
-    "turbo": "2.11.13",
+    "turbo": "2.11.14",
     "unified": "11.0.5"
   },
   "overrides": {

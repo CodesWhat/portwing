@@ -100,7 +100,7 @@ helps fund project upkeep; it doesn't cover your deployment's running costs.
 
 <h2 align="center" id="quick-start">Quick Start</h2>
 
-**Recommended: the hardened deployment.** It combines three controls: **sockguard** (socket-level request filtering so Portwing never touches the raw Docker socket), **Ed25519 authentication** (signed requests or the required signed edge hello, with replay protection and no shared secret), and a **hardened container runtime** (`read_only`, `cap_drop: ALL`, `no-new-privileges`, secrets-mounted credentials). The plaintext examples publish port 3000 only on host loopback. For remote access, either configure Portwing TLS before widening that bind, or keep the plaintext listener private behind a TLS-terminating reverse proxy. Use [edge mode](https://portwing.codeswhat.com/docs/connection-modes) when the host must dial out, and Drydock `v1.6.0-rc.11+` for the complete v0.9 watcher/update contract.
+**Recommended: the hardened deployment.** The initial Compose setup uses a mounted Docker secret for authentication. Portwing and Sockguard run with `read_only`, `cap_drop: ALL`, and `no-new-privileges`. The plaintext examples publish port 3000 only on host loopback. For remote access, either configure Portwing TLS before widening that bind, or keep the plaintext listener private behind a TLS-terminating reverse proxy. Use [edge mode](https://portwing.codeswhat.com/docs/connection-modes) when the host must dial out, and Drydock `v1.6.0-rc.11+` for the complete v0.9 watcher/update contract.
 
 **Step 1 — generate a token and pull the example.** The credential is created inside a fresh owner-only directory with `umask 077`, so no other local user can read it at any point, and the command stops instead of overwriting an existing one:
 
@@ -120,7 +120,7 @@ curl -fsSLO https://raw.githubusercontent.com/CodesWhat/portwing/main/examples/s
 docker compose -f docker-compose.with-sockguard.yml up -d
 ```
 
-This runs sockguard and Portwing as separate containers sharing a filtered socket volume. Neither container has the raw Docker socket mounted directly; sockguard enforces an allowlist of Docker API operations at the socket level.
+Sockguard mounts the raw Docker socket and enforces an allowlist of Docker API operations. Portwing connects to the filtered socket through a shared volume.
 
 <details>
 <summary>Full compose file (<code>examples/docker-compose.with-sockguard.yml</code>)</summary>
@@ -151,7 +151,7 @@ This runs sockguard and Portwing as separate containers sharing a filtered socke
 
 services:
   sockguard:
-    image: ghcr.io/codeswhat/sockguard:3.0.0
+    image: ghcr.io/codeswhat/sockguard:3.5.12
     restart: unless-stopped
     read_only: true
     cap_drop:

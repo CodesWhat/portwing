@@ -60,7 +60,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -94,8 +94,8 @@ jobs:
         # The version tracks examples/sockguard-provenance.json's imageTag, and
         # scripts/sockguard-contract.test.mjs fails when the two drift.
         env:
-          SOCKGUARD_VERSION: '3.0.0'
-          SOCKGUARD_LINUX_AMD64_SHA256: '4f16751fa4776da1fe67d102f32eceddc6bb183883d77014f80b48b09e27f644'
+          SOCKGUARD_VERSION: '3.5.12'
+          SOCKGUARD_LINUX_AMD64_SHA256: '43c3bdd46ca00fd5d62bb6cad169091446e60cdf971eb4fbc2d4ab070cfa090b'
         run: |
           set -euo pipefail
 
@@ -158,7 +158,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >

@@ -64,8 +64,9 @@ reaches the Docker Engine only through a Sockguard socket filter:
 
 ## Quick Start
 
-The strongest posture runs Portwing and Sockguard as two hardened containers sharing a
-filtered socket — neither mounts the raw Docker socket directly:
+The initial Compose setup gives Portwing a mounted Docker secret for authentication.
+Sockguard mounts the raw Docker socket and applies its allowlist. Portwing connects
+to the filtered socket through a shared volume.
 
 ```bash
 mkdir -m 0700 portwing-creds && cd portwing-creds &&

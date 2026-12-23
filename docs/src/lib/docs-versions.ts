@@ -2,6 +2,7 @@
 
 import type { Root } from "fumadocs-core/page-tree";
 import { getSlugs } from "fumadocs-core/source";
+import type { GetLayoutTabsOptions } from "fumadocs-ui/layouts/shared";
 import currentDocs from "../../content/docs/current/meta.json" with { type: "json" };
 
 // The docs tree is content/docs/current/ plus, later, one content/docs/vX.Y/
@@ -54,7 +55,13 @@ export function slugsForPath(path: string): string[] | undefined {
  * With a single version it would be a dropdown with nothing to switch to, so
  * pass `false` to DocsLayout until a second root exists.
  */
-export function versionTabsOption(tree: Root): undefined | false {
+export function versionTabsOption(tree: Root): GetLayoutTabsOptions | false {
   const roots = tree.children.filter((node) => node.type === "folder" && node.root);
-  return roots.length > 1 ? undefined : false;
+  if (roots.length < 2) return false;
+
+  // Keep the version index as the link destination when Fumadocs projects the
+  // current page onto another version. The folder binding still selects the tab.
+  return {
+    transform: (tab) => ({ ...tab, props: { ...tab.props, href: tab.url } }),
+  };
 }
