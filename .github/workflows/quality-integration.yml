@@ -203,6 +203,9 @@ jobs:
             printf '{"features":{"containerd-snapshotter":true}}\n' > "${tmp}"
           fi
           sudo install -m 0644 "${tmp}" "${cfg}"
+          # Clear systemd's start limit so it can't refuse the restart. A unit
+          # with nothing to reset is fine; a restart that fails is still fatal.
+          sudo systemctl reset-failed docker.service docker.socket || true
           sudo systemctl restart docker
           for _ in $(seq 1 30); do
             if docker info > /dev/null 2>&1; then break; fi

@@ -340,21 +340,33 @@ func BenchmarkSandboxOp(b *testing.B) {
 			b.Fatal(err)
 		}
 		execs := sandboxExecs{compose: "/usr/bin/docker-compose"}
-		sub := &composeOp{dir: filepath.Join(op.dir, "it")}
+		// The config dir is created exclusively, so each write needs a fresh op
+		// dir. They're made a batch at a time: stopping the timer on every
+		// iteration costs far more than the write and made the result noisy.
+		ops := make([]composeOp, 128)
+		for i := range ops {
+			ops[i].dir = filepath.Join(op.dir, fmt.Sprintf("it%03d", i))
+		}
+		next := len(ops)
 		b.ReportAllocs()
 		for b.Loop() {
-			// A fresh dir each time: the config dir is created exclusively.
-			b.StopTimer()
-			if err := os.RemoveAll(sub.dir); err != nil {
+			if next == len(ops) {
+				b.StopTimer()
+				for i := range ops {
+					if err := os.RemoveAll(ops[i].dir); err != nil {
+						b.Fatal(err)
+					}
+					if err := os.Mkdir(ops[i].dir, 0o700); err != nil {
+						b.Fatal(err)
+					}
+				}
+				next = 0
+				b.StartTimer()
+			}
+			if err := ops[next].writeDockerConfig(src, execs); err != nil {
 				b.Fatal(err)
 			}
-			if err := os.Mkdir(sub.dir, 0o700); err != nil {
-				b.Fatal(err)
-			}
-			b.StartTimer()
-			if err := sub.writeDockerConfig(src, execs); err != nil {
-				b.Fatal(err)
-			}
+			next++
 		}
 	})
 	b.Run("pin_stack_dir", func(b *testing.B) {

@@ -205,6 +205,11 @@ func (discardWriter) WriteHeader(int)             {}
 // set, for a v4 and a v6 client that the list admits and one it refuses. The
 // refused case pays the denial path, with no auditor or counters attached.
 func BenchmarkOriginGuardAllowedCIDRs(b *testing.B) {
+	// The refused cases log into the middle of the result line. The records are
+	// still formatted, so their cost stays in the measurement.
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	b.Cleanup(func() { slog.SetDefault(prev) })
 	sources, err := config.ParseSourceAllowlist([]string{"192.0.2.0/24", "10.0.0.0/8", "2001:db8::/32"})
 	if err != nil {
 		b.Fatal(err)
