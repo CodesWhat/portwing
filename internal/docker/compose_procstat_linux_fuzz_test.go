@@ -28,13 +28,14 @@ import (
 // The file is self-contained on purpose: ClusterFuzzLite lifts only the
 // _test.go file that holds the Fuzz function into a package build.
 func FuzzParseProcStat(f *testing.F) {
+	const maxInt = int(^uint(0) >> 1)
 	f.Add([]byte("123 (sleep) S 1 77 77 0 -1 0\n"), []byte("sleep"), uint8(0), int32(1), 77, []byte(" 0 0"))
 	f.Add([]byte("123 (a) Z 1) (b c) R 9 55 55 0"), []byte("a) Z 1) (b c"), uint8(3), int32(9), 55, []byte(""))
 	f.Add([]byte("5 (x) Z 1 42 42 0"), []byte("x"), uint8(3), int32(1), 42, []byte(" 42 0"))
 	f.Add([]byte("garbage"), []byte(""), uint8(0), int32(0), 0, []byte(""))
 	f.Add([]byte("5 (x) S 1"), []byte("x"), uint8(1), int32(1), -1, []byte(""))
-	f.Add([]byte("5 (x) S 1 nope 3"), []byte("x"), uint8(2), int32(-5), 9223372036854775807, []byte("\n"))
-	f.Add([]byte("5 (x) SS 1 2 3"), []byte("(x)"), uint8(200), int32(0), -9223372036854775808, []byte(")"))
+	f.Add([]byte("5 (x) S 1 nope 3"), []byte("x"), uint8(2), int32(-5), maxInt, []byte("\n"))
+	f.Add([]byte("5 (x) SS 1 2 3"), []byte("(x)"), uint8(200), int32(0), -maxInt-1, []byte(")"))
 	f.Add([]byte("5 (x)"), []byte("a\nb)\n("), uint8(4), int32(2147483647), 1, []byte("\x00\xff"))
 	f.Add([]byte("5 (x)S 1 2 3"), []byte(""), uint8(5), int32(1), 2, []byte(" 3 4 5 6 7 8"))
 	f.Add([]byte("5 (x) \xff 1 2 3"), []byte(")))"), uint8(6), int32(1), 3, []byte(""))
