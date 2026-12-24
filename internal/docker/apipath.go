@@ -47,35 +47,16 @@ func StripAPIVersion(path string) string {
 	if rest == "" || rest[0] < '0' || rest[0] > '9' {
 		return path
 	}
-	n = strings.IndexByte(rest, '/')
-	if n < 0 || !isVersionSegment(rest[:n]) {
-		return path
-	}
-	return rest[n:]
-}
-
-// isVersionSegment reports whether seg, the text between "/v" and the next
-// "/", matches Docker's [0-9.]+ or Podman's [0-9][0-9A-Za-z.-]*. One pass
-// tracks both shapes: dockerShape stays true while every byte is a digit or
-// dot, and any other byte is only valid in the Podman shape.
-func isVersionSegment(seg string) bool {
-	if seg == "" {
-		return false
-	}
-	dockerShape := true
-	for i := 0; i < len(seg); i++ {
-		c := seg[i]
-		switch {
-		case isVersionByte(c):
-		case c == '-' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'):
-			dockerShape = false
-		default:
-			return false
+	for ; n < len(rest); n++ {
+		c := rest[n]
+		if c == '/' {
+			return rest[n:]
+		}
+		if !isVersionByte(c) && c != '-' && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
+			return path
 		}
 	}
-	// Podman's shape must start with a digit; a leading dot only fits
-	// Docker's.
-	return dockerShape || (seg[0] >= '0' && seg[0] <= '9')
+	return path
 }
 
 // IsResourceRoute reports whether path, after an optional API version prefix,
@@ -165,17 +146,16 @@ func IsLibpodRoute(p string) bool {
 		p = StripAPIVersion(p)
 	}
 	rest := strings.TrimPrefix(p, "/")
-	for more := true; more; {
-		var seg string
-		seg, rest, more = strings.Cut(rest, "/")
+	for {
+		seg, after, more := strings.Cut(rest, "/")
 		if strings.EqualFold(seg, "libpod") {
 			return true
 		}
-		if !unclean {
+		if !unclean || !more {
 			return false
 		}
+		rest = after
 	}
-	return false
 }
 
 // containsFoldLibpod reports whether p contains "libpod" in any letter case,

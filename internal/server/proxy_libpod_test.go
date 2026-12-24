@@ -36,6 +36,7 @@ func TestIsLibpodRoute(t *testing.T) {
 		{"/libpod/..", true},
 		{"/containers/libpod/../x/json", true},
 		{"/images/libpod/x/json", false},
+		{"/images/../xlibpod", false},
 		{"/images/localhost:5000/libpod/x/json", false},
 		{"/v1.41/volumes/libpod", false},
 		{"/networks/libpod/", false},

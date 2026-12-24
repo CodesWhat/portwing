@@ -4,15 +4,22 @@ package docker
 
 import "testing"
 
-// The caller never passes an empty segment (it rejects "/v/" first), but the
-// helper stays correct on its own: no version text is not a version.
-func TestIsVersionSegmentRejectsEmpty(t *testing.T) {
-	if isVersionSegment("") {
-		t.Fatal("an empty segment must not read as a version")
-	}
-	for _, seg := range []string{"1.44", "5.0.0-rc1", "4.9"} {
-		if !isVersionSegment(seg) {
-			t.Fatalf("isVersionSegment(%q) = false, want true", seg)
+func TestStripAPIVersionShapes(t *testing.T) {
+	for path, want := range map[string]string{
+		"/v1.44/info":        "/info",
+		"/v./info":           "/info",
+		"/v5.0.0-rc1/info":   "/info",
+		"/v5aZ-x/info":       "/info",
+		"/v5.0.0-dev":        "/v5.0.0-dev",
+		"/v5_0/info":         "/v5_0/info",
+		"/v.a/info":          "/v.a/info",
+		"/v/info":            "/v/info",
+		"/v":                 "/v",
+		"/volumes/a":         "/volumes/a",
+		"/v5.0-dev/v1.44/up": "/v1.44/up",
+	} {
+		if got := StripAPIVersion(path); got != want {
+			t.Errorf("StripAPIVersion(%q) = %q, want %q", path, got, want)
 		}
 	}
 }

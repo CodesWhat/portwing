@@ -2276,8 +2276,9 @@ paths:
         https://docs.docker.com/engine/api/v1.44/.
 
         The agent negotiates the API version on startup (e.g., `v1.47`);
-        `v1.44` is the fallback. Clients may omit the version prefix — the
-        agent prepends it automatically.
+        `v1.44` is the fallback. Clients may leave out the version
+        prefix. In Edge mode the agent adds it. In Standard mode the path goes to
+        the daemon as sent, and the daemon uses its own version.
 
         Streaming endpoints (`/logs`, `/attach`, `/exec/*/start`, `/events`,
         `/build`, `/images/create`, `/images/{name}/push`, `/containers/{id}/stats` (streaming is disabled when `stream` is empty, `0`, `no`, `false`, or `none`)) are detected by path and
