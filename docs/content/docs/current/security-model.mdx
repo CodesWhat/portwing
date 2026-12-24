@@ -288,7 +288,7 @@ the stacks directory.
 
 This guard checks the references the loaded Compose model declares and refuses them early, with a clear message, before Compose runs. It isn't what holds the boundary. Files that Compose or Buildx open while they run, such as an include's own relative paths or an implicit `.dockerignore`, aren't covered by it. The Compose sandbox below is what closes that gap.
 
-**YAML alias bombs.** A compose file whose merge keys refer to themselves, or whose aliases fan out like a billion-laughs list, is refused as a cyclic merge or excessive aliasing before the loader expands it. It takes under a millisecond and allocates nothing noticeable, and a test holds that to a 5 s and 64 MiB bound.
+**YAML alias bombs.** Portwing refuses a compose file whose merge keys refer to themselves, or whose aliases fan out like a billion-laughs list. The error contains `could not be parsed to find the project name` or `the compose project could not be loaded`. A test feeds in both shapes and holds each refusal to 5 s and 64 MiB.
 
 ### Compose sandbox
 
