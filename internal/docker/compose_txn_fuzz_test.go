@@ -52,8 +52,8 @@ const (
 //	world/
 //	  stacks/app/...         the stacks directory, with a symlink out of it
 //	  outside/               sentinel files recovery must never touch
-//	  state/compose-txn/<16 hex>/  the operation directory: journal.json,
-//	                         0000.bak, 0001.bak
+//	  state/compose-txn/<16 hex>/  the operation directory: journal.json and
+//	                         the backups it names (see txnFuzzBackups)
 //	  state/compose-txn-retained/  where recovery may move it
 //	  state/compose-txn-retained.lock  the lock retention takes
 //
@@ -65,7 +65,9 @@ const (
 // journal, a marker, the backups as they were staged and the copies a v1.11
 // undo kept in displaced/, and a second recovery leaves that copy as it is.
 // A file present before recovery that the journal only replaces or removes is
-// still there afterwards. Nothing may panic.
+// still there afterwards. The content of a backup is still in the stack, the
+// operation directory or the retained directory afterwards, unless recovery
+// legitimately finished with it (see txnFuzzMayDiscard). Nothing may panic.
 //
 // After the journal an input can list what a v1.11 agent leaves behind when it
 // is downgraded to this version: .portwing-displaced-<operation>-<n> entries in
@@ -129,9 +131,10 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 		// quadratically in the input's length. The checks after the recovery
 		// still run over the smaller world.
 		var parsed txnJournal
-		var keptCopies map[string]string
+		var keptCopies, backups map[string]string
 		if json.Unmarshal(journal, &parsed) == nil && parsed.validate() == nil {
-			txnFuzzStackFiles(t, world, stacks, outside, opDir)
+			backups = txnFuzzBackups(journal, parsed)
+			txnFuzzStackFiles(t, world, stacks, outside, opDir, backups)
 			keptCopies = txnFuzzV111Leftovers(t, filepath.Join(stacks, "app"), opDir, parsed, leftovers)
 		}
 
@@ -163,10 +166,8 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 		retained := filepath.Join(world, "state", txnRetainedDirName)
 		txnFuzzCheckModes(t, stacks, parsed, journal)
 		txnFuzzRequireCopies(t, onlyCopies, stacks, opDir, retained, input)
-		kept := txnFuzzCheckRetained(t, retained, map[string]string{
-			backupName(0): "old compose\n",
-			backupName(1): "OLD=1\n",
-		}, keptCopies, journal)
+		txnFuzzRequireBackups(t, backups, stacks, opDir, retained, parsed, journal)
+		kept := txnFuzzCheckRetained(t, retained, backups, keptCopies, journal)
 		if kept == nil {
 			return
 		}
@@ -209,8 +210,8 @@ func txnFuzzBackedFiles(stacks string, j txnJournal) []string {
 
 // txnFuzzStackFiles fills the world a journal that recovery acts on needs:
 // the stack's files, a sibling stack, sentinels outside the stacks directory,
-// a link out of the stack, and the backups the journal can name.
-func txnFuzzStackFiles(t *testing.T, world, stacks, outside, opDir string) {
+// a link out of the stack, and the backups.
+func txnFuzzStackFiles(t *testing.T, world, stacks, outside, opDir string, backups map[string]string) {
 	t.Helper()
 	for _, dir := range []string{filepath.Join(stacks, "app", "conf"), filepath.Join(stacks, "sibling"), outside} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -226,10 +227,13 @@ func txnFuzzStackFiles(t *testing.T, world, stacks, outside, opDir string) {
 		filepath.Join(outside, "compose.yaml"):          "outside compose\n",
 		filepath.Join(world, "state", "marker"):         "state\n",
 		filepath.Join(world, "top-level.txt"):           "top\n",
-		filepath.Join(opDir, backupName(0)):             "old compose\n",
-		filepath.Join(opDir, backupName(1)):             "OLD=1\n",
 	} {
 		if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, content := range backups {
+		if err := os.WriteFile(filepath.Join(opDir, name), []byte(content), 0o640); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -237,6 +241,82 @@ func txnFuzzStackFiles(t *testing.T, world, stacks, outside, opDir string) {
 	// reach the sentinel directory.
 	if err := os.Symlink(outside, filepath.Join(stacks, "app", "escape")); err != nil {
 		t.Skipf("symlinks are not available: %v", err)
+	}
+}
+
+// txnFuzzBackups is the backups an input's operation directory starts with:
+// those of the first two changes that name one, as a writer leaves them, and,
+// whatever the journal names, the first "fuzzBackups" of the two, a field only
+// this harness reads. The latter is how a journal that lost a name is seeded.
+func txnFuzzBackups(journal []byte, j txnJournal) map[string]string {
+	var extra struct {
+		FuzzBackups int `json:"fuzzBackups"`
+	}
+	_ = json.Unmarshal(journal, &extra)
+	got := map[string]string{}
+	for i, content := range []string{"old compose\n", "OLD=1\n"} {
+		if i < extra.FuzzBackups || (i < len(j.Changes) && j.Changes[i].Backup != "") {
+			got[backupName(i)] = content
+		}
+	}
+	return got
+}
+
+// txnFuzzMayDiscard reports whether recovery may give up the backup of change
+// n: the journal names it, and either the update was committed, the change was
+// never armed, an earlier change already holds the file's original, or the
+// update stands, every armed file being as the update left it.
+func txnFuzzMayDiscard(stacks string, j txnJournal, n int) bool {
+	if n >= len(j.Changes) || j.Changes[n].Backup != backupName(n) {
+		return false
+	}
+	if j.State == txnCommitted || n >= j.Backed {
+		return true
+	}
+	for _, c := range j.Changes[:n] {
+		if foldStackKey(c.Rel) == foldStackKey(j.Changes[n].Rel) {
+			return true
+		}
+	}
+	if j.State != txnApplying {
+		return false
+	}
+	last := map[string]stackChange{}
+	for _, c := range j.Changes[:j.Backed] {
+		last[c.Rel] = c
+	}
+	for rel, c := range last {
+		data, err := os.ReadFile(filepath.Join(stacks, j.Own, rel))
+		if c.Staged == "" {
+			if !errors.Is(err, fs.ErrNotExist) {
+				return false
+			}
+			continue
+		}
+		sum := sha256.Sum256(data)
+		if err != nil || hex.EncodeToString(sum[:]) != c.Applied {
+			return false
+		}
+	}
+	return true
+}
+
+// txnFuzzRequireBackups fails when the content of a backup the operation
+// directory started with is nowhere after recovery, and recovery had no right
+// to give it up.
+func txnFuzzRequireBackups(t *testing.T, backups map[string]string, stacks, opDir, retained string, j txnJournal, journal []byte) {
+	t.Helper()
+	var held []string
+	for _, root := range []string{stacks, opDir, retained} {
+		copies, others := txnFuzzFingerprints(t, root, false)
+		held = append(held, copies...)
+		held = append(held, others...)
+	}
+	for n := range 2 {
+		content, ok := backups[backupName(n)]
+		if ok && !slices.Contains(held, "file "+content) && !txnFuzzMayDiscard(stacks, j, n) {
+			t.Fatalf("recovery lost the content of backup %s, %q\njournal: %q", backupName(n), content, journal)
+		}
 	}
 }
 

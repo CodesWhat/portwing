@@ -44,7 +44,7 @@ func TestJournalTempNamedAsAChangedFile(t *testing.T) {
 		{"staged differs only in directory normalization", []stackChange{change("e\u0301/"+s1, "", ""), change("\u00e9/x", "\u00e9/"+s1, "")}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			j := &txnJournal{Version: txnJournalVersion, Own: "app", Changes: tc.changes}
+			j := &txnJournal{Version: txnJournalVersion, Own: "app", Changes: numbered(tc.changes)}
 			if err := j.validate(); (err == nil) != tc.ok {
 				t.Fatalf("validate() = %v, want accepted %v", err, tc.ok)
 			}

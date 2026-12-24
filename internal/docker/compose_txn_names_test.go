@@ -6,11 +6,25 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
+
+// numbered gives each change with a restore file the backup a writer would.
+func numbered(changes []stackChange) []stackChange {
+	out := slices.Clone(changes)
+	for i := range out {
+		if out[i].Restore != "" {
+			out[i].Backup = backupName(i)
+		}
+	}
+	return out
+}
 
 func backedBy(c stackChange, backup string) stackChange {
 	c.Backup = backup
@@ -35,13 +49,19 @@ func TestRecoveryRefusesAJournalThatWouldLoseStackFiles(t *testing.T) {
 		}
 	}
 	compose := change("compose.yaml", ".portwing-0000000000a1", ".portwing-r0000000000a1")
-	for _, tc := range []struct {
+	second := backedBy(change("b.yaml", ".portwing-0000000000b2", ".portwing-r0000000000b2"), backupName(1))
+	blank := compose
+	blank.Backup = ""
+	blankBoth := blank
+	blankBoth.Restore = ""
+	type refusal struct {
 		name    string
 		state   string
 		changes []stackChange
 		files   map[string]string
 		backups map[string]string
-	}{
+	}
+	cases := []refusal{
 		{
 			name:    "a temp name is a live file the update never touched",
 			state:   txnApplying,
@@ -66,7 +86,20 @@ func TestRecoveryRefusesAJournalThatWouldLoseStackFiles(t *testing.T) {
 			files:   map[string]string{"compose.yaml": "new\n", "b.yaml": "new\n"},
 			backups: map[string]string{backupName(0): "old\n", backupName(1): "OLD\n"},
 		},
-	} {
+	}
+	// A journal that lost a backup's name, or the change that named it.
+	both := map[string]string{backupName(0): "old\n", backupName(1): "OLD\n"}
+	mixed := map[string]string{"compose.yaml": "new\n", "b.yaml": "OLD\n"}
+	applied := map[string]string{"compose.yaml": "new\n", "b.yaml": "new\n"}
+	for _, state := range []string{txnApplying, txnRollingBack} {
+		cases = append(cases,
+			refusal{"a blank backup, " + state, state, []stackChange{blank, second}, mixed, both},
+			refusal{"a blank backup and restore, " + state, state, []stackChange{blankBoth, second}, mixed, both},
+			refusal{"a dropped change, " + state, state, []stackChange{compose}, applied, both},
+		)
+	}
+	cases = append(cases, refusal{"a dropped change, " + txnCommitted, txnCommitted, []stackChange{compose}, applied, both})
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			stacks, state := t.TempDir(), t.TempDir()
 			app := filepath.Join(stacks, "app")
@@ -128,7 +161,7 @@ func TestJournalTempAndBackupNames(t *testing.T) {
 		return stackChange{Rel: rel, Backup: backup, Restore: restore}
 	}
 	one := func(staged, restore string) []stackChange {
-		return []stackChange{change("conf/a.yml", staged, restore)}
+		return numbered([]stackChange{change("conf/a.yml", staged, restore)})
 	}
 	for _, tc := range []struct {
 		name    string
@@ -156,13 +189,14 @@ func TestJournalTempAndBackupNames(t *testing.T) {
 		{"prefix is the directory", one("conf/.portwing-/0123456789ab", ""), false},
 		{"a displaced entry", one("conf/.portwing-displaced-0123456789abcdef-0", ""), false},
 		{"staged named twice", []stackChange{change("a", s1, ""), change("b", s1, "")}, false},
-		{"restore named twice", []stackChange{change("a", "", r1), change("a", "", r1)}, false},
+		{"restore named twice", numbered([]stackChange{change("a", "", r1), change("a", "", r1)}), false},
 		{"temp named twice across directory case", []stackChange{change("conf/a", "conf/"+s1, ""), change("Conf/b", "Conf/"+s1, "")}, false},
 		{"backup after a change without one", []stackChange{change("a", s1, ""), backed("b", backupName(1), r2)}, true},
 		{"backups swapped", []stackChange{backed("a", backupName(1), r1), backed("b", backupName(0), r2)}, false},
 		{"backups numbered from one", []stackChange{backed("a", backupName(1), r1)}, false},
 		{"backup outside the operation directory", []stackChange{backed("a", "../"+backupName(0), r1)}, false},
 		{"backup without a restore file", []stackChange{backed("a", backupName(0), "")}, false},
+		{"restore without a backup", []stackChange{change("a", "", r1)}, false},
 		{"two changes share a backup", []stackChange{backed("a", backupName(0), r1), backed("b", backupName(0), r2)}, false},
 		{"one file's changes share a backup", []stackChange{backed("a", backupName(0), r1), backed("a", backupName(0), r2)}, false},
 	} {
@@ -252,5 +286,167 @@ func TestJournalsOfEveryUpdateShapeAreValid(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A listing that fails says nothing about the backups: the transaction is held,
+// and finished once the directory can be listed.
+func TestRecoveryWaitsForTheOperationDirectoryListing(t *testing.T) {
+	stacks, state := journalFixture(t)
+	before := txnTreeSnapshot(t, stacks)
+	crashMidApply(t, stacks, state)
+	orig := txnReadDirBatch
+	t.Cleanup(func() { txnReadDirBatch = orig })
+	txnReadDirBatch = func(d *os.File, n int) ([]os.DirEntry, error) {
+		if txnOpNameRe.MatchString(filepath.Base(d.Name())) {
+			return nil, syscall.EIO
+		}
+		return orig(d, n)
+	}
+	cm := journalManager(stacks, state)
+	key := pwKey(t, cm, "app")
+	if unlock, err := cm.lockStackAdmitted(t.Context(), key); err == nil {
+		unlock()
+		t.Fatal("the stack was admitted while its backups could not be listed")
+	}
+	if len(opDirs(t, state)) != 1 {
+		t.Fatalf("op dirs = %v, want the transaction kept", opDirs(t, state))
+	}
+
+	txnReadDirBatch = orig
+	unlock, err := cm.lockStackAdmitted(t.Context(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
+	if dirs := opDirs(t, state); len(dirs) != 0 {
+		t.Fatalf("op dirs = %v, want none", dirs)
+	}
+}
+
+// Every point a real update can be interrupted at has to recover: the backups
+// on disk there are all named, whether or not the journal has armed them yet.
+func TestRecoveryAcceptsEveryInterruptedUpdate(t *testing.T) {
+	update := func(req ComposeRequest) func(*ComposeManager, *stackTxn) error {
+		return func(cm *ComposeManager, txn *stackTxn) error { return cm.updateStackTxn(req, txn) }
+	}
+	replace := ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "new\n", "conf/keep.txt": "new\n", "a/b/c.conf": "x\n"}, EnvVars: map[string]string{"N": "1"}}
+	shapes := []struct {
+		name  string
+		apply func(*ComposeManager, *stackTxn) error
+		// armFails is set when the second backup is over the limit.
+		armFails bool
+		// twoPlans is set for a transaction planned twice, which a request
+		// never is: a crash between the plans keeps the first one's revision.
+		twoPlans bool
+	}{
+		{name: "two plans", apply: applyJournalRequest, twoPlans: true},
+		{name: "replaced and created files", apply: update(replace)},
+		{name: "only created files", apply: update(ComposeRequest{StackName: "fresh", Files: map[string]string{"compose.yaml": "new\n", "conf/a.yml": "a\n"}})},
+		{name: "clear env only", apply: update(ComposeRequest{StackName: "app", ClearEnvFile: true})},
+		{name: "clear env with uploads", apply: update(ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "new\n", "new.yml": "n\n"}, ClearEnvFile: true})},
+		{name: "a backup that fails", apply: update(replace), armFails: true},
+	}
+	// The stack's files, without the directories a rollback leaves behind.
+	files := func(t *testing.T, stacks string) map[string]string {
+		got := txnTreeSnapshot(t, stacks)
+		for path := range got {
+			if strings.HasSuffix(path, "/") {
+				delete(got, path)
+			}
+		}
+		return got
+	}
+	unarmed := map[string]int{}
+	for _, shape := range shapes {
+		ends := []string{"commit", "rollback"}
+		if shape.armFails {
+			ends = []string{"rollback"}
+		}
+		for _, end := range ends {
+			t.Run(shape.name+" then "+end, func(t *testing.T) {
+				if shape.armFails {
+					limit := txnMaxBackupTotal
+					txnMaxBackupTotal = 13
+					t.Cleanup(func() { txnMaxBackupTotal = limit })
+				}
+				// run crashes at step number crash, and reports the steps seen.
+				run := func(stacks, state, end string, crash int) (steps []string) {
+					cm := journalManager(stacks, state)
+					setTxnStep(t, func(step, opDir string) {
+						steps = append(steps, step)
+						if len(steps)-1 != crash {
+							return
+						}
+						data, err := os.ReadFile(filepath.Join(opDir, txnJournalName))
+						if err != nil {
+							t.Fatal(err)
+						}
+						var j txnJournal
+						if err := json.Unmarshal(data, &j); err != nil {
+							t.Fatal(err)
+						}
+						for i := j.Backed; i < len(j.Changes); i++ {
+							if _, err := os.Stat(filepath.Join(opDir, backupName(i))); err == nil {
+								unarmed[j.State]++
+							}
+						}
+						panic(txnCrash{})
+					})
+					var txn stackTxn
+					defer func() {
+						if r := recover(); r != nil {
+							if _, ok := r.(txnCrash); !ok {
+								panic(r)
+							}
+						}
+						abandonTxn(&txn)
+						setTxnStep(t, func(string, string) {})
+					}()
+					err := shape.apply(cm, &txn)
+					if (err != nil) != shape.armFails {
+						t.Fatalf("apply: %v", err)
+					}
+					if end == "rollback" {
+						txn.rollback()
+					} else if err := txn.commit(); err != nil {
+						t.Fatalf("commit: %v", err)
+					}
+					return steps
+				}
+				stacks, state := journalFixture(t)
+				before := files(t, stacks)
+				steps := run(stacks, state, end, -1)
+				// The revision a crash late enough rolls forward to.
+				after := before
+				if !shape.armFails {
+					other, otherState := journalFixture(t)
+					run(other, otherState, "commit", -1)
+					after = files(t, other)
+				}
+				if len(steps) == 0 {
+					t.Fatal("the update reported no steps")
+				}
+				for i, step := range steps {
+					stacks, state := journalFixture(t)
+					run(stacks, state, end, i)
+					journalManager(stacks, state)
+					if dirs := opDirs(t, state); len(dirs) != 0 {
+						t.Fatalf("crash at %s (%d): recovery left %v", step, i, dirs)
+					}
+					if _, err := os.Stat(filepath.Join(state, txnRetainedDirName)); !os.IsNotExist(err) {
+						t.Fatalf("crash at %s (%d): recovery retained the transaction: %v", step, i, err)
+					}
+					if got := files(t, stacks); !maps.Equal(got, before) && !maps.Equal(got, after) && !shape.twoPlans {
+						t.Fatalf("crash at %s (%d): the stack is neither revision: %v", step, i, got)
+					}
+				}
+			})
+		}
+	}
+	// Both states do hold backups past the armed count.
+	if unarmed[txnApplying] == 0 || unarmed[txnRollingBack] == 0 {
+		t.Fatalf("crashes with a backup not armed, by state = %v, want both", unarmed)
 	}
 }

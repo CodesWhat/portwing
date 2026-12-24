@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -225,6 +226,8 @@ var (
 	// name it has until it is locked. Recovery touches nothing else.
 	txnOpNameRe  = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	txnTmpNameRe = regexp.MustCompile(`^tmp-[0-9a-f]{16}$`)
+	// txnBackupRe is the shape of the names backupName gives.
+	txnBackupRe = regexp.MustCompile(`^[0-9]{4,}\.bak$`)
 
 	txnStagedRe  = txnTempRe(txnStagedKind)
 	txnRestoreRe = txnTempRe(txnRestoreKind)
@@ -288,8 +291,11 @@ func (j *txnJournal) validate() error {
 		if !validTemp(c.Staged, c.Rel, txnStagedRe) || !validTemp(c.Restore, c.Rel, txnRestoreRe) {
 			return errors.New("a temp file is not named as this agent names one")
 		}
-		if c.Backup != "" && (c.Backup != backupName(i) || c.Restore == "") {
-			return errors.New("a backup is not named for its change or has no restore file")
+		if (c.Backup == "") != (c.Restore == "") {
+			return errors.New("a change has a backup or a restore file without the other")
+		}
+		if c.Backup != "" && c.Backup != backupName(i) {
+			return errors.New("a backup is not named for its change")
 		}
 		if (c.AppliedSize != nil && *c.AppliedSize < 0) || (c.BackupSize != nil && *c.BackupSize < 0) {
 			return errors.New("a recorded file size is negative")
@@ -332,6 +338,34 @@ func (j *txnJournal) checkTempNames() error {
 		}
 	}
 	return nil
+}
+
+var errUnnamedBackup = errors.New("the operation directory holds a backup the journal does not name")
+
+// checkBackups refuses a journal that leaves a backup in the operation
+// directory op unnamed. A backup is only written once a journal naming it is
+// durable, so an unnamed one means the journal has lost a change or its backup
+// name, and acting on it could delete that copy. The journal must be valid.
+func (j *txnJournal) checkBackups(op *os.File) error {
+	for {
+		entries, err := txnReadDirBatch(op, txnReadBatch)
+		for _, e := range entries {
+			name := e.Name()
+			if !txnBackupRe.MatchString(name) {
+				continue
+			}
+			n, perr := strconv.Atoi(strings.TrimSuffix(name, ".bak"))
+			if perr != nil || n >= len(j.Changes) || j.Changes[n].Backup != name {
+				return errUnnamedBackup
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }
 
 // open returns the stacks directory root the transaction works through,
@@ -2396,8 +2430,8 @@ func (cm *ComposeManager) setScanIncomplete(v bool) {
 	cm.txnScanIncomplete = v
 }
 
-// txnReadDirBatch lists up to n entries of the transaction directory, a
-// variable so tests can fail a listing.
+// txnReadDirBatch lists up to n entries of the transaction directory or of an
+// operation directory, a variable so tests can fail a listing.
 var txnReadDirBatch = func(d *os.File, n int) ([]os.DirEntry, error) { return d.ReadDir(n) }
 
 // scanTxns recovers every operation directory in the transaction directory and
@@ -2538,6 +2572,15 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 	if err != nil || filepath.Clean(j.StacksDir) != current {
 		slog.Warn("compose transaction belongs to another stacks directory, left alone", "op", op, "stacksDir", applog.Sanitize(j.StacksDir))
 		cm.clearTxn(opDir)
+		return false
+	}
+	if err := j.checkBackups(lock); errors.Is(err, errUnnamedBackup) {
+		slog.Error("compose transaction journal is not one this version can use, left alone", "op", op, "error", applog.Sanitize(err.Error()))
+		cm.clearTxn(opDir)
+		return false
+	} else if err != nil {
+		slog.Error("compose transaction directory can't be listed, left alone", "op", op, "error", applog.Sanitize(err.Error()))
+		cm.markTxnPending(j.Own, opDir)
 		return false
 	}
 	switch j.State {
