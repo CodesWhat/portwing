@@ -70,6 +70,61 @@ test.describe("home on desktop", () => {
     await expect(page.locator("#pempty")).toBeVisible();
   });
 
+  test("capability descriptions render code spans and search matches their text", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    const list = page.getByRole("list", { name: "Capabilities" });
+    await expect(list.locator("code").filter({ hasText: /^sockguard\.yaml$/ })).toBeVisible();
+    await expect(list).not.toContainText("`");
+
+    // Retried because typing before React hydrates does not filter.
+    const search = page.getByRole("searchbox", { name: "Search capabilities" });
+    await expect(async () => {
+      await search.fill("");
+      await search.fill("in sockguard.yaml");
+      await expect(page.locator("#pcount")).toHaveText(/^1 of /, { timeout: 500 });
+    }).toPass();
+    // Filtered-out rows must leave the screen, not only the count.
+    await expect(list.locator("li.it:visible")).toHaveCount(1);
+  });
+
+  test("Escape clears the search and Clear search returns focus to it", async ({ page }) => {
+    await page.goto("/");
+    const search = page.getByRole("searchbox", { name: "Search capabilities" });
+    const clear = page.getByRole("button", { name: "Clear search" });
+    const empty = async () => {
+      await expect(async () => {
+        await search.fill("");
+        await search.fill("zzzz-no-such-capability");
+        await expect(clear).toBeVisible({ timeout: 500 });
+      }).toPass();
+      await expect(page.locator("#plist li:visible")).toHaveCount(0);
+    };
+
+    await empty();
+    await search.press("Escape");
+    await expect(search).toHaveValue("");
+    await expect(search).not.toBeFocused();
+    await expect(clear).toHaveCount(0);
+
+    await empty();
+    await clear.click();
+    await expect(search).toHaveValue("");
+    await expect(search).toBeFocused();
+    await expect(clear).toHaveCount(0);
+  });
+
+  test("the capability list scrolls from the keyboard", async ({ page }) => {
+    await page.goto("/");
+    const list = page.getByRole("list", { name: "Capabilities" });
+    await list.focus();
+    await expect(list).toBeFocused();
+    // Held briefly: WebKit animates key scrolling and an instant release moves nothing.
+    await page.keyboard.press("ArrowDown", { delay: 150 });
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  });
+
   test("terminal replay plays and reaches its done state", async ({ page }) => {
     await page.goto("/");
     const term = page.locator("#term");
