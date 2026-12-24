@@ -189,7 +189,7 @@ func TestJournalTempAndBackupNames(t *testing.T) {
 		{"prefix is the directory", one("conf/.portwing-/0123456789ab", ""), false},
 		{"a displaced entry", one("conf/.portwing-displaced-0123456789abcdef-0", ""), false},
 		{"staged named twice", []stackChange{change("a", s1, ""), change("b", s1, "")}, false},
-		{"restore named twice", numbered([]stackChange{change("a", "", r1), change("a", "", r1)}), false},
+		{"restore named twice", numbered([]stackChange{change("a", "", r1), change("b", "", r1)}), false},
 		{"temp named twice across directory case", []stackChange{change("conf/a", "conf/"+s1, ""), change("Conf/b", "Conf/"+s1, "")}, false},
 		{"backup after a change without one", []stackChange{change("a", s1, ""), backed("b", backupName(1), r2)}, true},
 		{"backups swapped", []stackChange{backed("a", backupName(1), r1), backed("b", backupName(0), r2)}, false},
@@ -198,7 +198,8 @@ func TestJournalTempAndBackupNames(t *testing.T) {
 		{"backup without a restore file", []stackChange{backed("a", backupName(0), "")}, false},
 		{"restore without a backup", []stackChange{change("a", "", r1)}, false},
 		{"two changes share a backup", []stackChange{backed("a", backupName(0), r1), backed("b", backupName(0), r2)}, false},
-		{"one file's changes share a backup", []stackChange{backed("a", backupName(0), r1), backed("a", backupName(0), r2)}, false},
+		{"one file listed twice", []stackChange{backed("a", backupName(0), r1), backed("a", backupName(1), r2)}, false},
+		{"one file's two listings share a backup", []stackChange{backed("a", backupName(0), r1), backed("a", backupName(0), r2)}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			j := &txnJournal{Version: txnJournalVersion, Own: "app", Changes: tc.changes}
@@ -386,11 +387,8 @@ func TestRecoveryAcceptsEveryInterruptedUpdate(t *testing.T) {
 		apply func(*ComposeManager, *stackTxn) error
 		// armFails is set when the second backup is over the limit.
 		armFails bool
-		// twoPlans is set for a transaction planned twice, which a request
-		// never is: a crash between the plans keeps the first one's revision.
-		twoPlans bool
 	}{
-		{name: "two plans", apply: applyJournalRequest, twoPlans: true},
+		{name: "the journal request", apply: applyJournalRequest},
 		{name: "replaced and created files", apply: update(replace)},
 		{name: "only created files", apply: update(ComposeRequest{StackName: "fresh", Files: map[string]string{"compose.yaml": "new\n", "conf/a.yml": "a\n"}})},
 		{name: "clear env only", apply: update(ComposeRequest{StackName: "app", ClearEnvFile: true})},
@@ -487,7 +485,7 @@ func TestRecoveryAcceptsEveryInterruptedUpdate(t *testing.T) {
 					if _, err := os.Stat(filepath.Join(state, txnRetainedDirName)); !os.IsNotExist(err) {
 						t.Fatalf("crash at %s (%d): recovery retained the transaction: %v", step, i, err)
 					}
-					if got := files(t, stacks); !maps.Equal(got, before) && !maps.Equal(got, after) && !shape.twoPlans {
+					if got := files(t, stacks); !maps.Equal(got, before) && !maps.Equal(got, after) {
 						t.Fatalf("crash at %s (%d): the stack is neither revision: %v", step, i, got)
 					}
 				}

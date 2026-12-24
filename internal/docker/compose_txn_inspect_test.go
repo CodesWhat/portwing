@@ -193,7 +193,7 @@ func TestJournalRecordsFileSizes(t *testing.T) {
 		"compose.yaml":  {{int64(len("new compose\n")), int64(len("old compose\n"))}},
 		"conf/keep.txt": {{int64(len("new keep\n")), int64(len("old keep\n"))}},
 		"a/b/c.conf":    {{int64(len("created\n")), -1}},
-		".env.drydock":  {{int64(len("NEW=\"1\"\n")), int64(len("OLD=1\n"))}, {-1, int64(len("NEW=\"1\"\n"))}},
+		".env.drydock":  {{-1, int64(len("OLD=1\n"))}},
 	}
 	seen := map[string]int{}
 	for _, c := range readJournalChanges(t, state) {

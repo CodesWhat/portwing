@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"unicode"
 )
 
 // Tests for the backups past the journal's armed count, which recovery must not
@@ -26,6 +28,12 @@ var unarmedRequest = ComposeRequest{
 // crashUpdate runs unarmedRequest and kills it at the step with that name, after
 // skip earlier ones of it.
 func crashUpdate(t *testing.T, cm *ComposeManager, name string, skip int) {
+	t.Helper()
+	crashRequest(t, cm, unarmedRequest, name, skip)
+}
+
+// crashRequest is crashUpdate for another request.
+func crashRequest(t *testing.T, cm *ComposeManager, req ComposeRequest, name string, skip int) {
 	t.Helper()
 	setTxnStep(t, func(step, _ string) {
 		if step != name {
@@ -45,7 +53,7 @@ func crashUpdate(t *testing.T, cm *ComposeManager, name string, skip int) {
 		abandonTxn(&txn)
 		setTxnStep(t, func(string, string) {})
 	}()
-	if err := cm.updateStackTxn(unarmedRequest, &txn); err != nil {
+	if err := cm.updateStackTxn(req, &txn); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 }
@@ -109,24 +117,124 @@ func recoverAndRequireRetainedWatching(t *testing.T, stacks, state, watch string
 	}
 }
 
-func TestRecoveryKeepsTheBackupsOfAJournalCountingTooFew(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		backed int
-		state  string
-	}{
-		{"applying, none", 0, txnApplying},
-		{"applying, one of two", 1, txnApplying},
-		{"rolling back, none", 0, txnRollingBack},
-		{"rolling back, one of two", 1, txnRollingBack},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			stacks, state := journalFixture(t)
-			crashUpdate(t, journalManager(stacks, state), "applied", 1)
-			damageBacked(t, state, tc.backed, tc.state)
-			recoverAndRequireRetained(t, stacks, state)
+func TestRecoveryKeepsTheBackupsOfAJournalCountingNone(t *testing.T) {
+	for _, state := range []string{txnApplying, txnRollingBack} {
+		t.Run(state, func(t *testing.T) {
+			stacks, dir := journalFixture(t)
+			crashUpdate(t, journalManager(stacks, dir), "applied", 1)
+			damageBacked(t, dir, 0, state)
+			recoverAndRequireRetained(t, stacks, dir)
 		})
 	}
+}
+
+// requireRefused runs recovery and requires that it refused the journal: the
+// stacks, the journal and its backups are all left where they were.
+func requireRefused(t *testing.T, stacks, state, why string) {
+	t.Helper()
+	op, _ := readTxnJournal(t, state)
+	backups := backupsIn(t, op)
+	if len(backups) == 0 {
+		t.Fatal("no backups to lose")
+	}
+	before := txnTreeSnapshot(t, stacks)
+	journal := txnTreeSnapshot(t, op)
+	logs := captureSlog(t)
+	cm := journalManager(stacks, state)
+	requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
+	if dirs := opDirs(t, state); len(dirs) != 1 {
+		t.Fatalf("op dirs = %v, want the refused one\n%s", dirs, logs)
+	}
+	requireSameTxnTree(t, txnTreeSnapshot(t, op), journal)
+	requireNothingRetained(t, state)
+	if !strings.Contains(logs.String(), why) {
+		t.Errorf("not refused for %q:\n%s", why, logs)
+	}
+	requireAdmitted(t, cm, stacks)
+}
+
+// requireAdmitted requires that the app stack takes an operation.
+func requireAdmitted(t *testing.T, cm *ComposeManager, stacks string) {
+	t.Helper()
+	base, err := canonicalStackLockPath(stacks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := cm.lockStackAdmitted(t.Context(), filepath.Join(base, "app"))
+	if err != nil {
+		t.Fatalf("the stack is held: %v", err)
+	}
+	unlock()
+}
+
+// A count of some of the changes is one no transaction writes. After a crash
+// between two renames it would leave every counted change applied, and the
+// update would be kept and the first original given up.
+func TestRecoveryRefusesAJournalCountingSomeChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		req  ComposeRequest
+	}{
+		{"two replaced files", unarmedRequest},
+		{"a created file not counted", ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "new\n", "zz/new.txt": "n\n"}}},
+		{"the env file's removal not counted", ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "new\n"}, ClearEnvFile: true}},
+	} {
+		for _, state := range []string{txnApplying, txnRollingBack} {
+			t.Run(tc.name+" "+state, func(t *testing.T) {
+				stacks, dir := journalFixture(t)
+				crashRequest(t, journalManager(stacks, dir), tc.req, "applied", 0)
+				damageBacked(t, dir, 1, state)
+				requireRefused(t, stacks, dir, "the backup count is out of range")
+			})
+		}
+	}
+}
+
+// A file listed twice, the first time as created, puts the original's only
+// backup on a change that neither count judges by it.
+func TestRecoveryRefusesAJournalListingAFileTwice(t *testing.T) {
+	for _, backed := range []int{0, 2} {
+		for _, state := range []string{txnApplying, txnRollingBack} {
+			t.Run(fmt.Sprintf("backed %d %s", backed, state), func(t *testing.T) {
+				stacks, dir := journalFixture(t)
+				// Two files in one directory, so their temp files are beside both.
+				req := ComposeRequest{StackName: "app", Files: map[string]string{"conf/keep.txt": "new\n", "conf/other.txt": "new\n"}}
+				crashRequest(t, journalManager(stacks, dir), req, "applied", 1)
+				op, j := readTxnJournal(t, dir)
+				// The writes are in no fixed order: make the first change a
+				// creation of the second one's file.
+				first, second := &j.Changes[0], j.Changes[1]
+				if err := os.Remove(filepath.Join(op, first.Backup)); err != nil {
+					t.Fatal(err)
+				}
+				*first = stackChange{Rel: second.Rel, Staged: first.Staged, Hashed: true, Applied: second.Applied}
+				j.Backed, j.State = backed, state
+				gapsWriteJournal(t, op, j)
+				requireRefused(t, stacks, dir, "a file is changed twice")
+			})
+		}
+	}
+}
+
+// The hash decides whether a file still holds what its backup holds, whatever
+// length the journal recorded for a backup that was never counted.
+func TestRecoveryRetiresDespiteAWrongRecordedBackupSize(t *testing.T) {
+	stacks, state := journalFixture(t)
+	crashUpdate(t, journalManager(stacks, state), "backup", 1)
+	op, j := readTxnJournal(t, state)
+	wrong := int64(9999)
+	for i := range j.Changes {
+		j.Changes[i].BackupSize = &wrong
+	}
+	j.State = txnRollingBack
+	gapsWriteJournal(t, op, j)
+	before := txnTreeSnapshot(t, stacks)
+	journalManager(stacks, state)
+	requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
+	if dirs := opDirs(t, state); len(dirs) != 0 {
+		t.Fatalf("op dirs = %v, want none", dirs)
+	}
+	requireNothingRetained(t, state)
 }
 
 // A crash while the backups are being made, then someone else's work on the
@@ -230,31 +338,9 @@ func TestRecoveryRetiresWhenAReplacedStackHoldsTheSameFiles(t *testing.T) {
 	requireNothingRetained(t, state)
 }
 
-// A stack directory the transaction made can be gone with nothing armed in it
-// and a backup past the armed count: the backup is all there is.
-func TestMissingCreatedStackKeepsAnUnarmedBackup(t *testing.T) {
-	stacks, state := journalFixture(t)
-	abs, err := filepath.Abs(stacks)
-	if err != nil {
-		t.Fatal(err)
-	}
-	op := seedJournal(t, state, map[string]any{
-		"version": 2, "stacksDir": abs, "own": "ghost", "ownId": map[string]any{"dev": 1, "ino": 2},
-		"ownCreated": true, "state": "applying", "backed": 1,
-		"changes": []any{
-			map[string]any{"rel": "new.yml", "backup": "", "staged": ".portwing-0000000000a1"},
-			map[string]any{"rel": "compose.yaml", "backup": "0001.bak", "restore": ".portwing-r0000000000a2"},
-		},
-		"dirs": []any{},
-	})
-	if err := os.WriteFile(filepath.Join(op, "0001.bak"), []byte("old compose\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	recoverAndRequireRetained(t, stacks, state)
-}
-
-// A file or backup that can't be read says nothing, so the transaction waits.
-func TestRecoveryWaitsWhenAnUnarmedFileCantBeRead(t *testing.T) {
+// With nothing counted there is nothing to undo, so a file or backup that can't
+// be read moves the transaction aside instead of holding the stack.
+func TestRecoveryRetainsWhenAnUnarmedFileCantBeRead(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		fail func(t *testing.T, stacks, op string) (mend func())
@@ -267,24 +353,27 @@ func TestRecoveryWaitsWhenAnUnarmedFileCantBeRead(t *testing.T) {
 		}},
 		{"the backup", func(t *testing.T, _, op string) func() {
 			gapsSkipAsRoot(t)
+			// Found again where it was retained.
 			return chmodForTest(t, filepath.Join(op, "0000.bak"), 0, 0o600)
 		}},
 		{"the stack directory", func(t *testing.T, stacks, _ string) func() {
 			gapsSkipAsRoot(t)
 			return chmodForTest(t, filepath.Join(stacks, "app"), 0, 0o750)
 		}},
-		{"the backup's entry", func(t *testing.T, _, op string) func() {
-			gapsSkipAsRoot(t)
-			// Listable, so the journal's names are checked, but not searchable.
-			// The journal itself is read before the mode matters.
-			orig := txnReadJournal
-			data, err := orig(op)
+		{"a name too long to open", func(t *testing.T, _, op string) func() {
+			data, err := os.ReadFile(filepath.Join(op, txnJournalName))
 			if err != nil {
 				t.Fatal(err)
 			}
-			txnReadJournal = func(string) ([]byte, error) { return data, nil }
-			t.Cleanup(func() { txnReadJournal = orig })
-			return chmodForTest(t, op, 0o400, 0o700)
+			var j txnJournal
+			if err := json.Unmarshal(data, &j); err != nil {
+				t.Fatal(err)
+			}
+			j.Changes[0].Rel = strings.Repeat("x", 300)
+			j.Changes[0].Restore = filepath.Base(j.Changes[0].Restore)
+			j.Changes[0].Staged = filepath.Base(j.Changes[0].Staged)
+			gapsWriteJournal(t, op, j)
+			return func() {}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -294,20 +383,28 @@ func TestRecoveryWaitsWhenAnUnarmedFileCantBeRead(t *testing.T) {
 			op, _ := readTxnJournal(t, state)
 			mend := tc.fail(t, stacks, op)
 			logs := captureSlog(t)
-			journalManager(stacks, state)
-			mend()
-			if !strings.Contains(logs.String(), "the journal stays pending") {
-				t.Errorf("not reported as pending:\n%s", logs)
+			cm := journalManager(stacks, state)
+			if !strings.Contains(logs.String(), "can't be checked against an interrupted update's backups") {
+				t.Errorf("not reported:\n%s", logs)
 			}
-			if dirs := opDirs(t, state); len(dirs) != 1 {
-				t.Fatalf("op dirs = %v, want the pending one\n%s", dirs, logs)
+			if dirs := opDirs(t, state); len(dirs) != 0 {
+				t.Fatalf("op dirs = %v, want none\n%s", dirs, logs)
+			}
+			requireAdmitted(t, cm, stacks)
+			mend()
+			// chmod followed the backup to where it was retained.
+			retained := filepath.Join(state, txnRetainedDirName, filepath.Base(op))
+			if info, err := os.Stat(filepath.Join(retained, "0000.bak")); err != nil {
+				t.Fatal(err)
+			} else if info.Mode().Perm() == 0 {
+				if err := os.Chmod(filepath.Join(retained, "0000.bak"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := backupsIn(t, retained); len(got) != 2 {
+				t.Errorf("retained backups = %v, want both", got)
 			}
 			requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
-			journalManager(stacks, state)
-			if dirs := opDirs(t, state); len(dirs) != 0 {
-				t.Fatalf("op dirs after the file could be read = %v, want none", dirs)
-			}
-			requireNothingRetained(t, state)
 		})
 	}
 }
@@ -331,140 +428,62 @@ func requireNothingRetained(t *testing.T, state string) {
 	}
 }
 
-// twicePlanned is a transaction planned twice, which a request never is: the
-// first plan replaces conf/keep.txt and compose.yaml.
-func twicePlanned(t *testing.T, cm *ComposeManager) *stackTxn {
-	t.Helper()
-	txn := &stackTxn{}
-	if _, err := txn.open(cm); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { abandonTxn(txn) })
-	if err := txn.setOwn("app"); err != nil {
-		t.Fatal(err)
-	}
-	planAndApply(t, txn, "plan one\n", "conf/keep.txt", "compose.yaml")
-	return txn
-}
-
-func planAndApply(t *testing.T, txn *stackTxn, data string, rels ...string) {
-	t.Helper()
-	files := make([]txnFile, len(rels))
-	for i, rel := range rels {
-		files[i] = txnFile{rel: rel, staged: true, data: []byte(data)}
-	}
-	first, err := txn.begin(files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range txn.changes[first:] {
-		if err := txn.stageFile(c, []byte(data), 0o640); err != nil {
-			t.Fatal(err)
-		}
-		if err := txn.replace(c); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// failSecondPlan begins a second plan that backs up compose.yaml, which the
-// first one wrote, and then fails on the next backup.
-func failSecondPlan(t *testing.T, txn *stackTxn) {
-	t.Helper()
-	limit := txnMaxBackupTotal
-	txnMaxBackupTotal = txn.bytes + int64(len("plan one\n"))
-	defer func() { txnMaxBackupTotal = limit }()
-	_, err := txn.begin([]txnFile{
-		{rel: "compose.yaml", staged: true, data: []byte("plan two\n")},
-		{rel: ".env.drydock"},
-	})
-	if err == nil {
-		t.Fatal("the second plan armed")
-	}
-}
-
-// A rollback's own restore makes a file differ from the backup a later, unarmed
-// plan made of it. The earlier change holds the original, so recovery finishes.
-func TestRecoveryFinishesARestoreOfATwicePlannedTransaction(t *testing.T) {
-	// crash rolls the transaction back and panics at the point arm sets up.
-	crash := func(t *testing.T, txn *stackTxn, arm func()) {
-		t.Helper()
-		arm()
-		defer func() {
-			if _, ok := recover().(txnCrash); !ok {
-				t.Fatal("the rollback did not crash")
-			}
-			abandonTxn(txn)
-			setTxnStep(t, func(string, string) {})
-			setTxnFsync(t, nil)
-		}()
-		txn.rollback()
-	}
+// Journal fields reach the log bounded and without control characters, however
+// long they are on disk.
+func TestRecoveryBoundsJournalFieldsInLogs(t *testing.T) {
+	big := "\x1b[31m\n" + strings.Repeat("s", 1<<20)
 	for _, tc := range []struct {
 		name string
-		arm  func(t *testing.T)
-		keep string
+		set  func(j *txnJournal)
 	}{
-		{"after the restore", func(t *testing.T) {
-			setTxnStep(t, func(step, _ string) {
-				if step == "restored" {
-					panic(txnCrash{})
-				}
-			})
-		}, "old keep\n"},
-		{"between two files of the restore", func(t *testing.T) {
-			restores := 0
-			setTxnFsync(t, func(f *os.File) error {
-				if strings.HasPrefix(filepath.Base(f.Name()), txnTempPrefix+txnRestoreKind) {
-					if restores++; restores == 2 {
-						panic(txnCrash{})
-					}
-				}
-				return f.Sync()
-			})
-		}, "plan one\n"},
+		{"state", func(j *txnJournal) { j.State = big }},
+		{"stacksDir", func(j *txnJournal) { j.StacksDir = "/" + big }},
+		{"rel", func(j *txnJournal) { j.Changes[0].Rel = big }},
+		{"own", func(j *txnJournal) { j.Own = big }},
+		{"own of a counted journal", func(j *txnJournal) { j.Own, j.Backed, j.OwnID = big, 1, &dirID{Dev: 1, Ino: 1} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stacks, state := journalFixture(t)
-			before := txnTreeSnapshot(t, stacks)
-			txn := twicePlanned(t, journalManager(stacks, state))
-			failSecondPlan(t, txn)
-			crash(t, txn, func() { tc.arm(t) })
-			for rel, want := range map[string]string{"compose.yaml": "old compose\n", "conf/keep.txt": tc.keep} {
-				got, err := os.ReadFile(filepath.Join(stacks, "app", rel))
-				if err != nil || string(got) != want {
-					t.Fatalf("after the crash %s = %q, %v; want %q", rel, got, err, want)
+			abs, err := filepath.Abs(stacks)
+			if err != nil {
+				t.Fatal(err)
+			}
+			op := seedJournal(t, state, nil)
+			if err := os.WriteFile(filepath.Join(op, "0000.bak"), []byte("old\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			j := gapsJournal(abs, txnApplying)
+			j.Changes = []stackChange{{Rel: "a.yml", Backup: "0000.bak", Restore: ".portwing-r0000000000a1"}}
+			tc.set(&j)
+			gapsWriteJournal(t, op, j)
+			logs := captureJSONSlog(t)
+			journalManager(stacks, state)
+			if logs.Len() == 0 || logs.Len() > 16<<10 {
+				t.Fatalf("logged %d bytes", logs.Len())
+			}
+			for line := range strings.Lines(logs.String()) {
+				var entry map[string]any
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					t.Fatal(err)
+				}
+				for key, value := range entry {
+					if text, ok := value.(string); ok && strings.ContainsFunc(text, unicode.IsControl) {
+						t.Errorf("a control character reached %s: %q", key, text)
+					}
 				}
 			}
-			op, j := readTxnJournal(t, state)
-			if j.Backed != 2 || backupsIn(t, op)["0002.bak"] != "plan one\n" {
-				t.Fatalf("backed = %d, backups = %v", j.Backed, backupsIn(t, op))
-			}
-			journalManager(stacks, state)
-			requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
-			if dirs := opDirs(t, state); len(dirs) != 0 {
-				t.Fatalf("op dirs = %v, want none", dirs)
-			}
-			requireNothingRetained(t, state)
 		})
 	}
 }
 
-// With the count lowered into the first of two plans, the first change naming a
-// file still guards its original.
-func TestRecoveryKeepsTheOriginalsOfADamagedTwicePlannedJournal(t *testing.T) {
-	for _, backed := range []int{0, 1} {
-		stacks, state := journalFixture(t)
-		txn := twicePlanned(t, journalManager(stacks, state))
-		planAndApply(t, txn, "plan two\n", "compose.yaml")
-		abandonTxn(txn)
-		damageBacked(t, state, backed, txnApplying)
-		op, _ := readTxnJournal(t, state)
-		if got := backupsIn(t, op); got["0000.bak"] != "old keep\n" || got["0001.bak"] != "old compose\n" {
-			t.Fatalf("backups = %v", got)
-		}
-		recoverAndRequireRetained(t, stacks, state)
-	}
+// captureJSONSlog is captureSlog with a line of JSON per entry.
+func captureJSONSlog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+	return &buf
 }
 
 // A refused journal's log says which stack it was and how many files, bounded.
@@ -516,10 +535,7 @@ func TestRefusedJournalNamesItsStack(t *testing.T) {
 			tc.set(t, &j, op)
 			gapsWriteJournal(t, op, j)
 
-			var buf bytes.Buffer
-			orig := slog.Default()
-			slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
-			t.Cleanup(func() { slog.SetDefault(orig) })
+			buf := captureJSONSlog(t)
 			journalManager(stacks, state)
 
 			var entry struct {
@@ -536,7 +552,7 @@ func TestRefusedJournalNamesItsStack(t *testing.T) {
 				}
 			}
 			if entry.Msg != tc.message {
-				t.Fatalf("no %q in:\n%s", tc.message, &buf)
+				t.Fatalf("no %q in:\n%s", tc.message, buf)
 			}
 			if entry.Stack != boundLog(own, logNameBytes) || len(entry.Stack) > logNameBytes || strings.ContainsAny(entry.Stack, "\n\x1b") {
 				t.Errorf("stack = %q", entry.Stack)

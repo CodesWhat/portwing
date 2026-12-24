@@ -31,7 +31,7 @@ func TestJournalTempNamedAsAChangedFile(t *testing.T) {
 		ok      bool
 	}{
 		{"temps of their own", []stackChange{change("compose.yaml", s1, r1), env}, true},
-		{"the same file changed twice", []stackChange{change("compose.yaml", s1, ""), change("compose.yaml", s2, r2)}, true},
+		{"the same file changed twice", []stackChange{change("compose.yaml", s1, ""), change("compose.yaml", s2, r2)}, false},
 		{"files that differ only in case", []stackChange{change("a.yml", s1, r1), change("A.yml", s2, r2)}, true},
 		{"an upload named like a temp file", []stackChange{change(s1, s2, r2)}, true},
 		{"staged is its own file", []stackChange{change(s1, s1, r1), env}, false},
@@ -79,11 +79,8 @@ func TestJournalsATransactionWritesAreValid(t *testing.T) {
 		checked++
 	}
 	var txn stackTxn
-	req := ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "new\n", "conf/a.yml": "a\n", "conf/A.yml": "A\n"}, EnvVars: map[string]string{"N": "1"}}
-	if err := cm.writeStackFilesTxn(req, &txn); err != nil {
-		t.Fatal(err)
-	}
-	if err := cm.removeEnvFileTxn(ComposeRequest{StackName: "app"}, &txn); err != nil {
+	req := ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "new\n", "conf/a.yml": "a\n", "conf/A.yml": "A\n"}, ClearEnvFile: true}
+	if err := cm.updateStackTxn(req, &txn); err != nil {
 		t.Fatal(err)
 	}
 	txn.rollback()

@@ -275,8 +275,9 @@ func (j *txnJournal) validate() error {
 	if !validRel(j.Own) {
 		return errors.New("the stack directory is not a path inside the stacks directory")
 	}
-	if j.Backed < 0 || j.Backed > len(j.Changes) {
-		return errors.New("the backup count is out of range")
+	// A transaction is planned once, and arms every change in one write.
+	if j.Backed != 0 && j.Backed != len(j.Changes) {
+		return errors.New("the backup count is out of range: a transaction backs up none or all of its changes")
 	}
 	if len(j.Changes) > txnMaxChanges || len(j.Dirs) > txnMaxDirs {
 		return errors.New("the journal lists more entries than a transaction makes")
@@ -284,7 +285,14 @@ func (j *txnJournal) validate() error {
 	if j.Backed > 0 && j.OwnID == nil {
 		return errors.New("the journal does not record the stack directory")
 	}
+	// Exact spellings: a case-sensitive volume takes two that differ only in
+	// case.
+	rels := make(map[string]bool, len(j.Changes))
 	for i, c := range j.Changes {
+		if rels[c.Rel] {
+			return errors.New("a file is changed twice")
+		}
+		rels[c.Rel] = true
 		if !validRel(c.Rel) {
 			return errors.New("a changed file is not a path inside the stack directory")
 		}
@@ -1462,7 +1470,7 @@ func (t *stackTxn) abandon(cause error) {
 	if t.root == nil {
 		return
 	}
-	slog.Error("could not record a started compose update as committed, its files stay and the stack is held until recovery has read the journal", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(cause.Error()))
+	slog.Error("could not record a started compose update as committed, its files stay and the stack is held until recovery has read the journal", "dir", applog.Sanitize(t.opDir), "error", boundLog(cause.Error(), logSampleBytes))
 	if t.opDir != "" {
 		t.cm.markTxnPending(t.own, t.opDir)
 	}
@@ -1478,7 +1486,7 @@ func (t *stackTxn) discard() {
 		if !t.marked {
 			slog.Error("a compose transaction was discarded before it was marked committed, leaving its directory", "dir", applog.Sanitize(t.opDir))
 		} else if _, err := t.cm.retireOp(t.opDir); err != nil {
-			slog.Error("could not remove a committed compose transaction's directory", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(err.Error()))
+			slog.Error("could not remove a committed compose transaction's directory", "dir", applog.Sanitize(t.opDir), "error", boundLog(err.Error(), logSampleBytes))
 		}
 	}
 	t.finish()
@@ -1583,7 +1591,7 @@ func (t *stackTxn) rollback() {
 	// update. When it can't be written the files and backups stay, and recovery
 	// decides from whatever the journal says.
 	if err := t.writeJournal(txnRollingBack); err != nil {
-		slog.Error("could not record a compose transaction's rollback, its files and backups stay for recovery", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(err.Error()))
+		slog.Error("could not record a compose transaction's rollback, its files and backups stay for recovery", "dir", applog.Sanitize(t.opDir), "error", boundLog(err.Error(), logSampleBytes))
 		t.cm.markTxnPending(t.own, t.opDir)
 		t.finish()
 		return
@@ -1593,7 +1601,7 @@ func (t *stackTxn) rollback() {
 	if ok {
 		txnStep("restored", t.opDir)
 		if _, err := t.cm.retireOp(t.opDir); err != nil {
-			slog.Error("could not remove a rolled back compose transaction's directory", "dir", applog.Sanitize(t.opDir), "error", applog.Sanitize(err.Error()))
+			slog.Error("could not remove a rolled back compose transaction's directory", "dir", applog.Sanitize(t.opDir), "error", boundLog(err.Error(), logSampleBytes))
 			ok = false
 		}
 	}
@@ -1660,7 +1668,7 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool) (ok, ke
 			}
 			var err error
 			if plan, err = planRecovery(pin, opDir, j); err != nil {
-				slog.Error("reading a compose stack file before restoring it failed, the journal stays pending", "stack", boundLog(j.Own, logNameBytes), "error", applog.Sanitize(err.Error()))
+				slog.Error("reading a compose stack file before restoring it failed, the journal stays pending", "stack", boundLog(j.Own, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 				return false, false
 			}
 			keep = plan.unverified || len(plan.changed) > 0
@@ -1677,13 +1685,13 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool) (ok, ke
 			}
 			if c.Backup == "" {
 				if err := unlinkPinned(pin, c.Rel); !gone(err) {
-					slog.Error("removing a compose stack file failed", "file", applog.Sanitize(c.Rel), "error", applog.Sanitize(err.Error()))
+					slog.Error("removing a compose stack file failed", "file", boundLog(c.Rel, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 					ok = false
 				}
 				continue
 			}
 			if err := restoreBackup(pin, opDir, c); err != nil {
-				slog.Error("restoring a compose stack file failed", "file", applog.Sanitize(c.Rel), "error", applog.Sanitize(err.Error()))
+				slog.Error("restoring a compose stack file failed", "file", boundLog(c.Rel, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 				ok = false
 			}
 		}
@@ -1693,7 +1701,7 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool) (ok, ke
 					continue
 				}
 				if err := unlinkPinned(pin, tmp); !gone(err) {
-					slog.Error("removing a compose temp file failed", "file", applog.Sanitize(tmp), "error", applog.Sanitize(err.Error()))
+					slog.Error("removing a compose temp file failed", "file", boundLog(tmp, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 					ok = false
 				}
 			}
@@ -1701,7 +1709,7 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool) (ok, ke
 		for i := len(j.Dirs) - 1; i >= 0; i-- {
 			// A directory the stack has since filled stays.
 			if err := rmdirPinned(pin, j.Dirs[i]); !gone(err) && !errors.Is(err, unix.ENOTEMPTY) && !errors.Is(err, unix.EEXIST) && !errors.Is(err, unix.ENOTDIR) {
-				slog.Error("removing a compose stack directory failed", "dir", applog.Sanitize(j.Dirs[i]), "error", applog.Sanitize(err.Error()))
+				slog.Error("removing a compose stack directory failed", "dir", boundLog(j.Dirs[i], logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 				ok = false
 			}
 		}
@@ -1712,27 +1720,22 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool) (ok, ke
 	// Leave a stack directory that rollback emptied. Unlinking it by name
 	// could remove a different directory installed by another writer.
 	if err := syncAffected(j.StacksDir, pin, j, true); err != nil {
-		slog.Error("syncing a rolled back compose stack failed", "error", applog.Sanitize(err.Error()))
+		slog.Error("syncing a rolled back compose stack failed", "error", boundLog(err.Error(), logSampleBytes))
 		return false, false
 	}
 	return true, keep
 }
 
-// unarmedChanged lists the files of changes at or past Backed whose backup is on
-// disk and whose live file no longer holds what the backup holds. arm journals
-// the new count before anything in the stack changes, so either the count is
-// wrong or someone else changed the file, and the backup may be the only copy of
-// the original. A file an earlier change names is left to that change: its
-// backup is the original. pin is the stack directory, nil when there is none,
-// and every file is then missing. An error means something couldn't be read and
-// the recovery has to be retried.
+// unarmedChanged is for a journal that counts no backups. It lists the files
+// whose backup is on disk and whose live file no longer holds what the backup
+// holds. arm journals the count before anything in the stack changes, so either
+// the count is wrong or someone else changed the file, and the backup may be the
+// only copy of the original. pin is the stack directory, nil when there is none,
+// and every file is then missing.
 func unarmedChanged(pin *os.File, opDir string, j *txnJournal) ([]string, error) {
 	var changed []string
-	named := make(map[string]bool, len(j.Changes))
-	for i, c := range j.Changes {
-		first := !named[c.Rel]
-		named[c.Rel] = true
-		if i < j.Backed || !first || c.Backup == "" {
+	for _, c := range j.Changes {
+		if c.Backup == "" {
 			continue
 		}
 		backup, err := os.Lstat(filepath.Join(opDir, c.Backup))
@@ -1751,7 +1754,8 @@ func unarmedChanged(pin *os.File, opDir string, j *txnJournal) ([]string, error)
 			return nil, err
 		}
 		if cur.present && cur.sum != "other" {
-			sum, err := hashBackup(opDir, c.Backup, c.BackupSize)
+			// The hash decides, whatever length the journal recorded.
+			sum, err := hashBackup(opDir, c.Backup, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -1764,10 +1768,10 @@ func unarmedChanged(pin *os.File, opDir string, j *txnJournal) ([]string, error)
 	return changed, nil
 }
 
-// unarmedUnpinned is unarmedChanged for a journal with no stack directory
-// pinned: it opens the one at Own without following a link. Nothing is written
-// through it, so which directory it is doesn't matter. A directory that is gone,
-// or has a link or a file on its path, holds none of the files.
+// unarmedUnpinned is unarmedChanged on the stack directory at Own, opened
+// without following a link. Nothing is written through it, so which directory it
+// is doesn't matter. A directory that is gone, or has a link or a file on its
+// path, holds none of the files.
 func (cm *ComposeManager) unarmedUnpinned(root *os.Root, opDir string, j *txnJournal) ([]string, error) {
 	lost, err := unarmedChanged(nil, opDir, j)
 	if err != nil || len(lost) == 0 {
@@ -2155,7 +2159,7 @@ func restoreBackup(pin *os.File, opDir string, c stackChange) error {
 			if !errors.Is(err, syscall.EPERM) {
 				return fail(fmt.Errorf("restoring the owner of %q: %w", c.Rel, err))
 			}
-			slog.Warn("restoring a compose stack file's owner is not permitted, keeping the agent's", "file", applog.Sanitize(c.Rel), "error", applog.Sanitize(err.Error()))
+			slog.Warn("restoring a compose stack file's owner is not permitted, keeping the agent's", "file", boundLog(c.Rel, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 		}
 	}
 	if err := f.Chmod(os.FileMode(c.Mode)); err != nil {
@@ -2517,11 +2521,11 @@ func (cm *ComposeManager) scanTxns() bool {
 		cm.txnMu.Unlock()
 	}()
 	if err := checkTxnOverlap(cm.txnDir, cm.stacksDir); err != nil {
-		slog.Error("compose transaction directory is not scanned", "dir", applog.Sanitize(cm.txnDir), "error", applog.Sanitize(err.Error()))
+		slog.Error("compose transaction directory is not scanned", "dir", applog.Sanitize(cm.txnDir), "error", boundLog(err.Error(), logSampleBytes))
 		return errors.Is(err, errTxnDirOverlap)
 	}
 	if err := checkRetainedOverlap(cm.retainedDir(), cm.stacksDir); err != nil {
-		slog.Error("retained compose transactions are not reconciled", "dir", applog.Sanitize(cm.retainedDir()), "error", applog.Sanitize(err.Error()))
+		slog.Error("retained compose transactions are not reconciled", "dir", applog.Sanitize(cm.retainedDir()), "error", boundLog(err.Error(), logSampleBytes))
 	} else {
 		cm.reconcileRetained()
 	}
@@ -2530,7 +2534,7 @@ func (cm *ComposeManager) scanTxns() bool {
 		if errors.Is(err, fs.ErrNotExist) {
 			return true
 		}
-		slog.Error("reading the compose transaction directory", "dir", applog.Sanitize(cm.txnDir), "error", applog.Sanitize(err.Error()))
+		slog.Error("reading the compose transaction directory", "dir", applog.Sanitize(cm.txnDir), "error", boundLog(err.Error(), logSampleBytes))
 		return false
 	}
 	defer func() { _ = d.Close() }()
@@ -2546,7 +2550,7 @@ func (cm *ComposeManager) scanTxns() bool {
 			if errors.Is(err, io.EOF) {
 				return true
 			}
-			slog.Error("reading the compose transaction directory", "dir", applog.Sanitize(cm.txnDir), "error", applog.Sanitize(err.Error()))
+			slog.Error("reading the compose transaction directory", "dir", applog.Sanitize(cm.txnDir), "error", boundLog(err.Error(), logSampleBytes))
 			return false
 		}
 	}
@@ -2598,7 +2602,7 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 		return false
 	}
 	if err != nil {
-		slog.Error("compose transaction can't be locked, left alone", "op", op, "error", applog.Sanitize(err.Error()))
+		slog.Error("compose transaction can't be locked, left alone", "op", op, "error", boundLog(err.Error(), logSampleBytes))
 		cm.markTxnUnknown(opDir)
 		return false
 	}
@@ -2610,7 +2614,7 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 		// applied.
 		retained, err := cm.retireOp(opDir)
 		if err != nil {
-			slog.Error("compose transaction had no journal and could not be discarded", "op", op, "error", applog.Sanitize(err.Error()))
+			slog.Error("compose transaction had no journal and could not be discarded", "op", op, "error", boundLog(err.Error(), logSampleBytes))
 			cm.markTxnUnknown(opDir)
 			return false
 		}
@@ -2621,7 +2625,7 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 		return true
 	}
 	if err != nil {
-		slog.Error("compose transaction journal is unreadable, left alone", "op", op, "error", applog.Sanitize(err.Error()))
+		slog.Error("compose transaction journal is unreadable, left alone", "op", op, "error", boundLog(err.Error(), logSampleBytes))
 		cm.markTxnUnknown(opDir)
 		return false
 	}
@@ -2634,22 +2638,22 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 	// What a refusal names, from a journal that hasn't been checked.
 	refused := []any{"op", op, "stack", boundLog(j.Own, logNameBytes), "files", min(len(j.Changes), txnMaxChanges)}
 	if err := j.validate(); err != nil {
-		slog.Error("compose transaction journal is not one this version can use, left alone", append(refused, "error", applog.Sanitize(err.Error()))...)
+		slog.Error("compose transaction journal is not one this version can use, left alone", append(refused, "error", boundLog(err.Error(), logSampleBytes))...)
 		cm.clearTxn(opDir)
 		return false
 	}
 	current, err := filepath.Abs(cm.stacksDir)
 	if err != nil || filepath.Clean(j.StacksDir) != current {
-		slog.Warn("compose transaction belongs to another stacks directory, left alone", "op", op, "stacksDir", applog.Sanitize(j.StacksDir))
+		slog.Warn("compose transaction belongs to another stacks directory, left alone", "op", op, "stacksDir", boundLog(j.StacksDir, logSampleBytes))
 		cm.clearTxn(opDir)
 		return false
 	}
 	if err := j.checkBackups(lock); errors.Is(err, errUnnamedBackup) {
-		slog.Error("compose transaction journal is not one this version can use, left alone", append(refused, "error", applog.Sanitize(err.Error()))...)
+		slog.Error("compose transaction journal is not one this version can use, left alone", append(refused, "error", boundLog(err.Error(), logSampleBytes))...)
 		cm.clearTxn(opDir)
 		return false
 	} else if err != nil {
-		slog.Error("compose transaction directory can't be listed, left alone", append(refused, "error", applog.Sanitize(err.Error()))...)
+		slog.Error("compose transaction directory can't be listed, left alone", append(refused, "error", boundLog(err.Error(), logSampleBytes))...)
 		// Only an update still to be undone holds its stack.
 		if j.State == txnApplying || j.State == txnRollingBack {
 			cm.markTxnPending(j.Own, opDir)
@@ -2662,7 +2666,7 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 	case txnCommitted:
 		retained, err := cm.retireOp(opDir)
 		if err != nil {
-			slog.Error("compose transaction was committed but its backups could not be removed", "op", op, "error", applog.Sanitize(err.Error()))
+			slog.Error("compose transaction was committed but its backups could not be removed", "op", op, "error", boundLog(err.Error(), logSampleBytes))
 			return false
 		}
 		if !retained {
@@ -2678,7 +2682,7 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 		cm.markTxnPending(j.Own, opDir)
 		return false
 	default:
-		slog.Error("compose transaction has an unknown state, left alone", append(refused, "state", applog.Sanitize(j.State))...)
+		slog.Error("compose transaction has an unknown state, left alone", append(refused, "state", boundLog(j.State, logNameBytes))...)
 		cm.clearTxn(opDir)
 		return false
 	}
@@ -2736,7 +2740,7 @@ func (cm *ComposeManager) settleJournalless(opDir string) bool {
 	op := applog.Sanitize(filepath.Base(opDir))
 	retained, err := cm.retireOp(opDir)
 	if err != nil {
-		slog.Error("compose transaction had no journal and could not be discarded", "op", op, "error", applog.Sanitize(err.Error()))
+		slog.Error("compose transaction had no journal and could not be discarded", "op", op, "error", boundLog(err.Error(), logSampleBytes))
 		return true
 	}
 	if !retained {
@@ -2774,70 +2778,66 @@ func persistApplying(opDir string, j *txnJournal) error {
 // has been replaced is not touched. A stack directory that is gone is only a
 // reason to drop the journal when the journal shows the transaction created
 // it: otherwise the backups are the only copy of files it replaced, and they
-// stay. A backup past the armed count whose file no longer matches it stops the
-// whole recovery before a file is touched (see unarmedChanged), and the
-// operation directory is retained.
+// stay. A journal that counts no backups has nothing to undo: its directory is
+// retired, or retained when the backups beside it don't match their files (see
+// unarmedChanged) or can't be checked.
 func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) bool {
 	root, err := os.OpenRoot(cm.stacksDir)
 	if err != nil {
-		slog.Error("compose transaction can't be rolled back, left alone", "op", op, "error", applog.Sanitize(err.Error()))
+		slog.Error("compose transaction can't be rolled back, left alone", "op", op, "error", boundLog(err.Error(), logSampleBytes))
 		return false
 	}
 	defer func() { _ = root.Close() }()
 	var pin *os.File
-	// lost is the files whose backups are past the armed count and no longer
-	// match them.
+	// lost and unread are what stops a journal that counts no backups from
+	// being retired.
 	var lost []string
-	var lostErr error
+	var unread error
 	if j.Backed > 0 {
 		p, sub, err := cm.openPinnedStack(root, j.Own)
 		if errors.Is(err, fs.ErrNotExist) {
-			if !j.OwnCreated || hasArmedBackup(j) {
-				slog.Error("compose transaction's stack directory no longer exists, its backups are kept", "op", op)
-				return false
-			}
-			lost, lostErr = cm.unarmedUnpinned(root, opDir, j)
-			if lostErr == nil && len(lost) == 0 {
+			if j.OwnCreated && !hasArmedBackup(j) {
 				// The transaction made this directory and it has been removed
 				// since: nothing it replaced was ever in it.
 				return cm.retire(opDir, op, "compose transaction's stack directory no longer exists, discarding it")
 			}
-		} else {
-			if err != nil {
-				slog.Error("compose transaction's stack directory can't be opened, left alone", "op", op, "error", applog.Sanitize(err.Error()))
-				return false
-			}
-			defer func() { _ = p.Close() }()
-			defer func() { _ = sub.Close() }()
-			info, err := sub.Stat(".")
-			if err != nil {
-				slog.Error("compose transaction's stack directory can't be read, left alone", "op", op, "error", applog.Sanitize(err.Error()))
-				return false
-			}
-			if id, ok := dirIDOf(info); !ok || id != *j.OwnID {
-				slog.Error("compose transaction's stack directory is not the one it started in, left alone", "op", op)
-				return false
-			}
-			pin = p
-			lost, lostErr = unarmedChanged(pin, opDir, j)
+			slog.Error("compose transaction's stack directory no longer exists, its backups are kept", "op", op)
+			return false
 		}
+		if err != nil {
+			slog.Error("compose transaction's stack directory can't be opened, left alone", "op", op, "error", boundLog(err.Error(), logSampleBytes))
+			return false
+		}
+		defer func() { _ = p.Close() }()
+		defer func() { _ = sub.Close() }()
+		info, err := sub.Stat(".")
+		if err != nil {
+			slog.Error("compose transaction's stack directory can't be read, left alone", "op", op, "error", boundLog(err.Error(), logSampleBytes))
+			return false
+		}
+		if id, ok := dirIDOf(info); !ok || id != *j.OwnID {
+			slog.Error("compose transaction's stack directory is not the one it started in, left alone", "op", op)
+			return false
+		}
+		pin = p
 	} else {
 		// pin stays nil: with nothing armed the undo leaves the stack alone.
-		lost, lostErr = cm.unarmedUnpinned(root, opDir, j)
-	}
-	if lostErr != nil {
-		slog.Error("reading a compose stack file before restoring it failed, the journal stays pending", "stack", boundLog(j.Own, logNameBytes), "error", applog.Sanitize(lostErr.Error()))
-		return false
+		lost, unread = cm.unarmedUnpinned(root, opDir, j)
 	}
 	undone, keep := true, true
-	if len(lost) > 0 {
+	switch {
+	case unread != nil:
+		// There is nothing to undo, so a read that fails every time must not
+		// hold the stack.
+		slog.Warn("compose stack files can't be checked against an interrupted update's backups, nothing restored", "stack", boundLog(j.Own, logNameBytes), "error", boundLog(unread.Error(), logSampleBytes))
+	case len(lost) > 0:
 		warnChangedSince(j.Own, lost)
-	} else {
+	default:
 		// The first write of the recovery is about to happen: the decision to
 		// undo is made durable first, and the transaction stays unresolved if it
 		// can't be.
 		if err := persistApplying(opDir, j); err != nil {
-			slog.Error("compose transaction can't be rolled back yet, left for the next attempt", "op", op, "error", applog.Sanitize(err.Error()))
+			slog.Error("compose transaction can't be rolled back yet, left for the next attempt", "op", op, "error", boundLog(err.Error(), logSampleBytes))
 			return false
 		}
 		undone, keep = undoTxnKeep(pin, opDir, j, true)
@@ -2851,7 +2851,7 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 	// delete it.
 	kept, err := opDirHasKeptCopies(opDir)
 	if err != nil {
-		slog.Error("compose transaction was rolled back but its directory could not be checked for kept copies, the journal stays pending", "op", op, "error", applog.Sanitize(err.Error()))
+		slog.Error("compose transaction was rolled back but its directory could not be checked for kept copies, the journal stays pending", "op", op, "error", boundLog(err.Error(), logSampleBytes))
 		return false
 	}
 	if keep || kept {
@@ -2861,7 +2861,7 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 			retained, err = cm.retainOp(opDir)
 		}
 		if err != nil {
-			slog.Error("compose transaction restored nothing but its directory could not be moved aside, the journal stays pending", "op", op, "error", applog.Sanitize(err.Error()))
+			slog.Error("compose transaction restored nothing but its directory could not be moved aside, the journal stays pending", "op", op, "error", boundLog(err.Error(), logSampleBytes))
 			return false
 		}
 		if !keep {
@@ -2876,9 +2876,9 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 		if _, statErr := os.Lstat(filepath.Join(opDir, txnJournalName)); errors.Is(statErr, fs.ErrNotExist) {
 			// The journal is gone, so what is left is a directory with no journal,
 			// which the next attempt only deletes.
-			slog.Error("compose transaction was rolled back but removing its directory is incomplete, what is left is discarded on the next attempt", "op", op, "error", applog.Sanitize(err.Error()))
+			slog.Error("compose transaction was rolled back but removing its directory is incomplete, what is left is discarded on the next attempt", "op", op, "error", boundLog(err.Error(), logSampleBytes))
 		} else {
-			slog.Error("compose transaction was rolled back but its journal could not be removed, the journal stays pending", "op", op, "error", applog.Sanitize(err.Error()))
+			slog.Error("compose transaction was rolled back but its journal could not be removed, the journal stays pending", "op", op, "error", boundLog(err.Error(), logSampleBytes))
 		}
 		return false
 	}
@@ -2927,11 +2927,11 @@ func (cm *ComposeManager) retainedDir() string {
 	return filepath.Join(filepath.Dir(cm.txnDir), txnRetainedDirName)
 }
 
-// hasArmedBackup reports whether any change that can have been applied has a
-// backup: the copy of a file that existed before the transaction, which a
-// stack directory it created never held.
+// hasArmedBackup reports whether any change of an armed journal has a backup:
+// the copy of a file that existed before the transaction, which a stack
+// directory it created never held.
 func hasArmedBackup(j *txnJournal) bool {
-	for _, c := range j.Changes[:j.Backed] {
+	for _, c := range j.Changes {
 		if c.Backup != "" {
 			return true
 		}
@@ -2945,7 +2945,7 @@ func hasArmedBackup(j *txnJournal) bool {
 func (cm *ComposeManager) retire(opDir, op, msg string) bool {
 	retained, err := cm.retireOp(opDir)
 	if err != nil {
-		slog.Error("compose transaction could not be discarded", "op", op, "error", applog.Sanitize(err.Error()))
+		slog.Error("compose transaction could not be discarded", "op", op, "error", boundLog(err.Error(), logSampleBytes))
 		return false
 	}
 	if !retained {

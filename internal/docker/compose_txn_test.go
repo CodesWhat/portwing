@@ -36,13 +36,10 @@ func TestStackTxnRollbackRestoresThePreviousStack(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".env.drydock"), []byte("OLD=1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	req := ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "new\n", "a/b/c.conf": "x\n"}, EnvVars: map[string]string{"N": "1"}}
+	req := ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "new\n", "a/b/c.conf": "x\n"}, ClearEnvFile: true}
 
 	var txn stackTxn
-	if err := cm.writeStackFilesTxn(req, &txn); err != nil {
-		t.Fatal(err)
-	}
-	if err := cm.removeEnvFileTxn(ComposeRequest{StackName: "app"}, &txn); err != nil {
+	if err := cm.updateStackTxn(req, &txn); err != nil {
 		t.Fatal(err)
 	}
 	if got := readText(t, filepath.Join(dir, "compose.yaml")); got != "new\n" {

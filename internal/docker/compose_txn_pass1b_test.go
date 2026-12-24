@@ -407,8 +407,8 @@ func TestStackTxnJournalsTempNamesBeforeCreatingThem(t *testing.T) {
 				}
 			}
 		}
-		if temps != 7 { // four staged, three restore (the new file has none)
-			t.Errorf("journal names %d temp files, want 7", temps)
+		if temps != 6 { // three staged, three restore (the new file has none)
+			t.Errorf("journal names %d temp files, want 6", temps)
 		}
 	})
 	var txn stackTxn
@@ -792,8 +792,8 @@ func TestStackTxnRestoreKeepsTheOwner(t *testing.T) {
 	t.Cleanup(func() { txnChown = orig })
 	txn.rollback()
 
-	if len(chowns) != 4 { // the four files that existed before
-		t.Fatalf("chown called %d times, want 4", len(chowns))
+	if len(chowns) != 3 { // the three files that existed before
+		t.Fatalf("chown called %d times, want 3", len(chowns))
 	}
 	for _, c := range chowns {
 		if c[0] != os.Getuid() {
