@@ -1,0 +1,5 @@
+go test fuzz v1
+[]byte(") S 1 777")
+[]byte("")
+byte(83)
+int(777)

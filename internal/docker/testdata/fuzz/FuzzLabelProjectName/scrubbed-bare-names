@@ -1,0 +1,11 @@
+go test fuzz v1
+string("")
+string("pröj")
+string("@S\x00")
+string("")
+string("")
+string("")
+string("")
+string("r")
+string("COMPOSE_PROJECT_NAME")
+string("DOCKER_HOST=unix:///y.sock")

@@ -35,5 +35,14 @@
   { "name": "FuzzEdgeKeyRotationRequest", "pkg": "./internal/edge/" },
   { "name": "FuzzIsResourceRoute", "pkg": "./internal/docker/" },
   { "name": "FuzzParseRoute", "pkg": "./internal/docker/" },
+  { "name": "FuzzDecodeComposeExecPolicy", "pkg": "./cmd/portwing/" },
+  { "name": "FuzzComposeLoadRequest", "pkg": "./internal/docker/" },
+  { "name": "FuzzComposeLoadResponse", "pkg": "./internal/docker/" },
+  { "name": "FuzzRecoverComposeTxn", "pkg": "./internal/docker/" },
+  { "name": "FuzzReadComposeOwner", "pkg": "./internal/docker/" },
+  { "name": "FuzzParseProcStartTime", "pkg": "./internal/docker/" },
+  { "name": "FuzzParseComposeVersion", "pkg": "./internal/docker/" },
+  { "name": "FuzzLabelProjectName", "pkg": "./internal/docker/" },
+  { "name": "FuzzParseProcGroupState", "pkg": "./internal/docker/" },
   { "name": "FuzzDecodeContainerLogTail", "pkg": "./internal/mcp/" }
 ]

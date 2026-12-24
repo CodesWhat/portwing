@@ -24,6 +24,9 @@ set -euo pipefail
 #   FUZZ_TIMEOUT      passed as `go test -timeout`; the flag is omitted when
 #                      this is unset, so `go test`'s own default applies
 #   FUZZ_PARALLEL     passed as `go test -parallel`; omitted when unset
+#   FUZZ_MINIMIZE_TIME passed as `go test -fuzzminimizetime`; 5s when unset,
+#                      omitted when set to empty. Go's 60s default lets one
+#                      new input pin a worker at 0 execs/s for a minute.
 #   FUZZ_OUTPUT_FILE  appended with `kind=`, `reason=` (crash only) and
 #                      `status=` lines — point this at $GITHUB_OUTPUT to wire
 #                      the classification straight into a workflow step's
@@ -119,6 +122,10 @@ if [ -n "${FUZZ_TIMEOUT:-}" ]; then
 fi
 if [ -n "${FUZZ_PARALLEL:-}" ]; then
 	go_test_args+=(-parallel="${FUZZ_PARALLEL}")
+fi
+fuzz_minimize_time="${FUZZ_MINIMIZE_TIME-5s}"
+if [ -n "${fuzz_minimize_time}" ]; then
+	go_test_args+=(-fuzzminimizetime="${fuzz_minimize_time}")
 fi
 go_test_args+=("${pkg}")
 

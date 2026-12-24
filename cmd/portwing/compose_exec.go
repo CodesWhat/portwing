@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -157,7 +158,15 @@ func runComposeExec(args []string, openPolicy func() io.Reader, statusFD int, st
 	return 1
 }
 
-// readComposeExecPolicy decodes exactly one JSON policy object from r.
+// decodePolicy is readComposeExecPolicy over bytes already in memory, the fuzz
+// target's entry point.
+func decodePolicy(b []byte) (sandbox.Policy, error) {
+	return readComposeExecPolicy(bytes.NewReader(b))
+}
+
+// readComposeExecPolicy decodes exactly one JSON policy object from r. It does
+// not judge the paths or descriptors: sandbox.RestrictAndExecReport validates
+// the policy before it restricts anything.
 func readComposeExecPolicy(r io.Reader) (sandbox.Policy, error) {
 	var p sandbox.Policy
 	if r == nil {

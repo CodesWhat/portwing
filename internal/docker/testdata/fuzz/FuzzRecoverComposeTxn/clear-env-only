@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"version\":2,\"stacksDir\":\"@STACKS@\",\"own\":\"app\",\"ownId\":{\"dev\":@DEV@,\"ino\":@INO@},\"state\":\"applying\",\"backed\":1,\"changes\":[{\"rel\":\".env.drydock\",\"backup\":\"0002.bak\",\"mode\":384,\"restore\":\".restore-.env.drydock\"}],\"dirs\":[]}")

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"version\":1,\"stacksDir\":\"@STACKS@\",\"own\":\"app\",\"state\":\"applying\",\"changes\":[{\"rel\":\"app/compose.yaml\",\"backup\":\"b1\",\"mode\":416},{\"rel\":\"app/conf/new.txt\",\"backup\":\"\"}],\"dirs\":[\"app/conf\"],\"stageDirs\":[\"app\",\"app/conf\"]}")

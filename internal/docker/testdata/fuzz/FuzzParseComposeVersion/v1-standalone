@@ -1,0 +1,2 @@
+go test fuzz v1
+string("docker-compose version 1.29.2, build 5becea4c\n")

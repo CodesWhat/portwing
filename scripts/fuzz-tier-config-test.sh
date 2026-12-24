@@ -50,6 +50,15 @@ fuzzers=(
 	"FuzzEdgeKeyRotationRequest|./internal/edge/"
 	"FuzzIsResourceRoute|./internal/docker/"
 	"FuzzParseRoute|./internal/docker/"
+	"FuzzDecodeComposeExecPolicy|./cmd/portwing/"
+	"FuzzComposeLoadRequest|./internal/docker/"
+	"FuzzComposeLoadResponse|./internal/docker/"
+	"FuzzRecoverComposeTxn|./internal/docker/"
+	"FuzzReadComposeOwner|./internal/docker/"
+	"FuzzParseProcStartTime|./internal/docker/"
+	"FuzzParseComposeVersion|./internal/docker/"
+	"FuzzLabelProjectName|./internal/docker/"
+	"FuzzParseProcGroupState|./internal/docker/"
 	"FuzzDecodeContainerLogTail|./internal/mcp/"
 )
 
