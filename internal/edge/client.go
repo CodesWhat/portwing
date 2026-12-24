@@ -1198,6 +1198,10 @@ func (c *Client) readPump(ctx context.Context) error {
 				slog.Warn("invalid request message", "error", err)
 				continue
 			}
+			if isLibpodRequestPath(req.Path) {
+				c.refuseUnsupportedRequest(req, c.currentOutboundTarget())
+				continue
+			}
 			// A request for a switched-off capability is refused before it
 			// takes a handler slot or registers a streamed body, so a
 			// refused upload reserves nothing. Its later stream frames find
@@ -1420,6 +1424,10 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 		c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), outcome, status, durationMs, opts...)
 	}
 
+	if isLibpodRequestPath(req.Path) {
+		c.refuseUnsupportedRequest(req, target)
+		return
+	}
 	if c.handleKeyRotationRequest(ctx, req, target) {
 		return
 	}

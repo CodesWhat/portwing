@@ -452,7 +452,7 @@ older controller never sends it, so neither side changes behavior.
 | `metrics` | Agent → Controller | Host metrics payload |
 | `container_event` | Agent → Controller | Docker lifecycle event; used instead of a duplicate controller event stream |
 | `ping` / `pong` | Either | Keepalive (30s default) |
-| `error` | Either | Error with optional `code`; `cancelled` is the terminal frame for a request cancelled with `dd:cancel` before any response header |
+| `error` | Either | Error with optional `code`; `cancelled` is the terminal frame for a request cancelled with `dd:cancel` before any response header. The agent sends `capability_disabled` for a route turned off by `DISABLE_EXEC` or `DISABLE_COMPOSE`, and `unsupported_api` for a `/libpod` (Podman native API) request |
 | `dd:cancel` | Controller → Agent | Abandon one in-flight request by `requestId`; only sent to an agent whose hello carries the `dd:cancel` capability |
 
 On a response stream (an image pull, a build, a `logs?follow`, a container

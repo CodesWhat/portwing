@@ -35,6 +35,8 @@ func TestDisableExecRefusesExecRequests(t *testing.T) {
 	}{
 		{"create", http.MethodPost, "/containers/abc/exec"},
 		{"create versioned", http.MethodPost, "/v1.47/containers/abc/exec"},
+		{"create podman dev version", http.MethodPost, "/v5.0.0-dev/containers/x/exec"},
+		{"start podman rc version", http.MethodPost, "/v4.0.0-rc1/exec/e1/start"},
 		{"start", http.MethodPost, "/exec/e1/start"},
 		{"start versioned with query", http.MethodPost, "/v1.47/exec/e1/start?x=1"},
 		{"start encoded", http.MethodPost, "/v1.47/exec/e%31/start"},

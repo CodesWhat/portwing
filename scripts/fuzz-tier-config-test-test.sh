@@ -168,10 +168,10 @@ mv "${monthly}.tmp" "${monthly}"
 expect_fail_with "must matrix chunk: [4, 5, 6]" "overlapping chunks between the two leg jobs must not satisfy the contract"
 
 seed_fixture
-# 44 fuzzers x 6 chunks, the single-matrix shape GitHub refuses.
+# 46 fuzzers x 6 chunks, the single-matrix shape GitHub refuses.
 sed 's|^        chunk: \[1, 2, 3\]$|        chunk: [1, 2, 3, 4, 5, 6]|' "${monthly}" >"${monthly}.tmp"
 mv "${monthly}.tmp" "${monthly}"
-expect_fail_with "matrix is 264 jobs, over the 256" "a matrix over 256 jobs must not satisfy the contract"
+expect_fail_with "matrix is 276 jobs, over the 256" "a matrix over 256 jobs must not satisfy the contract"
 
 seed_fixture
 sed 's|^    needs: \[monthly-fuzz, monthly-fuzz-b\]$|    needs: monthly-fuzz|' "${monthly}" >"${monthly}.tmp"
