@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -332,5 +333,42 @@ func TestRetainingKeptCopiesIgnoresADamagedJournal(t *testing.T) {
 	}
 	if out := logs.String(); !strings.Contains(out, `stack=""`) {
 		t.Fatalf("the log names a stack from a damaged journal:\n%s", out)
+	}
+}
+
+// A journal that couldn't be read at startup holds every stack. When it can be
+// read later and is refused, the hold is lifted, and the log has to say why.
+func TestRefusalAfterAnUnreadableJournalIsLogged(t *testing.T) {
+	for _, tc := range []struct{ name, file, want string }{
+		{"bad checksum", "{}\n", "can read, left alone"},
+		{"not a journal", string(sealJournal([]byte("[]"))), "can read, left alone"},
+		{"not valid", string(sealJournal([]byte("{}"))), "can use, left alone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stacks, state := journalFixture(t)
+			crashMidApply(t, stacks, state)
+			path := filepath.Join(state, composeTxnDirName, filepath.Base(opDirs(t, state)[0]), txnJournalName)
+			writeTestFile(t, path, tc.file, 0o600)
+
+			orig := txnReadJournal
+			t.Cleanup(func() { txnReadJournal = orig })
+			txnReadJournal = func(string) ([]byte, error) { return nil, syscall.EIO }
+			cm := journalManager(stacks, state)
+			cm.RecoverComposeTxns()
+			txnReadJournal = orig
+
+			logs := captureJSONSlog(t)
+			unlock, err := cm.lockStackAdmitted(t.Context(), pwKey(t, cm, "app"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			unlock()
+			if got := logs.String(); !strings.Contains(got, tc.want) {
+				t.Fatalf("log = %q, want a line with %q", got, tc.want)
+			}
+			if len(opDirs(t, state)) != 1 {
+				t.Fatal("the refused operation directory is gone")
+			}
+		})
 	}
 }

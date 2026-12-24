@@ -2481,12 +2481,21 @@ func (cm *ComposeManager) readOwnedJournal(opDir string) (*txnJournal, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The caller lets go of the stack for one of these and never gets to
+	// recoverTxn, so the refusal is logged here.
+	op := applog.Sanitize(filepath.Base(opDir))
 	data, err := openJournal(file)
 	if err != nil {
+		slog.Error("compose transaction journal is not one this version can read, left alone", "op", op, "error", err.Error())
 		return nil, nil
 	}
 	var j txnJournal
-	if json.Unmarshal(data, &j) != nil || j.validate() != nil {
+	if json.Unmarshal(data, &j) != nil {
+		slog.Error("compose transaction journal is not one this version can read, left alone", "op", op)
+		return nil, nil
+	}
+	if err := j.validate(); err != nil {
+		slog.Error("compose transaction journal is not one this version can use, left alone", "op", op, "stack", boundLog(j.Own, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 		return nil, nil
 	}
 	if current, err := filepath.Abs(cm.stacksDir); err != nil || filepath.Clean(j.StacksDir) != current {
