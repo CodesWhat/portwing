@@ -12,7 +12,27 @@ const workflow = fs.readFileSync(
   "utf8",
 );
 
-function runGatingStep(pkg, baselineFails = false, advisory = false) {
+const ROOT = path.resolve(import.meta.dirname, "..");
+const EXCLUDE_SCRIPT = path.join(ROOT, "scripts/ci/mutation-exclude-files.sh");
+const DOCKER_LEGS = ["docker", "docker-compose", "docker-compose-runtime"];
+
+// The production files of internal/docker, by basename.
+function dockerProductionFiles() {
+  return fs
+    .readdirSync(path.join(ROOT, "internal/docker"))
+    .filter((file) => file.endsWith(".go") && !file.endsWith("_test.go"))
+    .sort();
+}
+
+function excludePattern(leg, dir) {
+  const result = spawnSync("bash", [EXCLUDE_SCRIPT, leg, ...(dir ? [dir] : [])], {
+    cwd: ROOT,
+    encoding: "utf8",
+  });
+  return { ...result, pattern: result.stdout.trim() };
+}
+
+function runGatingStep(pkg, baselineFails = false, advisory = false, leg = "") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pw-mutation-scope-"));
   try {
     fs.mkdirSync(path.join(dir, "scripts/ci"), { recursive: true });
@@ -41,6 +61,13 @@ done`,
     fs.writeFileSync(path.join(dir, "scripts/ci/mutation-gate.sh"), "#!/bin/bash\nexit 0\n", {
       mode: 0o755,
     });
+    // The docker legs scope themselves with this script, run from the
+    // checkout's root and reading the package's real file names.
+    fs.copyFileSync(EXCLUDE_SCRIPT, path.join(dir, "scripts/ci/mutation-exclude-files.sh"));
+    fs.mkdirSync(path.join(dir, "internal/docker"), { recursive: true });
+    for (const file of dockerProductionFiles()) {
+      fs.writeFileSync(path.join(dir, "internal/docker", file), "package docker\n");
+    }
     const name = advisory
       ? "Measure the default-disabled mutators"
       : "Run Gremlins mutation testing";
@@ -54,6 +81,7 @@ done`,
     }
     const script = body.join("\n").replace(/\$\{\{ matrix\.([^}]+) \}\}/gu, (_, key) => {
       if (key === "package") return pkg;
+      if (key === "name") return leg;
       if (key === "zero_mutants || false") return "false";
       if (key === "efficacy" || key === "mcover") return "100";
       return "";
@@ -69,7 +97,7 @@ done`,
         GO_ARGS: path.join(dir, "go-args"),
         GREMLINS_ARGS: path.join(dir, "gremlins-args"),
         BASELINE_STATUS: baselineFails ? "1" : "0",
-        PACKAGES: `${pkg}|fixture|100`,
+        PACKAGES: `${pkg}|${leg || "fixture"}|100`,
       },
     });
     const read = (file) =>
@@ -132,4 +160,73 @@ test("advisory CLI and banner measurements use the same corrected scope", () => 
   assert.equal(server.status, 0, server.stderr);
   assert.ok(!server.args.includes("--integration"));
   assert.ok(!server.args.includes("--exclude-files"));
+});
+
+test("each docker leg mutates its own files, and every production file lands in exactly one leg", () => {
+  const files = dockerProductionFiles();
+  assert.ok(files.includes("compose.go") && files.includes("client.go"));
+  const owners = new Map(files.map((file) => [file, []]));
+  for (const leg of DOCKER_LEGS) {
+    const result = excludePattern(leg);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(!result.pattern.includes(","), "Gremlins splits --exclude-files on commas");
+    const regex = new RegExp(result.pattern, "u");
+    for (const file of files) {
+      if (!regex.test(`internal/docker/${file}`)) owners.get(file).push(leg);
+    }
+  }
+  for (const [file, legs] of owners) {
+    assert.equal(
+      legs.length,
+      1,
+      `${file} is mutated by ${JSON.stringify(legs)}, want exactly one leg`,
+    );
+  }
+  // The split is by file, so spot-check the three it was drawn around.
+  assert.deepEqual(owners.get("client.go"), ["docker"]);
+  assert.deepEqual(owners.get("compose_guard.go"), ["docker-compose"]);
+  assert.deepEqual(owners.get("compose_txn.go"), ["docker-compose-runtime"]);
+  assert.deepEqual(owners.get("compose_sandbox_run.go"), ["docker-compose-runtime"]);
+});
+
+test("the docker exclusion refuses a compose file no leg claims and an unknown leg", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pw-mutation-exclude-"));
+  try {
+    fs.writeFileSync(path.join(dir, "client.go"), "package docker\n");
+    fs.writeFileSync(path.join(dir, "client_test.go"), "package docker\n");
+    fs.writeFileSync(path.join(dir, "compose_future.go"), "package docker\n");
+    const unclaimed = excludePattern("docker", dir);
+    assert.notEqual(unclaimed.status, 0);
+    assert.match(unclaimed.stderr, /compose_future\.go belongs to no leg/u);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const unknown = excludePattern("docker-everything");
+  assert.notEqual(unknown.status, 0);
+  assert.match(unknown.stderr, /unknown leg 'docker-everything'/u);
+  const missing = excludePattern("docker", path.join(os.tmpdir(), "pw-no-such-docker-dir"));
+  assert.notEqual(missing.status, 0);
+});
+
+test("the gating and advisory runs scope each docker leg with its own exclusion", () => {
+  for (const advisory of [false, true]) {
+    for (const leg of DOCKER_LEGS) {
+      const run = runGatingStep("./internal/docker", false, advisory, leg);
+      assert.equal(run.status, 0, `${leg} ${advisory ? "advisory" : "gating"}: ${run.stderr}`);
+      const flagCount = run.args.filter((arg) => arg === "--exclude-files").length;
+      assert.equal(flagCount, 1, `${leg} must pass --exclude-files once`);
+      assert.equal(
+        run.args[run.args.indexOf("--exclude-files") + 1],
+        excludePattern(leg).pattern,
+        `${leg} must pass the pattern the script prints`,
+      );
+      assert.equal(run.args.at(-1), "./internal/docker");
+    }
+  }
+});
+
+test("a docker run that cannot work out its exclusion does not start Gremlins", () => {
+  const run = runGatingStep("./internal/docker", false, false, "docker-everything");
+  assert.notEqual(run.status, 0);
+  assert.deepEqual(run.events, []);
 });
