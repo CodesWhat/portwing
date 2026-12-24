@@ -128,7 +128,7 @@ export function ComparisonPage({
           <div className="wrap">
             <div className="sec-h">
               <h2 className="title" id="vs-ft">
-                Feature Comparison
+                Feature comparison
               </h2>
               <p className="sub">Here's how we compare on the features that matter most.</p>
             </div>

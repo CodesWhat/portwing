@@ -48,7 +48,7 @@ export const features: Feature[] = [
   },
   {
     icon: "anchor",
-    title: "Drydock-Native",
+    title: "Drydock-native",
     description:
       "Portwing speaks Drydock's wire protocol (portwing/1.0 over WebSocket in edge mode, dd:* SSE events in standard mode) and streams full watcher snapshots. One Drydock controller can manage containers on every host that runs Portwing.",
     category: "control",
@@ -76,7 +76,7 @@ export const features: Feature[] = [
   },
   {
     icon: "chart-bar",
-    title: "Prometheus Metrics",
+    title: "Prometheus metrics",
     description:
       "The zero-dependency `/metrics` endpoint exports host/container telemetry, container state and health, Docker lifecycle event counts, plus edge connection, reconnect, backpressure, and audit health. Explicit `/health` and `/ready` probes keep dependency outages from becoming restart loops.",
     category: "operations",

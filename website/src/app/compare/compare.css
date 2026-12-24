@@ -63,7 +63,14 @@ section.cs .sec-h{margin-bottom:28px}
   .mig{flex-direction:column;gap:10px;align-items:stretch}
   .migc{width:100%}
   table.cmp.mxt{min-width:860px}
-  table.cmp.vs.mxt{min-width:560px}
+  /* One product per half: the feature name takes its own line, so nothing scrolls sideways. */
+  table.cmp.vs.mxt{display:block;min-width:0}
+  .cmp.vs thead,.cmp.vs tbody{display:block}
+  .cmp.vs tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .cmp.vs thead th:first-child{display:none}
+  .cmp.vs thead th{white-space:normal}
+  table.cmp.vs.mxt tbody th:first-child{position:static;grid-column:1/-1;box-shadow:none;border-bottom:0;padding-bottom:0}
+  .cmp.vs td{overflow-wrap:anywhere}
   section.cs{padding-top:44px}
   .cmp th,.cmp td{padding:12px 12px}
 }

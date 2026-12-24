@@ -204,7 +204,11 @@ export default function Home() {
                   </li>
                 ))}
               </ul>
-              <a className="starcard" href={STAR_CHART_PAGE}>
+              <a
+                className="starcard"
+                href={STAR_CHART_PAGE}
+                aria-label={`Star history for ${REPO_SLUG}`}
+              >
                 <img
                   className="sl"
                   src={STAR_CHART_URL}
