@@ -2,3 +2,6 @@
 .top .brand{flex:none}
 .top .nav a[aria-current="page"]{background:var(--dd-hover-overlay);box-shadow:inset 0 -2px var(--dd-primary)}
 .mascot{margin-left:auto}
+
+/* Four topology nodes share a narrow column, so the icon sits above its label there. */
+@media (min-width:561px){.topo .node-c{flex-direction:column;align-items:flex-start;gap:6px;padding:10px 5px 10px 8px}.topo .arr small{letter-spacing:0;padding:0}}

@@ -24,7 +24,7 @@ shield|Default-Deny Socket Filter|Portwing pairs with sockguard to filter Docker
 filetext|Structured Audit Log|Portwing emits structured request audit records with cursor-based NDJSON export. Watchtower logs its update activity; that is a different surface from a management-proxy audit API.
 packagecheck|Maintained Signed Releases|Watchtower's upstream repository is archived. Portwing remains actively maintained and every release ships per-archive CycloneDX SBOMs, an image SBOM attestation, cosign image signatures, and SLSA build provenance. This verifies Portwing itself; it is not workload image-signature enforcement.
 activity|Prometheus Metrics|Both expose Prometheus metrics. Watchtower's is an opt-in, experimental /v1/metrics endpoint behind its HTTP API token. Portwing's covers agent health, request counts, latency histograms, container state and health, and Docker lifecycle event counts.
-bot|MCP Server (AI-Native)|Portwing ships five read-only MCP tools for container and host inspection. Watchtower has no documented MCP support.
+bot|Read-only MCP server|Portwing ships five read-only MCP tools for container and host inspection. Watchtower has no documented MCP support.
 `,
   highlightIconMap: {
     key: "key",
@@ -57,8 +57,8 @@ bot|MCP Server (AI-Native)|Portwing ships five read-only MCP tools for container
       Watchtower is an automated container updater — it polls registries and restarts containers
       when new images are available. It can update local or remote Docker daemons. It is an updater
       client rather than a general-purpose access agent, and its upstream repository is archived.
-      Portwing is a <strong>remote access agent</strong> — it gives the Drydock controller a secure
-      authenticated foothold on a Docker host. These tools solve different problems; Drydock can
+      Portwing is a <strong>remote access agent</strong> — it gives the Drydock controller
+      authenticated access to a Docker host. These tools solve different problems; Drydock can
       handle centralized update workflows with Portwing as the agent on each host. The archived
       containrrr project has an actively maintained fork,{" "}
       <a href="https://github.com/nicholas-fedor/watchtower">nicholas-fedor/watchtower</a> (v1.25.0,

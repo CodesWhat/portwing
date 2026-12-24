@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+import { SITE_CONFIG } from "@/lib/site-config";
+
 export const faqItems: Array<{ question: string; answer: string }> = [
   {
     question: "What does Portwing cost to run?",
@@ -9,7 +11,7 @@ export const faqItems: Array<{ question: string; answer: string }> = [
   {
     question: "What is Portwing and how does it relate to Drydock?",
     answer:
-      "Portwing is a lightweight Go agent that gives Drydock a secure foothold on a Docker host. Drydock is the orchestrator — it manages container update policies, schedules checks, and sends update actions. Portwing is the agent it talks to on each host: it sits next to the Docker socket, proxies the Docker Engine API to Drydock, and handles container lifecycle actions on request. Without an agent on each host, Drydock can only reach hosts it has a direct network path to. Portwing adds two connection options: standard mode (Drydock connects inbound to the agent's HTTP port) and edge mode (the agent dials out to Drydock over a WebSocket, so NAT and firewalled hosts work too).",
+      "Portwing is a lightweight Go agent that connects a Docker host to Drydock. Drydock is the orchestrator: it manages container update policies, schedules checks, and sends update actions. Portwing is the agent it talks to on each host: it sits next to the Docker socket, proxies the Docker Engine API to Drydock, and handles container lifecycle actions on request. Without an agent on each host, Drydock can only reach hosts it has a direct network path to. Portwing adds two connection options: standard mode (Drydock connects inbound to the agent's HTTP port) and edge mode (the agent dials out to Drydock over a WebSocket, so NAT and firewalled hosts work too).",
   },
   {
     question: "What are standard mode and edge mode, and which should I use?",
@@ -38,8 +40,7 @@ export const faqItems: Array<{ question: string; answer: string }> = [
   },
   {
     question: "Is Portwing production-ready?",
-    answer:
-      "Portwing v1.9.0 is the current release line of the stable v1 series. GitHub Releases (https://github.com/CodesWhat/portwing/releases) lists what's published. The latest container tag follows the latest published stable release. The v1 semver guarantees already apply. The 0.9 line is no longer supported. Pin versions and review the changelog and stability policy. Both standard and edge modes are production supported: edge is gated by a real multi-agent reconnect/load soak with concurrent exec, continuous logs, and controller backpressure. Use Drydock v1.6.0-rc.11+ for full v0.9 watcher/update feature compatibility; the stable wire contract remains DrydockCompat 1.4.0. For the strongest deployment posture, pair either mode with sockguard. Report issues at https://github.com/CodesWhat/portwing/issues and security concerns at security@codeswhat.com.",
+    answer: `Portwing v${SITE_CONFIG.version} is the current release line of the stable v1 series. GitHub Releases (https://github.com/CodesWhat/portwing/releases) lists what's published. The latest container tag follows the latest published stable release. The v1 semver guarantees already apply. The 0.9 line is no longer supported. Pin versions and review the changelog and stability policy. Both standard and edge modes are production supported: edge is gated by a real multi-agent reconnect/load soak with concurrent exec, continuous logs, and controller backpressure. Use Drydock v1.6.0-rc.11+ for full v0.9 watcher/update feature compatibility; the stable wire contract remains DrydockCompat 1.4.0. For the strongest deployment posture, pair either mode with sockguard. Report issues at https://github.com/CodesWhat/portwing/issues and security concerns at security@codeswhat.com.`,
   },
   {
     question: "Do I need sockguard? What does adding it actually change?",

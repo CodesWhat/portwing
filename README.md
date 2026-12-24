@@ -8,7 +8,7 @@
 
 <h1>Portwing</h1>
 
-**Security-first remote Docker agent — control your containers from anywhere, safely.**
+**Security-first remote Docker agent that authenticates callers, proxies the Docker API and logs what happens.**
 
 </div>
 
@@ -22,6 +22,7 @@
   <a href="https://www.bestpractices.dev/projects/14029"><img src="https://www.bestpractices.dev/projects/14029/badge" alt="OpenSSF Best Practices"></a>
   <a href="https://qlty.sh/gh/CodesWhat/projects/portwing"><img src="https://qlty.sh/badges/0c146428-4c10-46d3-8b6e-0622a7b07720/maintainability.svg" alt="Maintainability"></a>
   <a href="https://codecov.io/gh/CodesWhat/portwing"><img src="https://codecov.io/gh/CodesWhat/portwing/graph/badge.svg" alt="Coverage"></a>
+  <a href="https://pkg.go.dev/github.com/codeswhat/portwing"><img src="https://pkg.go.dev/badge/github.com/codeswhat/portwing.svg" alt="Go Reference"></a>
   <a href="https://github.com/CodesWhat/portwing/actions/workflows/quality-fuzz-nightly.yml"><img src="https://github.com/CodesWhat/portwing/actions/workflows/quality-fuzz-nightly.yml/badge.svg?branch=main" alt="Nightly fuzz"></a>
   <br>
   <a href="https://github.com/CodesWhat/portwing/releases"><img src="https://img.shields.io/github/downloads/CodesWhat/portwing/total?logo=github&logoColor=white&label=downloads" alt="Release downloads"></a>
@@ -357,7 +358,7 @@ See the [Getting Started guide](https://portwing.codeswhat.com/docs/getting-star
 
 <h2 align="center" id="why-portwing">Why Portwing</h2>
 
-Controlling a remote Docker host usually means exposing the Docker socket, or running an agent that mounts it directly. Portwing is a small static Go agent that sits in front of the daemon instead. It is a transparent Docker API proxy with per-client Ed25519 authentication, fail-closed startup, structured audit logging, and signed releases, and it pairs with sockguard so the agent never touches the raw Docker socket.
+Controlling a remote Docker host usually means exposing the Docker socket, or running an agent that mounts it directly. Portwing is a small static Go agent that sits in front of the daemon instead. It is a transparent Docker API proxy. Standard mode supports per-client Ed25519 signed requests or a shared secret. Startup fails closed when no authentication is configured, the agent keeps a structured audit log, and releases are signed. Add sockguard and the agent talks to a filtered socket instead of the raw one.
 
 It works for Drydock, which connects inbound to a standard-mode agent or accepts an outbound edge-mode tunnel from hosts behind NAT, and it runs standalone with a REST + SSE API when no controller is involved.
 
@@ -370,21 +371,21 @@ flowchart LR
     subgraph hostA ["Remote host A"]
         direction LR
         LA["Portwing<br/>(agent)"]
-        SGA["sockguard<br/>(socket filter)"]
+        SGA["sockguard<br/>(optional socket filter)"]
         DA["Docker Engine"]
-        LA -- "filtered socket" --> SGA --> DA
+        LA -- "filtered socket, if deployed" --> SGA --> DA
     end
 
     subgraph hostB ["Remote host B"]
         direction LR
         LB["Portwing<br/>(agent)"]
-        SGB["sockguard<br/>(socket filter)"]
+        SGB["sockguard<br/>(optional socket filter)"]
         DB["Docker Engine"]
-        LB -- "filtered socket" --> SGB --> DB
+        LB -- "filtered socket, if deployed" --> SGB --> DB
     end
 
-    DD -- "HTTPS + SSE · X-Dd-Agent-Secret" --> LA
-    DD -- "HTTPS + SSE · X-Dd-Agent-Secret" --> LB
+    DD -- "standard mode: HTTPS + SSE · X-Dd-Agent-Secret" --> LA
+    DD -- "standard mode: HTTPS + SSE · X-Dd-Agent-Secret" --> LB
 ```
 
 > The Drydock controller connects **inbound** to each standard-mode Portwing agent over HTTP/HTTPS (it initiates; Portwing serves). In the recommended deployment, a separate sockguard socket filter restricts the Docker API operations that reach the daemon. Sockguard is optional; Portwing alone authenticates callers without restricting their Docker API authority. In production-supported **edge mode**, the agent instead dials Drydock over the stable `portwing/1.0` WebSocket tunnel, so no inbound control port needs publishing. Full v0.9 watcher/update integration requires Drydock `v1.6.0-rc.11+`. Keep the separate unauthenticated operations listener private — see [Connection Modes](https://portwing.codeswhat.com/docs/connection-modes).
@@ -451,7 +452,7 @@ flowchart LR
 </tbody>
 </table>
 
-> Full v0.9 watcher/update behavior needs Drydock `v1.6.0-rc.11+`. The edge connection itself works with Drydock 1.6.x, or 1.5.x with `DD_EXPERIMENTAL_PORTWING=true`; see [COMPATIBILITY.md](COMPATIBILITY.md). Portwing has no RBAC, GitOps or Swarm support by design; the fleet product features belong in Drydock.
+> Full v0.9 watcher/update behavior needs Drydock `v1.6.0-rc.11+`. The edge connection itself works with Drydock 1.6 or later, or 1.5.x with `DD_EXPERIMENTAL_PORTWING=true`; see [COMPATIBILITY.md](COMPATIBILITY.md). Portwing has no RBAC, GitOps or Swarm support by design; the fleet product features belong in Drydock.
 
 <h4 align="center">Update tools</h4>
 
