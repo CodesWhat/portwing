@@ -1244,7 +1244,14 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 				defer reg.DecInFlight()
 			}
 			serveRecorded(next, rw, r, func() {
-				auditor.APIRequest("", r.Method, r.URL.Path, audit.OutcomeAllowed, rw.code, ms(start))
+				// A refusal names the client it turned away; other requests
+				// have no authenticated caller to name.
+				actor := ""
+				if rw.denied != "" {
+					actor = rl.clientIP(r)
+				}
+				outcome, opts := rw.auditResult()
+				auditor.APIRequest(actor, r.Method, r.URL.Path, outcome, rw.code, ms(start), opts...)
 				if reg != nil {
 					reg.IncRequest(r.Method, rw.code)
 					reg.ObserveRequestDuration(time.Since(start).Seconds())
@@ -1524,7 +1531,8 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 				defer reg.DecInFlight()
 			}
 			serveRecorded(next, rw, r, func() {
-				auditor.APIRequest(clientIP, r.Method, r.URL.Path, audit.OutcomeAllowed, rw.code, ms(start), audit.WithCaller(keyID, role))
+				outcome, opts := rw.auditResult(audit.WithCaller(keyID, role))
+				auditor.APIRequest(clientIP, r.Method, r.URL.Path, outcome, rw.code, ms(start), opts...)
 				if reg != nil {
 					reg.IncRequest(r.Method, rw.code)
 					reg.ObserveRequestDuration(time.Since(start).Seconds())
@@ -1676,7 +1684,13 @@ func (rl *RateLimiter) AuthMiddlewareWithEd25519(
 			auditOpts = append(auditOpts, audit.WithBudgeted())
 		}
 		serveRecorded(next, rw, r, func() {
-			auditor.APIRequest(clientIP, r.Method, r.URL.Path, audit.OutcomeAllowed, rw.code, ms(start), auditOpts...)
+			outcome, opts := rw.auditResult(auditOpts...)
+			// A refusal of the standard credential has no key_id, but it is
+			// not a pre-auth denial, and the ring has to be told.
+			if !cheapValid && rw.denied != "" {
+				opts = append(opts, audit.WithAuthenticated())
+			}
+			auditor.APIRequest(clientIP, r.Method, r.URL.Path, outcome, rw.code, ms(start), opts...)
 			if reg != nil {
 				reg.IncRequest(r.Method, rw.code)
 				reg.ObserveRequestDuration(time.Since(start).Seconds())
@@ -1723,6 +1737,29 @@ func rejectLockedOut(w http.ResponseWriter, r *http.Request, clientIP string, au
 type statusRecorder struct {
 	http.ResponseWriter
 	code int
+	// denied is the audit reason when Portwing itself refused the request.
+	denied string
+}
+
+// markDenied tells the middleware that Portwing itself refused this request, so
+// the api_request record it writes says denied with reason. It reports false
+// when w is not the middleware's recorder, as for a handler called on its own.
+// Nothing wraps the recorder between the middleware and the handlers.
+func markDenied(w http.ResponseWriter, reason string) bool {
+	rec, ok := w.(*statusRecorder)
+	if ok {
+		rec.denied = reason
+	}
+	return ok
+}
+
+// auditResult returns the outcome of the request's api_request record, and opts
+// with the refusal reason added when a handler marked the request denied.
+func (sr *statusRecorder) auditResult(opts ...audit.Option) (string, []audit.Option) {
+	if sr.denied == "" {
+		return audit.OutcomeAllowed, opts
+	}
+	return audit.OutcomeDenied, append(opts, audit.WithReason(sr.denied))
 }
 
 func (sr *statusRecorder) WriteHeader(code int) {

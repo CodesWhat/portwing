@@ -758,6 +758,7 @@ func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request) {
 
 	if s.cfg != nil && s.cfg.DisableCompose {
 		s.auditor.ComposeOp(actor, "", "", audit.OutcomeDenied, auditKeyID(r), audit.WithReason(audit.ReasonCapabilityDisabled))
+		markDenied(w, audit.ReasonCapabilityDisabled)
 		writeCapabilityDisabled(w, protocol.CapCompose)
 		return
 	}
@@ -1278,14 +1279,15 @@ func noteHijackStatus(w http.ResponseWriter, code int) {
 }
 
 // refuseExec answers 403 for a request DISABLE_EXEC turned away and audits it
-// with the capability_disabled reason: an exec start as an exec_start record,
-// any other exec or attach route as a denied api_request.
+// with the capability_disabled reason: the request's api_request record says
+// denied, and an exec start also gets an exec_start record.
 func (s *Server) refuseExec(w http.ResponseWriter, r *http.Request) {
 	actor := s.rateLimiter.clientIP(r)
+	marked := markDenied(w, audit.ReasonCapabilityDisabled)
 	if isExecStartPath(r.URL.Path) {
 		execID := strings.TrimSuffix(strings.TrimPrefix(docker.StripAPIVersion(r.URL.Path), "/exec/"), "/start")
 		s.auditor.ExecStart(actor, r.URL.Path, execID, audit.OutcomeDenied, auditKeyID(r), audit.WithReason(audit.ReasonCapabilityDisabled))
-	} else {
+	} else if !marked {
 		s.auditor.APIRequest(actor, r.Method, r.URL.Path, audit.OutcomeDenied, http.StatusForbidden, 0, auditKeyID(r), audit.WithReason(audit.ReasonCapabilityDisabled))
 	}
 	writeCapabilityDisabled(w, protocol.CapExec)
@@ -1294,8 +1296,10 @@ func (s *Server) refuseExec(w http.ResponseWriter, r *http.Request) {
 // refuseLibpod answers 403 for a request to Podman's native libpod API and
 // audits it as a denied api_request with the unsupported_api reason.
 func (s *Server) refuseLibpod(w http.ResponseWriter, r *http.Request) {
-	actor := s.rateLimiter.clientIP(r)
-	s.auditor.APIRequest(actor, r.Method, r.URL.Path, audit.OutcomeDenied, http.StatusForbidden, 0, auditKeyID(r), audit.WithReason(audit.ReasonUnsupportedAPI))
+	if !markDenied(w, audit.ReasonUnsupportedAPI) {
+		actor := s.rateLimiter.clientIP(r)
+		s.auditor.APIRequest(actor, r.Method, r.URL.Path, audit.OutcomeDenied, http.StatusForbidden, 0, auditKeyID(r), audit.WithReason(audit.ReasonUnsupportedAPI))
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusForbidden)
 	_ = json.NewEncoder(w).Encode(map[string]string{

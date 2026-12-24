@@ -45,6 +45,10 @@ type Record struct {
 	// read-only metrics credential. It is never written to the sink or the
 	// export; it only decides ring admission.
 	Budgeted bool `json:"-"`
+	// Authenticated marks a denial of a caller that had authenticated without
+	// an Ed25519 key, so the empty KeyID doesn't make the ring take it for a
+	// pre-auth denial. Like Budgeted it only decides ring admission.
+	Authenticated bool `json:"-"`
 }
 
 const (
@@ -75,7 +79,7 @@ func isPreAuthDenial(r Record) bool {
 	case EventEnrollment:
 		return r.Outcome == OutcomeDenied
 	case EventAPIRequest:
-		return r.Outcome == OutcomeDenied && r.KeyID == ""
+		return r.Outcome == OutcomeDenied && r.KeyID == "" && !r.Authenticated
 	}
 	return false
 }
