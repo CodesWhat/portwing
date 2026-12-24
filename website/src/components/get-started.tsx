@@ -106,7 +106,6 @@ export function GetStarted() {
     <Section
       id="get-started"
       headingId="gs-h"
-      eyebrow="Get running"
       title="Install Portwing"
       subtitle="Add Portwing to your compose file and point Drydock at it. Run one agent per host."
       variant="b"

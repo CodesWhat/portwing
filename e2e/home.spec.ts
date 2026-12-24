@@ -52,77 +52,70 @@ test.describe("home on desktop", () => {
     await expect(toggle).toHaveAttribute("aria-pressed", "true");
   });
 
-  test("Cmd/Ctrl+K focuses the feature search", async ({ page }) => {
-    await page.goto("/");
-    const search = page.getByRole("searchbox", { name: "Search capabilities" });
-    await expect(search).toBeVisible();
-    await expect(search).not.toBeFocused();
-
-    // The page is server-rendered, so the search box is visible before React hydrates and
-    // attaches the keydown listener. A press before then does nothing, so keep pressing until
-    // the handler is live.
-    await expect(async () => {
-      await page.keyboard.press("ControlOrMeta+k");
-      await expect(search).toBeFocused({ timeout: 500 });
-    }).toPass();
-
-    await search.fill("zzzz-no-such-capability");
-    await expect(page.locator("#pempty")).toBeVisible();
-  });
-
-  test("capability descriptions render code spans and search matches their text", async ({
+  test("the hero ends with a plain release line instead of badges and a chart", async ({
     page,
   }) => {
     await page.goto("/");
-    const list = page.getByRole("list", { name: "Capabilities" });
-    await expect(list.locator("code").filter({ hasText: /^sockguard\.yaml$/ })).toBeVisible();
-    await expect(list).not.toContainText("`");
-
-    // Retried because typing before React hydrates does not filter.
-    const search = page.getByRole("searchbox", { name: "Search capabilities" });
-    await expect(async () => {
-      await search.fill("");
-      await search.fill("in sockguard.yaml");
-      await expect(page.locator("#pcount")).toHaveText(/^1 of /, { timeout: 500 });
-    }).toPass();
-    // Filtered-out rows must leave the screen, not only the count.
-    await expect(list.locator("li.it:visible")).toHaveCount(1);
+    const hero = page.locator("#hero");
+    await expect(hero.locator(".relline")).toHaveText(
+      /^v\d+\.\d+\.\d+ · MIT · amd64, arm64, arm\/v7$/,
+    );
+    await expect(hero.getByRole("link", { name: /^v\d/ })).toHaveAttribute("href", /\/releases$/);
+    await expect(hero.locator("img")).toHaveCount(1);
   });
 
-  test("Escape clears the search and Clear search returns focus to it", async ({ page }) => {
+  test("badges and the star chart sit in the project block, Sponsor in the footer", async ({
+    page,
+  }) => {
     await page.goto("/");
-    const search = page.getByRole("searchbox", { name: "Search capabilities" });
-    const clear = page.getByRole("button", { name: "Clear search" });
-    const empty = async () => {
-      await expect(async () => {
-        await search.fill("");
-        await search.fill("zzzz-no-such-capability");
-        await expect(clear).toBeVisible({ timeout: 500 });
-      }).toPass();
-      await expect(page.locator("#plist li:visible")).toHaveCount(0);
-    };
-
-    await empty();
-    await search.press("Escape");
-    await expect(search).toHaveValue("");
-    await expect(search).not.toBeFocused();
-    await expect(clear).toHaveCount(0);
-
-    await empty();
-    await clear.click();
-    await expect(search).toHaveValue("");
-    await expect(search).toBeFocused();
-    await expect(clear).toHaveCount(0);
+    const project = page.getByRole("region", { name: "Project" });
+    await expect(project.getByRole("list", { name: "Project badges" })).toBeAttached();
+    await expect(project.locator(".starcard img").first()).toHaveAttribute("loading", "lazy");
+    await expect(page.locator("#footer").getByRole("link", { name: "Sponsor" })).toHaveAttribute(
+      "href",
+      "https://github.com/sponsors/CodesWhat",
+    );
   });
 
-  test("the capability list scrolls from the keyboard", async ({ page }) => {
+  test("sections run from the demo through install and capabilities to the FAQ", async ({
+    page,
+  }) => {
     await page.goto("/");
-    const list = page.getByRole("list", { name: "Capabilities" });
-    await list.focus();
-    await expect(list).toBeFocused();
-    // Held briefly: WebKit animates key scrolling and an instant release moves nothing.
-    await page.keyboard.press("ArrowDown", { delay: 150 });
-    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    const ids = await page
+      .locator("main > section")
+      .evaluateAll((sections) => sections.map((section) => section.id));
+    expect(ids).toEqual([
+      "hero",
+      "demo",
+      "get-started",
+      "features",
+      "roadmap",
+      "compare",
+      "ecosystem",
+      "project",
+      "faq",
+    ]);
+  });
+
+  test("capability rows render code spans and link to existing docs sections", async ({
+    page,
+    request,
+  }) => {
+    await page.goto("/");
+    const section = page.locator("#features");
+    await expect(section.locator("code").filter({ hasText: /^sockguard\.yaml$/ })).toBeVisible();
+    await expect(section).not.toContainText("`");
+
+    const hrefs = await section
+      .locator("h4 a")
+      .evaluateAll((links) => links.map((link) => link.getAttribute("href") ?? ""));
+    expect(hrefs).toHaveLength(14);
+    for (const href of hrefs) {
+      const [path, anchor] = href.split("#");
+      const response = await request.get(path);
+      expect(response.status(), href).toBe(200);
+      if (anchor) expect(await response.text(), href).toContain(`id="${anchor}"`);
+    }
   });
 
   test("terminal replay plays and reaches its done state", async ({ page }) => {
