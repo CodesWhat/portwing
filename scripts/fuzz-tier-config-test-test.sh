@@ -189,6 +189,25 @@ mv "${monthly}.tmp" "${monthly}"
 expect_fail_with "must differ only in their chunk list" "a second leg job that drifts from the first must not satisfy the contract"
 
 seed_fixture
+# The same drift inside a step.
+awk '
+	$0 == "  monthly-fuzz-b:" { second = 1 }
+	second && $0 == "          FUZZ_PARALLEL: 3" { print "          FUZZ_PARALLEL: 4"; second = 0; next }
+	{ print }
+' "${monthly}" >"${monthly}.tmp"
+mv "${monthly}.tmp" "${monthly}"
+expect_fail_with "must differ only in their chunk list" "a drifting step in the second leg job must not satisfy the contract"
+
+seed_fixture
+awk '
+	$0 == "  monthly-fuzz-b:" { second = 1 }
+	second && $0 == "    steps:" { print "    steps: *leg-steps"; second = 0; next }
+	{ print }
+' "${monthly}" >"${monthly}.tmp"
+mv "${monthly}.tmp" "${monthly}"
+expect_fail_with "must not use YAML anchors or aliases" "aliased leg steps must not satisfy the contract"
+
+seed_fixture
 sed 's|default: "10m"|default: "15m"|' "${monthly}" >"${monthly}.tmp"
 mv "${monthly}.tmp" "${monthly}"
 expect_fail "a per-leg fuzztime default other than 10m must not satisfy the contract"

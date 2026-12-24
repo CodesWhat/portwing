@@ -314,10 +314,10 @@ for workflow in .github/workflows/quality-fuzz-nightly.yml .github/workflows/qua
 	# fail loudly on a mismatch, or a drift like that costs another investigation
 	# instead of a red step.
 	#
-	# The monthly workflow carries TWO "Resolve corpus paths" steps (the
-	# fuzzing leg and the merge-corpus job that restores/merges/saves the
-	# same cache path independently), and both derive the identical path
-	# from the identical inputs, so both need the same guard or a drift in
+	# The monthly workflow carries THREE "Resolve corpus paths" steps (the
+	# two leg jobs and the merge-corpus job that restores/merges/saves the
+	# same cache path independently), and all derive the identical path
+	# from the identical inputs, so all need the same guard or a drift in
 	# just the merge job's copy would persist the merged corpus under a
 	# path go itself never reads from, silently, forever. step_block's
 	# occurrence param walks every "Resolve corpus paths" step in the file
@@ -346,12 +346,11 @@ for workflow in .github/workflows/quality-fuzz-nightly.yml .github/workflows/qua
 	# Restore and save have to name the same key. If they drift, every run
 	# writes an entry the next run cannot find and the lane is back to zero.
 	# The nightly's single job restores once and saves once (2 uses); the
-	# monthly split the restore across two jobs — the leg restores its own
-	# copy and merge-corpus restores again immediately before folding the
-	# legs in and saving (PW-7.34 part C's restore-before-save fix) — plus
-	# the one save, for 3.
+	# monthly restores in each of its two leg jobs and again in merge-corpus,
+	# immediately before folding the legs in and saving (PW-7.34 part C's
+	# restore-before-save fix), plus the one save, for 4.
 	case "${workflow}" in
-	.github/workflows/quality-fuzz-monthly.yml) want_key_uses=3 ;;
+	.github/workflows/quality-fuzz-monthly.yml) want_key_uses=4 ;;
 	*) want_key_uses=2 ;;
 	esac
 	key_uses="$(grep -Fxc "${cache_key}" "${workflow}" || true)"
@@ -527,44 +526,11 @@ monthly_merge_job="$(job_block_by_name "${monthly_workflow}" "merge-corpus")"
 	fail "${monthly_workflow} must have a top-level 'merge-corpus' job that merges the legs' corpora"
 
 # 44 fuzzers x 6 chunks is over the 256 jobs one matrix allows, so the legs
-# are two jobs. The second takes its fuzzer list and steps from the first by
-# YAML alias, which keeps them from drifting.
-grep -Fxq '        fuzzer: &monthly-fuzzers' <<<"${monthly_leg_job}" ||
-	fail "${monthly_workflow} 'monthly-fuzz' job must anchor its fuzzer list as &monthly-fuzzers"
-grep -Fxq '    steps: &monthly-leg-steps' <<<"${monthly_leg_job}" ||
-	fail "${monthly_workflow} 'monthly-fuzz' job must anchor its steps as &monthly-leg-steps"
-grep -Fxq '        fuzzer: *monthly-fuzzers' <<<"${monthly_leg_job_b}" ||
-	fail "${monthly_workflow} 'monthly-fuzz-b' job must take its fuzzer list from *monthly-fuzzers"
-grep -Fxq '    steps: *monthly-leg-steps' <<<"${monthly_leg_job_b}" ||
-	fail "${monthly_workflow} 'monthly-fuzz-b' job must take its steps from *monthly-leg-steps"
-
-# Expand those two aliases so every per-job check below reads each job whole.
-# Only lines indented under the anchor are copied, so a key added to one job
-# after its steps still shows up as a difference.
-anchored_fuzzers="$(awk '
-	$0 == "        fuzzer: &monthly-fuzzers" { inside = 1; next }
-	inside && !/^          / { exit }
-	inside { print }
-' <<<"${monthly_leg_job}")"
-anchored_steps="$(awk '
-	$0 == "    steps: &monthly-leg-steps" { inside = 1; next }
-	inside && NF && !/^      / { exit }
-	inside { print }
-' <<<"${monthly_leg_job}")"
-expand_leg_job() {
-	local line
-	while IFS= read -r line; do
-		case "${line}" in
-		'        fuzzer: *monthly-fuzzers') printf '        fuzzer:\n%s\n' "${anchored_fuzzers}" ;;
-		'    steps: *monthly-leg-steps') printf '    steps:\n%s\n' "${anchored_steps}" ;;
-		'        fuzzer: &monthly-fuzzers') printf '        fuzzer:\n' ;;
-		'    steps: &monthly-leg-steps') printf '    steps:\n' ;;
-		*) printf '%s\n' "${line}" ;;
-		esac
-	done <<<"$1"
-}
-monthly_leg_job="$(expand_leg_job "${monthly_leg_job}")"
-monthly_leg_job_b="$(expand_leg_job "${monthly_leg_job_b}")"
+# are two jobs. The second is a copy, held to the first below. YAML aliases
+# would avoid the copy, but Grype can't read the version of an aliased action
+# and reports old advisories against its commit hash.
+grep -Eq '^[^#]*: [*&][A-Za-z0-9_-]+[[:space:]]*$' "${monthly_workflow}" &&
+	fail "${monthly_workflow} must not use YAML anchors or aliases; Grype can't read an aliased action's version"
 
 # Everything but the chunk list must match.
 comparable_leg_job() {
@@ -594,7 +560,6 @@ matrix_sizes() {
 		function close_list() {
 			if (!listing) return
 			if (items == 0) unknown = 1
-			if (anchor != "") anchored[anchor] = items
 			product *= items
 			listing = 0
 		}
@@ -623,12 +588,7 @@ matrix_sizes() {
 			sub(/[[:space:]]+#.*$/, "", value)
 			if (value ~ /^\[[^][{}]+\]$/) {
 				product *= split(value, parts, ",")
-			} else if (value ~ /^\*[A-Za-z0-9_-]+$/) {
-				name = substr(value, 2)
-				if (name in anchored) product *= anchored[name]
-				else unknown = 1
-			} else if (value == "" || value ~ /^&[A-Za-z0-9_-]+$/) {
-				anchor = substr(value, 2)
+			} else if (value == "") {
 				items = 0
 				listing = 1
 			} else {
