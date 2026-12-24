@@ -10,6 +10,7 @@ import "testing"
 // routes in internal/integration); these keep the guard in step for hosts
 // without the sandbox.
 func TestGuardReadsBuildInputsTheWayBuildxDoes(t *testing.T) {
+	t.Setenv("DOCKER_BUILDKIT", "1")
 	const remote = "services:\n  web:\n    build:\n      context: https://example.com/team/repo.git\n"
 	const ctxDot = "services:\n  web:\n    build:\n      context: .\n"
 	link := map[string]string{"link": "%OUT%"}
