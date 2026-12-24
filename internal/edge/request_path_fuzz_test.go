@@ -32,6 +32,7 @@ func FuzzEdgeRequestPath(f *testing.F) {
 		{"POST", "/exec//start"},
 		{"POST", "/%zz/exec/a/start"},
 		{"", "/"},
+		{"POST", "/exec/%3F/start?x=1"},
 	} {
 		f.Add(seed.method, seed.path)
 	}
@@ -45,7 +46,7 @@ func FuzzEdgeRequestPath(f *testing.F) {
 			t.Fatalf("auditPath(%q) = %q, want the path with its query dropped", path, audited)
 		}
 
-		_, routePath, ok := rawExecStart(method, path)
+		execID, routePath, ok := rawExecStart(method, path)
 		if ok {
 			if method != http.MethodPost {
 				t.Fatalf("rawExecStart(%q, %q) matched a non-POST", method, path)
@@ -53,8 +54,14 @@ func FuzzEdgeRequestPath(f *testing.F) {
 			if !strings.HasSuffix(routePath, "/start") || !strings.Contains(routePath, "/exec/") {
 				t.Fatalf("rawExecStart(%q, %q) matched route %q, which is not an exec start", method, path, routePath)
 			}
-			if strings.Contains(routePath, "?") {
-				t.Fatalf("rawExecStart(%q, %q) route %q still carries a query", method, path, routePath)
+			// The route is decoded, so an escaped question mark can be part
+			// of the path. Removing a raw query must leave the match unchanged.
+			rawPath, _, hasQuery := strings.Cut(path, "?")
+			if hasQuery {
+				pathID, decodedPath, pathOK := rawExecStart(method, rawPath)
+				if !pathOK || pathID != execID || decodedPath != routePath {
+					t.Fatalf("rawExecStart(%q, %q) returned (%q, %q); without the query, got (%q, %q, %t)", method, path, execID, routePath, pathID, decodedPath, pathOK)
+				}
 			}
 		}
 

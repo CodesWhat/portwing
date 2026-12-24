@@ -252,7 +252,7 @@ export const roadmap: Milestone[] = [
     version: "v1.9",
     title: "Access Control and Observability",
     emoji: "🛂",
-    status: "next",
+    status: "released",
     items: [
       "SIGHUP reloads TLS_CERT, TLS_KEY and TLS_CLIENT_CA in Standard mode, so certificate renewals need no restart",
       "ALLOWED_CIDRS restricts which source addresses can reach the Standard-mode listener; the edge operations listener is not covered",

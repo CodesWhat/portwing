@@ -42,7 +42,7 @@ test)
   echo "attempt-\${count}: context deadline exceeded"
   exit 42
   ;;
-tool) echo 'total: (statements) 100.0%' ;;
+tool) printf 'total: (statements) %s%%\\n' "\${MOCK_GO_COVERAGE:-100.0}" ;;
 *) echo "unexpected go command: $*" >&2; exit 90 ;;
 esac
 `,
@@ -113,16 +113,17 @@ test("Go test adapter defaults to the documented coverage floor", (t) => {
   const { root, bin } = fixture();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  const result = run("go-test.sh", root, bin, {
-    COVERAGE_MIN: "",
-    GO_LIST_FIXTURE: "success",
-    MOCK_GO_TEST_SUCCESS: "1",
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /floor 97%/u);
+  const env = { COVERAGE_MIN: "", GO_LIST_FIXTURE: "success", MOCK_GO_TEST_SUCCESS: "1" };
+  const atFloor = run("go-test.sh", root, bin, { ...env, MOCK_GO_COVERAGE: "97.6" });
+  assert.equal(atFloor.status, 0, atFloor.stderr);
+  assert.match(atFloor.stdout, /Total statement coverage: 97[.]6% [(]floor 97[.]6%[)]/u);
+
+  const belowFloor = run("go-test.sh", root, bin, { ...env, MOCK_GO_COVERAGE: "97.5" });
+  assert.equal(belowFloor.status, 1, belowFloor.stderr);
+  assert.match(belowFloor.stderr, /coverage 97[.]5% is below the 97[.]6% floor/u);
   assert.match(
     fs.readFileSync(path.join(ROOT, "COVERAGE.md"), "utf8"),
-    /enforced floor defaults to 97%/u,
+    /enforced floor defaults to 97[.]6%/u,
   );
 });
 

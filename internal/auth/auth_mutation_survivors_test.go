@@ -77,3 +77,36 @@ func TestSignatureLocks_RefreshReadsReplacementWithSameSizeAndMtime(t *testing.T
 		t.Fatal("the replaced file's lock is still held")
 	}
 }
+
+// The canonical message builders size their buffer from the field lengths. A
+// wrong sign in that sum makes the capacity negative for inputs where one
+// field dwarfs the rest, and make panics. Each case puts nearly all the bytes
+// in one field, or none in any, and checks the exact message.
+func TestCanonicalMessageSizingHandlesLopsidedFields(t *testing.T) {
+	t.Parallel()
+	big := strings.Repeat("x", 300)
+	const ts = int64(1700000000)
+	for _, tc := range []struct {
+		name                                   string
+		agent, method, target, bodyHash, nonce string
+	}{
+		{name: "all empty"},
+		{name: "long agent", agent: big},
+		{name: "long method", method: big},
+		{name: "long target", target: big},
+		{name: "long body hash", bodyHash: big},
+		{name: "long nonce", nonce: big},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wantV2 := tc.method + "\n" + tc.target + "\n" + tc.bodyHash + "\n1700000000\n" + tc.nonce
+			if got := string(CanonicalMessage(tc.method, tc.target, tc.bodyHash, ts, tc.nonce)); got != wantV2 {
+				t.Errorf("CanonicalMessage = %q, want %q", got, wantV2)
+			}
+			wantV3 := signatureV3Domain + "\n" + tc.agent + "\n" + wantV2
+			if got := string(CanonicalMessageV3(tc.agent, tc.method, tc.target, tc.bodyHash, ts, tc.nonce)); got != wantV3 {
+				t.Errorf("CanonicalMessageV3 = %q, want %q", got, wantV3)
+			}
+		})
+	}
+}

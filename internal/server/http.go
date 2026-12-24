@@ -3,7 +3,6 @@
 package server
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -32,6 +31,7 @@ import (
 	"github.com/codeswhat/portwing/internal/docker"
 	"github.com/codeswhat/portwing/internal/mcp"
 	"github.com/codeswhat/portwing/internal/metrics"
+	"github.com/codeswhat/portwing/internal/ops"
 	"github.com/codeswhat/portwing/internal/pool"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
@@ -228,10 +228,9 @@ type Server struct {
 	// them on SIGHUP. Nil unless native TLS is configured.
 	tlsReload *tlsReloader
 
-	// containerMetricsOnce guards containerCollector, the one collector every
-	// scrape shares so overlapping scrapes cost Docker a single stats pool.
-	containerMetricsOnce sync.Once
-	containerCollector   *metrics.ContainerCollector
+	// containerMetrics is the one collector every scrape shares so overlapping
+	// scrapes cost Docker a single stats pool.
+	containerMetrics ops.ContainerMetrics
 
 	shutdownOnce   sync.Once
 	auditCloseOnce sync.Once
@@ -400,7 +399,7 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		cfg:          cfg,
 		dockerClient: dockerClient,
 		adapter:      a,
-		compose:      docker.NewComposeManagerWithLister(cfg.StacksDir, dockerClient.GetAPIVersion(), cfg.DockerSocket, dockerClient),
+		compose:      docker.NewComposeManagerWithLister(cfg.StacksDir, dockerClient.GetAPIVersion(), cfg.DockerSocket, dockerClient).WithVersionCheck(cfg.ComposeVersionCheck).WithSandbox(cfg.ComposeSandbox).WithSSHAgent(cfg.ComposeSSHAgent).WithTxnDir(docker.TxnStateDir(cfg.StateDir, cfg.StateDirExplicit)),
 		collector:    metrics.NewDaemonCollector(dockerClient, cfg.SkipDFCollection),
 		metrics:      metrics.NewRegistry(),
 		rateLimiter:  NewRateLimiter(),
@@ -502,17 +501,9 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		s.enroller.OnDenied = s.metrics.IncAuthFailure
 	}
 
-	sources, err := config.ParseSourceAllowlist(cfg.AllowedCIDRs)
+	allowlists, err := ops.ParseAllowlists(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("parsing ALLOWED_CIDRS: %w", err)
-	}
-	allowedOrigins, err := config.ParseOriginAllowlist(cfg.AllowedOrigins)
-	if err != nil {
-		return nil, fmt.Errorf("parsing ALLOWED_ORIGINS: %w", err)
-	}
-	allowedHosts, err := config.ParseHostAllowlist(cfg.AllowedHosts)
-	if err != nil {
-		return nil, fmt.Errorf("parsing ALLOWED_HOSTS: %w", err)
+		return nil, err
 	}
 
 	mux := http.NewServeMux()
@@ -523,11 +514,11 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 	// the MCP endpoint. Only panic recovery sits outside it. The Host check
 	// applies only while authentication is off: with auth on, a rebinding page
 	// cannot present the credential, so auth is the control.
-	guard := audit.OriginGuard{
-		Sources:   sources,
-		Allow:     allowedOrigins,
+	guard := ops.OriginGuard{
+		Sources:   allowlists.Sources,
+		Allow:     allowlists.Origins,
 		CheckHost: authDisabled(s.verifier, s.ed25519),
-		Hosts:     allowedHosts,
+		Hosts:     allowlists.Hosts,
 		Auditor:   s.auditor,
 		Requests:  s.metrics,
 		Actor:     s.rateLimiter.clientIP,
@@ -744,6 +735,9 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"agentName":     s.cfg.AgentName,
 		"capabilities":  capabilities,
 		"v3":            s.cfg.SignatureV3Unavailable == "",
+	}
+	if hr, ok := s.compose.(interface{ HostInfo() docker.ComposeHost }); ok && !s.cfg.DisableCompose {
+		info["compose"] = hr.HostInfo()
 	}
 	if s.cfg.SignatureV3Unavailable != "" {
 		info["v3Reason"] = s.cfg.SignatureV3Unavailable
@@ -1139,22 +1133,12 @@ func (s *Server) handleDockerHijack(w http.ResponseWriter, r *http.Request) {
 	}
 	proxyReq.Header.Set("Upgrade", upgrade)
 
-	// Bound the handshake the way docker.Client.StartExec does: a daemon that
-	// accepts the connection and never answers would otherwise pin the exec slot
-	// and both connections until the controller gives up.
-	if err := dockerConn.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
-		failHijack(w, clientConn)
-		return
-	}
-
-	if err := proxyReq.Write(dockerConn); err != nil {
-		failHijack(w, clientConn)
-		return
-	}
-
-	// Read Docker response.
-	dockerBuf := bufio.NewReader(dockerConn)
-	resp, err := http.ReadResponse(dockerBuf, proxyReq)
+	// Bound the handshake with the same primitive docker.Client.StartExec uses:
+	// a daemon that accepts the connection and never answers would otherwise
+	// pin the exec slot and both connections until the controller gives up.
+	resp, dockerBuf, err := docker.UpgradeHandshake(dockerConn, time.Now().Add(handshakeTimeout), func(w io.Writer) error {
+		return proxyReq.Write(w)
+	}, proxyReq)
 	if err != nil {
 		failHijack(w, clientConn)
 		return

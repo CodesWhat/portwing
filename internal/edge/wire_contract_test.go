@@ -178,6 +178,9 @@ func sendWelcomeMsg(t *testing.T, ctrl *websocket.Conn, welcome protocol.Welcome
 }
 
 // freeAddr returns a free TCP addr string on localhost and closes the listener.
+// The port is released before the caller binds it, so another process can take
+// it in between. Tests that bind the health server and query it must use Port
+// "0" with waitForHealthServer instead.
 func freeAddr(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -831,7 +834,6 @@ func TestCloseWebSocketCallsClose(t *testing.T) {
 func TestStartHealthServerEndpointResponds(t *testing.T) {
 	t.Parallel()
 
-	addr := freeAddr(t)
 	reg := metrics.NewRegistry()
 	reg.SetEdgeMode(true)
 	reg.SetControllerConnected(true)
@@ -844,7 +846,7 @@ func TestStartHealthServerEndpointResponds(t *testing.T) {
 	c := &Client{
 		cfg: &config.Config{
 			BindAddress: "127.0.0.1",
-			Port:        portFrom(addr),
+			Port:        "0",
 		},
 		dockerClient: &fakeDocker{
 			doResp: &http.Response{
@@ -873,17 +875,12 @@ func TestStartHealthServerEndpointResponds(t *testing.T) {
 		}
 	})
 
-	healthURL := "http://" + c.healthServer.Addr + "/_portwing/health"
-	var resp *http.Response
-	waitFor(t, "health server ready", func() bool {
-		//nolint:noctx,bodyclose
-		r, e := http.Get(healthURL) //nolint:noctx,gosec
-		if e == nil {
-			resp = r
-			return true
-		}
-		return false
-	})
+	healthURL := waitForHealthServer(t, c, "/_portwing/health")
+	base := "http://" + c.HealthAddr().String()
+	resp, err := http.Get(healthURL) //nolint:noctx,gosec
+	if err != nil {
+		t.Fatalf("GET edge health: %v", err)
+	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
@@ -910,7 +907,7 @@ func TestStartHealthServerEndpointResponds(t *testing.T) {
 		t.Errorf("health response UptimeSeconds = %v, want > 0", body.UptimeSeconds)
 	}
 
-	metricsResp, err := http.Get("http://" + c.healthServer.Addr + "/metrics") //nolint:noctx,gosec
+	metricsResp, err := http.Get(base + "/metrics") //nolint:noctx,gosec
 	if err != nil {
 		t.Fatalf("GET edge metrics: %v", err)
 	}
@@ -948,7 +945,6 @@ func TestStartHealthServerEndpointResponds(t *testing.T) {
 func TestStartHealthServerExportsAuditRecords(t *testing.T) {
 	t.Parallel()
 
-	addr := freeAddr(t)
 	auditor, closeAudit, err := audit.New("", 8)
 	if err != nil {
 		t.Fatalf("audit.New: %v", err)
@@ -959,7 +955,7 @@ func TestStartHealthServerExportsAuditRecords(t *testing.T) {
 	c := &Client{
 		cfg: &config.Config{
 			BindAddress: "127.0.0.1",
-			Port:        portFrom(addr),
+			Port:        "0",
 		},
 		dockerClient: &fakeDocker{},
 		collector:    metrics.NewCollector("", true),
@@ -975,17 +971,14 @@ func TestStartHealthServerExportsAuditRecords(t *testing.T) {
 		}
 	})
 
-	exportURL := "http://" + c.healthServer.Addr + "/_portwing/audit/export?cursor=" + audit.FormatCursor(auditor.Stats().Epoch, 0)
-	var resp *http.Response
-	waitFor(t, "edge audit export ready", func() bool {
-		//nolint:noctx,bodyclose
-		r, e := http.Get(exportURL) //nolint:noctx,gosec
-		if e == nil {
-			resp = r
-			return true
-		}
-		return false
-	})
+	// Wait on /health, then make the one export request, so the readiness
+	// probe doesn't leave a half-read audit response behind for Shutdown.
+	healthURL := waitForHealthServer(t, c, "/health")
+	exportURL := strings.TrimSuffix(healthURL, "/health") + "/_portwing/audit/export?cursor=" + audit.FormatCursor(auditor.Stats().Epoch, 0)
+	resp, err := http.Get(exportURL) //nolint:noctx,gosec
+	if err != nil {
+		t.Fatalf("GET edge audit export: %v", err)
+	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)

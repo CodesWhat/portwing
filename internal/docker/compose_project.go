@@ -3,11 +3,14 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -161,16 +164,25 @@ func readRootedFile(root *os.Root, name string) ([]byte, error) {
 }
 
 // composeFileName returns the top-level "name" of a compose file: the value of
-// the root mapping's name key when it is a non-empty string, otherwise "". An
-// empty document has no name. Invalid YAML, or a root that isn't a mapping, is
-// an error.
+// the root mapping's name key when it is a non-empty string, otherwise "". A
+// file can hold several YAML documents, and like compose-go's loader this reads
+// every one: the last non-empty name wins. An empty document has no name.
+// Invalid YAML, or a root that isn't a mapping, is an error.
 func composeFileName(data []byte) (string, error) {
-	var doc map[string]any
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return "", err
+	var found string
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	for {
+		var doc map[string]any
+		if err := decoder.Decode(&doc); err != nil {
+			if errors.Is(err, io.EOF) {
+				return found, nil
+			}
+			return "", err
+		}
+		if name, _ := doc["name"].(string); strings.TrimSpace(name) != "" {
+			found = strings.TrimSpace(name)
+		}
 	}
-	name, _ := doc["name"].(string)
-	return strings.TrimSpace(name), nil
 }
 
 // hasLegacyDeployment reports whether containers already exist from a stack
@@ -224,6 +236,120 @@ func (cm *ComposeManager) projectNameFor(ctx context.Context, stackDir, projectD
 	if err != nil {
 		return "", fmt.Errorf("checking compose project name: %w", err)
 	}
+	return cm.projectNameGiven(ctx, stackDir, projectDir, declared)
+}
+
+// declaresName reads only the Compose files selected through the same open
+// stack directory used for metadata, including when that directory is pinned.
+func (g *composeGuard) declaresName(files []string) (bool, error) {
+	declared := false
+	for _, file := range files {
+		rel, err := g.relative(file)
+		if err != nil {
+			return false, refuse("a compose file could not be resolved to find the project name")
+		}
+		links := 0
+		rel, err = g.resolve(".", rel, false, &links)
+		if err != nil {
+			return false, refuse("a compose file could not be resolved to find the project name")
+		}
+		named, err := composeFileDeclaresName(g.stack, rel)
+		if err != nil {
+			return false, err
+		}
+		declared = declared || named
+	}
+	return declared, nil
+}
+
+// declaresNameInFiles reports whether any of the validated compose files sets
+// a top-level "name:". Each file is read whole, under the guard's size limit.
+func declaresNameInFiles(stacksDir, projectDir string, files []string) (bool, error) {
+	root, err := os.OpenRoot(stacksDir)
+	if err != nil {
+		return false, refuse("the stacks directory could not be opened to find the project name")
+	}
+	defer func() { _ = root.Close() }()
+	base, err := filepath.Abs(stacksDir)
+	if err != nil || !filepath.IsAbs(projectDir) {
+		return false, refuse("the stacks directory could not be resolved to find the project name")
+	}
+	// Resolve existing aliases before deriving the relative names. The actual
+	// reads still run through the open roots if a path changes after resolution.
+	base = evalSymlinksOrSelf(base)
+	projectDir = evalSymlinksOrSelf(projectDir)
+	stackPath, err := filepath.Rel(base, projectDir)
+	if err != nil || !filepath.IsLocal(stackPath) {
+		return false, refuse("the stack directory could not be resolved to find the project name")
+	}
+	stack, err := root.OpenRoot(stackPath)
+	if err != nil {
+		return false, refuse("the stack directory could not be opened to find the project name")
+	}
+	defer func() { _ = stack.Close() }()
+	return declaresNameAtStackRoot(stack, projectDir, files)
+}
+
+func declaresNameAtStackRoot(stack *os.Root, projectDir string, files []string) (bool, error) {
+	declared := false
+	for _, file := range files {
+		rel, err := filepath.Rel(projectDir, evalSymlinksOrSelf(file))
+		if err != nil || !filepath.IsLocal(rel) {
+			return false, refuse("a compose file could not be resolved to find the project name")
+		}
+		named, err := composeFileDeclaresName(stack, rel)
+		if err != nil {
+			return false, err
+		}
+		declared = declared || named
+	}
+	return declared, nil
+}
+
+func composeFileDeclaresName(stack *os.Root, rel string) (bool, error) {
+	data, err := readCappedFile(stack, rel, guardMaxFileBytes)
+	if err != nil {
+		return false, refuse("a compose file could not be read to find the project name")
+	}
+	name, err := composeFileName(data)
+	if err != nil {
+		return false, refuse("a compose file could not be parsed to find the project name")
+	}
+	return name != "", nil
+}
+
+// readCappedFile reads a regular file in full, refusing one over limit bytes
+// instead of returning a prefix of it.
+func readCappedFile(root *os.Root, path string, limit int64) ([]byte, error) {
+	f, err := root.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return readCappedRegular(f, limit)
+}
+
+func readCappedRegular(f fs.File, limit int64) ([]byte, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("file exceeds %d bytes", limit)
+	}
+	return data, nil
+}
+
+// projectNameGiven is the part of projectNameFor after the compose files have
+// been scanned for an explicit name.
+func (cm *ComposeManager) projectNameGiven(ctx context.Context, stackDir, projectDir string, declared bool) (string, error) {
 	if declared {
 		return "", nil
 	}

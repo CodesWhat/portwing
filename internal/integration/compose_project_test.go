@@ -69,7 +69,7 @@ func (h *composeHarness) docker(dir string, args ...string) string {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "DOCKER_HOST=unix://"+h.socket)
+	cmd.Env = append(os.Environ(), "DOCKER_HOST=unix://"+h.socket, "DOCKER_CONTEXT=")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		h.t.Fatalf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
@@ -79,10 +79,14 @@ func (h *composeHarness) docker(dir string, args ...string) string {
 
 // dockerQuiet is docker() that never fails the test; used by cleanup.
 func (h *composeHarness) dockerQuiet(args ...string) string {
-	cmd := exec.Command("docker", args...)
-	cmd.Env = append(os.Environ(), "DOCKER_HOST=unix://"+h.socket)
-	out, _ := cmd.CombinedOutput()
+	out, _ := h.dockerCommand(args...).CombinedOutput()
 	return string(out)
+}
+
+func (h *composeHarness) dockerCommand(args ...string) *exec.Cmd {
+	cmd := exec.Command("docker", args...)
+	cmd.Env = append(os.Environ(), "DOCKER_HOST=unix://"+h.socket, "DOCKER_CONTEXT=")
+	return cmd
 }
 
 func (h *composeHarness) cleanup() {

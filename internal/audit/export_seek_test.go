@@ -18,7 +18,9 @@ import (
 // sought from the cursor. It is the oracle for the seeking version.
 func referenceRecordsAfter(rb *ring, after uint64, limit int) []Record {
 	out := []Record{}
-	for slot := rb.first; rb.size > 0 && slot >= 0; slot = rb.next[slot] {
+	// rb.size bounds the walk, so a corrupt next link ends it instead of
+	// growing out forever.
+	for i, slot := 0, rb.first; i < rb.size && slot >= 0; i, slot = i+1, rb.next[slot] {
 		if rb.buf[slot].Cursor <= after {
 			continue
 		}
@@ -144,15 +146,13 @@ func TestPreAuthSinkLinesAreTruncated(t *testing.T) {
 			t.Fatalf("line %d: %v", i, err)
 		}
 		path := m["path"].(string)
+		if len(path) != 4096 || !strings.HasSuffix(path, "[truncated]") {
+			t.Fatalf("line %d: path length %d, want truncated to 4096", i, len(path))
+		}
 		if i < 4 {
-			if len(path) != 4096 || !strings.HasSuffix(path, "[truncated]") {
-				t.Fatalf("line %d: path length %d, want truncated to 4096", i, len(path))
-			}
 			if a := m["actor"].(string); len(a) > 256 || !strings.HasSuffix(a, "[truncated]") {
 				t.Fatalf("line %d: actor length %d", i, len(a))
 			}
-		} else if len(path) != len(long) {
-			t.Fatalf("authenticated record path changed: %d", len(path))
 		}
 	}
 	var m map[string]any

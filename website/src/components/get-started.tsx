@@ -9,7 +9,7 @@ import { HighlightedYaml } from "@/components/code-highlight";
 import { Ic } from "@/components/icons";
 import { Section } from "@/components/section";
 import { TrackedLink } from "@/components/tracked-link";
-import { SITE_CONFIG } from "@/lib/site-config";
+import { GITHUB_RELEASES_URL, SITE_CONFIG } from "@/lib/site-config";
 
 type Tab = "quick" | "secure" | "native";
 
@@ -18,6 +18,9 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: "secure", label: "Secure", icon: "shield-check" },
   { id: "native", label: "Native", icon: "package" },
 ];
+
+const nativeDownloadUrl = `${GITHUB_RELEASES_URL}/download/v${SITE_CONFIG.version}`;
+const nativePackageName = `portwing_${SITE_CONFIG.version}_linux_amd64`;
 
 const INSTALL_CTA: Record<Tab, CtaId> = {
   quick: "install_quick",
@@ -194,6 +197,26 @@ export function GetStarted() {
       </div>
 
       <div id="panel-native" role="tabpanel" aria-labelledby="tab-native" hidden={tab !== "native"}>
+        <p className="note">
+          <span>
+            For Debian and Ubuntu on amd64, download the{" "}
+            <a href={`${nativeDownloadUrl}/${nativePackageName}.deb`}>.deb package</a> and{" "}
+            <a href={`${nativeDownloadUrl}/${nativePackageName}.deb.bundle`}>
+              .deb signature bundle
+            </a>
+            .
+          </span>
+        </p>
+        <p className="note">
+          <span>
+            For Fedora and RHEL on amd64, download the{" "}
+            <a href={`${nativeDownloadUrl}/${nativePackageName}.rpm`}>.rpm package</a> and{" "}
+            <a href={`${nativeDownloadUrl}/${nativePackageName}.rpm.bundle`}>
+              .rpm signature bundle
+            </a>
+            .
+          </span>
+        </p>
         <div className="code">
           <div className="lab">
             <Ic name="package" />
@@ -208,19 +231,19 @@ export function GetStarted() {
               <span className="y-c"># Debian / Ubuntu: verify the publisher, then install</span>
               {`
 cosign verify-blob \\
-  --certificate-identity=https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.8.0 \\
+  --certificate-identity=https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.9.0 \\
   --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\
-  --bundle=portwing_1.8.0_linux_amd64.deb.bundle portwing_1.8.0_linux_amd64.deb \\
-  && sudo apt install ./portwing_1.8.0_linux_amd64.deb
+  --bundle=portwing_1.9.0_linux_amd64.deb.bundle portwing_1.9.0_linux_amd64.deb \\
+  && sudo apt install ./portwing_1.9.0_linux_amd64.deb
 
 `}
               <span className="y-c"># Fedora / RHEL: same check, then install</span>
               {`
 cosign verify-blob \\
-  --certificate-identity=https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.8.0 \\
+  --certificate-identity=https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.9.0 \\
   --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\
-  --bundle=portwing_1.8.0_linux_amd64.rpm.bundle portwing_1.8.0_linux_amd64.rpm \\
-  && sudo rpm --install ./portwing_1.8.0_linux_amd64.rpm`}
+  --bundle=portwing_1.9.0_linux_amd64.rpm.bundle portwing_1.9.0_linux_amd64.rpm \\
+  && sudo rpm --install ./portwing_1.9.0_linux_amd64.rpm`}
             </code>
           </pre>
         </div>

@@ -49,6 +49,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 
+	if len(args) >= 2 && args[1] == "compose-exec" {
+		return runComposeExec(args[2:], composeExecPolicyFile, composeExecStatusFD, stderr)
+	}
+
+	if len(args) >= 2 && args[1] == "compose-load" {
+		return runComposeLoad(args[2:], stdin, stdout, stderr, composeLoadEnv())
+	}
+
 	if len(args) >= 2 && args[1] == "hash-token" {
 		return runHashToken(stdin, stdout, stderr)
 	}
@@ -119,6 +127,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	defer signal.Stop(sigCh)
 	signalsReady()
 
+	stop := func() {
+		slog.Info("shutting down...")
+		if drainer, ok := a.(eventDrainer); ok {
+			drainBeforeShutdown(ctx, drainer)
+		}
+		cancel()
+	}
+
 	if cfg.IsEdgeMode() {
 		slog.Info("starting in edge mode", "url", applog.RedactURL(cfg.DrydockURL))
 		auditor, auditClose, err := audit.New(cfg.AuditLog, cfg.AuditBufferSize)
@@ -131,8 +147,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		go func() {
 			select {
 			case <-sigCh:
-				slog.Info("shutting down...")
-				cancel()
+				stop()
 			case <-ctx.Done():
 			}
 		}()
@@ -162,8 +177,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			// event stream instead of leaving them running.
 			select {
 			case <-sigCh:
-				slog.Info("shutting down...")
-				cancel()
+				stop()
 			case <-ctx.Done():
 			}
 			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -218,6 +232,17 @@ func printUsage(w io.Writer) {
 func logDisabledCapabilities(cfg *config.Config) {
 	if disabled := cfg.DisabledCapabilities(); len(disabled) > 0 {
 		slog.Info("capabilities disabled by configuration", "disabled", strings.Join(disabled, ","))
+	}
+}
+
+type eventDrainer interface{ DrainEvents(context.Context) error }
+
+func drainBeforeShutdown(ctx context.Context, drainer eventDrainer) {
+	// Allow one full three-second inspect plus time for dispatch.
+	drainCtx, finish := context.WithTimeout(ctx, 4*time.Second)
+	defer finish()
+	if err := drainer.DrainEvents(drainCtx); err != nil {
+		slog.Warn("container events still pending at shutdown", "error", err)
 	}
 }
 

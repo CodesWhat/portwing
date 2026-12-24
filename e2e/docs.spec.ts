@@ -81,6 +81,56 @@ test.describe("docs on desktop", () => {
   });
 });
 
+test("the current docs explain the Compose setup", async ({ page }) => {
+  await page.goto("/docs");
+  await expect(
+    page.getByText(/initial Compose setup gives Portwing a mounted Docker secret/),
+  ).toBeVisible();
+  await expect(page.getByText(/Sockguard mounts the raw Docker socket/)).toBeVisible();
+  await expect(page.getByText(/Portwing connects\s+to the filtered socket/)).toBeVisible();
+  await expect(page.getByText(/upgrade to Ed25519 key authentication/)).toBeVisible();
+});
+
+test("the native installation guide renders the verification instructions", async ({ page }) => {
+  const response = await page.goto("/docs/installation");
+  expect(response?.status()).toBe(200);
+  await expect(
+    page.getByRole("heading", { name: "Native Installation", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Verify before installing" })).toBeVisible();
+});
+
+test("current docs keep their canonical URL and sidebar links", async ({ page }) => {
+  const response = await page.goto("/docs/getting-started");
+  expect(response?.status()).toBe(200);
+  await expect(page).toHaveTitle(/Getting Started/);
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+    "href",
+    /\/docs\/getting-started$/,
+  );
+  await expect(page.locator('meta[name="description"]')).toHaveAttribute(
+    "content",
+    /Deploy Portwing/,
+  );
+  await expect(page.locator('#nd-sidebar a[href="/docs/configuration"]')).toBeVisible();
+});
+
+test("archived docs keep their versioned sidebar and canonical metadata", async ({ page }) => {
+  const response = await page.goto("/docs/v1.8/getting-started");
+  expect(response?.status()).toBe(200);
+  await expect(page).toHaveTitle(/Getting Started \(v1\.8\)/);
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+    "href",
+    /\/docs\/getting-started$/,
+  );
+  await expect(page.locator('meta[name="description"]')).toHaveAttribute(
+    "content",
+    /Deploy Portwing/,
+  );
+  await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex.*follow/);
+  await expect(page.locator('#nd-sidebar a[href="/docs/v1.8/configuration"]')).toBeVisible();
+});
+
 const currentVersion = JSON.parse(
   readFileSync(path.join(__dirname, "../docs/content/docs/current/meta.json"), "utf8"),
 ).title;

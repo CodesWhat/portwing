@@ -20,6 +20,17 @@ run-name: >-
 # configured floor. Do not put those flags back; see the script header.
 on:
   workflow_dispatch:
+    inputs:
+      packages:
+        description: >-
+          Scoped run: measure only these package directories (comma or space
+          separated, for example "internal/sandbox"). A scoped run measures
+          and gates them but writes no quality history, runs no ratchet
+          proposal and skips the advisory mutators. Leave empty for the full
+          run.
+        type: string
+        required: false
+        default: ''
   schedule:
     - cron: '30 6 1 * *'  # Monthly on day 1 at 06:30 UTC
 
@@ -30,14 +41,118 @@ env:
   GREMLINS_VERSION: v0.6.0
 
 concurrency:
-  group: mutation-testing-${{ github.workflow }}-${{ github.ref }}
+  group: mutation-testing-${{ github.workflow }}-${{ github.ref }}-${{ inputs.packages == '' && 'full' || 'scoped' }}
   cancel-in-progress: true
 
 jobs:
+  # Scoped dispatch. `packages` narrows the gremlins matrix below to the listed
+  # directories so a new package can be measured on a branch without a full run
+  # and without touching the quality history. The matrix itself stays a static
+  # list (scripts/mutation-config.test.mjs parses it as one), so this job only
+  # validates the input and the gremlins legs skip themselves when they are not
+  # selected. Anything the input does not name is rejected here, before any
+  # runner spends time on Go.
+  #
+  # `selected` is `all` for an empty input, which is every schedule run and
+  # every dispatch that leaves `packages` blank, or a `|`-delimited list of
+  # ./-prefixed directories such as `|./internal/sandbox|`.
+  scope:
+    name: "Quality: Mutation scope"
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+
+    outputs:
+      selected: ${{ steps.scope.outputs.selected }}
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+
+      # One name|package per line, equal to the gating matrix below
+      # (scripts/mutation-config.test.mjs cross-checks it, as it does the
+      # history job's MUTATION_PACKAGES). This job runs before the matrix and
+      # has no access to its context. ./internal/docker is measured in three
+      # legs, so its package is listed three times; selecting it selects all
+      # three.
+      - name: Resolve the packages to measure
+        id: scope
+        env:
+          REQUESTED_PACKAGES: ${{ inputs.packages }}
+          MUTATION_PACKAGES: |
+            portwing|./cmd/portwing
+            server|./internal/server
+            adapter|./internal/adapter
+            adapter-drydock|./internal/adapter/drydock
+            audit|./internal/audit
+            auth|./internal/auth
+            banner|./internal/banner
+            config|./internal/config
+            docker|./internal/docker
+            docker-compose|./internal/docker
+            docker-compose-runtime|./internal/docker
+            edge|./internal/edge
+            generic|./internal/generic
+            log|./internal/log
+            mcp|./internal/mcp
+            metrics|./internal/metrics
+            ops|./internal/ops
+            pool|./internal/pool
+            protocol|./internal/protocol
+            sandbox|./internal/sandbox
+        run: |
+          set -euo pipefail
+          set -f
+          if [ -z "${REQUESTED_PACKAGES}" ]; then
+            echo "selected=all" >>"${GITHUB_OUTPUT}"
+            echo "Full run: every package in the matrix."
+            exit 0
+          fi
+          requested="${REQUESTED_PACKAGES//,/ }"
+          requested="${requested//$'\r'/ }"
+          requested="${requested//$'\n'/ }"
+          read -r -a items <<<"${requested}"
+          if [ "${#items[@]}" -eq 0 ]; then
+            echo "::error::The packages input must list at least one package or be empty for a full run."
+            exit 1
+          fi
+          known="$(cut -d'|' -f2 <<<"${MUTATION_PACKAGES}")"
+          selected="|"
+          for item in "${items[@]}"; do
+            package="./${item#./}"
+            if ! grep -Fxq -- "${package}" <<<"${known}"; then
+              echo "::error::Unknown package '${item}'. Use one of the matrix directories, without the leading ./ if you like:"
+              printf '%s\n' "${known}" >&2
+              exit 1
+            fi
+            case "${selected}" in
+              *"|${package}|"*) ;;
+              *) selected="${selected}${package}|" ;;
+            esac
+          done
+          echo "selected=${selected}" >>"${GITHUB_OUTPUT}"
+          echo "Scoped run: ${selected}"
+          echo "### Scoped mutation run: ${selected}" >>"${GITHUB_STEP_SUMMARY}"
+          echo "No quality history, ratchet proposal or advisory mutators for a scoped run." >>"${GITHUB_STEP_SUMMARY}"
+
   gremlins:
     name: "Quality: Gremlins (${{ matrix.name }})"
+    needs: scope
     runs-on: ubuntu-26.04
-    timeout-minutes: 120
+    # Most legs finish well inside 120 minutes. The ./internal/docker legs set
+    # their own (matrix.timeout_minutes) because they rerun a ~30 s suite per
+    # mutant.
+    timeout-minutes: ${{ matrix.timeout_minutes || 120 }}
+
+    # A leg that the scoped dispatch did not select still starts, because a
+    # job-level `if` cannot read the matrix. Every step below checks this
+    # instead and skips, so an unselected leg costs a runner for seconds.
+    env:
+      IN_SCOPE: ${{ needs.scope.outputs.selected == 'all' || contains(needs.scope.outputs.selected, format('|{0}|', matrix.package)) }}
 
     strategy:
       fail-fast: false
@@ -97,10 +212,56 @@ jobs:
             package: ./internal/config
             efficacy: 97.75
             mcover: 100
+          # ./internal/docker is measured in three legs, split by file with
+          # Gremlins' --exclude-files (scripts/ci/mutation-exclude-files.sh owns
+          # which file is in which leg). The compose stack added ~9,000
+          # production lines and ~27,000 lines with tests, and every mutant
+          # reruns the whole package suite (~40 s to gather coverage on the
+          # runner). One leg decided 1,463 mutants in the 118 minutes run
+          # 48967838968 had before the 120 minute timeout cancelled it, with
+          # compose_txn.go still going. The compose files are about 1,400 of
+          # those mutants, so they take two legs of roughly an hour each.
           - name: docker
             package: ./internal/docker
+            # Everything that isn't compose*.go, with the floors it had before
+            # the stack: the same files, the same mutators.
+            #
+            # 120 minutes, like the compose legs: the leg took 47m on
+            # 445a2e4f and 51m on f97818ee, then hit the old 60 minute cap on
+            # 9aafd72a (job 151703172645) with 267 of 282 mutants run and none
+            # timed out, because the ./internal/docker suite got slower.
+            timeout_minutes: 120
             efficacy: 93.48
             mcover: 93.68
+          - name: docker-compose
+            package: ./internal/docker
+            # MUT-COMPOSE-STACK-DOCKER: compose.go and the files that decide
+            # what a request may do (guard, host, load, project, registry
+            # config, trust, integration hooks). Run 49140069713 measured
+            # 94.74% efficacy and 95.28% mutator coverage; the floors are those
+            # less 1.0 point, floored to two places. Dispatch it with
+            # packages=internal/docker.
+            # Gathering takes 25-40 s, so the default coefficient of 3 gives a
+            # mutant 75-120 s, less than run 48967838968's 121 s once the
+            # test speedups shorten the gather. 5 keeps the budget at or above
+            # that, and the package's TestMain watchdog still fails a hang.
+            timeout_minutes: 120
+            timeout_coefficient: 5
+            efficacy: 93.74
+            mcover: 94.28
+          - name: docker-compose-runtime
+            package: ./internal/docker
+            # MUT-COMPOSE-STACK-DOCKER: the files that run it: the transaction
+            # journal (compose_txn*), the sandbox, the process group and the
+            # pinned stack directory. Run 49140069713 measured 95.73% efficacy
+            # and 96.59% mutator coverage; the floors are those less 1.0 point,
+            # floored to two places. Several of these are Linux-only (Landlock,
+            # pidfd), so this leg can only be measured on the runner. Same
+            # coefficient reason as docker-compose.
+            timeout_minutes: 120
+            timeout_coefficient: 5
+            efficacy: 94.73
+            mcover: 95.59
           - name: edge
             package: ./internal/edge
             efficacy: 85.54
@@ -145,6 +306,14 @@ jobs:
             efficacy: 90.00
             mcover: 83.04
             workers: 1
+          - name: ops
+            package: ./internal/ops
+            # Inherited, not measured on the split package: these are the
+            # internal/audit floors (93.67 efficacy, 100 mutator coverage)
+            # carried over as the initial requirement. Record measured ops
+            # results before proposing any ratchet.
+            efficacy: 93.67
+            mcover: 100
           - name: pool
             package: ./internal/pool
             # Same cliff as protocol, found by this gate on its first real
@@ -173,12 +342,32 @@ jobs:
             timeout_coefficient: 40
             efficacy: 100
             mcover: 100
+          - name: sandbox
+            package: ./internal/sandbox
+            # MUT-SANDBOX: first measured in run 48957729154 (Linux, Landlock
+            # ABI 8): efficacy 87.50% (28 killed, 4 lived), mutator coverage
+            # 84.21%. The floors of 90% efficacy and 82% mutator coverage
+            # were set from that run. Tests added since then cover the Probe
+            # survivors, the skipped-path report and the restriction and
+            # close_range error checks through seams. The equivalent ABI
+            # clamp is documented in docs/quality/mutation-equivalents.md.
+            # Landlock only exists on Linux and
+            # the enforcement tests re-exec the test binary, so it can only be
+            # measured here, never on the Mac. Dispatch it alone with
+            # packages=internal/sandbox. The coefficient matches the other
+            # packages whose coverage gather is around a second (mcp,
+            # metrics). A leg that reports mostly TIMED OUT mutants wants a
+            # larger one.
+            timeout_coefficient: 10
+            efficacy: 90.00
+            mcover: 82.00
           # internal/banner/gen is generator-only and has no mutation target.
           # internal/integration is integration-test-only and has no production package.
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        if: env.IN_SCOPE == 'true'
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -191,20 +380,24 @@ jobs:
             sum.golang.org:443
 
       - name: Checkout
+        if: env.IN_SCOPE == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
       - name: Setup Go
+        if: env.IN_SCOPE == 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: go.mod
 
       - name: Install Gremlins
+        if: env.IN_SCOPE == 'true'
         run: go install github.com/go-gremlins/gremlins/cmd/gremlins@"${GREMLINS_VERSION}"
 
       - name: Run Gremlins mutation testing
         id: gremlins
+        if: env.IN_SCOPE == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -226,6 +419,12 @@ jobs:
             ./internal/banner)
               gremlins_args+=(--exclude-files '(^|/)gen/main[.]go$')
               ;;
+            ./internal/docker)
+              # One leg per share of the package's files. The script fails on
+              # a file no leg claims, so this can't pass with it unmutated.
+              docker_excludes="$(scripts/ci/mutation-exclude-files.sh "${{ matrix.name }}")"
+              gremlins_args+=(--exclude-files "${docker_excludes}")
+              ;;
           esac
           if [ "${{ matrix.zero_mutants || false }}" = "true" ]; then
             gremlins unleash --tags="" "${gremlins_args[@]+"${gremlins_args[@]}"}" "${{ matrix.package }}" 2>&1 | tee mutation-report.txt
@@ -241,7 +440,7 @@ jobs:
           GOFLAGS: ""
 
       - name: Summarize
-        if: always()
+        if: always() && env.IN_SCOPE == 'true'
         run: |
           {
             echo "### Mutation Testing: ${{ matrix.name }}"
@@ -264,7 +463,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload mutation report
-        if: always()
+        if: always() && env.IN_SCOPE == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: mutation-report-${{ matrix.name }}-${{ github.run_id }}
@@ -290,7 +489,7 @@ jobs:
       # always(), because the run that fell below its floor is precisely the
       # one worth having in the history.
       - name: Record this package for the quality history
-        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && inputs.packages == ''
         env:
           PACKAGE_NAME: ${{ matrix.name }}
           PACKAGE_PATH: ${{ matrix.package }}
@@ -398,7 +597,7 @@ jobs:
           fi
 
       - name: Upload the quality history record
-        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && inputs.packages == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: mutation-history-${{ matrix.name }}-${{ github.run_id }}
@@ -434,7 +633,7 @@ jobs:
     # tolerates a killed advisory leg; the cost is waiting on a matrix
     # capped at timeout-minutes: 20 (35 for the edge and server legs).
     needs: [gremlins, mutation-advisory]
-    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && inputs.packages == ''
     runs-on: ubuntu-26.04
     timeout-minutes: 15
 
@@ -443,7 +642,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           # The union of two endpoint sets already proven in this repository:
@@ -500,13 +699,17 @@ jobs:
             banner|./internal/banner
             config|./internal/config
             docker|./internal/docker
+            docker-compose|./internal/docker
+            docker-compose-runtime|./internal/docker
             edge|./internal/edge
             generic|./internal/generic
             log|./internal/log
             mcp|./internal/mcp
             metrics|./internal/metrics
+            ops|./internal/ops
             pool|./internal/pool
             protocol|./internal/protocol
+            sandbox|./internal/sandbox
         run: |
           set -euo pipefail
           printf '%s\n' "${MUTATION_PACKAGES}" >mutation-packages.txt
@@ -568,7 +771,7 @@ jobs:
   ratchet:
     name: "Quality: Mutation floor ratchet proposal"
     needs: [gremlins, history]
-    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && inputs.packages == ''
     runs-on: ubuntu-26.04
     timeout-minutes: 15
 
@@ -577,7 +780,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -748,6 +951,8 @@ jobs:
   # shape this job used to write directly.
   mutation-advisory:
     name: "Quality: Gremlins advisory mutators (${{ matrix.group }})"
+    # A scoped dispatch (`packages` set) measures the gating matrix only.
+    if: inputs.packages == ''
     runs-on: ubuntu-26.04
     # edge and server set their own budgets: edge runs at a capped worker
     # count (below), and server has outgrown the 20 minutes the other groups
@@ -816,6 +1021,7 @@ jobs:
               ./internal/adapter/drydock|adapter-drydock|85.71|40
               ./internal/auth|auth|91.77
               ./internal/audit|audit|93.67
+              ./internal/ops|ops|93.67
           - group: misc-b
             # Measured 94.52% in run 33901506579 (2026-09-04): killed 138,
             # lived 8 summed across docker, mcp and metrics.
@@ -824,6 +1030,23 @@ jobs:
               ./internal/docker|docker|93.48
               ./internal/mcp|mcp|93.78
               ./internal/metrics|metrics|90.00
+          - group: docker-compose
+            # MUT-COMPOSE-STACK-DOCKER: the compose stack's share of
+            # ./internal/docker runs in its own legs, split the same way as
+            # the gating matrix (scripts/ci/mutation-exclude-files.sh). Floor
+            # 0 until a full run measures the 6 extra mutators against it. The
+            # row's package floor is the gating leg's efficacy, and the
+            # coefficient is the gating leg's.
+            floor: 0
+            timeout_minutes: 90
+            packages: |
+              ./internal/docker|docker-compose|93.74|5
+          - group: docker-compose-runtime
+            # MUT-COMPOSE-STACK-DOCKER: see docker-compose above.
+            floor: 0
+            timeout_minutes: 90
+            packages: |
+              ./internal/docker|docker-compose-runtime|94.73|5
           - group: misc-c
             # Measured 92.86% in run 33901506579 (2026-09-04): killed 39,
             # lived 3 summed across portwing, banner, config, log, pool and
@@ -841,10 +1064,17 @@ jobs:
               ./internal/log|log|100
               ./internal/pool|pool|50.00|40
               ./internal/protocol|protocol|100|40
-
+          - group: sandbox
+            # MUT-SANDBOX: the 6 extra mutators are unmeasured. Run
+            # 48957729154 was a scoped dispatch, which skips them, so the
+            # group floor stays 0 (it never warns) until a full run measures
+            # them. The row's package floor is the gating leg's efficacy.
+            floor: 0
+            packages: |
+              ./internal/sandbox|sandbox|90.00
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -1013,6 +1243,10 @@ jobs:
               ./internal/banner)
                 scope_args+=(--exclude-files '(^|/)gen/main[.]go$')
                 ;;
+              ./internal/docker)
+                docker_excludes="$(scripts/ci/mutation-exclude-files.sh "${name}")"
+                scope_args+=(--exclude-files "${docker_excludes}")
+                ;;
             esac
 
             if ! "${resource_cap[@]+"${resource_cap[@]}"}" gremlins unleash --tags="" \
@@ -1136,7 +1370,7 @@ jobs:
   mutation-advisory-summary:
     name: "Quality: Gremlins advisory mutators summary"
     needs: mutation-advisory
-    if: always()
+    if: always() && inputs.packages == ''
     runs-on: ubuntu-26.04
     timeout-minutes: 15
 
@@ -1145,7 +1379,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           # Same set as the ratchet job above: a checkout-free download of
@@ -1179,15 +1413,19 @@ jobs:
             misc-a|./internal/adapter/drydock
             misc-a|./internal/auth
             misc-a|./internal/audit
+            misc-a|./internal/ops
             misc-b|./internal/docker
             misc-b|./internal/mcp
             misc-b|./internal/metrics
+            docker-compose|./internal/docker
+            docker-compose-runtime|./internal/docker
             misc-c|./cmd/portwing
             misc-c|./internal/banner
             misc-c|./internal/config
             misc-c|./internal/log
             misc-c|./internal/pool
             misc-c|./internal/protocol
+            sandbox|./internal/sandbox
           # PW-6.8: one line per advisory leg, group|floor, mirroring the
           # matrix.include `floor:` field above. Duplicated for the same
           # reason ADVISORY_GROUP_PACKAGES is: this job runs after the
@@ -1200,7 +1438,10 @@ jobs:
             generic|81
             misc-a|92
             misc-b|92
+            docker-compose|0
+            docker-compose-runtime|0
             misc-c|90
+            sandbox|0
         run: |
           set -euo pipefail
 
@@ -1218,7 +1459,7 @@ jobs:
           while IFS='|' read -r group package; do
             [ -n "${group}" ] || continue
             if [ -z "${group_present[${group}]:-}" ]; then
-              if compgen -G "rows/mutation-advisory-${group}-*/mutation-advisory-headline.txt" >/dev/null; then
+              if compgen -G "rows/mutation-advisory-${group}-${GITHUB_RUN_ID}/mutation-advisory-headline.txt" >/dev/null; then
                 group_present[${group}]="yes"
               else
                 group_present[${group}]="no"
@@ -1250,7 +1491,7 @@ jobs:
               case "${lived}" in ''|*[!0-9]*) continue ;; esac
               killed_sum=$((killed_sum + killed))
               lived_sum=$((lived_sum + lived))
-            done < <(sed 's/^|//;s/|$//' rows/mutation-advisory-"${group}"-*/mutation-advisory-headline.txt)
+            done < <(sed 's/^|//;s/|$//' rows/mutation-advisory-"${group}-${GITHUB_RUN_ID}"/mutation-advisory-headline.txt)
             total=$((killed_sum + lived_sum))
             if [ "${total}" -gt 0 ]; then
               efficacy="$(awk -v k="${killed_sum}" -v t="${total}" 'BEGIN { printf "%.2f", (k / t) * 100 }')"
@@ -1307,7 +1548,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >

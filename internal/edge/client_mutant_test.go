@@ -1078,11 +1078,10 @@ func TestHealthServerListenAndServeSwallowsGracefulShutdown(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(logBuf, nil)))
 	defer slog.SetDefault(oldLogger)
 
-	addr := freeAddr(t)
 	c := &Client{
 		cfg: &config.Config{
 			BindAddress: "127.0.0.1",
-			Port:        portFrom(addr),
+			Port:        "0",
 		},
 	}
 	c.startHealthServer()
@@ -1092,16 +1091,7 @@ func TestHealthServerListenAndServeSwallowsGracefulShutdown(t *testing.T) {
 		_ = c.healthServer.Shutdown(shutdownCtx)
 	})
 
-	healthURL := "http://" + c.healthServer.Addr + "/health"
-	waitFor(t, "health server ready", func() bool {
-		//nolint:noctx,bodyclose
-		resp, err := http.Get(healthURL) //nolint:gosec
-		if err != nil {
-			return false
-		}
-		resp.Body.Close()
-		return true
-	})
+	waitForHealthServer(t, c, "/health")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
