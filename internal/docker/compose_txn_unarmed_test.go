@@ -409,6 +409,17 @@ func TestRecoveryRetainsWhenAnUnarmedFileCantBeRead(t *testing.T) {
 	}
 }
 
+// A backup that can't be looked up is an error, not a missing backup, which would
+// let the directory be retired.
+func TestUnarmedChangedReportsABackupItCantLookUp(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	writeTestFile(t, file, "x", 0o600)
+	j := &txnJournal{Changes: []stackChange{{Rel: "compose.yaml", Backup: backupName(0)}}}
+	if changed, err := unarmedChanged(nil, file, j); !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("unarmedChanged() = %v, %v, want ENOTDIR", changed, err)
+	}
+}
+
 // chmodForTest sets path to mode until the returned func, or the test's end,
 // sets it back.
 func chmodForTest(t *testing.T, path string, mode, back os.FileMode) func() {
