@@ -436,6 +436,22 @@ assert_rejected \
 	"contract must reject a target file that calls Context()"
 
 reset_fixtures
+printf '\nfunc scratch(first, tt *testing.T) { _ = tt.Context() }\n' >>"${source_fixture}/internal/mcp/$(basename "$(grep -l '^func FuzzMCPHandler(' internal/mcp/*_test.go)")"
+assert_rejected \
+	"FuzzMCPHandler calls Context()" \
+	"contract must reject Context() on a *testing.T of any name"
+
+reset_fixtures
+printf '\nfunc scratch(fz *testing.F) { _ = fz.Context() }\n' >>"${source_fixture}/internal/mcp/$(basename "$(grep -l '^func FuzzMCPHandler(' internal/mcp/*_test.go)")"
+assert_rejected \
+	"FuzzMCPHandler calls Context()" \
+	"contract must reject Context() on a *testing.F of any name"
+
+reset_fixtures
+printf '\nfunc scratch(t *testing.T, r *http.Request) { _ = r.Context() }\n' >>"${source_fixture}/internal/mcp/$(basename "$(grep -l '^func FuzzMCPHandler(' internal/mcp/*_test.go)")"
+assert_passes "contract must accept Context() on a request"
+
+reset_fixtures
 printf 'build_fuzzer internal/mcp FuzzNotThere\n' >>"${build_fixture}"
 assert_rejected \
 	"declares FuzzNotThere" \
