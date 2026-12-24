@@ -57,6 +57,9 @@ default = true
 
 [[plugin]]
 name = "actionlint"
+# Pinned because qlty's default (1.7.9) rejects the YAML aliases in
+# quality-fuzz-monthly.yml, which GitHub Actions supports.
+version = "1.7.12"
 
 [[plugin]]
 name = "checkov"
