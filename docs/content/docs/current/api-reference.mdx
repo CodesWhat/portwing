@@ -1,5 +1,5 @@
 ---
-title: API Reference
+title: API reference
 description: Complete HTTP API reference for the Portwing agent, grouped by function with authentication requirements and curl examples.
 ---
 
@@ -7,7 +7,7 @@ description: Complete HTTP API reference for the Portwing agent, grouped by func
 The OpenAPI 3.1 specification at [`api/openapi.yaml`](https://github.com/CodesWhat/portwing/blob/main/api/openapi.yaml) in the repository is the authoritative source of truth. This page is derived from that spec. If anything conflicts, the spec wins.
 </Callout>
 
-Portwing exposes an HTTP API on port `3000` by default (configurable via `PORT`). All requests are served over plain HTTP or TLS 1.2+ depending on whether `TLS_CERT` / `TLS_KEY` are configured. See [Authentication](/authentication) for token and Ed25519 key setup, and [Connection Modes](/connection-modes) for how Standard mode and Edge mode differ.
+Portwing exposes an HTTP API on port `3000` by default (configurable via `PORT`). All requests are served over plain HTTP or TLS 1.2+ depending on whether `TLS_CERT` / `TLS_KEY` are configured. See [Authentication](/authentication) for token and Ed25519 key setup, and [Connection modes](/connection-modes) for how Standard mode and Edge mode differ.
 
 ---
 
@@ -42,7 +42,7 @@ printf 'Authorization: Bearer %s\n' "$TOKEN" > "$AUTH_HEADER_FILE"; unset TOKEN
 
 ---
 
-## Health and Info
+## Health and info
 
 No authentication is required for the health endpoints. Use them for Docker `HEALTHCHECK` instructions and load-balancer probes.
 
@@ -233,7 +233,7 @@ curl -sS -D headers.txt \
   "http://portwing-edge:3000/_portwing/audit/export?cursor=42&limit=500"
 ```
 
-See [Audit Logging](/audit-logging) for the stable sink/export schemas and
+See [Audit logging](/audit-logging) for the stable sink/export schemas and
 shipping guidance.
 
 ---
@@ -274,7 +274,7 @@ request does too, except for the errors that revision gives an HTTP status:
 | Unknown method, including `ping` and `initialize` | `-32601` | `404` |
 
 <Callout type="info">
-This section covers the HTTP contract only. See [MCP Server](/mcp-server) for the tool catalog, read-only guarantees, and client configuration for Claude Desktop, Claude Code, Cursor, and Windsurf.
+This section covers the HTTP contract only. See [MCP server](/mcp-server) for the tool catalog, read-only guarantees, and client configuration for Claude Desktop, Claude Code, Cursor, and Windsurf.
 </Callout>
 
 ### Request body
@@ -328,7 +328,7 @@ Its result also carries `"resultType": "complete"`, `"ttlMs": 3600000`,
 
 ---
 
-## Containers and Events (Drydock-compatible)
+## Containers and events (Drydock-compatible)
 
 These endpoints are used by the Drydock controller when Portwing runs in Standard mode. They share the `/api/` prefix and all require authentication.
 
@@ -342,10 +342,10 @@ These endpoints are used by the Drydock controller when Portwing runs in Standar
 | `GET` | `/api/watchers/{type}/{name}` | Required | Single watcher descriptor by type and name. Returns HTTP 404 when no watcher matches. |
 | `GET` | `/api/triggers` | Required | Trigger component descriptors registered with this agent. |
 | `GET` | `/api/log/entries` | Required | Compatibility stub for Drydock's agent log viewer. Portwing keeps no in-memory log buffer, so it always returns `[]`. |
-| `POST` | `/api/watchers/{type}/{name}` | Required | Trigger watcher poll — **not implemented in v1.0**, returns HTTP 501. |
-| `POST` | `/api/watchers/{type}/{name}/container/{id}` | Required | Check single container — **not implemented in v1.0**, returns HTTP 501. |
-| `POST` | `/api/triggers/{type}/{name}` | Required | Execute trigger — **not implemented in v1.0**, returns HTTP 501. |
-| `POST` | `/api/triggers/{type}/{name}/batch` | Required | Execute batch trigger — **not implemented in v1.0**, returns HTTP 501. |
+| `POST` | `/api/watchers/{type}/{name}` | Required | Trigger watcher poll. **Not implemented in v1.0**, returns HTTP 501. |
+| `POST` | `/api/watchers/{type}/{name}/container/{id}` | Required | Check single container. **Not implemented in v1.0**, returns HTTP 501. |
+| `POST` | `/api/triggers/{type}/{name}` | Required | Execute trigger. **Not implemented in v1.0**, returns HTTP 501. |
+| `POST` | `/api/triggers/{type}/{name}/batch` | Required | Execute batch trigger. **Not implemented in v1.0**, returns HTTP 501. |
 
 <Callout type="info">
 Registry checks (`/api/watchers/.../container/...`) are performed by the Drydock controller, not the agent. The stub endpoints exist for API-compatibility and always return HTTP 501.
@@ -364,7 +364,7 @@ Registry checks (`/api/watchers/.../container/...`) are performed by the Drydock
 
 | Type | Description |
 |------|-------------|
-| `dd:ack` | Initial handshake — agent metadata and current container counts. |
+| `dd:ack` | Initial handshake: agent metadata and current container counts. |
 | `dd:container-added` | New container discovered. |
 | `dd:container-updated` | Container state or metadata changed. |
 | `dd:container-removed` | Container removed. |
@@ -392,9 +392,9 @@ curl -sN -H "@$AUTH_HEADER_FILE" \
 
 ---
 
-## Generic Adapter (`/api/v1/`)
+## Generic adapter (`/api/v1/`)
 
-Available when `ADAPTER=generic`. These endpoints expose container management without requiring a Drydock controller. See [Standalone Mode](/standalone-mode) for setup instructions.
+Available when `ADAPTER=generic`. These endpoints expose container management without requiring a Drydock controller. See [Standalone mode](/standalone-mode) for setup instructions.
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
@@ -531,7 +531,7 @@ Requests without `registryAuth` use the agent's Docker config unchanged.
 When the compose input guard refuses a stack, `down`, `stop`, `start`, `restart`, `ps` and `logs` still run, by project label and without reading the stack's files, as long as the request has no `files`, `envVars`, `clearEnvFile` or `registryAuth`. `up` and `pull` stay refused with `refusing compose input`, and so does `removeVolumes`: label mode never removes volumes. This needs Compose v2 or later. A stack with no containers is refused too, since the project is read from the labels on its containers. A refusal about the agent's executable, the sandbox or the stack directory itself, rather than what the stack's files say, refuses these operations as well. `post_start` and `pre_stop` lifecycle hooks don't run by project label. The output of such a run starts with `compose input refused (<reason>); ran by project label only, so post_start and pre_stop hooks don't run`, except for `ps`, whose JSON is left alone, and the audit record carries reason `label_mode`. If Compose never starts, the response is a plain error with neither. See [Security model](/security-model).
 
 For the `logs` operation, `tail` defaults to 100 lines and is clamped to a
-maximum of 500 — the agent always passes an explicit `--tail`, so an unbounded
+maximum of 500. The agent always passes an explicit `--tail`, so an unbounded
 dump is never the default. Combined stdout and stderr from any compose
 operation is capped at 10 MB; output past the cap is dropped and the captured
 output ends with an `[output truncated: ...]` marker.
@@ -611,7 +611,7 @@ curl -s -X POST \
 
 ---
 
-## Docker API Passthrough
+## Docker API passthrough
 
 Any path not matched by a named Portwing route is transparently proxied to the local Docker daemon over its Unix socket. This gives Portwing clients the full Docker Engine API surface without additional tooling.
 
@@ -658,7 +658,7 @@ One-shot bootstrap endpoint for registering an Ed25519 public key (Model C authe
 | `POST` | `/api/portwing/enroll` | Enrollment token | Register an Ed25519 public key. Token is burned after first successful use. |
 
 <Callout type="info">
-This endpoint is only available when `ENROLLMENT_TOKEN` (and `AUTHORIZED_KEYS`) are configured. The endpoint is reachable without a prior agent token — the enrollment token is the credential. Its JSON body is limited to 64 KiB; oversized bodies return HTTP `413`. Malformed and oversized requests feed a separate per-IP abuse limiter, while bad credentials feed the authentication-failure limiter.
+This endpoint is only available when `ENROLLMENT_TOKEN` (and `AUTHORIZED_KEYS`) are configured. The endpoint is reachable without a prior agent token: the enrollment token is the credential. Its JSON body is limited to 64 KiB; oversized bodies return HTTP `413`. Malformed and oversized requests feed a separate per-IP abuse limiter, while bad credentials feed the authentication-failure limiter.
 </Callout>
 
 Starting in v1.2, enrollment returns HTTP `403` before reading the body unless
@@ -693,7 +693,7 @@ provide this setting.
 }
 ```
 
-`key_id` is `hex(SHA-256(pubkey)[:8])` — the value to supply in `X-Portwing-Key-ID` headers for subsequent signed requests.
+`key_id` is `hex(SHA-256(pubkey)[:8])`, the value to supply in `X-Portwing-Key-ID` headers for subsequent signed requests.
 
 After enrollment, the key is immediately active. The enrollment token is burned; subsequent calls return HTTP `401` until the agent restarts with a new `ENROLLMENT_TOKEN`.
 
@@ -715,11 +715,11 @@ curl -s -X POST \
 | `200` | Success |
 | `202` | Accepted, no body (MCP notifications and response messages) |
 | `204` | Success, no body (container delete) |
-| `400` | Bad request — invalid body or parameters |
+| `400` | Bad request: invalid body or parameters |
 | `401` | Missing, invalid, or burned token |
 | `405` | Method not allowed |
-| `409` | Conflict — audit export cursor is outside the retained buffer, or a Docker conflict response passed through on container log/delete routes |
-| `413` | Payload too large — request body exceeds its limit (64 KiB enrollment, 1 MiB signed request or 32 MiB signed compose request, 10 MB exec/attach upgrade) |
+| `409` | Conflict: audit export cursor is outside the retained buffer, or a Docker conflict response passed through on container log/delete routes |
+| `413` | Payload too large: request body exceeds its limit (64 KiB enrollment, 1 MiB signed request or 32 MiB signed compose request, 10 MB exec/attach upgrade) |
 | `429` | Rate limit exceeded (10 failures/min per IPv4 address or IPv6 /64) |
 | `500` | Internal error |
 | `501` | Not implemented (stub Drydock endpoints) |

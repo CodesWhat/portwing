@@ -50,7 +50,7 @@ const COMPARE: FooterLink[] = [
 const DOCS: FooterLink[] = [
   { label: "Introduction", href: "/docs" },
   { label: "Getting started", href: "/docs/getting-started" },
-  { label: "Native Installation", href: "/docs/installation" },
+  { label: "Native installation", href: "/docs/installation" },
   { label: "Connection modes", href: "/docs/connection-modes" },
   { label: "Authentication", href: "/docs/authentication" },
   { label: "Configuration", href: "/docs/configuration" },
@@ -62,7 +62,7 @@ const DOCS: FooterLink[] = [
   { label: "Observability", href: "/docs/observability" },
   { label: "Audit logging", href: "/docs/audit-logging" },
   { label: "API reference", href: "/docs/api-reference" },
-  { label: "Verifying Releases", href: "/docs/verification" },
+  { label: "Verifying releases", href: "/docs/verification" },
   { label: "Competitive landscape", href: "/docs/competitive-landscape" },
   { label: "Migrating from Watchtower", href: "/docs/migrating-from-watchtower" },
 ];
@@ -71,7 +71,7 @@ const SECURITY: FooterLink[] = [
   { label: "Security model", href: "/docs/security-model" },
   { label: "Authentication", href: "/docs/authentication" },
   { label: "Audit logging", href: "/docs/audit-logging" },
-  { label: "Verifying Releases", href: "/docs/verification" },
+  { label: "Verifying releases", href: "/docs/verification" },
   { label: "Report a vulnerability", href: "mailto:security@codeswhat.com" },
 ];
 

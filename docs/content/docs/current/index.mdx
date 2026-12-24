@@ -62,7 +62,7 @@ authenticated caller can ask the Docker API to do, apart from `DISABLE_EXEC`,
                          └────────────────────────────────────────────────────────┘
 ```
 
-## Quick Start
+## Quick start
 
 The initial Compose setup gives Portwing a mounted Docker secret for authentication.
 Sockguard mounts the raw Docker socket and applies its allowlist. Portwing connects
@@ -78,5 +78,5 @@ curl -fsSLO https://raw.githubusercontent.com/CodesWhat/portwing/main/examples/s
 docker compose -f docker-compose.with-sockguard.yml up -d
 ```
 
-See [Getting Started](/getting-started) for the full compose file, the edge-mode
+See [Getting started](/getting-started) for the full compose file, the edge-mode
 variant, and the upgrade to Ed25519 key authentication.

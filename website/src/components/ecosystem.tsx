@@ -11,7 +11,7 @@ export function Ecosystem() {
       headingId="eco-h"
       eyebrow="Ecosystem"
       title="Part of the CodesWhat stack"
-      subtitle="Portwing is one piece of a small, focused toolkit — each tool does one job, and they compose."
+      subtitle="Drydock updates containers, Portwing connects remote hosts, and Sockguard filters the Docker socket."
       variant="b"
     >
       <div className="eco">
@@ -26,7 +26,7 @@ export function Ecosystem() {
             decoding="async"
           />
           <h3>Drydock</h3>
-          <p>Container update manager — orchestrates across your hosts</p>
+          <p>Container update manager that orchestrates across your hosts</p>
         </a>
         <div>
           <img
@@ -39,7 +39,7 @@ export function Ecosystem() {
           />
           <h3>Portwing</h3>
           <p>Security-first remote Docker agent</p>
-          <span className="chip t-primary">📍 You're here</span>
+          <span className="chip t-primary">You're here</span>
         </div>
         <a className="ec" href="https://getsockguard.com">
           <img

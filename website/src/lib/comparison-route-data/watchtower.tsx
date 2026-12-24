@@ -19,11 +19,11 @@ Single lightweight Go binary|Yes|Yes|tie
 License|Apache-2.0|MIT|tie
 `,
   highlightsTable: `
-key|Remote Auth (Ed25519)|Watchtower can update a local or remote Docker daemon, including over TLS. It is an updater client. Portwing exposes an authenticated management proxy, with request-bound Ed25519 signing and revocable client keys when that authentication path is configured.
-shield|Default-Deny Socket Filter|Portwing pairs with sockguard to filter Docker API calls at the socket level. Even if Portwing is compromised, the sockguard allowlist constrains what can be called. Watchtower can use a socket or a remote Docker endpoint; access restrictions depend on that deployment.
-filetext|Structured Audit Log|Portwing emits structured request audit records with cursor-based NDJSON export. Watchtower logs its update activity; that is a different surface from a management-proxy audit API.
-packagecheck|Maintained Signed Releases|Watchtower's upstream repository is archived. Portwing remains actively maintained and every release ships per-archive CycloneDX SBOMs, an image SBOM attestation, cosign image signatures, and SLSA build provenance. This verifies Portwing itself; it is not workload image-signature enforcement.
-activity|Prometheus Metrics|Both expose Prometheus metrics. Watchtower's is an opt-in, experimental /v1/metrics endpoint behind its HTTP API token. Portwing's covers agent health, request counts, latency histograms, container state and health, and Docker lifecycle event counts.
+key|Remote auth (Ed25519)|Watchtower can update a local or remote Docker daemon, including over TLS. It is an updater client. Portwing exposes an authenticated management proxy, with request-bound Ed25519 signing and revocable client keys when that authentication path is configured.
+shield|Default-deny socket filter|Portwing pairs with sockguard to filter Docker API calls at the socket level. Even if Portwing is compromised, the sockguard allowlist constrains what can be called. Watchtower can use a socket or a remote Docker endpoint; access restrictions depend on that deployment.
+filetext|Structured audit log|Portwing emits structured request audit records with cursor-based NDJSON export. Watchtower logs its update activity; that is a different surface from a management-proxy audit API.
+packagecheck|Maintained signed releases|Watchtower's upstream repository is archived. Portwing remains actively maintained and every release ships per-archive CycloneDX SBOMs, an image SBOM attestation, cosign image signatures, and SLSA build provenance. This verifies Portwing itself; it is not workload image-signature enforcement.
+activity|Prometheus metrics|Both expose Prometheus metrics. Watchtower's is an opt-in, experimental /v1/metrics endpoint behind its HTTP API token. Portwing's covers agent health, request counts, latency histograms, container state and health, and Docker lifecycle event counts.
 bot|Read-only MCP server|Portwing ships five read-only MCP tools for container and host inspection. Watchtower has no documented MCP support.
 `,
   highlightIconMap: {
@@ -34,9 +34,9 @@ bot|Read-only MCP server|Portwing ships five read-only MCP tools for container a
     activity: "heartbeat",
     bot: "cpu",
   },
-  metadataTitle: "Watchtower vs Portwing — Docker Agent Comparison",
+  metadataTitle: "Watchtower vs Portwing: Docker agent comparison",
   metadataDescription:
-    "Watchtower auto-updates containers on a schedule. Portwing is a remote access agent for Drydock. Different tools, different problems — understand which one you actually need.",
+    "Watchtower auto-updates containers on a schedule. Portwing is a remote access agent for Drydock. Different tools, different problems. Understand which one you actually need.",
   metadataKeywords: [
     "watchtower vs portwing",
     "watchtower alternative",
@@ -47,17 +47,17 @@ bot|Read-only MCP server|Portwing ships five read-only MCP tools for container a
     "watchtower drydock comparison",
   ],
   openGraphDescription:
-    "Watchtower auto-updates containers. Portwing is a secure remote access agent for Drydock. Different tools — here's when you need each one.",
+    "Watchtower auto-updates containers. Portwing is a secure remote access agent for Drydock. Different tools. Here's when you need each one.",
   twitterDescription:
-    "Watchtower auto-updates containers. Portwing gives Drydock secure remote access. Different jobs — here's the comparison.",
+    "Watchtower auto-updates containers. Portwing gives Drydock secure remote access. Different jobs. Here's the comparison.",
   competitorName: "Watchtower",
   heroTitle: "Watchtower vs Portwing",
   heroDescription: (
     <p>
-      Watchtower is an automated container updater — it polls registries and restarts containers
-      when new images are available. It can update local or remote Docker daemons. It is an updater
+      Watchtower is an automated container updater. It polls registries and restarts containers when
+      new images are available. It can update local or remote Docker daemons. It is an updater
       client rather than a general-purpose access agent, and its upstream repository is archived.
-      Portwing is a <strong>remote access agent</strong> — it gives the Drydock controller
+      Portwing is a <strong>remote access agent</strong>. It gives the Drydock controller
       authenticated access to a Docker host. These tools solve different problems; Drydock can
       handle centralized update workflows with Portwing as the agent on each host. The archived
       containrrr project has an actively maintained fork,{" "}
@@ -69,7 +69,7 @@ bot|Read-only MCP server|Portwing ships five read-only MCP tools for container a
   migrationTitle: "Using Watchtower today?",
   migrationDescription:
     "For centralized update management, Drydock can own update decisions while Portwing provides access to each host. Decide which component executes updates on each host when migrating from Watchtower; the access agent itself does not schedule updates.",
-  jsonLdName: "Watchtower vs Portwing — Docker Agent Comparison",
+  jsonLdName: "Watchtower vs Portwing: Docker agent comparison",
   jsonLdDescription:
     "Compare Watchtower (container auto-updater) and Portwing (remote Docker access agent). Different tools for different problems.",
 } satisfies ComparisonRouteRawConfig;

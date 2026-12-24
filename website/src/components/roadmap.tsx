@@ -31,9 +31,7 @@ function Row({ milestone, head, first }: { milestone: Milestone; head: boolean; 
           {head ? (
             <span className="chip nocase t-primary">HEAD -&gt; v{SITE_CONFIG.version}</span>
           ) : null}
-          <span className="tt">
-            {milestone.emoji} {milestone.title}
-          </span>
+          <span className="tt">{milestone.title}</span>
         </div>
         {preview.map((item) => (
           <span className="it" key={item}>

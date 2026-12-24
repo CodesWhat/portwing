@@ -30,7 +30,7 @@ Portwing v1.9.0 is the current release line of the stable v1 series. GitHub Rele
 
 ## License
 
-MIT — https://opensource.org/licenses/MIT
+MIT: https://opensource.org/licenses/MIT
 
 Portwing is self-hosted software with no software license fee. Operators provide and pay for their own hosts, networking, storage, and operation. Sponsorship funds project upkeep; it does not cover an operator's deployment costs.
 

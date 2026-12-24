@@ -3,9 +3,9 @@ title: Configuration
 description: Complete environment-variable reference for Portwing, grouped by category.
 ---
 
-All configuration is done through environment variables — no config file is required. Variables with no default must be set explicitly; unmarked defaults are applied automatically at startup.
+All configuration is done through environment variables. No config file is required. Variables with no default must be set explicitly; unmarked defaults are applied automatically at startup.
 
-For auth-method selection and key-enrollment flows, see [Authentication](/authentication). For mode-specific setup (Standard vs. Edge), see [Connection Modes](/connection-modes).
+For auth-method selection and key-enrollment flows, see [Authentication](/authentication). For mode-specific setup (Standard vs. Edge), see [Connection modes](/connection-modes).
 
 ---
 
@@ -89,7 +89,7 @@ probe credentials cause the healthcheck to fail, rather than fall back to HTTP.
 
 ## Authentication variables
 
-The following variables govern how Portwing authenticates incoming requests. `TOKEN` and `TOKEN_HASH` are mutually exclusive — setting both causes startup to fail. The error reads "TOKEN and TOKEN_HASH are mutually exclusive" even when the plaintext value came from `DD_AGENT_SECRET` or `DD_AGENT_SECRET_FILE`.
+The following variables govern how Portwing authenticates incoming requests. `TOKEN` and `TOKEN_HASH` are mutually exclusive. Setting both causes startup to fail. The error reads "TOKEN and TOKEN_HASH are mutually exclusive" even when the plaintext value came from `DD_AGENT_SECRET` or `DD_AGENT_SECRET_FILE`.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -226,7 +226,7 @@ Absolute symlinks and
 links that escape the root are rejected. File writes continue to reject symlink
 directory components. Errors for rejected request paths omit symlink targets.
 
-Portwing talks to the Docker daemon over the Unix socket only — there is no `DOCKER_HOST` TCP transport.
+Portwing talks to the Docker daemon over the Unix socket only. There is no `DOCKER_HOST` TCP transport.
 
 ### Podman
 
@@ -293,7 +293,7 @@ tests.
 
 ---
 
-## Agent Identity
+## Agent identity
 
 | Variable | Default | Description |
 |---|---|---|
@@ -345,7 +345,7 @@ bound also cannot exceed the platform's integer maximum (`2147483647` on
 
 ---
 
-## Drydock Compatibility
+## Drydock compatibility
 
 These variables mirror Drydock agent configuration names for deployments managed by a Drydock controller.
 

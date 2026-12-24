@@ -9,7 +9,7 @@ import { BASE_URL, SITE_CONFIG } from "@/lib/site-config";
 
 export const metadata: Metadata = {
   // absolute: this title already carries the brand; opt out of the root template.
-  title: { absolute: "Portwing vs Alternatives — Remote Docker Agent Comparisons" },
+  title: { absolute: "Portwing vs alternatives: remote Docker agent comparisons" },
   description:
     "Evidence-backed comparisons of Portwing with Portainer Agent, Komodo Periphery, Arcane Agent, Hawser, and adjacent Docker tools. Reviewed December 2, 2026.",
   keywords: [
@@ -26,7 +26,7 @@ export const metadata: Metadata = {
     "portwing comparison",
   ],
   openGraph: {
-    title: "Portwing vs Alternatives — Remote Docker Agent Comparisons",
+    title: "Portwing vs alternatives: remote Docker agent comparisons",
     description:
       "Compare Portwing with Portainer Agent, Komodo Periphery, Arcane Agent, Hawser, and adjacent Docker tools using the December 2, 2026 primary-source review.",
     url: `${BASE_URL}/compare`,
@@ -37,7 +37,7 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
-    title: "Portwing vs Alternatives — Remote Docker Agent Comparisons",
+    title: "Portwing vs alternatives: remote Docker agent comparisons",
     description:
       "Compare Portwing with Portainer, Komodo, Arcane, Hawser, and adjacent Docker tools using current primary sources.",
     creator: SITE_CONFIG.twitterCreator,
@@ -70,7 +70,7 @@ export default function ComparePage() {
     "@graph": [
       {
         "@type": "CollectionPage",
-        name: "Portwing vs Alternatives — Remote Docker Agent Comparisons",
+        name: "Portwing vs alternatives: remote Docker agent comparisons",
         description:
           "Evidence-backed comparisons of Portwing with current remote Docker agents and adjacent tools.",
         url: `${BASE_URL}/compare`,
@@ -116,7 +116,7 @@ export default function ComparePage() {
               Portwing vs Alternatives
             </h1>
             <p className="cp-sub">
-              Current agent capabilities, controller tradeoffs, and deliberate non-goals — sourced
+              Current agent capabilities, controller tradeoffs, and deliberate non-goals, sourced
               from published product documentation and reviewed December 2, 2026.
             </p>
             <p className="cp-sub">

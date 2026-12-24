@@ -1,15 +1,15 @@
 ---
-title: Audit Logging
+title: Audit logging
 description: Structured JSON audit trail for every security-relevant event in Portwing, with guidance for immutable export.
 ---
 
-Portwing writes a structured JSON audit log — one event per line — that records every security-relevant action: authentication attempts, key enrollments, Compose operations, exec tunnel starts, and rate-limit blocks. The audit stream is intentionally separate from the operational log so records can be routed to a dedicated sink without mingling with debug noise.
+Portwing writes a structured JSON audit log (one event per line) that records every security-relevant action: authentication attempts, key enrollments, Compose operations, exec tunnel starts, and rate-limit blocks. The audit stream is intentionally separate from the operational log so records can be routed to a dedicated sink without mingling with debug noise.
 
 <Callout type="warn">
   The file/stdout sink schema and the pull-export schema are stable from
   v0.8.0. New optional fields may be added in a minor release; existing field
   names, meanings, and event identifiers follow the deprecation process in the
-  [Stability Policy](/stability-policy).
+  [Stability policy](/stability-policy).
 </Callout>
 
 ## Enabling audit logging
@@ -44,7 +44,7 @@ See [Configuration](/configuration) for the full environment variable reference.
 
 ## Output format
 
-Every audit record is a JSON object on a single line terminated by a newline (`\n`). The `time` field uses RFC 3339 with nanosecond precision, always in UTC. Records are flushed synchronously — no buffering is introduced between an event occurring and it being written.
+Every audit record is a JSON object on a single line terminated by a newline (`\n`). The `time` field uses RFC 3339 with nanosecond precision, always in UTC. Records are flushed synchronously: no buffering is introduced between an event occurring and it being written.
 
 The `msg` field is always an empty string; all semantic content lives in the named fields described below.
 
@@ -56,8 +56,8 @@ The `msg` field is always an empty string; all semantic content lives in the nam
 |-------|------|-------------|
 | `time` | string | RFC 3339 nanosecond timestamp in UTC |
 | `level` | string | Always `"INFO"` for audit records |
-| `msg` | string | Always `""` — use `event` for the record type |
-| `event` | string | Event type identifier — see the table below |
+| `msg` | string | Always `""`. Use `event` for the record type |
+| `event` | string | Event type identifier. See the table below |
 | `actor` | string | Client IP address or edge peer URL |
 | `method` | string | HTTP method or message type; only present on `api_request`, `auth_failure`, and `rate_limited` events |
 | `path` | string | HTTP path or message path; only present on `api_request`, `auth_failure`, and `rate_limited` events |
@@ -86,7 +86,7 @@ Caller-supplied strings are bounded before a record is built, so the `AUDIT_LOG`
 
 ### Additional fields by event type
 
-**`compose_op`** — Compose lifecycle events add:
+**`compose_op`**: Compose lifecycle events add:
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -94,7 +94,7 @@ Caller-supplied strings are bounded before a record is built, so the `AUDIT_LOG`
 | `stack` | string | Stack name label as provided by the caller. It doesn't select the target when `stackDir` is set |
 | `stack_dir` | string | The effective stack directory requested, as sent: the caller's `stackDir`, or `stackName` when `stackDir` is unset. It is recorded before validation, so an absolute or escaping value is rejected but still appears here, and the operation may not have run. Check `outcome` |
 
-**`exec_start`** — Exec tunnel events add:
+**`exec_start`**: Exec tunnel events add:
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -105,13 +105,13 @@ The `outcome` of an `exec_start` record says whether the exec was admitted. `all
 
 If the start then fails, the `exec_start` record stays `allowed` and the failure is on a separate `api_request` record. In standalone mode it carries the status the client was sent, for example 502 when the daemon can't be reached or the daemon's own status when it refuses the upgrade. In edge mode a raw start whose request fails before the daemon answers is an `error` with `status` 0, and a daemon 4xx or 5xx reply is an `allowed` record carrying that `status`. A typed start that fails, or is cancelled by the controller's `exec_end` or a tunnel drop before it comes up, is an `error` record with `exec_start` as `method` and the container ID as `path`. An `error` record after an `allowed` `exec_start` means the start did not complete from Portwing's side, not that the command didn't run: if the daemon had already accepted the start, the process may still run.
 
-**`enrollment`** — Key enrollment events add:
+**`enrollment`**: Key enrollment events add:
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `key_id` | string | The enrolled Ed25519 key ID for an `allowed` result; empty for a `denied` result |
 
-**`key_rotation`** — Key rotation events add:
+**`key_rotation`**: Key rotation events add:
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -179,23 +179,23 @@ Ed25519 key enrolled:
 
 Because audit records are plain newline-delimited JSON, they slot into any log pipeline that accepts structured text:
 
-- **Stdout/stderr sinks** — pass `AUDIT_LOG=stdout` and let your container runtime (Docker, Kubernetes) collect the stream. Point `fluentd`, `Fluent Bit`, or the AWS/GCP/Azure log drivers at it as normal.
-- **File sink** — bind-mount a host directory, write to a named file, and consume with `filebeat`, `promtail`, `vector`, or any sidecar that tails files.
-- **Immutable storage** — for tamper-evidence, ship records to an append-only destination (S3 Object Lock, AWS CloudTrail Lake, or a WORM-capable SIEM) immediately; Portwing itself does not provide on-disk integrity protection beyond the `0600` file mode.
+- **Stdout/stderr sinks**: pass `AUDIT_LOG=stdout` and let your container runtime (Docker, Kubernetes) collect the stream. Point `fluentd`, `Fluent Bit`, or the AWS/GCP/Azure log drivers at it as normal.
+- **File sink**: bind-mount a host directory, write to a named file, and consume with `filebeat`, `promtail`, `vector`, or any sidecar that tails files.
+- **Immutable storage**: for tamper-evidence, ship records to an append-only destination (S3 Object Lock, AWS CloudTrail Lake, or a WORM-capable SIEM) immediately; Portwing itself does not provide on-disk integrity protection beyond the `0600` file mode.
 
 <Callout type="info">
-  The operational log (controlled by the `LOG_LEVEL` environment variable) is always written to stdout via `slog`. Setting `AUDIT_LOG=stdout` merges both streams into stdout, which is fine for log aggregators that parse JSON lines — each record's `event` field distinguishes audit entries from operational ones.
+  The operational log (controlled by the `LOG_LEVEL` environment variable) is always written to stdout via `slog`. Setting `AUDIT_LOG=stdout` merges both streams into stdout, which is fine for log aggregators that parse JSON lines. Each record's `event` field distinguishes audit entries from operational ones.
 </Callout>
 
 ## Auth and key-enrollment events as first-class records
 
-`auth_failure` records authentication failures; `enrollment` records enrollment results, including refusals before a key is installed. Their outcomes identify credential probing and key-management activity. Every failed token presentation produces an `auth_failure` record with the actor IP, method, and path — no successful request is required to trigger logging.
+`auth_failure` records authentication failures; `enrollment` records enrollment results, including refusals before a key is installed. Their outcomes identify credential probing and key-management activity. Every failed token presentation produces an `auth_failure` record with the actor IP, method, and path. No successful request is required to trigger logging.
 
-This means audit coverage begins at the perimeter: you can alert on `auth_failure` spikes or unexpected `enrollment` events without parsing application logs. See [Authentication](/authentication) for how Ed25519 keys are verified and [Security Model](/security-model) for the broader threat model these events are designed to surface.
+This means audit coverage begins at the perimeter: you can alert on `auth_failure` spikes or unexpected `enrollment` events without parsing application logs. See [Authentication](/authentication) for how Ed25519 keys are verified and [Security model](/security-model) for the broader threat model these events are designed to surface.
 
 ## In-memory ring buffer and pull endpoint
 
-Portwing maintains an in-memory ring buffer of the most recent audit records for pull-based retrieval. The buffer size is controlled by `AUDIT_BUFFER_SIZE` (default `256`, maximum `65536`; a larger value is refused at startup). It is independent of `AUDIT_LOG` — records are added to the ring buffer regardless of whether a file or stream sink is configured.
+Portwing maintains an in-memory ring buffer of the most recent audit records for pull-based retrieval. The buffer size is controlled by `AUDIT_BUFFER_SIZE` (default `256`, maximum `65536`; a larger value is refused at startup). It is independent of `AUDIT_LOG`. Records are added to the ring buffer regardless of whether a file or stream sink is configured.
 
 ### GET /_portwing/audit
 

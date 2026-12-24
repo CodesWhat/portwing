@@ -107,8 +107,8 @@ export function GetStarted() {
       id="get-started"
       headingId="gs-h"
       eyebrow="Get running"
-      title="Get started in minutes"
-      subtitle="Add Portwing to your compose file and point Drydock at it — one agent per host."
+      title="Install Portwing"
+      subtitle="Add Portwing to your compose file and point Drydock at it. Run one agent per host."
       variant="b"
       split
     >
@@ -159,12 +159,11 @@ export function GetStarted() {
             </code>
           </pre>
         </div>
-        <p className="note t-warning">
-          <span className="chip">
-            <Ic name="warning" />
-            Heads up
+        <p className="note">
+          <span>
+            TOKEN is visible in <code>docker inspect</code>. Use this to try Portwing locally, not
+            in production.
           </span>
-          TOKEN is visible in docker inspect — fine for a local try, not for production.
         </p>
       </div>
 
@@ -180,12 +179,8 @@ export function GetStarted() {
             </code>
           </pre>
         </div>
-        <p className="note t-success">
-          <span className="chip">
-            <Ic name="shield-check" />
-            Secret
-          </span>
-          Token delivered as a Docker secret — never in env vars or inspect output.{" "}
+        <p className="note">
+          Token delivered as a Docker secret, never in env vars or inspect output.{" "}
           <TrackedLink
             href="/docs/getting-started"
             ctaId="docs_getting_started"
@@ -247,12 +242,9 @@ cosign verify-blob \\
             </code>
           </pre>
         </div>
-        <p className="note t-success">
-          <span className="chip">
-            <Ic name="shield-check" />
-            Verified
-          </span>
-          Stable packages are checksummed, keyless-signed, and install-tested.{" "}
+        <p className="note">
+          Stable packages are checksummed, keyless-signed and install-tested. Run the cosign check
+          above before you install.{" "}
           <TrackedLink href="/docs/installation" ctaId="docs_installation" placement="get_started">
             Install and verify →
           </TrackedLink>
