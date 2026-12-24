@@ -409,15 +409,16 @@ already recorded for the rehearsal.
 Four survivors sat in `compose_sandbox_owner_linux.go` (`i < 0` at 48,
 `len(fields) < 3` at 52, the two digit bounds at 74), on `parseProcGroupState`
 and `groupHasLiveMember`. None is an equivalent. The `)` and field-count bounds
-are pinned by `TestParseProcGroupStateAcceptsALeadingParenthesis`, the `> '9'`
-bound by `TestGroupHasLiveMemberInFindsAMemberPastTheFirstBatch` (pid 9999999)
-and the `< '0'` bound by `TestGroupHasLiveMemberInReadsAnEntryNamedZero`, a
-fixture proc tree with an entry named `0`. Those tests are Linux-only.
+are pinned by `TestParseProcGroupStateAcceptsALeadingParenthesis`, and both digit
+bounds by `TestGroupHasLiveMemberInReadsBothEndsOfTheDigitRange`, a fixture proc
+tree with an entry named `0` or `9999999`. Those tests are Linux-only.
 
 ## Run 51432469952 (a3572c0a)
 
-All three Docker legs passed their floors. Seven survivors weren't recorded
-above, and none is an equivalent. `compose_guard_resolve_mutation_test.go`
+All three Docker legs passed their floors. The two digit bounds in
+`groupHasLiveMemberIn` were still alive in this run, and the test named in the
+section above now kills both. Seven more survivors weren't recorded above, and
+none is an equivalent. `compose_guard_resolve_mutation_test.go`
 kills the five in `compose_guard.go` (`loadDir != stackAbs`, `*links > 40`,
 `g.real == g.projectDir` in `lstat`, and `g.real != g.projectDir` and the
 `filepath.Rel` `err != nil` in `checkOpenedFiles`).

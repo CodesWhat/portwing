@@ -117,11 +117,16 @@ func TestGroupHasLiveMemberInFindsAMemberPastTheFirstBatch(t *testing.T) {
 	}
 }
 
-// An entry named "0" passes the digit filter, so its process is counted.
-func TestGroupHasLiveMemberInReadsAnEntryNamedZero(t *testing.T) {
-	root := t.TempDir()
-	writeFakeProcStat(t, root, 0, "S", 100)
-	if live, known := groupHasLiveMemberIn(root, 100); !live || !known {
-		t.Fatalf("groupHasLiveMemberIn = %v, %v, want a live member", live, known)
+// The digit filter takes entries that start with 0 and with 9, so a process at
+// either end is counted.
+func TestGroupHasLiveMemberInReadsBothEndsOfTheDigitRange(t *testing.T) {
+	for _, pid := range []int{0, 9999999} {
+		t.Run(strconv.Itoa(pid), func(t *testing.T) {
+			root := t.TempDir()
+			writeFakeProcStat(t, root, pid, "S", 100)
+			if live, known := groupHasLiveMemberIn(root, 100); !live || !known {
+				t.Fatalf("groupHasLiveMemberIn = %v, %v, want a live member", live, known)
+			}
+		})
 	}
 }
