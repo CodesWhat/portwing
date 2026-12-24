@@ -253,7 +253,7 @@ export const roadmap: Milestone[] = [
       "Stack file updates are journaled under STATE_DIR, so the next start can recover an interrupted one",
       "A refused stack can still be stopped, inspected and removed by its Compose project labels, without removing volumes",
       "The proxy serves only the Docker-compatible API, and Portwing can detect a Podman socket when there is no Docker socket; Compose is untested on Podman",
-      "Drydock die events take their exit code from engine inspect, and a refused request is audited once, as denied",
+      "Drydock die events take their exit code from engine inspect, and the api_request audit record of a refused request now says denied",
     ],
   },
   {

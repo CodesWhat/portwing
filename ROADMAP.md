@@ -230,8 +230,8 @@ project labels, without removing volumes. `COMPOSE_VERSION_CHECK` checks the
 host's Compose on native installs. The proxy serves only the Docker-compatible
 API and refuses Podman's `/libpod` routes, and with `DOCKER_SOCKET` unset and no
 Docker socket Portwing can detect a Podman socket. Drydock `die` events take
-their exit code from engine inspect, and a refused request is audited once, as
-denied. These narrow what earlier releases accepted, so read the upgrade notes
+their exit code from engine inspect, and the `api_request` audit record of a
+refused request now says `denied`. These narrow what earlier releases accepted, so read the upgrade notes
 in [CHANGELOG.md](CHANGELOG.md).
 
 **Next.** Drydock v1.9.0-rc.3 (prerelease) and later send the request-timeout
