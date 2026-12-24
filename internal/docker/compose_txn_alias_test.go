@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -31,7 +32,7 @@ func TestJournalTempNamedAsAChangedFile(t *testing.T) {
 		ok      bool
 	}{
 		{"temps of their own", []stackChange{change("compose.yaml", s1, r1), env}, true},
-		{"the same file changed twice", []stackChange{change("compose.yaml", s1, ""), change("compose.yaml", s2, r2)}, true},
+		{"the same file changed twice", []stackChange{change("compose.yaml", s1, ""), change("compose.yaml", s2, r2)}, false},
 		{"files that differ only in case", []stackChange{change("a.yml", s1, r1), change("A.yml", s2, r2)}, true},
 		{"an upload named like a temp file", []stackChange{change(s1, s2, r2)}, true},
 		{"staged is its own file", []stackChange{change(s1, s1, r1), env}, false},
@@ -44,6 +45,13 @@ func TestJournalTempNamedAsAChangedFile(t *testing.T) {
 		{"staged differs only in directory normalization", []stackChange{change("e\u0301/"+s1, "", ""), change("\u00e9/x", "\u00e9/"+s1, "")}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Only the env file's removal stages nothing, so every other change
+			// stages something and the case is judged on what it names.
+			for i, c := range tc.changes {
+				if c.Staged == "" && c.Rel != ".env.drydock" {
+					tc.changes[i].Staged = filepath.Join(filepath.Dir(c.Rel), fmt.Sprintf(".portwing-%012x", 0xf0+i))
+				}
+			}
 			j := &txnJournal{Version: txnJournalVersion, Own: "app", Changes: numbered(tc.changes)}
 			if err := j.validate(); (err == nil) != tc.ok {
 				t.Fatalf("validate() = %v, want accepted %v", err, tc.ok)
@@ -79,11 +87,8 @@ func TestJournalsATransactionWritesAreValid(t *testing.T) {
 		checked++
 	}
 	var txn stackTxn
-	req := ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "new\n", "conf/a.yml": "a\n", "conf/A.yml": "A\n"}, EnvVars: map[string]string{"N": "1"}}
-	if err := cm.writeStackFilesTxn(req, &txn); err != nil {
-		t.Fatal(err)
-	}
-	if err := cm.removeEnvFileTxn(ComposeRequest{StackName: "app"}, &txn); err != nil {
+	req := ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "new\n", "conf/a.yml": "a\n", "conf/A.yml": "A\n"}, ClearEnvFile: true}
+	if err := cm.updateStackTxn(req, &txn); err != nil {
 		t.Fatal(err)
 	}
 	txn.rollback()

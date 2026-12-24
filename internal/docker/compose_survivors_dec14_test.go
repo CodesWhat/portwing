@@ -61,16 +61,17 @@ func TestPruneRetainedAtTheExactByteBudgetDoesNotWarn(t *testing.T) {
 // A recorded size of zero and permission bits up to 0777 are valid.
 func TestJournalValidateAcceptsTheLimitsOfRecordedSizesAndModes(t *testing.T) {
 	zero, mode := int64(0), uint32(0o777)
+	const staged = ".portwing-0000000000a1"
 	j := txnJournal{Version: txnJournalVersion, Own: "app", Dirs: []string{},
-		Changes: []stackChange{{Rel: "a", AppliedSize: &zero, BackupSize: &zero, AppliedMode: &mode}}}
+		Changes: []stackChange{{Rel: "a", Staged: staged, AppliedSize: &zero, BackupSize: &zero, AppliedMode: &mode}}}
 	if err := j.validate(); err != nil {
 		t.Fatalf("zero sizes and mode 0777: %v", err)
 	}
 	neg, over := int64(-1), uint32(0o1000)
 	for name, c := range map[string]stackChange{
-		"negative applied size": {Rel: "a", AppliedSize: &neg},
-		"negative backup size":  {Rel: "a", BackupSize: &neg},
-		"mode past the bits":    {Rel: "a", AppliedMode: &over},
+		"negative applied size": {Rel: "a", Staged: staged, AppliedSize: &neg},
+		"negative backup size":  {Rel: "a", Staged: staged, BackupSize: &neg},
+		"mode past the bits":    {Rel: "a", Staged: staged, AppliedMode: &over},
 	} {
 		bad := j
 		bad.Changes = []stackChange{c}

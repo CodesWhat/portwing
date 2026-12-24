@@ -133,9 +133,8 @@ func requireSameTxnTree(t *testing.T, got, want map[string]string) {
 	}
 }
 
-// applyJournalRequest replaces two files, creates a file in a new directory,
-// rewrites and then clears the env file: every kind of change the transaction
-// makes.
+// applyJournalRequest replaces two files, creates a file in a new directory and
+// clears the env file: every kind of change the transaction makes.
 func applyJournalRequest(cm *ComposeManager, txn *stackTxn) error {
 	req := ComposeRequest{
 		StackName: "app",
@@ -144,12 +143,9 @@ func applyJournalRequest(cm *ComposeManager, txn *stackTxn) error {
 			"conf/keep.txt": "new keep\n",
 			"a/b/c.conf":    "created\n",
 		},
-		EnvVars: map[string]string{"NEW": "1"},
+		ClearEnvFile: true,
 	}
-	if err := cm.writeStackFilesTxn(req, txn); err != nil {
-		return err
-	}
-	return cm.removeEnvFileTxn(ComposeRequest{StackName: "app"}, txn)
+	return cm.updateStackTxn(req, txn)
 }
 
 func opDirs(t *testing.T, state string) []string {
@@ -206,36 +202,20 @@ func TestStackTxnCrashAtEveryStepRecoversThePreviousRevision(t *testing.T) {
 		t.Fatalf("only %d steps reported", total)
 	}
 	applied := txnTreeSnapshot(t, stacks)
-	// The request applies in two phases that share one journal. From the end of
-	// the first phase every journaled file is at its applied state, except
-	// between the second phase's "armed" step and its rename, where the file
-	// it is about to change is still original. A crash while every file is
-	// applied rolls forward (whole-stack rule 2); a crash in a mix of original
-	// and applied files, or with everything original, restores the previous
-	// revision.
+	// A crash once every file is applied rolls forward (whole-stack rule 2);
+	// a crash in a mix of original and applied files, or with everything
+	// original, restores the previous revision.
 	probeStacks, probeState := journalFixture(t)
 	probe := crashAt(t, journalManager(probeStacks, probeState), -1)
-	phase1End, lastArmed, lastApplied := -1, -1, -1
+	lastApplied := -1
 	for i, s := range probe {
-		switch s {
-		case "journal":
-			if phase1End < 0 && i > 0 && lastApplied >= 0 {
-				phase1End = i - 1
-			}
-		case "armed":
-			lastArmed = i
-		case "applied":
+		if s == "applied" {
 			lastApplied = i
 		}
 	}
-	if phase1End < 0 {
-		t.Fatalf("no second phase in %v", probe)
+	if lastApplied < 0 {
+		t.Fatalf("nothing applied in %v", probe)
 	}
-	// What the stack holds once the first phase is applied: the env file is
-	// rewritten there and only removed by the second phase.
-	phase1Stacks, phase1State := journalFixture(t)
-	crashAt(t, journalManager(phase1Stacks, phase1State), phase1End)
-	phase1 := txnTreeSnapshot(t, phase1Stacks)
 
 	for n := range total {
 		t.Run(fmt.Sprintf("step %d", n), func(t *testing.T) {
@@ -252,12 +232,9 @@ func TestStackTxnCrashAtEveryStepRecoversThePreviousRevision(t *testing.T) {
 			// A fresh manager, as after a restart.
 			journalManager(stacks, state)
 			want := before
-			switch {
-			case n >= lastApplied:
+			if n >= lastApplied {
 				// Every file was applied: the recovery keeps the new revision.
 				want = applied
-			case n >= phase1End && n < lastArmed:
-				want = phase1
 			}
 			requireSameTxnTree(t, txnTreeSnapshot(t, stacks), want)
 			if left := opDirs(t, state); len(left) != 0 {
@@ -420,7 +397,7 @@ func TestRecoverComposeTxnsHandlesUnusableOpDirs(t *testing.T) {
 	noJournal := mk("0000000000000001", "")
 	garbage := mk("0000000000000002", "{not json")
 	future := mk("0000000000000003", `{"version":99}`)
-	escape := mk("0000000000000004", fmt.Sprintf(`{"version":2,"stacksDir":%q,"own":"app","state":"applying","backed":1,"ownId":{"dev":1,"ino":1},"changes":[{"rel":"compose.yaml","backup":"../../x","restore":".portwing-r0000000000a1"}],"dirs":[]}`, abs))
+	escape := mk("0000000000000004", fmt.Sprintf(`{"version":2,"stacksDir":%q,"own":"app","state":"applying","backed":1,"ownId":{"dev":1,"ino":1},"changes":[{"rel":"compose.yaml","backup":"../../x","staged":".portwing-0000000000a1","restore":".portwing-r0000000000a1"}],"dirs":[]}`, abs))
 	unknown := mk("0000000000000005", fmt.Sprintf(`{"version":2,"stacksDir":%q,"own":"app","state":"weird","changes":[],"dirs":[]}`, abs))
 	// A directory that isn't an operation directory is never entered: the name
 	// is the only thing that says a directory is the journal's own.

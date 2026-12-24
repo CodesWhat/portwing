@@ -117,8 +117,8 @@ func TestStackTxnSyncsFilesAndDirectoriesBeforeTheCommitMarker(t *testing.T) {
 			stagedSyncs++
 		}
 	}
-	if stagedSyncs < 4 {
-		t.Fatalf("%d staged files synced before the first rename, want 4:\n%s", stagedSyncs, strings.Join(*log, "\n"))
+	if stagedSyncs < 3 {
+		t.Fatalf("%d staged files synced before the first rename, want 3:\n%s", stagedSyncs, strings.Join(*log, "\n"))
 	}
 
 	lastApplied := lastIndexOfEvent(*log, isStep("applied"))
@@ -167,8 +167,8 @@ func TestStackTxnRollbackSyncsBeforeItDropsTheBackups(t *testing.T) {
 			dirSyncs++
 		}
 	}
-	if restoreSyncs != 4 || dirSyncs == 0 {
-		t.Fatalf("restore temp syncs = %d (want 4), conf syncs = %d before the backups were dropped:\n%s", restoreSyncs, dirSyncs, strings.Join(*log, "\n"))
+	if restoreSyncs != 3 || dirSyncs == 0 {
+		t.Fatalf("restore temp syncs = %d (want 3), conf syncs = %d before the backups were dropped:\n%s", restoreSyncs, dirSyncs, strings.Join(*log, "\n"))
 	}
 	requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
 }

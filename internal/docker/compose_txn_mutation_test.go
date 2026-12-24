@@ -4,8 +4,10 @@ package docker
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -51,7 +53,8 @@ func TestJournalValidateEntryCountBounds(t *testing.T) {
 	journal := func(changes, dirs int) *txnJournal {
 		j := &txnJournal{Version: txnJournalVersion, Own: "app"}
 		for range changes {
-			j.Changes = append(j.Changes, stackChange{Rel: "f"})
+			n := len(j.Changes)
+			j.Changes = append(j.Changes, stackChange{Rel: "f" + strconv.Itoa(n), Staged: fmt.Sprintf(".portwing-%012x", n)})
 		}
 		for range dirs {
 			j.Dirs = append(j.Dirs, "d")

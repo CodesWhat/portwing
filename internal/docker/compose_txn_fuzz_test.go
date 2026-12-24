@@ -263,32 +263,28 @@ func txnFuzzBackups(journal []byte, j txnJournal) map[string]string {
 }
 
 // txnFuzzMayDiscard reports whether recovery may give up the backup of change
-// n: the journal names it, and either the update was committed, the change was
-// never armed, an earlier change already holds the file's original, or the
-// update stands, every armed file being as the update left it.
+// n: the journal names it, and either the update was committed or it stands,
+// every change armed and every file as the update left it. Otherwise the file is
+// restored or untouched, and so still in the stack.
 func txnFuzzMayDiscard(stacks string, j txnJournal, n int) bool {
 	if n >= len(j.Changes) || j.Changes[n].Backup != backupName(n) {
 		return false
 	}
-	if j.State == txnCommitted || n >= j.Backed {
+	if j.State == txnCommitted {
 		return true
 	}
-	for _, c := range j.Changes[:n] {
-		if c.Rel == j.Changes[n].Rel {
-			return true
-		}
-	}
-	if j.State != txnApplying {
+	if j.State != txnApplying || j.Backed != len(j.Changes) {
 		return false
 	}
 	last := map[string]stackChange{}
-	for _, c := range j.Changes[:j.Backed] {
+	for _, c := range j.Changes {
 		last[c.Rel] = c
 	}
 	for rel, c := range last {
 		data, err := os.ReadFile(filepath.Join(stacks, j.Own, rel))
 		if c.Staged == "" {
-			if !errors.Is(err, fs.ErrNotExist) {
+			// Only clear-env removes a file, so only that one stands as gone.
+			if rel != ".env.drydock" || !errors.Is(err, fs.ErrNotExist) {
 				return false
 			}
 			continue

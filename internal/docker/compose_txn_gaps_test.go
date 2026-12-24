@@ -114,7 +114,7 @@ func TestDirIDOfNeedsAStatT(t *testing.T) {
 }
 
 func TestJournalValidateRefusesACountOutOfRangeAndTooManyEntries(t *testing.T) {
-	good := txnJournal{Version: txnJournalVersion, Own: "app", Changes: []stackChange{{Rel: "a"}, {Rel: "b"}}, Dirs: []string{}}
+	good := txnJournal{Version: txnJournalVersion, Own: "app", Changes: []stackChange{{Rel: "a", Staged: ".portwing-0000000000a1"}, {Rel: "b", Staged: ".portwing-0000000000b2"}}, Dirs: []string{}}
 	if err := good.validate(); err != nil {
 		t.Fatalf("baseline journal: %v", err)
 	}

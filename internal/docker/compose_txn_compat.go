@@ -14,8 +14,6 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
-
-	applog "github.com/codeswhat/portwing/internal/log"
 )
 
 // Downgrade from v1.11. A v1.11 agent never destroys a stack file by name: it
@@ -157,7 +155,7 @@ func putBackStranded(pin *os.File, opDir string, j *txnJournal) bool {
 	for _, dirRel := range dirs {
 		names, err := listDisplacedNames(pin, opID, dirRel)
 		if err != nil {
-			slog.Error("listing displaced compose stack files failed, the journal stays pending", "stack", boundLog(j.Own, logNameBytes), "error", applog.Sanitize(err.Error()))
+			slog.Error("listing displaced compose stack files failed, the journal stays pending", "stack", boundLog(j.Own, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 			return false
 		}
 		// Of the copies of one file's name, the newest moved the live entry.
@@ -180,7 +178,7 @@ func putBackStranded(pin *os.File, opDir string, j *txnJournal) bool {
 			}
 			gone, err := restoreTempAbsent(pin, c)
 			if err != nil {
-				slog.Error("checking a compose restore temp file failed, the journal stays pending", "file", boundLog(c.Rel, logNameBytes), "error", applog.Sanitize(err.Error()))
+				slog.Error("checking a compose restore temp file failed, the journal stays pending", "file", boundLog(c.Rel, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 				ok = false
 				continue
 			}
@@ -199,7 +197,7 @@ func putBackStranded(pin *os.File, opDir string, j *txnJournal) bool {
 func putBackIfAbsent(pin *os.File, dirRel, aside, name string) bool {
 	ref, err := walkDir(pin, dirRel, false)
 	if err != nil {
-		slog.Error("reaching a displaced compose stack file failed, the journal stays pending", "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "error", applog.Sanitize(err.Error()))
+		slog.Error("reaching a displaced compose stack file failed, the journal stays pending", "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 		return false
 	}
 	defer ref.close()
@@ -209,11 +207,11 @@ func putBackIfAbsent(pin *os.File, dirRel, aside, name string) bool {
 		return true
 	}
 	if !errors.Is(err, unix.ENOENT) {
-		slog.Error("checking a compose stack file failed, the journal stays pending", "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "error", applog.Sanitize(err.Error()))
+		slog.Error("checking a compose stack file failed, the journal stays pending", "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 		return false
 	}
 	if err := putBackDisplaced(ref, aside, name); err != nil {
-		slog.Error("putting a displaced compose stack file back failed, the journal stays pending", "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "error", applog.Sanitize(err.Error()))
+		slog.Error("putting a displaced compose stack file back failed, the journal stays pending", "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 		return false
 	}
 	slog.Warn("a compose stack file a newer agent had moved aside was put back before the interrupted update was undone", "file", boundLog(filepath.Join(dirRel, name), logNameBytes))
