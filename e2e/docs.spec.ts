@@ -204,7 +204,9 @@ test("a page's HTML holds no page URLs of other versions", async ({ request }) =
     ["/docs/installation", undefined],
     [`/docs/${archives[0]}/installation`, archives[0]],
   ]) {
-    const html = await (await request.get(path as string)).text();
+    const response = await request.get(path as string);
+    expect(response.status()).toBe(200);
+    const html = await response.text();
     for (const version of archives.filter((version: string) => version !== own)) {
       expect(html).not.toMatch(new RegExp(`/${version.replace(".", "\\.")}/[a-z]`));
     }
