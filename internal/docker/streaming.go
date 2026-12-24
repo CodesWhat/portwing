@@ -4,6 +4,7 @@ package docker
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -22,17 +23,7 @@ func IsStreamingRequest(method, path string) bool {
 func (r Route) IsStreaming(method string) bool {
 	stats, push := r.streamingFamily()
 	if stats {
-		if method != http.MethodGet {
-			return false
-		}
-		values := r.values()
-		if _, present := values["stream"]; present {
-			switch strings.ToLower(strings.TrimSpace(values.Get("stream"))) {
-			case "", "0", "no", "false", "none":
-				return false
-			}
-		}
-		return true
+		return method == http.MethodGet && statsStreamRequested(r.Query)
 	}
 	if push {
 		return method == http.MethodPost
@@ -40,7 +31,79 @@ func (r Route) IsStreaming(method string) bool {
 	if r.Is("containers", "archive") {
 		return method == http.MethodGet
 	}
+	// Podman's Docker-compatible top streams when asked to; Docker's has no
+	// stream parameter. It is GET only, and not a stream by its path alone.
+	if r.Is("containers", "top") {
+		return method == http.MethodGet && topStreamRequested(r.Query)
+	}
 	return r.streamsByPath()
+}
+
+// maxQueryPairs is the most pairs url.ParseQuery accepts by default. Past it a
+// daemon reads no parameters at all.
+const maxQueryPairs = 10000
+
+// statsStreamRequested reports whether a container stats query could ask the
+// daemon to stream, which both engines do by default. It is a single read only
+// when an exact "stream" key is present, because Docker ignores "Stream", and
+// every value under a key that Podman reads as stream is false.
+func statsStreamRequested(query string) bool {
+	exact, truthy := streamParams(query)
+	return !exact || truthy || strings.Count(query, "&") >= maxQueryPairs
+}
+
+// topStreamRequested reports whether a container top query could ask Podman to
+// stream. The default is false.
+func topStreamRequested(query string) bool {
+	_, truthy := streamParams(query)
+	return truthy
+}
+
+// streamParams walks a raw query the way url.ParseQuery splits it, dropping the
+// pairs it drops, without building a url.Values. exact is whether a "stream" key
+// is present. truthy is whether any key that equals "stream" without regard to
+// case, as Podman matches it, has a value that reads as true. Any such pair
+// counts, since which of several differently cased keys wins is not fixed.
+func streamParams(query string) (exact, truthy bool) {
+	for query != "" {
+		var pair string
+		pair, query, _ = strings.Cut(query, "&")
+		if strings.Contains(pair, ";") {
+			continue
+		}
+		key, value, _ := strings.Cut(pair, "=")
+		key, err := url.QueryUnescape(key)
+		if err != nil || !strings.EqualFold(key, "stream") {
+			continue
+		}
+		value, err = url.QueryUnescape(value)
+		if err != nil {
+			continue
+		}
+		exact = exact || key == "stream"
+		truthy = truthy || !falseValue(value)
+	}
+	return exact, truthy
+}
+
+// falseValue reports whether a boolean query value reads as false, to Docker's
+// BoolValue and to the converter Podman's compatible API uses for it: empty, 0,
+// no, false or none, in any case and with surrounding space. The length check
+// keeps a non-ASCII rune that only folds to one of these letters from matching.
+func falseValue(v string) bool {
+	switch v = strings.TrimSpace(v); len(v) {
+	case 0:
+		return true
+	case 1:
+		return v == "0"
+	case 2:
+		return strings.EqualFold(v, "no")
+	case 4:
+		return strings.EqualFold(v, "none")
+	case 5:
+		return strings.EqualFold(v, "false")
+	}
+	return false
 }
 
 // IsStreamingPath returns true if the path corresponds to a Docker API
