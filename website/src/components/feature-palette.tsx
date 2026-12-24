@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { type FeatureCategory, features } from "@/app/data/features";
 import { Ic } from "@/components/icons";
+import { inlineCode } from "@/lib/inline-code";
 
 const GROUPS: { id: FeatureCategory; label: string; tone: string }[] = [
   { id: "security", label: "Security", tone: "t-danger" },
@@ -12,15 +13,16 @@ const GROUPS: { id: FeatureCategory; label: string; tone: string }[] = [
   { id: "operations", label: "Operations", tone: "t-warning" },
 ];
 
-const searchText = (feature: (typeof features)[number]) =>
-  `${feature.title} ${feature.description} ${feature.category}`.toLowerCase();
+// Backticks mark code spans, so neither side of a search has to include them.
+const plain = (text: string) => text.replaceAll("`", "").toLowerCase();
 
-/** Searchable capability list. Filters as you type; arrow keys move the highlight. */
+const searchText = (feature: (typeof features)[number]) =>
+  plain(`${feature.title} ${feature.description} ${feature.category}`);
+
+/** Searchable capability list. Filters as you type. */
 export function FeaturePalette() {
   const [query, setQuery] = useState("");
-  const [sel, setSel] = useState(-1);
   const input = useRef<HTMLInputElement>(null);
-  const list = useRef<HTMLUListElement>(null);
 
   // Cmd/Ctrl+K focuses the search, unless the user is already typing in some other field.
   useEffect(() => {
@@ -38,26 +40,12 @@ export function FeaturePalette() {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  const needle = query.trim().toLowerCase();
+  const needle = plain(query.trim());
   const visible = features.filter((feature) => !needle || searchText(feature).includes(needle));
 
-  const move = (next: number) => {
-    setSel(next);
-    list.current
-      ?.querySelectorAll("li.it:not([hidden])")
-      [next]?.scrollIntoView({ block: "nearest" });
-  };
-
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      move(Math.min(visible.length - 1, sel + 1));
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      move(Math.max(0, sel - 1));
-    } else if (event.key === "Escape") {
+    if (event.key === "Escape") {
       setQuery("");
-      setSel(-1);
       input.current?.blur();
     }
   };
@@ -74,17 +62,15 @@ export function FeaturePalette() {
           aria-label="Search capabilities"
           autoComplete="off"
           value={query}
-          onChange={(event) => {
-            setQuery(event.target.value);
-            setSel(-1);
-          }}
+          onChange={(event) => setQuery(event.target.value)}
           onKeyDown={onKeyDown}
         />
         <span aria-hidden="true">
           <kbd>⌘K</kbd>
         </span>
       </div>
-      <ul id="plist" aria-label="Capabilities" ref={list}>
+      {/* The list scrolls inside its box, so it takes focus for keyboard scrolling. */}
+      <ul id="plist" aria-label="Capabilities" tabIndex={0}>
         {GROUPS.map((group) => {
           const items = features.filter((feature) => feature.category === group.id);
           const shown = items.filter((feature) => visible.includes(feature));
@@ -99,13 +85,8 @@ export function FeaturePalette() {
             </li>,
             ...items.map((feature) => {
               const hidden = !visible.includes(feature);
-              const selected = !hidden && visible[sel] === feature;
               return (
-                <li
-                  key={feature.title}
-                  className={`it ${group.tone}${selected ? " sel" : ""}`}
-                  hidden={hidden}
-                >
+                <li key={feature.title} className={`it ${group.tone}`} hidden={hidden}>
                   <span className="tn">
                     <Ic name={feature.icon} />
                   </span>
@@ -114,7 +95,7 @@ export function FeaturePalette() {
                       <b>{feature.title}</b>
                       <span className={`chip ${group.tone}`}>{group.id}</span>
                     </span>
-                    <span className="d">{feature.description}</span>
+                    <span className="d">{inlineCode(feature.description)}</span>
                   </span>
                 </li>
               );
@@ -124,7 +105,17 @@ export function FeaturePalette() {
       </ul>
       {visible.length === 0 ? (
         <div className="empty" id="pempty">
-          No capabilities match "{query}"
+          <p>No capabilities match "{query}"</p>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              setQuery("");
+              input.current?.focus();
+            }}
+          >
+            Clear search
+          </button>
         </div>
       ) : null}
       <div className="pal-f">
@@ -132,7 +123,7 @@ export function FeaturePalette() {
           {visible.length} of {features.length} capabilities
         </span>
         <span aria-hidden="true">
-          <kbd>↑↓</kbd> navigate &nbsp; <kbd>esc</kbd> close
+          <kbd>esc</kbd> clear
         </span>
       </div>
     </div>
