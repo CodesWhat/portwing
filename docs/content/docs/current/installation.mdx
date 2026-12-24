@@ -231,6 +231,15 @@ socket, add a systemd drop-in with `User=`, `Group=`, and `DOCKER_SOCKET`
 appropriate for that host. Do not assume that membership in the `docker` group
 is a meaningful privilege boundary.
 
+The packaged unit is written for Docker. It has `Requires=docker.service`, which
+a drop-in can't remove, and `ProtectHome=true`, which hides `/run/user`. On a
+Podman host, copy `/usr/lib/systemd/system/portwing.service` to
+`/etc/systemd/system/` and replace `docker.service` with `podman.socket`. For a
+rootless socket, also set `User=` to the user that owns it and
+`ProtectHome=read-only`; that user needs to be able to read your credential
+files and write `/data/stacks`. These edits haven't been tested on a Podman
+host. See [Configuration > Podman](/configuration#podman).
+
 ### Compose on native installs
 
 At startup, and again for each compose operation, the agent finds the host's

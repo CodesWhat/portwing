@@ -332,8 +332,7 @@ func TestLoadRefusesRelativeDockerSocketWithoutAWorkingDirectory(t *testing.T) {
 
 // TestDetectDockerSocketFindsExistingSocket verifies the "socket found" branch of
 // detectDockerSocket. We create a HOME-derived socket file and only assert the exact
-// path when the fixed system sockets (/var/run/docker.sock, /run/docker.sock) are
-// absent — otherwise any found path is acceptable.
+// path with the host's sockets hidden behind injected seams.
 func TestDetectDockerSocketFindsExistingSocket(t *testing.T) {
 	dir := t.TempDir()
 
@@ -342,28 +341,23 @@ func TestDetectDockerSocketFindsExistingSocket(t *testing.T) {
 	if err := os.MkdirAll(sockDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	sockPath := filepath.Join(sockDir, "docker.sock")
+	// Same construction as dockerSocketCandidates (forward slashes).
+	sockPath := dir + "/.orbstack/run/docker.sock"
 	if err := os.WriteFile(sockPath, []byte{}, 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	t.Setenv("HOME", dir)
-	got := detectDockerSocket()
-
-	// If a system-level Docker socket exists on the test host (e.g. OrbStack or
-	// Docker Desktop), detectDockerSocket will return it because it appears before
-	// HOME-derived paths in the candidate list. That's correct behaviour — just
-	// assert we got a non-empty, non-default result to confirm the "found" branch ran.
-	if got == "" {
-		t.Error("detectDockerSocket returned empty string")
+	// Only files under the temp HOME exist, and nothing connects or is a
+	// trusted Podman socket, so the host's real sockets can't interfere.
+	exists := func(p string) bool {
+		_, err := os.Stat(p)
+		return err == nil && strings.HasPrefix(p, dir)
 	}
-	// When no system socket is present, the HOME-derived orbstack path must win.
-	if _, err := os.Stat("/var/run/docker.sock"); os.IsNotExist(err) {
-		if _, err2 := os.Stat("/run/docker.sock"); os.IsNotExist(err2) {
-			if got != sockPath {
-				t.Errorf("detectDockerSocket: got %q want %q (no system socket present)", got, sockPath)
-			}
-		}
+	noDial := func(string) bool { return false }
+	noLstat := func(string) (fileOwnership, bool) { return fileOwnership{}, false }
+	got := detectDockerSocketWith(dir, "", 1000, noLstat, exists, noDial)
+	if got != sockPath {
+		t.Errorf("detectDockerSocketWith: got %q want %q", got, sockPath)
 	}
 }
 

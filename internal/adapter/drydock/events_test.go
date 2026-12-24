@@ -43,6 +43,18 @@ func TestContainerEventFromDocker(t *testing.T) {
 			want:   protocol.DDContainerEventMessage{ContainerID: "abc", Name: "web", Action: "die", ExitCode: intPtr(137), Time: 1700000000123},
 		},
 		{
+			name:   "podman die carries containerExitCode",
+			event:  containerEvent("die", "abc", map[string]string{"name": "web", "containerExitCode": "137"}),
+			wantOK: true,
+			want:   protocol.DDContainerEventMessage{ContainerID: "abc", Name: "web", Action: "die", ExitCode: intPtr(137), Time: 1700000000123},
+		},
+		{
+			name:   "die prefers exitCode over containerExitCode",
+			event:  containerEvent("die", "abc", map[string]string{"name": "web", "exitCode": "1", "containerExitCode": "137"}),
+			wantOK: true,
+			want:   protocol.DDContainerEventMessage{ContainerID: "abc", Name: "web", Action: "die", ExitCode: intPtr(1), Time: 1700000000123},
+		},
+		{
 			name:   "die with restarting true passes through unchanged",
 			event:  containerEvent("die", "abc", map[string]string{"name": "web", "exitCode": "1", "restarting": "true"}),
 			wantOK: true,
