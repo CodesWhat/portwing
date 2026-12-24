@@ -384,7 +384,7 @@ func TestRecoverComposeTxnsHandlesUnusableOpDirs(t *testing.T) {
 			t.Fatal(err)
 		}
 		if journal != "" {
-			if err := os.WriteFile(filepath.Join(dir, txnJournalName), []byte(journal), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, txnJournalName), sealJournal([]byte(journal)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -3,7 +3,9 @@
 package edge
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -32,6 +34,8 @@ func TestNewClientRecoversComposeTransactionsFromTheStateDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The journal ends with its checksum line.
+	data = fmt.Appendf(data, "\nsha256:%x\n", sha256.Sum256(data))
 	if err := os.WriteFile(filepath.Join(op, "journal.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}

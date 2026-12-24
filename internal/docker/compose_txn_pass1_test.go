@@ -84,10 +84,7 @@ func readTxnJournal(t *testing.T, state string) (string, txnJournal) {
 		t.Fatalf("op dirs = %v, want one", names)
 	}
 	dir := filepath.Join(state, composeTxnDirName, names[0])
-	data, err := os.ReadFile(filepath.Join(dir, txnJournalName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := readSealed(t, filepath.Join(dir, txnJournalName))
 	var j txnJournal
 	if err := json.Unmarshal(data, &j); err != nil {
 		t.Fatal(err)

@@ -54,7 +54,9 @@ func TestJournalHoldsTheEffectiveModeBeforeTheFirstRename(t *testing.T) {
 			return
 		}
 		var j txnJournal
-		if err := json.Unmarshal(data, &j); err != nil {
+		if body, err := openJournal(data); err != nil {
+			t.Error(err)
+		} else if err := json.Unmarshal(body, &j); err != nil {
 			t.Error(err)
 		}
 		seen = j.Changes

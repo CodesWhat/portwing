@@ -69,7 +69,7 @@ func TestRecoverRestoresTheRecordedModeWhenItHasNoReadBit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, data := range map[string]string{
-		filepath.Join(opDir, txnJournalName): string(journal),
+		filepath.Join(opDir, txnJournalName): string(sealJournal(journal)),
 		filepath.Join(opDir, backupName(0)):  oldText,
 		filepath.Join(app, "compose.yaml"):   newText,
 	} {
