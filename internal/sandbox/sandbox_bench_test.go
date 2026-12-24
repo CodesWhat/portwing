@@ -25,7 +25,8 @@ func benchPolicy() Policy {
 
 // BenchmarkPolicyValidate is the path and descriptor check every policy gets
 // before the launcher restricts itself. The Landlock calls themselves
-// (restrictThread) are Linux-only and are timed by the CI Integration job.
+// (restrictThread) are Linux-only. Only BenchmarkComposeExecSpawn in cmd/portwing
+// covers them, as part of a whole launcher run.
 func BenchmarkPolicyValidate(b *testing.B) {
 	pol := benchPolicy()
 	b.ReportAllocs()

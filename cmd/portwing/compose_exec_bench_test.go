@@ -143,7 +143,7 @@ func BenchmarkComposeLoad(b *testing.B) {
 // 5. Where Landlock is available this is the whole confined run of a shell that
 // does nothing. Elsewhere the launcher reports that it is unavailable and
 // exits, so it is process start, runtime init, policy decode and the report.
-// The two aren't comparable with each other.
+// The two aren't comparable, so the sub-benchmark's name says which one ran.
 func BenchmarkComposeExecSpawn(b *testing.B) {
 	dir := b.TempDir()
 	bin := filepath.Join(dir, "portwing")
@@ -163,42 +163,48 @@ func BenchmarkComposeExecSpawn(b *testing.B) {
 	}
 	b.Cleanup(func() { _ = stack.Close() })
 	_, confined := sandbox.Probe()
-	b.ReportAllocs()
-	for b.Loop() {
-		pr, pw, err := os.Pipe()
-		if err != nil {
-			b.Fatal(err)
-		}
-		sr, sw, err := os.Pipe()
-		if err != nil {
-			b.Fatal(err)
-		}
-		// The policy is far smaller than the pipe buffer.
-		if _, err := pw.Write(data); err != nil {
-			b.Fatal(err)
-		}
-		if err := pw.Close(); err != nil {
-			b.Fatal(err)
-		}
-		var stderr bytes.Buffer
-		cmd := exec.Command(bin, "compose-exec", "--", "/bin/sh", "-c", "true")
-		cmd.ExtraFiles = []*os.File{pr, stack, sw}
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
-		cmd.Stderr = &stderr
-		runErr := cmd.Run()
-		_ = sw.Close()
-		status, err := io.ReadAll(sr)
-		if err != nil {
-			b.Fatal(err)
-		}
-		_ = pr.Close()
-		_ = sr.Close()
-		if confined {
-			if runErr != nil || string(status) != sandbox.ExecMarker {
-				b.Fatalf("confined run: %v, status %q, stderr %s", runErr, status, stderr.String())
-			}
-		} else if cmd.ProcessState.ExitCode() != 1 || !bytes.Contains(status, []byte("landlock is unavailable")) {
-			b.Fatalf("unconfined host: %v, status %q, stderr %s", runErr, status, stderr.String())
-		}
+	name := "unavailable"
+	if confined {
+		name = "confined"
 	}
+	b.Run(name, func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			pr, pw, err := os.Pipe()
+			if err != nil {
+				b.Fatal(err)
+			}
+			sr, sw, err := os.Pipe()
+			if err != nil {
+				b.Fatal(err)
+			}
+			// The policy is far smaller than the pipe buffer.
+			if _, err := pw.Write(data); err != nil {
+				b.Fatal(err)
+			}
+			if err := pw.Close(); err != nil {
+				b.Fatal(err)
+			}
+			var stderr bytes.Buffer
+			cmd := exec.Command(bin, "compose-exec", "--", "/bin/sh", "-c", "true")
+			cmd.ExtraFiles = []*os.File{pr, stack, sw}
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+			cmd.Stderr = &stderr
+			runErr := cmd.Run()
+			_ = sw.Close()
+			status, err := io.ReadAll(sr)
+			if err != nil {
+				b.Fatal(err)
+			}
+			_ = pr.Close()
+			_ = sr.Close()
+			if confined {
+				if runErr != nil || string(status) != sandbox.ExecMarker {
+					b.Fatalf("confined run: %v, status %q, stderr %s", runErr, status, stderr.String())
+				}
+			} else if cmd.ProcessState.ExitCode() != 1 || !bytes.Contains(status, []byte("landlock is unavailable")) {
+				b.Fatalf("unconfined host: %v, status %q, stderr %s", runErr, status, stderr.String())
+			}
+		}
+	})
 }

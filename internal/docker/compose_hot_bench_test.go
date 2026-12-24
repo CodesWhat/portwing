@@ -50,14 +50,15 @@ func BenchmarkComposeHotAcquireStack(b *testing.B) {
 
 func BenchmarkComposeHotLocalCacheEntry(b *testing.B) {
 	for _, c := range []struct {
+		name  string
 		entry string
 		local bool
 	}{
-		{"type=registry,ref=example.com/app:cache", false},
-		{"type=local,dest=/tmp/cache,mode=max", true},
-		{"type=gha", false},
+		{"registry", "type=registry,ref=example.com/app:cache", false},
+		{"local_dest", "type=local,dest=/tmp/cache,mode=max", true},
+		{"gha", "type=gha", false},
 	} {
-		b.Run(c.entry, func(b *testing.B) {
+		b.Run(c.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				if localCacheEntry(c.entry, "dest") != c.local {

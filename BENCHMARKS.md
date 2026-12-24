@@ -31,9 +31,10 @@ they measure different failure modes:
 - **The Compose benchmarks** (`compose_*_bench_test.go` in `internal/docker`
   and `cmd/portwing`, plus `internal/sandbox`) time the input guard, the
   sandbox launcher and the update journal. The monthly lane runs a default set
-  with disk syncs turned off. The slow variants only run with
-  `PORTWING_BENCH_FULL=1`, because the full set takes over an hour and real
-  disk sync times are too noisy to gate. They aren't in the table below yet.
+  with disk syncs turned off and temp files in memory. The slow variants only
+  run with `PORTWING_BENCH_FULL=1`, because the full set takes over an hour and
+  real disk sync times are too noisy to gate. They aren't in the table below
+  yet.
 - **The `benchmarks/` directory** (`benchmarks/cmd/loadgen`,
   `benchmarks/cmd/mockdocker`) is a different tool: an HTTP load generator and
   a mock Docker daemon, both built and driven by `scripts/soak.sh`. That's
