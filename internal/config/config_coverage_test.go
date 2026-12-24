@@ -265,6 +265,71 @@ func TestIsEdgeModeReturnsTrueWithPrivateKeyFile(t *testing.T) {
 // detectDockerSocket
 // ---------------------------------------------------------------------------
 
+// A relative DOCKER_SOCKET, or one found under a relative HOME, is resolved
+// against the working directory once, so every user of it agrees.
+func TestLoadDockerSocketMadeAbsolute(t *testing.T) {
+	t.Chdir(t.TempDir())
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	setEnv(t, "DOCKER_SOCKET", "run/docker.sock")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := filepath.Join(wd, "run/docker.sock"); cfg.DockerSocket != want {
+		t.Errorf("DockerSocket: got %q want %q", cfg.DockerSocket, want)
+	}
+}
+
+// "link/.." is the parent of link's target, not of link.
+func TestLoadDockerSocketKeepsSymlinkParent(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.MkdirAll("real/child", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("real/d.sock", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real/child", "link"); err != nil {
+		t.Fatal(err)
+	}
+	setEnv(t, "DOCKER_SOCKET", "link/../d.sock")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.Stat("real/d.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	got, err := os.Stat(cfg.DockerSocket)
+	if err != nil || !os.SameFile(got, want) {
+		t.Errorf("DockerSocket %q doesn't name real/d.sock (%v)", cfg.DockerSocket, err)
+	}
+}
+
+func TestLoadRefusesRelativeDockerSocketWithoutAWorkingDirectory(t *testing.T) {
+	gone := filepath.Join(t.TempDir(), "gone")
+	if err := os.Mkdir(gone, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(gone)
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Getwd(); err == nil {
+		t.Skip("this system still names a removed working directory")
+	}
+	setEnv(t, "DOCKER_SOCKET", "d.sock")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "resolving DOCKER_SOCKET") {
+		t.Fatalf("err = %v, want one about DOCKER_SOCKET", err)
+	}
+}
+
 // TestDetectDockerSocketFindsExistingSocket verifies the "socket found" branch of
 // detectDockerSocket. We create a HOME-derived socket file and only assert the exact
 // path when the fixed system sockets (/var/run/docker.sock, /run/docker.sock) are

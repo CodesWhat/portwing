@@ -330,11 +330,12 @@ func validateLoadPlan(p *ComposeLoadPlan, stackAbs, root, name string, nameFaile
 // loadSandboxPolicy is the confinement of the loader: execute on the agent's
 // own executable and the loader files it needs (matched to the executable's ELF
 // class and machine, see loaderFiles), read on the stack directory (the
-// inherited descriptor) and /dev/null. It has no write grant and no socket. Env
-// files the guard accepts are inside the stack, so they are covered by the
-// stack grant; the ones it refuses are refused before anything opens them. It
-// refuses, wrapping errStackControlled, when the agent's executable is under
-// STACKS_DIR, as written or resolved: a stack could have replaced it.
+// inherited descriptor), /dev/null and, for a dynamic executable, the dynamic
+// loader's config files. It has no write grant and no socket. Env files the
+// guard accepts are inside the stack, so they are covered by the stack grant;
+// the ones it refuses are refused before anything opens them. It refuses,
+// wrapping errStackControlled, when the agent's executable is under STACKS_DIR,
+// as written or resolved: a stack could have replaced it.
 func (cm *ComposeManager) loadSandboxPolicy(stackFD int) (sandbox.Policy, error) {
 	self := cm.sandbox.self
 	bins := []string{self}

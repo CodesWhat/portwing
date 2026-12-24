@@ -478,7 +478,13 @@ while read -r _ pkg fuzzer; do
 	if grep -Eq '^package main([[:space:]]|$)' "${file}"; then
 		fail "${build_script}: ${fuzzer} is in package main, which go-118-fuzz-build cannot import"
 	fi
-	if grep -Eq '(^|[^[:alnum:]_])[tf]\.Context\(\)' "${file}"; then
+	# Every name the file declares as a *testing.T or *testing.F, plus t and f.
+	receivers="$({
+		printf 't\nf\n'
+		grep -oE '([[:alpha:]_][[:alnum:]_]*, *)*[[:alpha:]_][[:alnum:]_]* +\*testing\.[TF]([^[:alnum:]_]|$)' "${file}" |
+			sed -E 's/ +\*testing\..*$//' | tr -d ' ' | tr ',' '\n' || true
+	} | sort -u | paste -sd '|' -)"
+	if grep -Eq "(^|[^[:alnum:]_])(${receivers})\.Context\(\)" "${file}"; then
 		fail "${build_script}: ${fuzzer} calls Context(), which the go-118-fuzz-build shim does not have"
 	fi
 done < <(grep -E '^build_fuzzer [^ ]+ Fuzz' "${build_script}")
