@@ -79,7 +79,9 @@ func TestJournalsATransactionWritesAreValid(t *testing.T) {
 			return
 		}
 		var j txnJournal
-		if err := json.Unmarshal(data, &j); err != nil {
+		if body, err := openJournal(data); err != nil {
+			t.Errorf("journal at %s: %v", step, err)
+		} else if err := json.Unmarshal(body, &j); err != nil {
 			t.Errorf("journal at %s: %v", step, err)
 		} else if err := j.validate(); err != nil {
 			t.Errorf("journal at %s: %v\n%s", step, err, data)
@@ -138,7 +140,7 @@ func TestRecoveryKeepsTheFileATempNameAliases(t *testing.T) {
 			for path, content := range map[string][]byte{
 				filepath.Join(app, tc.rel):           []byte(newText),
 				filepath.Join(opDir, backupName(0)):  []byte(oldText),
-				filepath.Join(opDir, txnJournalName): journal,
+				filepath.Join(opDir, txnJournalName): sealJournal(journal),
 			} {
 				if err := os.WriteFile(path, content, 0o600); err != nil {
 					t.Fatal(err)

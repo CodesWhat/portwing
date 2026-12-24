@@ -357,14 +357,19 @@ func txnCloneLeftovers(b *testing.B, r *txnBenchRig, template string, n int, sta
 			b.Fatal(err)
 		}
 		if e.Name() == txnJournalName && state != "" {
+			body, err := openJournal(data)
+			if err != nil {
+				b.Fatal(err)
+			}
 			var j txnJournal
-			if err := json.Unmarshal(data, &j); err != nil {
+			if err := json.Unmarshal(body, &j); err != nil {
 				b.Fatal(err)
 			}
 			j.State = state
-			if data, err = json.Marshal(j); err != nil {
+			if body, err = json.Marshal(j); err != nil {
 				b.Fatal(err)
 			}
+			data = sealJournal(body)
 		}
 		files = append(files, file{e.Name(), data})
 	}

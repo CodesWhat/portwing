@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,6 +39,9 @@ const (
 	txnFuzzLeftovers = "\n@LEFTOVERS@\n"
 	// txnFuzzMaxLeftovers bounds the list.
 	txnFuzzMaxLeftovers = 8
+	// txnFuzzRaw starts an input whose journal is written as it stands. Every
+	// other journal gets its checksum added, so mutations of it reach recovery.
+	txnFuzzRaw = "@RAW@\n"
 )
 
 // FuzzRecoverComposeTxn writes arbitrary bytes as the journal of an
@@ -46,6 +50,11 @@ const (
 // directory the agent trusts but whose content a crash, a full disk or a stray
 // process can leave in any state, and its change list names paths to restore,
 // remove and create.
+//
+// The journal is sealed with its checksum before it is written, unless the
+// input starts with txnFuzzRaw, which is how unsealed and badly sealed files
+// are covered. A file that fails its checksum must leave the stacks directory
+// and the operation directory exactly as they were.
 //
 // The layout is
 //
@@ -88,6 +97,7 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 	f.Cleanup(func() { txnFsync = realFsync })
 	f.Fuzz(func(t *testing.T, input []byte) {
 		journal, leftovers, _ := bytes.Cut(input, []byte(txnFuzzLeftovers))
+		journal, raw := bytes.CutPrefix(journal, []byte(txnFuzzRaw))
 		world, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
@@ -118,13 +128,21 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 		journal = bytes.ReplaceAll(journal, []byte(txnFuzzMarker), bytes.Trim(quoted, `"`))
 		journal = bytes.ReplaceAll(journal, []byte(txnFuzzDev), []byte(strconv.FormatUint(id.Dev, 10)))
 		journal = bytes.ReplaceAll(journal, []byte(txnFuzzIno), []byte(strconv.FormatUint(id.Ino, 10)))
-		if err := os.WriteFile(filepath.Join(opDir, txnJournalName), journal, 0o600); err != nil {
+		// file is what goes to disk and journal the JSON in it.
+		file := journal
+		if raw {
+			journal, _, _ = bytes.Cut(journal, []byte("\n"))
+		} else {
+			file = sealJournal(slices.Clip(journal))
+		}
+		sealed := txnFuzzSealed(file)
+		if err := os.WriteFile(filepath.Join(opDir, txnJournalName), file, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		// Recovery reads the journal and leaves the operation directory alone,
-		// before it looks at a stack, when the bytes don't decode into a journal
-		// or the journal doesn't validate (recoverTxn makes those two checks
-		// first, in this order). Nearly every input a mutation or the minimizer
+		// before it looks at a stack, when the checksum fails, the bytes don't
+		// decode into a journal or the journal doesn't validate (recoverTxn makes
+		// those checks first, in this order). Nearly every input a mutation or the minimizer
 		// produces is one of those, and for them the files below would only be
 		// something recovery never reads: building, scanning and removing them
 		// costs more than the recovery, and the minimizer runs the target
@@ -141,8 +159,20 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 		before := txnFuzzSnapshot(t, world, stacks, opDir)
 		onlyCopies := txnFuzzOnlyCopies(t, stacks, opDir, parsed)
 		live := txnFuzzBackedFiles(stacks, parsed)
+		var untouchedStacks, untouchedOp map[string]string
+		if !sealed {
+			untouchedStacks, untouchedOp = txnFuzzSnapshot(t, stacks, "", ""), txnFuzzSnapshot(t, opDir, "", "")
+		}
 		cm := &ComposeManager{stacksDir: stacks, txnDir: txnDir}
 		cm.RecoverComposeTxns()
+		if !sealed {
+			if got := txnFuzzSnapshot(t, stacks, "", ""); !maps.Equal(got, untouchedStacks) {
+				t.Fatalf("recovery acted on a journal that fails its checksum: %v -> %v\njournal: %q", untouchedStacks, got, file)
+			}
+			if got := txnFuzzSnapshot(t, opDir, "", ""); !maps.Equal(got, untouchedOp) {
+				t.Fatalf("recovery changed the operation directory of a journal that fails its checksum: %v -> %v\njournal: %q", untouchedOp, got, file)
+			}
+		}
 		for _, path := range live {
 			if _, err := os.Lstat(path); err != nil {
 				t.Fatalf("recovery lost the stack file %s: %v\njournal: %q", path, err, journal)
@@ -182,6 +212,14 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 			}
 		}
 	})
+}
+
+// txnFuzzSealed reports whether file is JSON followed by its checksum line, as
+// the format has it, without the production code.
+func txnFuzzSealed(file []byte) bool {
+	data, rest, found := bytes.Cut(file, []byte("\n"))
+	sum := sha256.Sum256(data)
+	return found && string(rest) == "sha256:"+hex.EncodeToString(sum[:])+"\n"
 }
 
 // txnFuzzBackedFiles lists the files present before recovery that the journal
@@ -408,8 +446,9 @@ func txnFuzzCheckRetained(t *testing.T, retained string, backups, keptCopies map
 	if err != nil {
 		t.Fatal(err)
 	}
+	body, err := openJournal(data)
 	var j txnJournal
-	if json.Unmarshal(data, &j) != nil || j.validate() != nil {
+	if err != nil || json.Unmarshal(body, &j) != nil || j.validate() != nil {
 		t.Fatalf("the retained journal is not a journal: %q\njournal: %q", data, journal)
 	}
 	if _, ok := readRetainedMarker(op); !ok {

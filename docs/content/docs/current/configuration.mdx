@@ -151,6 +151,8 @@ compose transaction journal is not one this version can read, left alone
 compose transaction journal is not one this version can use, left alone
 ```
 
+`journal.json` ends with a `sha256:` line, a checksum of the JSON above it. If that line is missing or doesn't match, the first message is logged with an `error` field saying so. Don't edit the file by hand.
+
 The stack isn't held in this case, so it can be running a mix of old and new files. To clean up:
 
 1. Stop the agent.

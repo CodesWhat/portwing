@@ -3,6 +3,7 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -161,8 +162,10 @@ type stackChange struct {
 const (
 	txnJournalName    = "journal.json"
 	txnJournalVersion = 2
-	txnApplying       = "applying"
-	txnCommitted      = "committed"
+	// txnSumPrefix starts the line under the journal's JSON (see sealJournal).
+	txnSumPrefix = "sha256:"
+	txnApplying  = "applying"
+	txnCommitted = "committed"
 	// txnRollingBack marks a journal whose live rollback has begun. It is made
 	// durable before the first file is restored, so recovery finishes the
 	// rollback instead of reading a stack with every file still applied as a
@@ -233,8 +236,8 @@ var (
 	txnRestoreRe = txnTempRe(txnRestoreKind)
 )
 
-// txnJournal is journal.json: what a restart needs to undo an interrupted
-// transaction.
+// txnJournal is the JSON in journal.json: what a restart needs to undo an
+// interrupted transaction. A checksum line follows it (see sealJournal).
 type txnJournal struct {
 	Version   int    `json:"version"`
 	StacksDir string `json:"stacksDir"`
@@ -248,6 +251,28 @@ type txnJournal struct {
 	Backed  int           `json:"backed"`
 	Changes []stackChange `json:"changes"`
 	Dirs    []string      `json:"dirs"`
+}
+
+var errTxnChecksum = errors.New("the journal's checksum doesn't match or is missing")
+
+// sealJournal returns the journal file for the encoded journal: the JSON, then
+// its checksum on a line of its own. The checksum catches damage that still
+// reads as a journal. It is no defense against someone who can write the state
+// directory, since they can recompute it. json.Marshal never writes a raw
+// newline, so the first one in the file ends the JSON.
+func sealJournal(data []byte) []byte {
+	return fmt.Appendf(data, "\n%s%x\n", txnSumPrefix, sha256.Sum256(data))
+}
+
+// openJournal returns the JSON of a journal file that sealJournal wrote, byte
+// for byte. Nothing in a file it refuses is to be used or logged.
+func openJournal(file []byte) ([]byte, error) {
+	data, _, _ := bytes.Cut(file, []byte{'\n'})
+	// Clipped, so sealing copies instead of writing over file.
+	if !bytes.Equal(file, sealJournal(slices.Clip(data))) {
+		return nil, errTxnChecksum
+	}
+	return data, nil
 }
 
 // txnTempRe matches the base name tempName gives a temp file of kind.
@@ -859,13 +884,14 @@ func (t *stackTxn) writeJournalState(state string) (renamed bool, err error) {
 	return true, nil
 }
 
-// encodeJournal encodes the journal in the given state and refuses one larger
+// encodeJournal is the journal file for the given state. It refuses one larger
 // than a transaction may write, which recovery would refuse to read back.
 func (t *stackTxn) encodeJournal(state string) ([]byte, error) {
 	data, err := json.Marshal(t.journal(state))
 	if err != nil {
 		return nil, err
 	}
+	data = sealJournal(data)
 	if int64(len(data)) > txnMaxJournal {
 		return nil, fmt.Errorf("the update changes too many files for one transaction (%d changes, %d directories)", len(t.changes), len(t.dirs))
 	}
@@ -1562,9 +1588,9 @@ func (cm *ComposeManager) retainKeptOpDir(opDir string) error {
 	op := filepath.Base(opDir)
 	retained := filepath.Join(filepath.Dir(filepath.Dir(opDir)), txnRetainedDirName)
 	stack, stacksDir := "", ""
-	if data, err := txnReadJournal(opDir); err == nil {
+	if file, err := txnReadJournal(opDir); err == nil {
 		var j txnJournal
-		if json.Unmarshal(data, &j) == nil {
+		if data, err := openJournal(file); err == nil && json.Unmarshal(data, &j) == nil {
 			stack, stacksDir = j.Own, j.StacksDir
 		}
 	}
@@ -2446,14 +2472,18 @@ func (cm *ComposeManager) recoverOwned(ctx context.Context, opDir, own string) e
 
 // readOwnedJournal reads the journal of opDir without its lock and returns it
 // when it is one of this stacks directory's. nil with no error is a journal
-// that can never be this agent's to finish: one it can't parse, or another
-// stacks directory's. A read error is returned, and the transaction stays
-// unknown; fs.ErrNotExist among them, since a directory that has no journal
-// yet may be a live holder's that is about to write one.
+// that can never be this agent's to finish: one that fails its checksum, one it
+// can't parse, or another stacks directory's. A read error is returned, and the
+// transaction stays unknown; fs.ErrNotExist among them, since a directory that
+// has no journal yet may be a live holder's that is about to write one.
 func (cm *ComposeManager) readOwnedJournal(opDir string) (*txnJournal, error) {
-	data, err := txnReadJournal(opDir)
+	file, err := txnReadJournal(opDir)
 	if err != nil {
 		return nil, err
+	}
+	data, err := openJournal(file)
+	if err != nil {
+		return nil, nil
 	}
 	var j txnJournal
 	if json.Unmarshal(data, &j) != nil || j.validate() != nil {
@@ -2618,7 +2648,7 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 	}
 	defer func() { _ = lock.Close() }()
 
-	data, err := txnReadJournal(opDir)
+	file, err := txnReadJournal(opDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		// The journal is written before the first change, so nothing was
 		// applied.
@@ -2637,6 +2667,12 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 	if err != nil {
 		slog.Error("compose transaction journal is unreadable, left alone", "op", op, "error", boundLog(err.Error(), logSampleBytes))
 		cm.markTxnUnknown(opDir)
+		return false
+	}
+	data, err := openJournal(file)
+	if err != nil {
+		slog.Error("compose transaction journal is not one this version can read, left alone", "op", op, "error", err.Error())
+		cm.clearTxn(opDir)
 		return false
 	}
 	var j txnJournal
@@ -2776,7 +2812,7 @@ func persistApplying(opDir string, j *txnJournal) error {
 	if err != nil {
 		return err
 	}
-	if _, err := writeFileDurably(filepath.Join(opDir, txnJournalName), data, 0o600); err != nil {
+	if _, err := writeFileDurably(filepath.Join(opDir, txnJournalName), sealJournal(data), 0o600); err != nil {
 		return fmt.Errorf("making the applying journal durable: %w", err)
 	}
 	return nil

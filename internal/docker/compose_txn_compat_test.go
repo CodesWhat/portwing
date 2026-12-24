@@ -25,9 +25,7 @@ func markRollingBack(t *testing.T, state string) (opDir string, j txnJournal) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(opDir, txnJournalName), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSealed(t, filepath.Join(opDir, txnJournalName), data)
 	return opDir, j
 }
 

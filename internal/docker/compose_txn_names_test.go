@@ -131,7 +131,8 @@ func TestRecoveryRefusesAJournalThatWouldLoseStackFiles(t *testing.T) {
 			for name, content := range tc.backups {
 				writeTestFile(t, filepath.Join(opDir, name), content, 0o600)
 			}
-			writeTestFile(t, filepath.Join(opDir, txnJournalName), string(journal), 0o600)
+			sealed := string(sealJournal(journal))
+			writeTestFile(t, filepath.Join(opDir, txnJournalName), sealed, 0o600)
 
 			journalManager(stacks, state).RecoverComposeTxns()
 
@@ -143,7 +144,7 @@ func TestRecoveryRefusesAJournalThatWouldLoseStackFiles(t *testing.T) {
 					t.Fatalf("backup %s = %q, want %q", name, got, content)
 				}
 			}
-			if got := readText(t, filepath.Join(opDir, txnJournalName)); got != string(journal) {
+			if got := readText(t, filepath.Join(opDir, txnJournalName)); got != sealed {
 				t.Fatalf("the refused journal was rewritten: %s", got)
 			}
 		})
@@ -265,7 +266,9 @@ func TestJournalsOfEveryUpdateShapeAreValid(t *testing.T) {
 						return
 					}
 					var j txnJournal
-					if err := json.Unmarshal(data, &j); err != nil {
+					if body, err := openJournal(data); err != nil {
+						t.Errorf("journal at %s: %v", step, err)
+					} else if err := json.Unmarshal(body, &j); err != nil {
 						t.Errorf("journal at %s: %v", step, err)
 					} else if err := j.validate(); err != nil {
 						t.Errorf("journal at %s: %v\n%s", step, err, data)
@@ -345,7 +348,7 @@ func TestRecoveryOfACommittedUpdateDoesNotHoldTheStack(t *testing.T) {
 	}
 	path := filepath.Join(state, composeTxnDirName, filepath.Base(dirs[0]), txnJournalName)
 	var j txnJournal
-	if err := json.Unmarshal([]byte(readText(t, path)), &j); err != nil {
+	if err := json.Unmarshal(readSealed(t, path), &j); err != nil {
 		t.Fatal(err)
 	}
 	j.State = txnCommitted
@@ -353,7 +356,7 @@ func TestRecoveryOfACommittedUpdateDoesNotHoldTheStack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, path, string(data), 0o600)
+	writeSealed(t, path, data)
 	before := txnTreeSnapshot(t, stacks)
 
 	orig := txnReadDirBatch
@@ -434,10 +437,7 @@ func TestRecoveryAcceptsEveryInterruptedUpdate(t *testing.T) {
 						if len(steps)-1 != crash {
 							return
 						}
-						data, err := os.ReadFile(filepath.Join(opDir, txnJournalName))
-						if err != nil {
-							t.Fatal(err)
-						}
+						data := readSealed(t, filepath.Join(opDir, txnJournalName))
 						var j txnJournal
 						if err := json.Unmarshal(data, &j); err != nil {
 							t.Fatal(err)

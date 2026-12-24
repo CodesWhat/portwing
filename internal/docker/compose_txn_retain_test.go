@@ -18,10 +18,7 @@ import (
 func stripJournalFields(t *testing.T, state string, keys ...string) {
 	t.Helper()
 	path := filepath.Join(state, composeTxnDirName, opDirs(t, state)[0], txnJournalName)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := readSealed(t, path)
 	var j map[string]any
 	if err := json.Unmarshal(data, &j); err != nil {
 		t.Fatal(err)
@@ -31,12 +28,11 @@ func stripJournalFields(t *testing.T, state string, keys ...string) {
 			delete(c.(map[string]any), k)
 		}
 	}
-	if data, err = json.Marshal(j); err != nil {
+	data, err := json.Marshal(j)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSealed(t, path, data)
 }
 
 // retainedOps lists the operation directories recovery kept in

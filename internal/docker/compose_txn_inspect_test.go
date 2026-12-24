@@ -172,10 +172,7 @@ func (c countingReader) Read(p []byte) (int, error) {
 
 func readJournalChanges(t *testing.T, state string) []stackChange {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(state, composeTxnDirName, opDirs(t, state)[0], txnJournalName))
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := readSealed(t, filepath.Join(state, composeTxnDirName, opDirs(t, state)[0], txnJournalName))
 	var j txnJournal
 	if err := json.Unmarshal(data, &j); err != nil {
 		t.Fatal(err)

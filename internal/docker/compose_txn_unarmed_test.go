@@ -361,10 +361,7 @@ func TestRecoveryRetainsWhenAnUnarmedFileCantBeRead(t *testing.T) {
 			return chmodForTest(t, filepath.Join(stacks, "app"), 0, 0o750)
 		}},
 		{"a name too long to open", func(t *testing.T, _, op string) func() {
-			data, err := os.ReadFile(filepath.Join(op, txnJournalName))
-			if err != nil {
-				t.Fatal(err)
-			}
+			data := readSealed(t, filepath.Join(op, txnJournalName))
 			var j txnJournal
 			if err := json.Unmarshal(data, &j); err != nil {
 				t.Fatal(err)

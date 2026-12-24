@@ -37,7 +37,7 @@ func keptOpDir(t *testing.T, stacks, state string, j txnJournal, content string)
 		t.Fatal(err)
 	}
 	for path, b := range map[string][]byte{
-		filepath.Join(opDir, txnJournalName): data,
+		filepath.Join(opDir, txnJournalName): sealJournal(data),
 		filepath.Join(keptDir, "0"):          []byte(content),
 		filepath.Join(keptDir, "0.json"):     side,
 	} {
@@ -84,10 +84,10 @@ func requireKeptOpRetained(t *testing.T, cm *ComposeManager, state string, logs 
 	if _, ok := readRetainedMarker(retained); !ok {
 		t.Fatal("the retained directory has no valid marker")
 	}
-	data, err := os.ReadFile(filepath.Join(retained, txnJournalName))
+	data := readSealed(t, filepath.Join(retained, txnJournalName))
 	var j txnJournal
-	if err != nil || json.Unmarshal(data, &j) != nil || j.validate() != nil {
-		t.Fatalf("the retained journal does not read as a journal: %q, %v", data, err)
+	if json.Unmarshal(data, &j) != nil || j.validate() != nil {
+		t.Fatalf("the retained journal does not read as a journal: %q", data)
 	}
 	cm.txnMu.Lock()
 	defer cm.txnMu.Unlock()

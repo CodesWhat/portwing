@@ -45,9 +45,7 @@ func seedJournal(t *testing.T, state string, fields map[string]any) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(op, txnJournalName), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSealed(t, filepath.Join(op, txnJournalName), data)
 	return op
 }
 
@@ -742,18 +740,14 @@ func TestRecoverBoundsTheJournalAndListsInBatches(t *testing.T) {
 			t.Fatal(err)
 		}
 		data, _ := json.Marshal(committed)
-		if err := os.WriteFile(filepath.Join(op, txnJournalName), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeSealed(t, filepath.Join(op, txnJournalName), data)
 	}
 	big := filepath.Join(base, "ffffffffffffffff")
 	if err := os.MkdirAll(big, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	huge := append([]byte(`{"version":2,"pad":"`), []byte(strings.Repeat("x", int(txnMaxJournal)))...)
-	if err := os.WriteFile(filepath.Join(big, txnJournalName), append(huge, []byte(`"}`)...), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSealed(t, filepath.Join(big, txnJournalName), append(huge, []byte(`"}`)...))
 
 	journalManager(stacks, state)
 

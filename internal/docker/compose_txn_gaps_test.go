@@ -73,9 +73,7 @@ func gapsWriteJournal(t *testing.T, dir string, j txnJournal) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, txnJournalName), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSealed(t, filepath.Join(dir, txnJournalName), data)
 }
 
 func gapsJournal(stacks, state string) txnJournal {
@@ -928,9 +926,7 @@ func TestRecoverOwnedEdges(t *testing.T) {
 
 	t.Run("a journal that is not this agent's is dropped", func(t *testing.T) {
 		opDir := gapsOpDir(t, cm, "00000000000000b1")
-		if err := os.WriteFile(filepath.Join(opDir, txnJournalName), []byte("not json"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeSealed(t, filepath.Join(opDir, txnJournalName), []byte("not json"))
 		cm.markTxnUnknown(opDir)
 		if err := cm.recoverOwned(ctx, opDir, ""); err != nil {
 			t.Fatal(err)
