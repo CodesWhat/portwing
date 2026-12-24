@@ -216,15 +216,15 @@ assert_rejected \
 	"contract must reject a changed code-change budget"
 
 reset_fixtures
-sed -i.bak 's|FUZZ_SECONDS: "600"|FUZZ_SECONDS: "300"|' "${batch_fixture}"
+sed -i.bak 's|FUZZ_SECONDS: "480"|FUZZ_SECONDS: "300"|' "${batch_fixture}"
 assert_rejected \
 	"must set FUZZ_SECONDS:" \
-	"contract must reject a batch budget that is no longer 600s"
+	"contract must reject a batch budget that is no longer 480s"
 
 # The old hour-long budget is not merely "some other value"; it is the exact
 # value that was measured to exceed the runner's CPU ceiling and kill the job.
 reset_fixtures
-sed -i.bak 's|FUZZ_SECONDS: "600"|FUZZ_SECONDS: "3600"|' "${batch_fixture}"
+sed -i.bak 's|FUZZ_SECONDS: "480"|FUZZ_SECONDS: "3600"|' "${batch_fixture}"
 assert_rejected \
 	"exceeds the measured runner ceiling" \
 	"contract must reject a batch budget reverted to the old 3600s"

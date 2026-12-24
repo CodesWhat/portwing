@@ -337,7 +337,7 @@ assert_permissions "${batch_workflow}" batch-fuzz \
 assert_permissions "${prune_workflow}" prune-corpus \
 	$'      contents: write\n      actions: read'
 
-assert_setting "${batch_workflow}" batch-fuzz run 'FUZZ_SECONDS: "600"'
+assert_setting "${batch_workflow}" batch-fuzz run 'FUZZ_SECONDS: "480"'
 assert_setting "${batch_workflow}" batch-fuzz run "MODE: batch"
 assert_setting "${batch_workflow}" batch-fuzz run "SANITIZER: address"
 assert_setting "${prune_workflow}" prune-corpus run 'FUZZ_SECONDS: "600"'
@@ -349,7 +349,7 @@ assert_setting "${prune_workflow}" prune-corpus run "SANITIZER: address"
 # it must fail loudly rather than pass because the new value merely coexists
 # with the old one somewhere in the file.
 if grep -Fq 'FUZZ_SECONDS: "3600"' "${batch_workflow}"; then
-	fail "${batch_workflow}: FUZZ_SECONDS: 3600 exceeds the measured runner ceiling; batch must fuzz 600s total"
+	fail "${batch_workflow}: FUZZ_SECONDS: 3600 exceeds the measured runner ceiling; batch must fuzz 480s total"
 fi
 
 # --- batch and prune must never run together --------------------------------

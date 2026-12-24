@@ -1,0 +1,3 @@
+go test fuzz v1
+[]byte("HTTP/1.1 407 Proxy Authentication Required: Basic YWdlbnQ6aHVudGVyMg==\r\n\r\n")
+string("hunter2")
