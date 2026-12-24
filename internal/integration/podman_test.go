@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -347,6 +348,235 @@ func TestPodmanInventoryEventsExecProxy(t *testing.T) {
 			t.Fatalf("GET /containers/json with exec disabled: %d, container %s missing", resp.StatusCode, longID[:12])
 		}
 	})
+}
+
+const (
+	// podmanStreamTimeout bounds the whole life of one opened stream or request.
+	podmanStreamTimeout = 60 * time.Second
+	// podmanSecondDocWait is how long to wait for a stream's second document.
+	// Podman sends stats every 5s by default.
+	podmanSecondDocWait = 15 * time.Second
+	// podmanSlotFreeWait bounds the wait for a closed stream to free its slot.
+	podmanSlotFreeWait = 15 * time.Second
+	podmanStreamBusy   = "agent busy: too many concurrent streams"
+)
+
+// TestPodmanStreamSlots checks, with a stream limit of one, that every top and
+// stats spelling a real Podman streams takes the slot, and that plain top and a
+// one-shot stats read don't need it. A spelling this Podman doesn't stream is
+// logged, not failed, but at least one of each route must stream.
+func TestPodmanStreamSlots(t *testing.T) {
+	requirePodman(t)
+	prePullPodmanImage(t)
+	base, stopServer := startServerWithEnv(t, []string{"MAX_STREAM_SESSIONS=1"}, testToken)
+	defer stopServer()
+
+	id, cleanup := podmanRun(t, podmanImage, "sleep", "600")
+	defer cleanup()
+
+	// Podman picks its libpod query decoder for a container with this name. An
+	// earlier run may have left one behind.
+	rmCtx, rmCancel := context.WithTimeout(context.Background(), podmanCmdTimeout)
+	defer rmCancel()
+	if out, err := exec.CommandContext(rmCtx, "sudo", "podman", "rm", "-f", "--ignore", "libpod").CombinedOutput(); err != nil {
+		t.Fatalf("remove leftover libpod container: %v\n%s", err, out)
+	}
+	_, cleanupLibpod := podmanRun(t, "--name", "libpod", podmanImage, "sleep", "600")
+	defer cleanupLibpod()
+
+	top := "/containers/" + id + "/top"
+	stats := "/containers/" + id + "/stats"
+	cases := []struct {
+		name, route, path string
+	}{
+		{"top stream=true", "top", top + "?stream=true&delay=1"},
+		{"top stream=yes", "top", top + "?stream=yes&delay=1"},
+		{"top Stream=1", "top", top + "?Stream=1&delay=1"},
+		{"stats repeated stream", "stats", stats + "?stream=false&stream=true"},
+		{"stats mixed case Stream", "stats", stats + "?stream=false&Stream=true"},
+		{"stats empty stream on libpod", "stats", "/containers/libpod/stats?stream="},
+	}
+
+	streamed := map[string]int{}
+	var held string
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			waitPodmanStreamSlot(t, base, id)
+			isStream, closeStream := openPodmanStream(t, base, tc.path)
+			defer closeStream()
+			if !isStream {
+				t.Logf("NOT STREAMED by this Podman: %s", tc.path)
+				return
+			}
+			t.Logf("STREAMED: %s", tc.path)
+			streamed[tc.route]++
+			if held == "" {
+				held = tc.path
+			}
+			requirePodmanStreamBusy(t, base, id)
+		})
+	}
+	for _, route := range []string{"top", "stats"} {
+		if streamed[route] == 0 {
+			t.Errorf("Podman streamed no %s spelling, so the slot was never tested for it", route)
+		}
+	}
+
+	t.Run("single reads need no slot", func(t *testing.T) {
+		if held == "" {
+			t.Fatal("no spelling streamed, nothing can hold the slot")
+		}
+		waitPodmanStreamSlot(t, base, id)
+		isStream, closeStream := openPodmanStream(t, base, held)
+		defer closeStream()
+		if !isStream {
+			t.Fatalf("%s streamed before but not now", held)
+		}
+		requirePodmanStreamBusy(t, base, id)
+		for _, path := range []string{top, stats + "?stream=false&one-shot=true"} {
+			status, body := getPodmanBounded(t, base, path)
+			if status != http.StatusOK || !json.Valid(body) {
+				t.Errorf("GET %s with the slot held: %d %.300s, want 200 and one JSON document", path, status, body)
+			}
+		}
+		// The slot was held for the whole of both reads.
+		requirePodmanStreamBusy(t, base, id)
+	})
+}
+
+// openPodmanStream opens path and reports whether Podman streams it: a second
+// JSON document arrives, or the body is still open after podmanSecondDocWait. The
+// response stays open until closeStream is called. A status other than 200 is
+// not a stream, except 503, which means the slot was not free.
+func openPodmanStream(t *testing.T, base, path string) (streamed bool, closeStream func()) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), podmanStreamTimeout)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+	if err != nil {
+		cancel()
+		t.Fatalf("NewRequest GET %s: %v", path, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	resp, err := http.DefaultClient.Do(req) //nolint:bodyclose // closed by closeStream, or before failing
+	if err != nil {
+		cancel()
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	abort := func() {
+		cancel()
+		resp.Body.Close()
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		abort()
+		if resp.StatusCode == http.StatusServiceUnavailable {
+			t.Fatalf("GET %s: 503 %s", path, body)
+		}
+		t.Logf("GET %s: status %d %s", path, resp.StatusCode, body)
+		return false, func() {}
+	}
+	dec := json.NewDecoder(resp.Body)
+	var doc json.RawMessage
+	if err := dec.Decode(&doc); err != nil {
+		abort()
+		t.Fatalf("GET %s: read first document: %v", path, err)
+	}
+
+	second := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var next json.RawMessage
+		second <- dec.Decode(&next)
+	}()
+	closeStream = func() {
+		cancel()
+		<-done
+		resp.Body.Close()
+	}
+	select {
+	case err := <-second:
+		if err == nil {
+			return true, closeStream
+		}
+		if !errors.Is(err, io.EOF) {
+			closeStream()
+			t.Fatalf("GET %s: read second document: %v", path, err)
+		}
+		return false, closeStream
+	case <-time.After(podmanSecondDocWait):
+		return true, closeStream
+	}
+}
+
+// getPodmanBounded performs a GET that must finish within podmanStreamTimeout
+// and returns its status and body.
+func getPodmanBounded(t *testing.T, base, path string) (int, []byte) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), podmanStreamTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+	if err != nil {
+		t.Fatalf("NewRequest GET %s: %v", path, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	// A refused request is answered with a short body, and a success here is
+	// expected to end. A stream that slips through trips the context deadline.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		t.Fatalf("GET %s: read body: %v", path, err)
+	}
+	return resp.StatusCode, body
+}
+
+// requirePodmanStreamBusy fails unless a second stream is refused for want of a
+// slot. It only reads the status and a short body, so a wrongly admitted stream
+// is closed, not drained.
+func requirePodmanStreamBusy(t *testing.T, base, id string) {
+	t.Helper()
+	path := "/containers/" + id + "/stats"
+	ctx, cancel := context.WithTimeout(context.Background(), podmanSlotFreeWait)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+	if err != nil {
+		t.Fatalf("NewRequest GET %s: %v", path, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("second stream: status %d, want 503", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	if err != nil || !strings.Contains(string(body), podmanStreamBusy) {
+		t.Fatalf("second stream: body %q, error %v; want %q", body, err, podmanStreamBusy)
+	}
+}
+
+// waitPodmanStreamSlot waits until the stream slot is free. An archive download
+// takes a slot and ends by itself, releasing it before the body is complete.
+func waitPodmanStreamSlot(t *testing.T, base, id string) {
+	t.Helper()
+	path := "/containers/" + id + "/archive?path=/etc/hostname"
+	deadline := time.Now().Add(podmanSlotFreeWait)
+	for {
+		status, body := getPodmanBounded(t, base, path)
+		if status == http.StatusOK {
+			return
+		}
+		if status != http.StatusServiceUnavailable || time.Now().After(deadline) {
+			t.Fatalf("stream slot not free: GET %s: %d %.300s", path, status, body)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // requireRefusal fails unless resp is a 403 carrying code. The caller closes

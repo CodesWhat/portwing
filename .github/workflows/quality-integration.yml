@@ -349,3 +349,4 @@ jobs:
             exit 1
           fi
           grep -q -- '--- PASS: TestPodmanInventoryEventsExecProxy' "${RUNNER_TEMP}/podman-tier.log"
+          grep -q -- '--- PASS: TestPodmanStreamSlots' "${RUNNER_TEMP}/podman-tier.log"
