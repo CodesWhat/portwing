@@ -1,6 +1,6 @@
 # Migrating from Watchtower
 
-## Watchtower Status
+## Watchtower status
 
 Watchtower (containrrr/watchtower) was archived on **17 December 2025**. The
 GitHub repository is now read-only. No future releases, bug fixes, or security
@@ -14,25 +14,25 @@ Running an archived, unpatched tool with access to the Docker socket is a
 security liability. This guide shows how to replace Watchtower with the
 equivalent capability in the Drydock ecosystem:
 
-- **Drydock** — the container monitoring and update platform (replaces
+- **Drydock**: the container monitoring and update platform (replaces
   Watchtower's registry-poll and update logic).
-- **Portwing** — the remote Docker agent that gives Drydock access to your
+- **Portwing**: the remote Docker agent that gives Drydock access to your
   host's Docker daemon.
 
 ---
 
-## Architecture Comparison
+## Architecture comparison
 
 ```mermaid
 flowchart LR
     subgraph legacy ["Watchtower (legacy)"]
-        W["Watchtower — on each host<br/>polls registry · pulls image · recreates container"]
+        W["Watchtower: on each host<br/>polls registry · pulls image · recreates container"]
     end
 
     subgraph repl ["Drydock + Portwing (replacement)"]
         direction LR
-        DD["Drydock — central<br/>polls registry · decides updates · orchestrates"]
-        LK["Portwing — on each host<br/>exposes Docker API via auth'd HTTP"]
+        DD["Drydock: central<br/>polls registry · decides updates · orchestrates"]
+        LK["Portwing: on each host<br/>exposes Docker API via auth'd HTTP"]
         DD -- "connects inbound" --> LK
     end
 ```
@@ -51,7 +51,7 @@ Key differences:
 
 ---
 
-## Standard Mode (inbound HTTP)
+## Standard mode (inbound HTTP)
 
 Use this when the Drydock controller can reach your host directly (no NAT).
 
@@ -103,7 +103,7 @@ Environment variables reference:
 
 ---
 
-## Edge Mode (outbound WebSocket)
+## Edge mode (outbound WebSocket)
 
 Use this when your host is behind NAT, a firewall, or has a dynamic IP.
 Portwing initiates the outbound connection to the Drydock controller; no inbound control port is needed. The stable `portwing/1.0` controller endpoint is production supported (Ed25519 key required). Use Drydock `v1.6.0-rc.11+` with Portwing v0.9.0 for the complete controller-owned watcher/update feature path; older controllers may remain wire-compatible without it.
@@ -145,7 +145,7 @@ Additional Edge Mode variables:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `DRYDOCK_URL` | — | WebSocket URL (`wss://...`) — enables Edge mode (agent dials out to `/api/portwing/ws`) |
+| `DRYDOCK_URL` | — | WebSocket URL (`wss://...`). Enables Edge mode (agent dials out to `/api/portwing/ws`) |
 | `PRIVATE_KEY_FILE` | — | **Required.** Ed25519 private key (PEM PKCS#8) used to sign the hello; edge mode fails to start without it |
 | `CA_CERT` | — | Custom CA certificate for Drydock controller TLS verification |
 | `TLS_SKIP_VERIFY` | `false` | Skip TLS verification (testing only) |
@@ -154,7 +154,7 @@ Additional Edge Mode variables:
 | `MAX_RECONNECT_DELAY` | `60` | Maximum reconnect backoff (seconds) |
 | `WELCOME_TIMEOUT` | `30` | Seconds to wait for Drydock controller welcome message |
 
-Edge mode requires `DRYDOCK_URL` **and** `PRIVATE_KEY_FILE` to be set — Drydock
+Edge mode requires `DRYDOCK_URL` **and** `PRIVATE_KEY_FILE` to be set. Drydock
 rejects token-only agents, so the Ed25519-signed hello is mandatory. (`TOKEN`
 applies only to standard/HTTP-mode authentication; it plays no part in the edge
 handshake.) A missing `PRIVATE_KEY_FILE` with `DRYDOCK_URL` set is a **fatal
@@ -162,7 +162,7 @@ startup error**, not a fallback to Standard mode.
 
 ---
 
-## Label Mapping
+## Label mapping
 
 Watchtower uses `com.centurylinklabs.watchtower.*` labels. Drydock uses
 `dd.*` labels. There is no automatic migration; update your compose files or
@@ -183,7 +183,7 @@ checked for updates by Drydock.
 
 ---
 
-## Honest Comparison
+## Honest comparison
 
 | Feature | Watchtower (archived) | Drydock + Portwing |
 |---------|-----------------------|-------------------|
@@ -201,21 +201,21 @@ checked for updates by Drydock.
 
 ---
 
-## Migration Checklist
+## Migration checklist
 
-1. **Stop Watchtower** — `docker stop watchtower && docker rm watchtower`.
-2. **Deploy Portwing** — use the Standard or Edge compose snippet above.
-3. **Update container labels** — replace `com.centurylinklabs.watchtower.*`
+1. **Stop Watchtower**: `docker stop watchtower && docker rm watchtower`.
+2. **Deploy Portwing**: use the Standard or Edge compose snippet above.
+3. **Update container labels**: replace `com.centurylinklabs.watchtower.*`
    labels with `dd.*` equivalents.
-4. **Add Portwing to Drydock** — configure the agent endpoint or let Edge mode
+4. **Add Portwing to Drydock**: configure the agent endpoint or let Edge mode
    auto-register.
-5. **Verify** — check `/_portwing/health` returns `{"status":"healthy"}` and
+5. **Verify**: check `/_portwing/health` returns `{"status":"healthy"}` and
    the Drydock UI shows the host and its containers.
-6. **Remove Watchtower image** — `docker rmi containrrr/watchtower`.
+6. **Remove Watchtower image**: `docker rmi containrrr/watchtower`.
 
 ---
 
-## Backward-Compatible Auth Header
+## Backward-compatible auth header
 
 If you are migrating from an existing Drydock agent (Node.js) that used
 `X-Dd-Agent-Secret`, Portwing accepts that header transparently alongside

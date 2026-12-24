@@ -1,5 +1,5 @@
 ---
-title: Standalone Mode
+title: Standalone mode
 description: Run Portwing as a hardened remote Docker API without a Drydock platform connection, using the generic REST adapter.
 ---
 
@@ -10,9 +10,9 @@ before using its image or package commands. If publication is still running, use
 the latest completed release.
 </Callout>
 
-Portwing normally operates in one of two connection modes — edge (WebSocket to Drydock) or standard (Drydock-compatible HTTP server). **Standalone mode** is a third option: set `ADAPTER=generic` and Portwing becomes a self-contained, security-hardened remote Docker API with no external controller required.
+Portwing normally operates in one of two connection modes: edge (WebSocket to Drydock) or standard (Drydock-compatible HTTP server). **Standalone mode** is a third option: set `ADAPTER=generic` and Portwing becomes a self-contained, security-hardened remote Docker API with no external controller required.
 
-The generic adapter exposes a clean REST and SSE surface under `/api/v1/*`, backed directly by the local Docker daemon. Everything else — auth enforcement, rate limiting, TLS, the Docker API passthrough, the MCP server, health endpoints — works identically to the other modes.
+The generic adapter exposes a clean REST and SSE surface under `/api/v1/*`, backed directly by the local Docker daemon. Everything else (auth enforcement, rate limiting, TLS, the Docker API passthrough, the MCP server, health endpoints) works identically to the other modes.
 
 ---
 
@@ -47,7 +47,7 @@ docker run -d \
 Never expose Portwing directly on a public interface without TLS. Run it behind a reverse proxy that terminates TLS, or supply `TLS_CERT` and `TLS_KEY` to enable the built-in TLS listener. See [Configuration](/configuration).
 </Callout>
 
-The `ADAPTER` environment variable defaults to `drydock`. The only change needed to switch modes is setting it to `generic`. All other configuration — token auth, Ed25519 keys, TLS, bind address, port — is unchanged.
+The `ADAPTER` environment variable defaults to `drydock`. The only change needed to switch modes is setting it to `generic`. All other configuration (token auth, Ed25519 keys, TLS, bind address, port) is unchanged.
 
 ---
 
@@ -155,8 +155,8 @@ These two endpoints are unauthenticated and are safe for load-balancer probes an
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET /health` | Returns `{"status":"ok"}` — HTTP 200 always |
-| `GET /_portwing/health` | Returns Docker connectivity status — HTTP 503 if daemon is unreachable |
+| `GET /health` | Returns `{"status":"ok"}`, HTTP 200 always |
+| `GET /_portwing/health` | Returns Docker connectivity status. HTTP 503 if daemon is unreachable |
 
 ```bash
 # Simple liveness probe
@@ -192,15 +192,15 @@ curl -s -H "@$AUTH_HEADER_FILE" \
   http://localhost:3000/_portwing/info | jq .
 ```
 
-The base capabilities `compose`, `exec`, `metrics`, and `events` are always present regardless of adapter, followed by the generic adapter's own `containers`, `logs`, `events`, and `version`. This means the full array is `["compose", "exec", "metrics", "events", "containers", "logs", "events", "version"]` — note `events` appears twice, since it is both a base capability and one the generic adapter reports.
+The base capabilities `compose`, `exec`, `metrics`, and `events` are always present regardless of adapter, followed by the generic adapter's own `containers`, `logs`, `events`, and `version`. This means the full array is `["compose", "exec", "metrics", "events", "containers", "logs", "events", "version"]`. Note `events` appears twice, since it is both a base capability and one the generic adapter reports.
 
 ---
 
 ## Docker API passthrough
 
-Any path not matched by a named route is transparently proxied to the local Docker daemon over the Unix socket. This covers every endpoint in the Docker Engine API — including streaming endpoints (`/logs`, `/attach`, `/exec/*/start`, `/events`, `/build`), binary responses, and interactive exec sessions using `Upgrade: tcp`.
+Any path not matched by a named route is transparently proxied to the local Docker daemon over the Unix socket. This covers every endpoint in the Docker Engine API, including streaming endpoints (`/logs`, `/attach`, `/exec/*/start`, `/events`, `/build`), binary responses, and interactive exec sessions using `Upgrade: tcp`.
 
-The agent negotiates the API version on startup; `v1.44` is the fallback. You can address the proxy with or without the version prefix — the agent prepends it automatically when omitted.
+The agent negotiates the API version on startup; `v1.44` is the fallback. You can address the proxy with or without the version prefix. The agent prepends it automatically when omitted.
 
 ```bash
 # List running containers via the Docker proxy
@@ -236,16 +236,16 @@ For full details on token options (`TOKEN`, `TOKEN_FILE`, `TOKEN_HASH`) and Ed25
 
 ## MCP server (read-only alternative)
 
-Portwing also exposes a read-only [Model Context Protocol](https://modelcontextprotocol.io/) server at `POST /_portwing/mcp`. It is available in standard mode with any adapter, including `generic`. Edge mode does not register this route — its WebSocket tunnel to Drydock and local operations listener never wire up the MCP handler. AI assistants (Claude, Cursor, Windsurf) can query live container state through this endpoint without issuing raw REST calls.
+Portwing also exposes a read-only [Model Context Protocol](https://modelcontextprotocol.io/) server at `POST /_portwing/mcp`. It is available in standard mode with any adapter, including `generic`. Edge mode does not register this route. Its WebSocket tunnel to Drydock and local operations listener never wire up the MCP handler. AI assistants (Claude, Cursor, Windsurf) can query live container state through this endpoint without issuing raw REST calls.
 
 Available tools: `list_containers`, `inspect_container`, `container_logs`, `host_metrics`, `container_stats`.
 
-See [MCP Server](/mcp-server) for configuration and client setup instructions.
+See [MCP server](/mcp-server) for configuration and client setup instructions.
 
 ---
 
 ## Further reading
 
-- [Authentication](/authentication) — token options, Ed25519 key enrollment, rate limiting
-- [Configuration](/configuration) — full environment variable reference including `TLS_CERT`, `TLS_KEY`, `BIND_ADDRESS`, `PORT`
-- [API Reference](/api-reference) — OpenAPI specification for all endpoints
+- [Authentication](/authentication): token options, Ed25519 key enrollment, rate limiting
+- [Configuration](/configuration): full environment variable reference including `TLS_CERT`, `TLS_KEY`, `BIND_ADDRESS`, `PORT`
+- [API reference](/api-reference): OpenAPI specification for all endpoints

@@ -1,9 +1,9 @@
 ---
-title: MCP Server
+title: MCP server
 description: Portwing's built-in read-only Model Context Protocol endpoint lets MCP-aware AI agents query live Docker container and host state.
 ---
 
-Portwing ships a built-in [Model Context Protocol](https://modelcontextprotocol.io/) server at `POST /_portwing/mcp`. AI assistants — Claude Desktop, Cursor, Windsurf, or any MCP-compatible client — can call its tools to inspect containers and host metrics using their standard tool-call flow. No extra process or sidecar is needed; the endpoint is part of the main Portwing HTTP server.
+Portwing ships a built-in [Model Context Protocol](https://modelcontextprotocol.io/) server at `POST /_portwing/mcp`. AI assistants (Claude Desktop, Cursor, Windsurf, or any MCP-compatible client) can call its tools to inspect containers and host metrics using their standard tool-call flow. No extra process or sidecar is needed; the endpoint is part of the main Portwing HTTP server.
 
 <Callout type="info">
 The MCP server is available in v1.0. Its tool names, input schemas, and result shapes are covered by the stability policy.
@@ -51,7 +51,7 @@ Authentication follows the same bearer-token scheme used by all other Portwing e
 
 ## Enabling the endpoint
 
-The MCP endpoint is always active when Portwing is running — it is not gated by a separate flag or environment variable. Configure access using the standard token variables (`TOKEN`, `TOKEN_FILE`, or `TOKEN_HASH`). See [Configuration](/configuration) for the full variable reference.
+The MCP endpoint is always active when Portwing is running. It is not gated by a separate flag or environment variable. Configure access using the standard token variables (`TOKEN`, `TOKEN_FILE`, or `TOKEN_HASH`). See [Configuration](/configuration) for the full variable reference.
 
 For a local setup, follow the [standalone deployment guide](/standalone-mode#enabling-the-generic-adapter)
 to generate a credential, mount it read-only, and bind Portwing to loopback.
@@ -73,12 +73,12 @@ The MCP tools themselves are strictly read-only. None of the five tools listed b
 </Callout>
 
 <Callout type="warn">
-That boundary is at the protocol level, not the credential level. `/_portwing/mcp` is authenticated by the same middleware, and the same shared token or Ed25519 key, as every other Portwing route, including the Docker proxy catch-all at `/`. See [Authentication](/authentication) and [Security Model](/security-model). Whatever shared token or full-role key can call `tools/call` can also call the full Docker Engine API through the proxy: start, stop, remove containers, mount host paths, and anything else that API exposes. Tokens and Ed25519 keys without a role have the same all-or-nothing access, so a compromised MCP credential is a compromised Portwing credential, not a compromised read-only viewer.
+That boundary is at the protocol level, not the credential level. `/_portwing/mcp` is authenticated by the same middleware, and the same shared token or Ed25519 key, as every other Portwing route, including the Docker proxy catch-all at `/`. See [Authentication](/authentication) and [Security model](/security-model). Whatever shared token or full-role key can call `tools/call` can also call the full Docker Engine API through the proxy: start, stop, remove containers, mount host paths, and anything else that API exposes. Tokens and Ed25519 keys without a role have the same all-or-nothing access, so a compromised MCP credential is a compromised Portwing credential, not a compromised read-only viewer.
 
-Give the MCP client its own [Ed25519 keypair](/authentication#4-ed25519-per-client-keys) with the `readonly` role (`role=readonly ed25519 AAAA... mcp-client` in `authorized_keys`). That key can call `/_portwing/mcp` and a short list of read-only Docker routes, and nothing else: no start, stop, exec, archive or compose, and inspect responses come back without `Config.Env`. See [key roles](/authentication#key-roles-standard-mode). Token-based auth (`TOKEN`, `TOKEN_HASH`) is a single shared secret for the whole agent and has no roles, so use a key. Each key also appears under its own `key_id` and `role` in the audit log (see [Audit Logging](/audit-logging)), and you can revoke it without affecting other integrations.
+Give the MCP client its own [Ed25519 keypair](/authentication#4-ed25519-per-client-keys) with the `readonly` role (`role=readonly ed25519 AAAA... mcp-client` in `authorized_keys`). That key can call `/_portwing/mcp` and a short list of read-only Docker routes, and nothing else: no start, stop, exec, archive or compose, and inspect responses come back without `Config.Env`. See [key roles](/authentication#key-roles-standard-mode). Token-based auth (`TOKEN`, `TOKEN_HASH`) is a single shared secret for the whole agent and has no roles, so use a key. Each key also appears under its own `key_id` and `role` in the audit log (see [Audit logging](/audit-logging)), and you can revoke it without affecting other integrations.
 </Callout>
 
-Additionally, `inspect_container` returns only the *count* of environment variables — values are never transmitted. This prevents accidental leakage of secrets, API keys, or credentials that are commonly passed to containers via environment variables. See [Security Model](/security-model) for more detail.
+Additionally, `inspect_container` returns only the *count* of environment variables. Values are never transmitted. This prevents accidental leakage of secrets, API keys, or credentials that are commonly passed to containers via environment variables. See [Security model](/security-model) for more detail.
 
 ---
 
@@ -163,7 +163,7 @@ Returns a point-in-time snapshot of host-level resource metrics. No parameters.
 
 **Linux only.** Every field except `cpuCores` and the disk fields is read from `/proc`, so this tool works on the container, `.deb` and `.rpm` builds and nowhere else. Where procfs is missing it returns an MCP error naming the missing procfs instead of a snapshot of zeros, because a zero-filled snapshot is indistinguishable from a real reading of an idle host. The Prometheus endpoint reports the same thing as `portwing_host_metrics_supported 0`.
 
-Disk usage (`diskTotal`, `diskUsed`, `diskFree`) is measured with `statfs` against the Docker daemon's actual data root, resolved from `/info` rather than assumed to be `/var/lib/docker`. That read can fail independently of the `/proc` fields — for example if the data root is unreadable — in which case `diskMetricsAvailable` is `false`, the disk fields stay `0`, and `diskError` names the failure instead of the response being an MCP error. `/metrics` mirrors this as `portwing_host_disk_metrics_available 0` with the disk byte series omitted.
+Disk usage (`diskTotal`, `diskUsed`, `diskFree`) is measured with `statfs` against the Docker daemon's actual data root, resolved from `/info` rather than assumed to be `/var/lib/docker`. That read can fail independently of the `/proc` fields, for example if the data root is unreadable, in which case `diskMetricsAvailable` is `false`, the disk fields stay `0`, and `diskError` names the failure instead of the response being an MCP error. `/metrics` mirrors this as `portwing_host_disk_metrics_available 0` with the disk byte series omitted.
 
 ---
 
@@ -237,6 +237,6 @@ claude mcp add --transport http \
 
 ## Related pages
 
-- [Configuration](/configuration) — all environment variables including token setup
-- [Authentication](/authentication) — token enrollment and key management
-- [Security Model](/security-model) — why env values are withheld and the read-only boundary
+- [Configuration](/configuration): all environment variables including token setup
+- [Authentication](/authentication): token enrollment and key management
+- [Security model](/security-model): why env values are withheld and the read-only boundary
