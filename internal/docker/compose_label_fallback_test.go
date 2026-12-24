@@ -498,3 +498,36 @@ func TestGuardLoadRefusalFinality(t *testing.T) {
 		wantFinal(t, err, true)
 	})
 }
+
+// Compose v1 searches for a compose file even with -p, so it can't run by label.
+func TestLabelModeNeedsComposeV2(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		runs    bool
+	}{
+		{"docker-compose version 1.29.2, build 5becea4c", false},
+		{"Docker Compose version v2.40.3", true},
+		{"Docker Compose version dev", true},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			cm, stack := refusedStack(t)
+			cm.lister = fakeLister{containers: stackContainers(stack)}
+			cm.isV2, cm.versionIDSet = false, true
+			old := composeVersionProbe
+			t.Cleanup(func() { composeVersionProbe = old })
+			composeVersionProbe = func(context.Context, string, []string, ...string) (string, error) {
+				return tc.version, nil
+			}
+			resp, err := cm.Execute(t.Context(), ComposeRequest{StackName: "app", Operation: "down"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Success != tc.runs || resp.LabelMode != tc.runs {
+				t.Fatalf("resp = %+v, want run by label = %v", resp, tc.runs)
+			}
+			if !tc.runs && !strings.Contains(resp.Error, "needs Compose v2 or later") {
+				t.Fatalf("error = %q", resp.Error)
+			}
+		})
+	}
+}

@@ -68,7 +68,7 @@ func labelModeEnv(env []string) []string {
 		drop[k] = true
 	}
 	drop[consts.ComposeDisableDefaultEnvFile] = true
-	out := make([]string, 0, len(env)+1)
+	out := make([]string, 0, len(env))
 	for _, entry := range env {
 		key, _, _ := strings.Cut(entry, "=")
 		if !drop[key] {
@@ -152,6 +152,11 @@ func (cm *ComposeManager) labelModePlan(ctx context.Context, req ComposeRequest,
 	// invisible to it. Without --volumes down leaves volumes alone.
 	if req.RemoveVolumes {
 		return nil, errors.New("label mode never removes volumes; fix the compose file the guard refused and run down with volumes again")
+	}
+	// Compose v1 loads a compose file even with -p, and looks for one in the
+	// parent directories.
+	if major, ok := composePluginMajor(cm.HostInfo().Version); ok && major < 2 {
+		return nil, errors.New("it needs Compose v2 or later")
 	}
 	name, err := cm.labelProjectName(ctx, projectDir)
 	if err != nil {
