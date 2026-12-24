@@ -160,26 +160,12 @@ func UncleanPath(path string) bool {
 	if rest == "" {
 		return true
 	}
-	// One pass over the bytes: a segment is empty, ".", or ".." only when it is
-	// zero, one or two bytes long, so nothing else needs a look.
-	start := 0
-	for i := 0; i <= len(rest); i++ {
-		if i < len(rest) && rest[i] != '/' {
-			continue
-		}
-		switch i - start {
-		case 0:
+	for more := true; more; {
+		var seg string
+		seg, rest, more = strings.Cut(rest, "/")
+		if seg == "" || seg == "." || seg == ".." {
 			return true
-		case 1:
-			if rest[start] == '.' {
-				return true
-			}
-		case 2:
-			if rest[start] == '.' && rest[start+1] == '.' {
-				return true
-			}
 		}
-		start = i + 1
 	}
 	return false
 }
