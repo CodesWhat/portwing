@@ -263,14 +263,15 @@ func txnFuzzBackups(journal []byte, j txnJournal) map[string]string {
 }
 
 // txnFuzzMayDiscard reports whether recovery may give up the backup of change
-// n: the journal names it, and either the update was committed, the change was
-// never armed, an earlier change already holds the file's original, or the
-// update stands, every armed file being as the update left it.
+// n: the journal names it, and either the update was committed, an earlier
+// change already holds the file's original, or the update stands, every armed
+// file being as the update left it. A change that was never armed gives no such
+// right: its file is untouched, and so still in the stack.
 func txnFuzzMayDiscard(stacks string, j txnJournal, n int) bool {
 	if n >= len(j.Changes) || j.Changes[n].Backup != backupName(n) {
 		return false
 	}
-	if j.State == txnCommitted || n >= j.Backed {
+	if j.State == txnCommitted {
 		return true
 	}
 	for _, c := range j.Changes[:n] {
@@ -278,7 +279,7 @@ func txnFuzzMayDiscard(stacks string, j txnJournal, n int) bool {
 			return true
 		}
 	}
-	if j.State != txnApplying {
+	if n >= j.Backed || j.State != txnApplying {
 		return false
 	}
 	last := map[string]stackChange{}
