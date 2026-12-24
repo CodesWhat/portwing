@@ -106,6 +106,20 @@ func TestDieExitCodeFromInspect(t *testing.T) {
 			wantCalls: 1,
 		},
 		{
+			name:      "inspect wins over containerExitCode",
+			state:     map[string]docker.ContainerState{"abc": exited},
+			attrs:     map[string]string{"containerExitCode": "0"},
+			wantCode:  137,
+			wantCalls: 1,
+		},
+		{
+			name:      "inspect fails, containerExitCode is the fallback",
+			state:     nil,
+			attrs:     map[string]string{"name": "web", "containerExitCode": "42"},
+			wantCode:  42,
+			wantCalls: 1,
+		},
+		{
 			name:      "container already running again, attribute is the fallback",
 			state:     map[string]docker.ContainerState{"abc": {Status: "running", Running: true, ExitCode: 0}},
 			attrs:     map[string]string{"exitCode": "137"},

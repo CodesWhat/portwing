@@ -4,7 +4,9 @@ package config
 
 import (
 	"crypto/subtle"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/url"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/codeswhat/portwing/internal/auth"
 	applog "github.com/codeswhat/portwing/internal/log"
@@ -623,14 +626,188 @@ func dockerSocketCandidates(home string) []string {
 	return append(candidates, "/run/docker.sock")
 }
 
-func detectDockerSocket() string {
-	for _, path := range dockerSocketCandidates(os.Getenv("HOME")) {
-		// #nosec G703 -- candidates are fixed well-known Docker socket paths plus HOME-derived local Docker paths.
-		if _, err := os.Stat(path); err == nil {
-			return path
-		}
+const rootfulPodmanSocket = "/run/podman/podman.sock"
+
+// podmanSocketCandidates lists the well-known Podman API socket paths. A root
+// agent only considers the rootful socket: it must not follow an inherited
+// XDG_RUNTIME_DIR into another user's directory. For other users the rootless
+// paths are skipped when XDG_RUNTIME_DIR is unset or not absolute, and the
+// /run/user/<uid> path systemd's podman.socket also creates is added unless it
+// duplicates the XDG one. uid is the process's user id.
+func podmanSocketCandidates(xdgRuntimeDir string, uid int) []string {
+	candidates := []string{rootfulPodmanSocket}
+	if uid == 0 {
+		return candidates
 	}
 
+	add := func(p string) {
+		for _, c := range candidates {
+			if c == p {
+				return
+			}
+		}
+		candidates = append(candidates, p)
+	}
+
+	if xdgRuntimeDir != "" && filepath.IsAbs(xdgRuntimeDir) {
+		add(filepath.Join(xdgRuntimeDir, "podman", "podman.sock"))
+	}
+
+	// os.Getuid is -1 on Windows, where there is no such path.
+	if uid >= 1 {
+		add("/run/user/" + strconv.Itoa(uid) + "/podman/podman.sock")
+	}
+
+	return candidates
+}
+
+// fileOwnership is what trustedPodmanSocket needs from an Lstat, so tests can
+// fake it without real files.
+type fileOwnership struct {
+	IsDir     bool
+	IsSocket  bool
+	IsSymlink bool
+	UID       uint32
+	// WritableByOthers is true when the group or world write bit is set.
+	WritableByOthers bool
+	// Sticky is true when the sticky bit is set, as on /tmp.
+	Sticky bool
+}
+
+// trustedPodmanSocket reports whether path is a Podman socket this agent may
+// talk to. The rootful socket must be a real socket owned by root. A rootless
+// one must be a real socket owned by uid, inside a podman/ directory and a
+// runtime directory that uid owns and nobody else can write to. Nothing may
+// be a symlink. Every ancestor directory up to "/" must also be a real
+// directory owned by root or uid that another user can't swap entries in:
+// not group/other-writable, or sticky like /tmp.
+func trustedPodmanSocket(path string, uid int, lstat func(string) (fileOwnership, bool)) bool {
+	sock, ok := lstat(path)
+	if !ok || sock.IsSymlink || !sock.IsSocket {
+		return false
+	}
+	if path == rootfulPodmanSocket {
+		return sock.UID == 0 && safeAncestors(path, uid, lstat)
+	}
+	if uid <= 0 || !sameUID(sock.UID, uid) {
+		return false
+	}
+	podmanDir := filepath.Dir(path)
+	for _, dir := range []string{podmanDir, filepath.Dir(podmanDir)} {
+		info, ok := lstat(dir)
+		if !ok || info.IsSymlink || !info.IsDir || !sameUID(info.UID, uid) || info.WritableByOthers {
+			return false
+		}
+	}
+	return safeAncestors(path, uid, lstat)
+}
+
+// sameUID compares a file's owner with a process uid without narrowing either.
+func sameUID(owner uint32, uid int) bool { return int64(owner) == int64(uid) }
+
+// safeAncestors walks every parent directory of path up to "/".
+func safeAncestors(path string, uid int, lstat func(string) (fileOwnership, bool)) bool {
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		info, ok := lstat(dir)
+		if !ok || info.IsSymlink || !info.IsDir {
+			return false
+		}
+		if info.UID != 0 && (uid < 1 || !sameUID(info.UID, uid)) {
+			return false
+		}
+		if info.WritableByOthers && !info.Sticky {
+			return false
+		}
+		if dir == filepath.Dir(dir) {
+			return true
+		}
+	}
+}
+
+// dockerDialTimeout bounds the connect probe used to pick among Podman sockets.
+func dockerDialTimeout() time.Duration { return 250 * time.Millisecond }
+
+func dialUnixSocket(path string) bool {
+	// #nosec G704 -- candidates are fixed well-known socket paths plus HOME and XDG_RUNTIME_DIR-derived local paths.
+	conn, err := net.DialTimeout("unix", path, dockerDialTimeout())
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+func statPath(path string) error {
+	// #nosec G703 -- candidates are fixed well-known Docker socket paths plus HOME-derived local paths.
+	_, err := os.Stat(path)
+	return err
+}
+
+// systemDockerSocket reports whether path is one of the Docker candidates that
+// doesn't depend on HOME.
+func systemDockerSocket(path string) bool {
+	return path == "/var/run/docker.sock" || path == "/run/docker.sock"
+}
+
+// trustedPodmanSockets returns the Podman candidates that pass
+// trustedPodmanSocket, in candidate order.
+func trustedPodmanSockets(xdgRuntimeDir string, uid int, lstat func(string) (fileOwnership, bool)) []string {
+	var trusted []string
+	for _, p := range podmanSocketCandidates(xdgRuntimeDir, uid) {
+		if trustedPodmanSocket(p, uid, lstat) {
+			trusted = append(trusted, p)
+		}
+	}
+	return trusted
+}
+
+// hostPodmanSockets is trustedPodmanSockets for this process and filesystem.
+func hostPodmanSockets() []string {
+	return trustedPodmanSockets(os.Getenv("XDG_RUNTIME_DIR"), os.Getuid(), lstatOwnership)
+}
+
+func detectDockerSocket() string {
+	return detectDockerSocketWith(os.Getenv("HOME"), hostPodmanSockets(), statPath, dialUnixSocket)
+}
+
+// detectDockerSocketWith is detectDockerSocket with the host seams injected.
+// podman holds the trusted Podman sockets.
+//
+// The first Docker candidate that exists wins without a connect probe. A Docker
+// that isn't accepting yet must fail the startup so the supervisor restarts the
+// agent, not leave it on another engine for its whole lifetime, and a refusing
+// system socket must not move a root agent on to a HOME-derived one. Podman is
+// considered only when no Docker candidate exists: the first socket that accepts
+// a connection, else the first one, so the startup error names a path.
+//
+// A system path that can't be inspected (permission denied, say) may still be
+// Docker's, so with no existing candidate it is returned instead of a Podman
+// socket and startup fails on it. Errors on HOME-derived paths count as absent:
+// an unreadable HOME, as with ProtectHome=true, says nothing about Docker.
+func detectDockerSocketWith(home string, podman []string, stat func(string) error, dial func(string) bool) string {
+	var uninspectable string
+	for _, p := range dockerSocketCandidates(home) {
+		err := stat(p)
+		if err == nil {
+			return p
+		}
+		if uninspectable == "" && systemDockerSocket(p) && !errors.Is(err, fs.ErrNotExist) {
+			uninspectable = p
+		}
+	}
+	if uninspectable != "" {
+		return uninspectable
+	}
+	for _, p := range podman {
+		if dial(p) {
+			slog.Info("no Docker socket found, using a Podman socket", "socket", p)
+			return p
+		}
+	}
+	if len(podman) > 0 {
+		slog.Info("no Docker socket found and no Podman socket accepted a connection, using the first one", "socket", podman[0])
+		return podman[0]
+	}
 	return "/var/run/docker.sock"
 }
 

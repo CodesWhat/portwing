@@ -8,6 +8,7 @@ package config
 // accepting any non-empty result.
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -177,23 +178,27 @@ func TestListenAddressStripsAnEmptyBracketPair(t *testing.T) {
 // reached and dropping them changes nothing: there the mutant is equivalent.
 func TestDetectDockerSocketReturnsTheFirstCandidateThatExists(t *testing.T) {
 	home := t.TempDir()
-	desktopSocket := filepath.Join(home, ".docker", "run", "docker.sock")
+	// Same construction as dockerSocketCandidates, so the comparison holds
+	// where filepath.Join would use backslashes.
+	desktopSocket := home + "/.docker/run/docker.sock"
 	if err := os.MkdirAll(filepath.Dir(desktopSocket), 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
 	if err := os.WriteFile(desktopSocket, nil, 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	t.Setenv("HOME", home)
 
-	// /var/run/docker.sock is listed ahead of the HOME-derived candidates, so
-	// it wins wherever it exists. /run/docker.sock is listed after them.
-	want := desktopSocket
-	if _, err := os.Stat("/var/run/docker.sock"); err == nil {
-		want = "/var/run/docker.sock"
+	// Only files under the temp HOME exist and there's no Podman socket, so the
+	// host's real sockets can't change the outcome.
+	stat := func(p string) error {
+		if !strings.HasPrefix(p, home) {
+			return fs.ErrNotExist
+		}
+		return statPath(p)
 	}
+	noDial := func(string) bool { return false }
 
-	if got := detectDockerSocket(); got != want {
-		t.Fatalf("detectDockerSocket() = %q, want %q", got, want)
+	if got := detectDockerSocketWith(home, nil, stat, noDial); got != desktopSocket {
+		t.Fatalf("detectDockerSocketWith() = %q, want %q", got, desktopSocket)
 	}
 }

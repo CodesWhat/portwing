@@ -56,7 +56,13 @@ func ContainerEventFromDocker(ev docker.DockerEvent) (protocol.DDContainerEventM
 		Replayed:    ev.Replayed,
 	}
 	if action == "die" {
-		if code, err := strconv.Atoi(ev.Actor.Attributes["exitCode"]); err == nil {
+		// Podman's Docker-compatible stream also names it containerExitCode,
+		// which is read when exitCode is missing.
+		exitCode, ok := ev.Actor.Attributes["exitCode"]
+		if !ok {
+			exitCode = ev.Actor.Attributes["containerExitCode"]
+		}
+		if code, err := strconv.Atoi(exitCode); err == nil {
 			msg.ExitCode = &code
 		}
 		// Docker API 1.57+ marks a die that is followed by a restart. Pass
