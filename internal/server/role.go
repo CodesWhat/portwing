@@ -61,29 +61,35 @@ func readonlyAllowed(method, path string) bool {
 	if method != http.MethodGet && method != http.MethodHead {
 		return false
 	}
-	route := docker.RouteFromDecoded(path)
-	if route.Unclean() {
-		return false
-	}
+	// These are exact paths with no unclean segment, so a match needs neither
+	// that check nor a Route.
 	switch path {
 	case "/_portwing/info", "/_portwing/metrics", "/_portwing/audit", "/_portwing/audit/export", "/metrics":
 		return true
 	}
-	p := route.Stripped
+	if docker.UncleanPath(path) {
+		return false
+	}
+	p := docker.StripAPIVersion(path)
 	switch p {
 	case "/_ping", "/version", "/info", "/containers/json", "/images/json",
 		"/networks", "/volumes", "/events", "/system/df":
 		return true
 	}
-	// The route strips one version prefix, as the daemon does, so
+	// One version prefix is stripped, as the daemon does, so
 	// "/v1.47/v1.47/containers/abc/json" is not a route here and the daemon
 	// answers it 404.
-	for _, rt := range [...]struct{ resource, action string }{
-		{"containers", "json"}, {"containers", "logs"}, {"containers", "stats"}, {"containers", "top"},
-		{"images", "json"},
-	} {
-		if route.Is(rt.resource, rt.action) {
-			return true
+	if resource, rest, ok := docker.SplitResource(p); ok {
+		switch resource {
+		case "containers":
+			if docker.HasAction(rest, "json") || docker.HasAction(rest, "logs") ||
+				docker.HasAction(rest, "stats") || docker.HasAction(rest, "top") {
+				return true
+			}
+		case "images":
+			if docker.HasAction(rest, "json") {
+				return true
+			}
 		}
 	}
 	// /networks/{id} and /volumes/{name}: the daemon takes any non-empty name.
@@ -99,7 +105,7 @@ func readonlyAllowed(method, path string) bool {
 // hasUncleanSegment reports whether the decoded path has a "." or ".." segment
 // or an empty segment; see docker.Route.Unclean.
 func hasUncleanSegment(path string) bool {
-	return docker.RouteFromDecoded(path).Unclean()
+	return docker.UncleanPath(path)
 }
 
 // readonlyRequestAllowed is readonlyAllowed plus the request's query. A /top

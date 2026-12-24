@@ -1313,16 +1313,11 @@ func (s *Server) acquireExecSlot(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func isDockerHijackPath(path string) bool {
-	return isExecStartPath(path) || isContainerAttachPath(path)
+	return docker.IsHijackRoute(path)
 }
 
 func isExecStartPath(path string) bool {
 	return isDockerResourceAction(path, "exec", "start")
-}
-
-func isContainerAttachPath(path string) bool {
-	return isDockerResourceAction(path, "containers", "attach") ||
-		isDockerResourceAction(path, "containers", "attach/ws")
 }
 
 // isDockerResourceAction reports whether path, as the daemon would route it,

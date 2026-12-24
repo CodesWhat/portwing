@@ -41,9 +41,24 @@ func StripAPIVersion(path string) string {
 
 // IsResourceRoute reports whether path, after an optional API version prefix,
 // has the shape of the daemon's route /{resource}/{name}/{action}; see
-// Route.Is. The path must be decoded.
+// Route.Is. The path must be decoded. It answers a single yes/no without
+// building a Route: callers with several questions about one path should parse
+// once with RouteFromDecoded and ask Route.Is instead.
 func IsResourceRoute(path, resource, action string) bool {
-	return RouteFromDecoded(path).Is(resource, action)
+	rest, ok := strings.CutPrefix(StripAPIVersion(path), "/")
+	if !ok {
+		return false
+	}
+	rest, ok = strings.CutPrefix(rest, resource)
+	if !ok {
+		return false
+	}
+	name, ok := strings.CutPrefix(rest, "/")
+	if !ok {
+		return false
+	}
+	i := len(name) - len(action) - 1
+	return i >= 1 && name[i] == '/' && name[i+1:] == action
 }
 
 func isVersionByte(c byte) bool {
@@ -76,5 +91,15 @@ func ValidateAPIPath(path string) error {
 // daemon route that creates, drives or attaches to an exec or container
 // session; see Route.IsExec. The path must be decoded.
 func IsExecRoute(path string) bool {
-	return RouteFromDecoded(path).IsExec()
+	resource, rest, ok := SplitResource(StripAPIVersion(path))
+	if !ok {
+		return false
+	}
+	switch resource {
+	case "containers":
+		return HasAction(rest, "exec") || HasAction(rest, "attach") || HasAction(rest, "attach/ws")
+	case "exec":
+		return HasAction(rest, "start") || HasAction(rest, "resize") || HasAction(rest, "json")
+	}
+	return false
 }
