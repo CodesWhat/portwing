@@ -106,6 +106,22 @@ A caller supplying `../../etc/passwd`, a symlinked directory, or a symlinked
 destination receives a validation error; uploaded data is never written
 outside the stacks directory.
 
+Three more controls cover what Compose does with those files:
+
+- **Input guard.** The agent loads the project with compose-go and refuses a
+  stack whose model references a file outside its stack directory, before
+  Compose runs. `down`, `stop`, `start`, `restart`, `ps` and `logs` can still
+  run on a refused stack by project label, without reading its files. A refusal
+  about the agent's executable, the sandbox or the stack directory itself is
+  final.
+- **Sandbox.** On Linux 5.13 or later with Landlock enabled, Compose runs under
+  a filesystem sandbox (`COMPOSE_SANDBOX`, default `auto`).
+- **Update journal.** An update that fails before Compose starts, or is cut off
+  by a crash, has its previous files put back.
+
+The [security model page](https://portwing.codeswhat.com/docs/security-model#compose-sandbox)
+has the details and limits of each.
+
 ### 5. Compose Env Denylist
 
 Environment variables passed in `ComposeRequest.EnvVars` are validated on two

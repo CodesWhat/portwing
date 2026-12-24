@@ -37,7 +37,7 @@ go vet ./...                    # Vet
 
 ### Running integration tests
 
-Integration tests require a running Docker daemon:
+Integration tests require a running Docker daemon. `TestComposeSandbox` is skipped unless you set `PORTWING_SANDBOX_INTEGRATION=1`. It needs a Linux kernel with Landlock (5.13 or later) plus Docker Compose and Buildx, and fails without them. You can leave it to the `Compose sandbox (Landlock kernel)` CI job:
 
 ```bash
 go test -tags=integration -race -timeout=10m ./internal/integration/
