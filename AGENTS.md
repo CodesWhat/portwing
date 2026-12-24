@@ -8,12 +8,13 @@ Portwing is a security-first remote Docker agent written in Go. It exposes a tra
 
 ## Repository structure
 
-- `cmd/portwing/` — entrypoint; subcommands: serve (default), `keygen`, `hash-token`, `version`
+- `cmd/portwing/` — entrypoint; subcommands: serve (default), `keygen`, `hash-token`, `version`, `healthcheck`, `signature-lock`, plus the hidden `compose-exec` (Compose sandbox launcher) and `compose-load` (confined Compose project loader)
 - `internal/config/` — env-var configuration (no flags, no config files)
 - `internal/server/` — standard-mode HTTP server, auth middleware, rate limiting, audit log, metrics
 - `internal/auth/` — Ed25519 per-request auth: key registry (`authorized_keys` format), nonce LRU, request verification, keygen, enrollment
 - `internal/edge/` — edge-mode WebSocket client (outbound tunnel)
 - `internal/docker/` — Docker socket client (proxy, hijack, streaming)
+- `internal/sandbox/` — Landlock policy and launcher support for the Compose sandbox
 - `internal/adapter/` — adapter interface + `drydock/` and shared types; `internal/generic/` — generic REST adapter
 - `internal/mcp/` — Model Context Protocol server (JSON-RPC over HTTP)
 - `internal/protocol/` — wire types shared between standard and edge modes; `version.go` holds `AgentVersion`
@@ -27,7 +28,7 @@ Portwing is a security-first remote Docker agent written in Go. It exposes a tra
 go build ./cmd/portwing              # build
 go test -race ./...                 # all tests (race detector is mandatory)
 golangci-lint run                   # lint (config: .golangci.yml, v2 schema)
-go test -tags integration ./internal/integration/   # needs a real dockerd
+go test -tags integration ./internal/integration/   # needs a real dockerd; TestComposeSandbox is skipped unless PORTWING_SANDBOX_INTEGRATION=1
 
 # Fuzzers: local 5s and CI 60s smoke run all 37. Nightly 5m and monthly
 # 6x10m exploration exclude ParseImageRef/ParseLabels; those replay nightly.
@@ -75,7 +76,7 @@ PORTWING_TOKEN=<token> ./scripts/drydock-compat-check.sh http://localhost:3000
 
 ## Hard invariants — do not break these
 
-1. **Dependency policy: seven direct modules, period.** `gorilla/websocket` (edge tunnel), `google/uuid`, `golang.org/x/crypto` (argon2 only), `golang.org/x/sys` (Linux Compose process groups, terminal echo for `hash-token`), `go.yaml.in/yaml/v4` (Compose project parsing), `github.com/compose-spec/compose-go/v2` (Compose model validation and dotenv tests), and `golang.org/x/text` (NFC normalization and Unicode case folding for stack locks). Everything else is stdlib. Do not add a dependency without explicit maintainer approval; all crypto is stdlib (`crypto/ed25519`, `crypto/subtle`, `x/crypto/argon2`). `scripts/go-direct-deps-test.sh` pins the list and the argon2-only `x/crypto` import.
+1. **Dependency policy: seven direct modules, period.** `gorilla/websocket` (edge tunnel), `google/uuid`, `golang.org/x/crypto` (argon2 only), `golang.org/x/sys` (Linux Compose process groups, the Compose launcher in `cmd/portwing/compose_exec.go`, the sandbox in `internal/sandbox/` and `internal/docker/compose_sandbox.go`, pinning in `internal/docker/compose_pin_*.go`, the update journal in `compose_txn*.go`, terminal echo for `hash-token`), `go.yaml.in/yaml/v4` (Compose project parsing), `github.com/compose-spec/compose-go/v2` (the Compose input guard in `internal/docker/compose_guard.go` and the constants label mode takes in `compose_label.go`; also tests, including the dotenv round-trip in `internal/docker/compose_envfile_test.go`), and `golang.org/x/text` (NFC normalization and Unicode case folding for stack locks). Everything else is stdlib. Do not add a dependency without explicit maintainer approval; all crypto is stdlib (`crypto/ed25519`, `crypto/subtle`, `x/crypto/argon2`). `scripts/go-direct-deps-test.sh` pins the list and the argon2-only `x/crypto` import.
 2. **`statusRecorder` must forward `Flush`, `Hijack`, and `Unwrap`** (`internal/server/middleware.go`). SSE streaming and Docker exec/attach hijacking break silently otherwise. Regression test: `TestAuthMiddlewarePreservesStreamingInterfaces`.
 3. **Admission before verification, lockout on failure.** Standard auth admits bounded work before verifying, and failed verifications count toward the per-source lockout. A locked-out source can still authenticate with a valid signature or a cheap valid credential; a cold Argon2 derivation is refused while locked out and re-checked after admission (see `TestAuthMiddlewareLockedOutSourceValidCredentialsSucceed`, `TestAuthMiddlewareLockedOutSourceSkipsColdDerivation`, `TestAuthMiddlewareRechecksLockoutAfterPreAuthAdmission`). Enrollment checks lockout and admission before reading the body, and `rateLimitOnly` records 401s toward the lockout.
 4. **Nonce replay protection: `NonceLRU.Add` is the atomic authority.** Never gate acceptance on `Seen()` alone — that's a TOCTOU race. `Seen()` is only a cheap reject that runs after the signature verifies and before `Add`; it never decides acceptance.

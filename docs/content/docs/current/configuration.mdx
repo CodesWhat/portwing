@@ -115,7 +115,7 @@ The following variables govern how Portwing authenticates incoming requests. `TO
 | `ALLOW_UNAUTHENTICATED` | `false` | Standard mode only; ignored in Edge mode. Explicit development-only opt-in to start Standard mode without a credential. Safe by default only on a loopback `BIND_ADDRESS`. |
 | `ALLOW_UNAUTHENTICATED_REMOTE` | `false` | Additional dangerous opt-in required when an unauthenticated listener binds a non-loopback address. |
 
-`SIGNATURE_MIN_VERSION`, `NONCE_LRU_SIZE` and `MAX_CLOCK_SKEW_SECONDS` only apply when `AUTHORIZED_KEYS` is set. Without it they are accepted and never read.
+`SIGNATURE_MIN_VERSION`, `NONCE_LRU_SIZE` and `MAX_CLOCK_SKEW_SECONDS` only apply when `AUTHORIZED_KEYS` is set. Without it they have no effect, though an invalid `SIGNATURE_MIN_VERSION` or `MAX_CLOCK_SKEW_SECONDS` still stops startup.
 
 ### Retained compose transactions
 
@@ -197,7 +197,10 @@ unauthenticated listener on a non-loopback address.
 | `STACKS_DIR` | `/data/stacks` | Directory where Compose stack files are stored and managed. |
 
 Compose stack paths use rooted filesystem access. Relative symlinks that remain
-inside `STACKS_DIR` share the same physical stack lock. Absolute symlinks and
+inside `STACKS_DIR` share the same physical stack lock. Stack locks also fold case and
+Unicode normalization (NFC), so `App` and `app` serialize against each other even on a
+case-sensitive volume. A stack directory that is a bind mount of `STACKS_DIR` is refused.
+Absolute symlinks and
 links that escape the root are rejected. File writes continue to reject symlink
 directory components. Errors for rejected request paths omit symlink targets.
 
@@ -218,9 +221,12 @@ Portwing talks to the Docker daemon over the Unix socket only — there is no `D
 
 Duration settings require integer seconds. Empty values use the defaults;
 malformed or out-of-range values stop startup and name the setting. Other
-integers and booleans don't work that way: a malformed value (for example
+integers and booleans mostly don't work that way: a malformed value (for example
 `MAX_STREAM_SESSIONS=abc` or `ALLOW_UNAUTHENTICATED=maybe`) silently falls back
-to the setting's default. The upper
+to the setting's default. The exceptions are `DISABLE_EXEC`, `DISABLE_COMPOSE`,
+`SIGNATURE_MIN_VERSION`, `COMPOSE_VERSION_CHECK`, `COMPOSE_SANDBOX` and
+`COMPOSE_SSH_AGENT`, which stop startup on an invalid value, and
+`AUDIT_BUFFER_SIZE`, which stops it above 65536. The upper
 bound also cannot exceed the platform's integer maximum (`2147483647` on
 32-bit builds).
 

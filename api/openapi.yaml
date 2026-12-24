@@ -281,6 +281,51 @@ components:
           items:
             type: string
           example: ["compose", "exec", "metrics", "events", "dd:container-sync", "dd:container-event", "dd:logs", "dd:request-timeout"]
+        compose:
+          type: object
+          description: >
+            Host Compose state. Left out when DISABLE_COMPOSE is set.
+          properties:
+            version:
+              type: string
+              description: >
+                Compose version parsed from its own version output, without a
+                leading `v`. Left out when it can't be read.
+              example: "5.8.1"
+            composeGo:
+              type: string
+              description: >
+                compose-go version read from the Compose binary's Go build
+                info. Left out when it can't be read (a non-Go or stripped
+                binary, or an unresolvable path).
+              example: "v2.17.3"
+            sandbox:
+              type: object
+              description: The `COMPOSE_SANDBOX` state.
+              required: [mode, active]
+              properties:
+                mode:
+                  type: string
+                  enum: ["auto", "required", "off"]
+                active:
+                  type: boolean
+                  description: Whether Compose runs under the Landlock sandbox.
+                partial:
+                  type: boolean
+                  description: >
+                    True when the sandbox is active on Landlock ABI 1 or 2,
+                    which confines reads but can't confine truncate. Left out
+                    otherwise.
+                abi:
+                  type: integer
+                  description: >
+                    Landlock ABI version the kernel reports. Left out when the
+                    agent didn't get one.
+                reason:
+                  type: string
+                  description: >
+                    Why the sandbox isn't active or is only partial. Left out
+                    otherwise.
 
     ComposeRequest:
       type: object
@@ -1268,6 +1313,22 @@ paths:
         - Env var keys validated against `^[a-zA-Z_][a-zA-Z0-9_]*$` and
           checked against the denylist.
         - Service names must not start with `-` (flag-injection prevention).
+        - No component of a stack file path or the stack directory
+          (`stackDir`, or `stackName` without one) may be longer than 255
+          bytes (`NAME_MAX`, counted in bytes).
+        - Each `files` key is judged by where it lands inside the stack
+          directory. A key that lands on the stack directory itself (empty,
+          `.` or `../<stack>`) is refused, as are two keys that resolve to
+          the same file and a key that resolves to `.env.drydock` when
+          `envVars` is set or `clearEnvFile` is true.
+        - A stack whose Compose model references a file outside its stack
+          directory is refused before Compose runs. Bind mount sources
+          aren't part of this check. `down`, `stop`, `start`,
+          `restart`, `ps` and `logs` can still run on it by project label
+          when the request carries no `files`, `envVars`, `clearEnvFile`,
+          `registryAuth` or `removeVolumes`.
+        - Compose runs under a Landlock sandbox when one is available
+          (`COMPOSE_SANDBOX`).
         - Registry auth passed via `--password-stdin` (never in argv).
       tags: [Compose]
       security:

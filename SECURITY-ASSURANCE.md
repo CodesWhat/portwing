@@ -46,7 +46,9 @@ The principal trust boundaries are:
    service. Portwing mediates authentication and resource bounds; Sockguard is
    the recommended endpoint-authorization boundary.
 4. **Request to filesystem and subprocess.** Root-confined file operations,
-   environment restrictions, and argument validation protect Compose handling.
+   environment restrictions, argument validation, a check that refuses stack
+   file references outside the stack directory, and, where Linux provides it, a
+   Landlock sandbox around the Compose process protect Compose handling.
 5. **Source to release artifact.** CI, review, signing, provenance, SBOM, and
    post-publication verification protect the supply-chain boundary.
 
@@ -79,7 +81,13 @@ Evidence: [`docs/design/ed25519-auth.md`](docs/design/ed25519-auth.md), Controls
 ### Input validation and resource limits
 
 Compose writes stay beneath the configured stack root, dangerous environment
-variables and flag-like service names are rejected, untrusted paths and image
+variables and flag-like service names are rejected, a stack whose Compose model
+references a file outside its stack directory is refused before Compose reads
+its files (bind mount sources aren't part of that check, and some teardown and
+read operations can still run by project label), on Linux 5.13 or later with
+Landlock enabled Compose runs under a filesystem sandbox when one can be set up
+(with `COMPOSE_SANDBOX=auto`, the default, it otherwise runs without one and
+logs a warning, and `required` refuses), untrusted paths and image
 references are parsed before use, and network and streaming operations have
 documented size, concurrency, and time bounds. Panic recovery keeps malformed
 requests from terminating the agent.
@@ -87,7 +95,7 @@ requests from terminating the agent.
 Evidence: Controls 4 through 10 in
 [`docs/security-model.md`](docs/security-model.md),
 [`internal/adapter/`](internal/adapter), [`internal/docker/`](internal/docker),
-and the fuzz and integration targets documented in [`AGENTS.md`](AGENTS.md).
+[`internal/sandbox/`](internal/sandbox), and the fuzz and integration targets documented in [`AGENTS.md`](AGENTS.md).
 
 ### Least privilege and defense in depth
 
