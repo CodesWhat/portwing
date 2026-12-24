@@ -1,6 +1,6 @@
 # Portwing Roadmap
 
-> Portwing is stable software. The current release line is `v1.9.0`.
+> Portwing is stable software. The current release line is `v1.10.0`.
 > The v1.2 line requires TLS for enrollment by default and uses a glibc-free
 > container runtime.
 > [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published. This roadmap describes
@@ -219,8 +219,24 @@ Docker socket gap, flagged `replayed: true` and carrying `timeNano` and
 `install-package.sh` that verifies and installs the deb or rpm. See
 [CHANGELOG.md](CHANGELOG.md).
 
+**Shipped in v1.10: compose file boundaries and Podman detection.** Compose
+`up` and `pull` are refused when the stack references a file outside its own
+directory. On Linux 5.13 and later with Landlock, Compose also
+runs under a filesystem sandbox (`COMPOSE_SANDBOX`, default `auto`), and it no
+longer gets the agent's SSH agent unless `COMPOSE_SSH_AGENT=allow`. File updates
+are journaled under `STATE_DIR`, so the next start can recover an interrupted
+one. A refused stack can still be stopped, inspected and removed by its Compose
+project labels, without removing volumes. `COMPOSE_VERSION_CHECK` checks the
+host's Compose on native installs. The proxy serves only the Docker-compatible
+API and refuses Podman's `/libpod` routes, and with `DOCKER_SOCKET` unset and no
+Docker socket Portwing can detect a Podman socket. Drydock `die` events take
+their exit code from engine inspect, and a refused request is audited once, as
+denied. These narrow what earlier releases accepted, so read the upgrade notes
+in [CHANGELOG.md](CHANGELOG.md).
+
 **Next.** Drydock v1.9.0-rc.3 (prerelease) and later send the request-timeout
-hint and cancel. Drydock [v1.9.0-rc.4](https://github.com/CodesWhat/drydock/releases/tag/v1.9.0-rc.4) (prerelease) and later support
+hint and cancel.
+Drydock v1.9.0-rc.4 (prerelease) and later support
 enrollment; see [COMPATIBILITY.md](COMPATIBILITY.md).
 
 Controller-managed upgrade/rollback waves remain controller-owned. A controller can

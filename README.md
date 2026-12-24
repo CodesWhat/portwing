@@ -94,7 +94,7 @@ services:
       - SOCKGUARD_LISTEN_SOCKET=/var/run/sockguard/sockguard.sock
 
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.9.0
+    image: ghcr.io/codeswhat/portwing:1.10.0
     restart: unless-stopped
     depends_on:
       - sockguard
@@ -158,7 +158,7 @@ The image runs as UID 65532, so `group_add` with the Docker socket's group ID is
 ```yaml
 services:
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.9.0
+    image: ghcr.io/codeswhat/portwing:1.10.0
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -205,17 +205,17 @@ check passes. Download the package and its `.bundle` from the release, then:
 ```bash
 # Debian/Ubuntu
 cosign verify-blob \
-  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.9.0" \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.10.0" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
-  --bundle=portwing_1.9.0_linux_amd64.deb.bundle portwing_1.9.0_linux_amd64.deb \
-  && sudo apt install ./portwing_1.9.0_linux_amd64.deb
+  --bundle=portwing_1.10.0_linux_amd64.deb.bundle portwing_1.10.0_linux_amd64.deb \
+  && sudo apt install ./portwing_1.10.0_linux_amd64.deb
 
 # Fedora/RHEL
 cosign verify-blob \
-  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.9.0" \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.10.0" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
-  --bundle=portwing_1.9.0_linux_amd64.rpm.bundle portwing_1.9.0_linux_amd64.rpm \
-  && sudo rpm --install ./portwing_1.9.0_linux_amd64.rpm
+  --bundle=portwing_1.10.0_linux_amd64.rpm.bundle portwing_1.10.0_linux_amd64.rpm \
+  && sudo rpm --install ./portwing_1.10.0_linux_amd64.rpm
 ```
 
 Starting with v1.9, releases also attach a verified `install-package.sh` for deb and rpm hosts.
@@ -245,7 +245,7 @@ docker run -d \
   -v portwing-state:/data/credentials \
   -p 127.0.0.1:3000:3000 \
   -e TOKEN=$(openssl rand -hex 24) \
-  ghcr.io/codeswhat/portwing:1.9.0
+  ghcr.io/codeswhat/portwing:1.10.0
 ```
 
 Portwing now fails closed: Standard mode refuses to start without `TOKEN`,
@@ -283,7 +283,7 @@ See the [Getting started guide](https://portwing.codeswhat.com/docs/getting-star
 
 <h2 align="center" id="compatibility">Compatibility</h2>
 
-**The current release line is `v1.9.0`; [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published.** The stable container `latest` tag follows the latest published stable release. The semver guarantees in [STABILITY.md](STABILITY.md) already apply to the stable v1 line. v1.0 is the first stable line under the MIT license; v0.9.x and earlier remain AGPL-3.0 and are no longer supported. Wire compatibility remains `portwing/1.0` and `DrydockCompat` 1.4.0; full watcher/update feature compatibility requires Drydock `v1.6.0-rc.11+`. See [CHANGELOG.md](CHANGELOG.md) for the release notes.
+**The current release line is `v1.10.0`; [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published.** The stable container `latest` tag follows the latest published stable release. The semver guarantees in [STABILITY.md](STABILITY.md) already apply to the stable v1 line. v1.0 is the first stable line under the MIT license; v0.9.x and earlier remain AGPL-3.0 and are no longer supported. Wire compatibility remains `portwing/1.0` and `DrydockCompat` 1.4.0; full watcher/update feature compatibility requires Drydock `v1.6.0-rc.11+`. See [CHANGELOG.md](CHANGELOG.md) for the release notes.
 
 Controller-assisted two-key rotation requires Portwing `v1.0` or later
 and Drydock v1.8.0-rc.1 or later on the v1.8 line. Both sides require explicit
@@ -483,9 +483,9 @@ flowchart LR
 
 [ROADMAP.md](ROADMAP.md) has the direction and non-goals, and [CHANGELOG.md](CHANGELOG.md) has per-release detail. The last three releases:
 
+- **v1.10:** Compose file reference checks, a Landlock sandbox for Compose, a journal that recovers interrupted stack updates, teardown of refused stacks by project label, Podman socket detection and a proxy that serves only the Docker-compatible API. See the upgrade notes in the changelog.
 - **v1.9:** `SIGHUP` TLS reload, `ALLOWED_CIDRS`, `DISABLE_EXEC` and `DISABLE_COMPOSE`, container state and event metrics, a `readonly` key role, event replay and a verified `install-package.sh`.
 - **v1.8:** `clearEnvFile` on compose deploys, Docker Compose plugin v5.8.1, Sockguard 3.0.0 presets and stricter credential file permission checks.
-- **v1.7:** Audit hardening, a read-only metrics credential, request-scoped registry credentials and releases published only after verification. A patch release fixed [GHSA-x9mf-hwwc-68p3](https://github.com/CodesWhat/portwing/security/advisories/GHSA-x9mf-hwwc-68p3).
 
 <hr>
 

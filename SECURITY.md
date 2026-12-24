@@ -2,17 +2,19 @@
 
 ## Supported Versions
 
-Security fixes are shipped on the **latest stable release line**. The v1.9
+Security fixes are shipped on the **latest stable release line**. The v1.10
 line keeps the existing wire protocol. Enrollment requires TLS, either natively
 or through a trusted proxy reporting HTTPS; `ALLOW_INSECURE_ENROLLMENT=true`
 opts in to plaintext for trusted local testing. Review
-[COMPATIBILITY.md](COMPATIBILITY.md) before upgrading.
+[COMPATIBILITY.md](COMPATIBILITY.md) and the v1.10.0 upgrade notes in
+[CHANGELOG.md](CHANGELOG.md) before upgrading.
 
-The support table takes effect when [GitHub Releases](https://github.com/CodesWhat/portwing/releases) publishes v1.9.0. The v1.8 line stays supported until then.
+The support table takes effect when [GitHub Releases](https://github.com/CodesWhat/portwing/releases) publishes v1.10.0. The v1.9 line stays supported until then.
 
 | Version | Supported |
 | --- | --- |
-| 1.9.x (latest stable) | :white_check_mark: |
+| 1.10.x (latest stable) | :white_check_mark: |
+| 1.9.x | :x: |
 | 1.8.x | :x: |
 | 1.7.x | :x: |
 | 1.6.x | :x: |
