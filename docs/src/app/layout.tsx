@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-import { DocsLayout } from "fumadocs-ui/layouts/docs";
 import { RootProvider } from "fumadocs-ui/provider/next";
 import type { Metadata, Viewport } from "next";
 import { AnalyticsRuntime } from "@/components/analytics-runtime";
+import { DocsShell } from "@/components/docs-shell";
 import { Footer } from "@/components/footer";
 import { SiteHeader } from "@/components/site-header";
-import { ThemeToggle } from "@/components/theme-toggle";
-import { versionTabsOption } from "@/lib/docs-versions";
+import { packTree } from "@/lib/docs-tree";
 import { BASE_URL, SITE_CONFIG } from "@/lib/site-config";
 import { source } from "@/lib/source";
 import "./skin-portwing.css";
@@ -79,37 +78,7 @@ export default function RootLayout({
         >
           <SiteHeader />
           <main id="main-content">
-            {/*
-             * DocsLayout owns the sidebar. The built-in theme switch and search toggle are
-             * disabled; the mode toggle lives in the sidebar footer instead.
-             */}
-            <DocsLayout
-              tree={source.pageTree}
-              tabs={versionTabsOption(source.pageTree)}
-              nav={{
-                // Only the sub-header is shown, and only below md: it carries the button that opens
-                // the docs sidebar as a drawer. The brand it would repeat is hidden in CSS.
-                title: (
-                  <>
-                    {/* biome-ignore lint/performance/noImgElement: basePath="/docs" makes next/image prepend /docs to root-relative src; this asset lives at the marketing-site origin root, so a plain <img> is required. */}
-                    <img src="/brand/pigeon-64.webp" alt="" width={36} height={36} />
-                    <span>{SITE_CONFIG.name} docs</span>
-                  </>
-                ),
-                children: <span className="subnav-label">Docs navigation</span>,
-              }}
-              sidebar={{
-                footer: (
-                  <div className="sidefoot">
-                    <ThemeToggle />
-                  </div>
-                ),
-              }}
-              themeSwitch={{ enabled: false }}
-              searchToggle={{ enabled: false }}
-            >
-              {children}
-            </DocsLayout>
+            <DocsShell tree={packTree(source.pageTree)}>{children}</DocsShell>
           </main>
           <Footer />
         </RootProvider>

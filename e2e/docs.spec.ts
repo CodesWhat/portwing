@@ -156,3 +156,57 @@ for (const version of archives) {
     await expect(page.getByText(`Archived documentation for ${version}`).first()).toBeVisible();
   });
 }
+
+const versionLinks = ["/docs", ...archives.map((version: string) => `/docs/${version}`)];
+
+for (const [label, base] of [
+  ["current", "/docs"],
+  [archives[0], `/docs/${archives[0]}`],
+]) {
+  test(`the ${label} sidebar and switcher stay in place across pages`, async ({ page }) => {
+    await page.goto(`${base}/getting-started`);
+    const sidebar = page.locator("#nd-sidebar");
+    const hrefs = await sidebar
+      .locator("a[href]")
+      .evaluateAll((links) => links.map((link) => link.getAttribute("href") ?? ""));
+    // The brand link above the tree goes to /docs on every version.
+    const pages = hrefs.filter((href) => href.startsWith("/docs") && href !== "/docs");
+    expect(pages).not.toHaveLength(0);
+    const own = new RegExp(`^${base}(/(?!v\\d)[^/]+)?$`);
+    for (const href of pages) expect(href).toMatch(own);
+
+    const trigger = sidebar.locator('button[aria-haspopup="dialog"]');
+    await expect(trigger).toHaveText(base === "/docs" ? currentVersion : label);
+    await trigger.click();
+    const entries = page.locator('[role="dialog"] a[href]');
+    await expect(entries).toHaveText([currentVersion, ...archives]);
+    expect(
+      await entries.evaluateAll((links) => links.map((link) => link.getAttribute("href"))),
+    ).toEqual(versionLinks);
+    await page.keyboard.press("Escape");
+
+    // A remounted sidebar would be a new element and would drop focus to <body>.
+    const element = await sidebar.elementHandle();
+    const next = sidebar.locator(`a[href="${base}/configuration"]`);
+    await next.focus();
+    await next.press("Enter");
+    await expect(page).toHaveURL(new RegExp(`${base}/configuration$`));
+    await expect(next).toBeFocused();
+    expect(await element?.evaluate((node) => node.isConnected)).toBe(true);
+  });
+}
+
+// Each page carries every version's tree for the sidebar, packed so that another
+// version costs a short list. A full page URL from elsewhere means it unpacked.
+test("a page's HTML holds no page URLs of other versions", async ({ request }) => {
+  for (const [path, own] of [
+    ["/docs", undefined],
+    ["/docs/installation", undefined],
+    [`/docs/${archives[0]}/installation`, archives[0]],
+  ]) {
+    const html = await (await request.get(path as string)).text();
+    for (const version of archives.filter((version: string) => version !== own)) {
+      expect(html).not.toMatch(new RegExp(`/${version.replace(".", "\\.")}/[a-z]`));
+    }
+  }
+});
