@@ -122,18 +122,26 @@ On the standalone endpoint, a rotation request the registry rejects (forbidden, 
 
 **`api_request`** refusals:
 
-A request Portwing itself refuses has one `api_request` record, with outcome
-`denied` and the `reason`. In Standard mode that covers `/libpod` requests,
-routes switched off by `DISABLE_EXEC` or `DISABLE_COMPOSE`, `readonly` key
-refusals and `403` answers from the key rotation endpoint. There is no second
-`allowed` record for the same request. A disabled exec start also has a
-`denied` `exec_start` record, and a disabled compose request a `denied`
+In Standard mode, a request Portwing refuses after authentication has one
+`api_request` record, with outcome `denied` and the `reason`. That covers
+`/libpod` requests, routes switched off by `DISABLE_EXEC` or `DISABLE_COMPOSE`,
+`readonly` key refusals and `403` answers from the key rotation endpoint. There
+is no second `allowed` record for the same request. A disabled exec start also
+has a `denied` `exec_start` record, and a disabled compose request a `denied`
 `compose_op`. A `4xx` or `5xx` from Docker, a bad request and a `503` for a
 session limit are not refusals, so their `api_request` record stays `allowed`
-and carries the status. The in-memory buffer keeps each refusal of an
-authenticated Standard-mode caller as its own record. Only refusals made with
-authentication off are [folded and budgeted](#pre-auth-denials-in-the-buffer);
-the sink gets every one.
+and carries the status.
+
+The in-memory buffer keeps each of those Standard-mode refusals as its own
+record. With authentication off they are
+[folded and budgeted](#pre-auth-denials-in-the-buffer), and so are origin and
+host guard refusals, which happen before authentication. The sink gets every
+one.
+
+In Edge mode, a disabled compose request writes only a `denied` `compose_op`,
+and a disabled exec start only a `denied` `exec_start`. A `/libpod` request or
+another disabled exec route writes a `denied` `api_request`, which the buffer
+can fold when the session has no signing key.
 
 **`api_request`** stream completion:
 
