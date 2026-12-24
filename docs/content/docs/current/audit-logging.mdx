@@ -66,7 +66,7 @@ The `msg` field is always an empty string; all semantic content lives in the nam
 | `duration_ms` | float | Request duration in milliseconds; omitted when not measured |
 | `key_id` | string | The Ed25519 key that signed an authenticated Standard-mode request on `api_request`, `compose_op` and `exec_start` records; omitted for token authentication. Other events use it for the key they concern, as described for each |
 | `role` | string | That key's role, `full` or `readonly`, on `api_request`, `compose_op` and `exec_start` records from a signed request; omitted for token authentication, and not carried by `key_rotation`, `signature_lock` or `enrollment`. A request a `readonly` key isn't allowed to make is a `denied` `api_request` with status 403 and reason `role_forbidden` |
-| `reason` | string | Why an Edge request or compose operation was cancelled, as the controller gave it in `dd:cancel` (at most 32 bytes, for example `timeout`), on `cancelled` records that carry one. On `denied` records, why the request was refused, for example `capability_disabled` (`DISABLE_EXEC` or `DISABLE_COMPOSE`), `role_forbidden` (a `readonly` key) or `unsupported_api` (a `/libpod` request). A `compose_op` record has reason `label_mode` when the compose input guard refused the stack and Compose started by project label only (see [Security model](/security-model)). A run cancelled after that start records `label_mode` in place of the controller's reason. An operation whose Compose process never started doesn't record it |
+| `reason` | string | Why an Edge request or compose operation was cancelled, as the controller gave it in `dd:cancel` (at most 32 bytes, for example `timeout`), on `cancelled` records that carry one. On `denied` records, why the request was refused, for example `capability_disabled` (`DISABLE_EXEC` or `DISABLE_COMPOSE`), `role_forbidden` (a `readonly` key), `unsupported_api` (a `/libpod` request) or `rotation_forbidden` (a key rotation request the caller may not make). A `compose_op` record has reason `label_mode` when the compose input guard refused the stack and Compose started by project label only (see [Security model](/security-model)). A run cancelled after that start records `label_mode` in place of the controller's reason. An operation whose Compose process never started doesn't record it |
 
 Caller-supplied strings are bounded before a record is built, so the `AUDIT_LOG` sink, the in-memory buffer and the export carry the same value. Free-form fields (`path`, `container`, `stack`, `stack_dir` and `reason`) are cut to 4096 bytes, `actor`, `operation`, `key_id` and `exec_id` to 256, `method` to 64 and `role` to 32. A cut field ends in `[truncated]`, which counts toward its limit, and is never split inside a UTF-8 character.
 
@@ -119,6 +119,29 @@ If the start then fails, the `exec_start` record stays `allowed` and the failure
 | `key_id` | string | The key ID of the caller performing the rotation, or for `confirm` the agent's current key ID |
 
 On the standalone endpoint, a rotation request the registry rejects (forbidden, conflicting, invalid, or rotation disabled) records `denied`; any other failure records `error`. Edge-written records are only `allowed` or `error`, never `denied`.
+
+**`api_request`** refusals:
+
+In Standard mode, a request Portwing refuses after authentication has one
+`api_request` record, with outcome `denied` and the `reason`. That covers
+`/libpod` requests, routes switched off by `DISABLE_EXEC` or `DISABLE_COMPOSE`,
+`readonly` key refusals and `403` answers from the key rotation endpoint. There
+is no second `allowed` record for the same request. A disabled exec start also
+has a `denied` `exec_start` record, and a disabled compose request a `denied`
+`compose_op`. A `4xx` or `5xx` from Docker, a bad request and a `503` for a
+session limit are not refusals, so their `api_request` record stays `allowed`
+and carries the status.
+
+The in-memory buffer keeps each of those Standard-mode refusals as its own
+record. With authentication off they are
+[folded and budgeted](#pre-auth-denials-in-the-buffer), and so are origin and
+host guard refusals, which happen before authentication. The sink gets every
+one.
+
+In Edge mode, a disabled compose request writes only a `denied` `compose_op`,
+and a disabled exec start only a `denied` `exec_start`. A `/libpod` request or
+another disabled exec route writes a `denied` `api_request`, which the buffer
+can fold when the session has no signing key.
 
 **`api_request`** stream completion:
 
@@ -225,7 +248,7 @@ Set `AUDIT_BUFFER_SIZE=0` to disable the in-memory buffer entirely. This does no
 
 ### Pre-auth denials in the buffer
 
-Anyone who can reach the port can write `auth_failure` and `rate_limited` records, denied `enrollment` records (a wrong or already used enrollment credential, or an attempt over a transport enrollment refuses), and requests the origin or host guard refuses before authentication (a denied `api_request` with no `key_id`). A successful enrollment is a privileged record and isn't budgeted. So is a request that authenticated with the standard credential. A request that authenticated only with the read-only `PORTWING_METRICS_AUTH_FILE` credential (a scrape of `/metrics`) is budgeted and coalesced the same way, because a scraper's credential shouldn't be able to push out control records. So the buffer admits those pre-auth denials under two rules, which keep a flood of them from pushing out the records that describe what authenticated callers did:
+Anyone who can reach the port can write `auth_failure` and `rate_limited` records, denied `enrollment` records (a wrong or already used enrollment credential, or an attempt over a transport enrollment refuses), and requests the origin or host guard refuses before authentication (a denied `api_request` with no `key_id`). A successful enrollment is a privileged record and isn't budgeted. So is a request that authenticated with the standard credential, including one Portwing then refused. A request that authenticated only with the read-only `PORTWING_METRICS_AUTH_FILE` credential (a scrape of `/metrics`) is budgeted and coalesced the same way, because a scraper's credential shouldn't be able to push out control records. So the buffer admits those pre-auth denials under two rules, which keep a flood of them from pushing out the records that describe what authenticated callers did:
 
 - **Coalescing.** A denial with the same event, reason, source, route (`method` and `path`), outcome and status as a pre-auth record at most 10 seconds old is folded into that record instead of taking a slot, unless an export has already returned that record, in which case the denial takes a new record. The folded record gets a `count` field and keeps the first denial's `ts` and its cursor.
 - **Budget.** Pre-auth records never hold more than a quarter of the buffer (64 of the default 256). Past that, the oldest pre-auth record is dropped to make room, so a flood costs the privileged records at most that quarter, and only once the buffer is full. The share is the buffer size divided by four, rounded down, so a buffer under four records (`AUDIT_BUFFER_SIZE` of 1 to 3) holds no pre-auth records at all and they only reach the sink and the counters.

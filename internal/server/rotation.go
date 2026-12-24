@@ -37,6 +37,7 @@ func (s *Server) handleKeyRotation(w http.ResponseWriter, r *http.Request) {
 	}
 	caller, _ := r.Context().Value(verifiedKeyIDContextKey{}).(string)
 	if caller == "" {
+		markDenied(w, audit.ReasonRotationForbidden)
 		http.Error(w, "Ed25519 authentication required", http.StatusForbidden)
 		return
 	}
@@ -102,6 +103,7 @@ func (s *Server) handleKeyRotation(w http.ResponseWriter, r *http.Request) {
 			code = http.StatusNotFound
 		case errors.Is(err, auth.ErrRotationForbidden):
 			code = http.StatusForbidden
+			markDenied(w, audit.ReasonRotationForbidden)
 		case errors.Is(err, auth.ErrRotationConflict):
 			code = http.StatusConflict
 		case errors.Is(err, auth.ErrRotationInvalid):

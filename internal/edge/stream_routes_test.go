@@ -13,7 +13,7 @@ import (
 	"github.com/codeswhat/portwing/internal/protocol"
 )
 
-func TestHandleRequestStatsAndPushStreamBeforeEOF(t *testing.T) {
+func TestHandleRequestStatsTopAndPushStreamBeforeEOF(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -22,6 +22,8 @@ func TestHandleRequestStatsAndPushStreamBeforeEOF(t *testing.T) {
 	}{
 		{"default stats", http.MethodGet, "/containers/abc/stats"},
 		{"versioned stats", http.MethodGet, "/v1.44/containers/abc/stats"},
+		{"streaming top", http.MethodGet, "/v1.44/containers/abc/top?stream=true"},
+		{"streaming top, other key case", http.MethodGet, "/containers/abc/top?Stream=on"},
 		{"named push", http.MethodPost, "/images/nginx/push?tag=latest"},
 		{"namespaced push", http.MethodPost, "/v1.44/images/registry.example/team/app/push?tag=latest"},
 		{"encoded push", http.MethodPost, "/v1.44/images/registry.example%2Fteam%2Fapp/push?tag=latest"},
@@ -111,6 +113,16 @@ func TestHandleRequestStatsAndPushStreamBeforeEOF(t *testing.T) {
 
 func TestHandleRequestStatsExplicitFalseStaysUnary(t *testing.T) {
 	t.Parallel()
+	testHandleRequestStaysUnary(t, "/v1.44/containers/abc/stats?stream=false")
+}
+
+func TestHandleRequestPlainTopStaysUnary(t *testing.T) {
+	t.Parallel()
+	testHandleRequestStaysUnary(t, "/v1.44/containers/abc/top?ps_args=aux")
+}
+
+func testHandleRequestStaysUnary(t *testing.T, path string) {
+	t.Helper()
 	c, ctrl := newTestClient(t)
 	const body = `{"cpu_stats":{"cpu_usage":{"total_usage":42}}}`
 	unary := mkResp(http.StatusOK, "application/json", body)
@@ -119,12 +131,12 @@ func TestHandleRequestStatsExplicitFalseStaysUnary(t *testing.T) {
 	fd := &fakeDocker{doResp: unary, streamResp: stream}
 	c.dockerClient = fd
 	c.handleRequest(t.Context(), protocol.RequestMessage{
-		RequestID: "unary-stats", Method: http.MethodGet, Path: "/v1.44/containers/abc/stats?stream=false",
+		RequestID: "unary-stats", Method: http.MethodGet, Path: path,
 	})
 	var response protocol.ResponseMessage
 	decodeData(t, expectType(t, ctrl, protocol.TypeResponse), &response)
 	if response.IsStream || response.RequestID != "unary-stats" || string(response.Body) != body {
-		t.Fatalf("response = %+v, want unary stats body %s", response, body)
+		t.Fatalf("response = %+v, want unary body %s", response, body)
 	}
 	fd.mu.Lock()
 	defer fd.mu.Unlock()

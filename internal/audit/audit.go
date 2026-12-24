@@ -126,6 +126,11 @@ const ReasonUnsupportedAPI = "unsupported_api"
 // the Ed25519 key that signed it has a role that doesn't allow the route.
 const ReasonRoleForbidden = "role_forbidden"
 
+// ReasonRotationForbidden is the reason on a record for a key rotation request
+// refused because the caller may not perform it: it did not sign with an
+// Ed25519 key, or that key can't do this operation.
+const ReasonRotationForbidden = "rotation_forbidden"
+
 // ReasonLabelMode is the reason on a record for a compose operation that ran by
 // project label only because the input guard refused the stack's files.
 const ReasonLabelMode = "label_mode"
@@ -138,6 +143,7 @@ type options struct {
 	role          string
 	stackDir      string
 	budgeted      bool
+	authenticated bool
 }
 
 // resolveOptions applies opts to a fresh options value and bounds its
@@ -201,6 +207,12 @@ func stackDirAttr(dir string, attrs []slog.Attr) []slog.Attr {
 // even though it is not a denial, for a request that authenticated only with
 // the read-only metrics credential. The sink and the counters are unchanged.
 func WithBudgeted() Option { return func(o *options) { o.budgeted = true } }
+
+// WithAuthenticated marks an api_request record whose caller authenticated, so
+// the ring keeps a denial of a shared-credential caller like any other control
+// record instead of folding and budgeting it. WithBudgeted still wins. The sink
+// and the export are unchanged.
+func WithAuthenticated() Option { return func(o *options) { o.authenticated = true } }
 
 // budgetedOf reports whether WithBudgeted was set.
 func budgetedOf(opts []Option) bool { return resolveOptions(opts).budgeted }
@@ -363,6 +375,7 @@ func (l *Logger) Stats() Stats {
 func (l *Logger) APIRequest(actor, method, path, outcome string, status int, durationMs float64, opts ...Option) {
 	o := resolveOptions(opts)
 	keyID, role, reason, budgeted := o.keyID, o.role, o.reason, o.budgeted
+	authenticated := o.authenticated
 	if l.log == nil && l.ring == nil {
 		return
 	}
@@ -393,6 +406,8 @@ func (l *Logger) APIRequest(actor, method, path, outcome string, status int, dur
 			Role:       role,
 			Reason:     reason,
 			Budgeted:   budgeted,
+
+			Authenticated: authenticated,
 		})
 	}
 }

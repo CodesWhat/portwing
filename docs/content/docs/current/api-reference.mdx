@@ -628,9 +628,16 @@ Only the Docker-compatible API is proxied. Podman's native `/libpod` paths, with
 Streaming endpoints include logs, attach, exec start, events, builds, image
 creation, named image pushes (`POST /images/{name}/push`) and container stats
 (`GET /containers/{id}/stats`). These responses use streaming transport and
-are flushed as data arrives. Stats requests use the normal request timeout when `stream` is explicitly
-empty, `0`, `no`, `false`, or `none` (case-insensitive, with surrounding
-whitespace ignored). An omitted `stream` defaults to streaming. Interactive exec sessions using `Upgrade: tcp` or
+are flushed as data arrives. An omitted `stream` on stats defaults to streaming.
+A stats request uses the normal request timeout only when a key spelled exactly
+`stream` is present (Docker ignores `Stream`) and every `stream` value, whatever
+the key's letter case (Podman reads them all), is empty, `0`, `no`, `false`, or
+`none` (case-insensitive, with surrounding whitespace ignored). The exception is
+a container named `libpod`, where Podman reads an empty value as a stream, and
+so does Portwing. Podman's `top`
+(`GET /containers/{id}/top`) is the other way round: it streams only when
+`stream`, in any letter case, has a value other than those. Interactive exec
+sessions using `Upgrade: tcp` or
 `Upgrade: websocket` are handled via HTTP hijacking.
 
 The complete Docker Engine API is documented at [https://docs.docker.com/engine/api/v1.44/](https://docs.docker.com/engine/api/v1.44/).

@@ -100,7 +100,7 @@ func TestStreamingStatsAndPush(t *testing.T) {
 		{"GET", "/containers/id/stats?stream=NO", false},
 		{"GET", "/containers/id/stats?stream=none", false},
 		{"GET", "/containers/id/stats?stream=", false},
-		{"GET", "/containers/id/stats?stream=false&stream=true", false},
+		{"GET", "/containers/id/stats?stream=false&stream=true", true},
 		{"GET", "/containers/id/stats?stream=true&stream=false", true},
 		{"POST", "/containers/id/stats", false},
 		{"GET", "/containers//stats", false},
