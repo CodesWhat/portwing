@@ -608,6 +608,26 @@ func TestComposeExecTruncatesALongFailureOnTheStatusDescriptor(t *testing.T) {
 	}
 }
 
+// The failure message is cut to exactly maxComposeExecStatus-16 bytes, which
+// leaves room for the errno and the newline; a shorter one is written whole.
+func TestComposeExecStatusLineBoundIsExact(t *testing.T) {
+	const bound = maxComposeExecStatus - 16
+	for _, n := range []int{bound - 1, bound, bound + 1, maxComposeExecStatus, maxComposeExecStatus + 17} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			fd, r := statusPipe(t)
+			stubComposeExecRestrict(t, errors.New(strings.Repeat("x", n)))
+			var stderr bytes.Buffer
+			if code := runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), fd, &stderr); code != 1 {
+				t.Fatalf("exit %d, want 1", code)
+			}
+			want := "0 " + strings.Repeat("x", min(n, bound)) + "\n"
+			if got := readStatus(t, r); got != want {
+				t.Fatalf("status for a %d byte message is %d bytes, want %d", n, len(got), len(want))
+			}
+		})
+	}
+}
+
 // The marker is on the pipe before the exec is attempted, without closing the
 // descriptor, so a failed exec appends its failure line after it.
 func TestComposeExecWritesTheMarkerBeforeExec(t *testing.T) {

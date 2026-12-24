@@ -178,3 +178,114 @@ func TestTruncatedRecordsExportCleanly(t *testing.T) {
 		}
 	}
 }
+
+// The key ID and role are cut to their own limits before the sink line is
+// written, not only when the ring stores them.
+func TestCallerIdentityIsBoundedInSinkAndRing(t *testing.T) {
+	t.Parallel()
+	bounded := func(n, limit int) string {
+		if n <= limit {
+			return strings.Repeat("k", n)
+		}
+		return strings.Repeat("k", limit-len(truncationMarker)) + truncationMarker
+	}
+	for _, over := range []int{-1, 0, 1, 1000} {
+		sink := filepath.Join(t.TempDir(), "audit.log")
+		l, closeAudit, err := New(sink, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keyID := strings.Repeat("k", maxIDBytes+over)
+		role := strings.Repeat("k", maxRoleBytes+over)
+		l.APIRequest("10.0.0.1", "GET", "/x", OutcomeAllowed, 200, 1, WithCaller(keyID, role))
+		closeAudit()
+
+		line := readSinkLines(t, sink)[0]
+		rec := l.Records(0)[0]
+		for _, c := range []struct{ name, sink, ring, want string }{
+			{"key_id", line["key_id"].(string), rec.KeyID, bounded(len(keyID), maxIDBytes)},
+			{"role", line["role"].(string), rec.Role, bounded(len(role), maxRoleBytes)},
+		} {
+			if c.sink != c.want || c.ring != c.want {
+				t.Fatalf("limit%+d: %s is %d bytes in the sink and %d in the ring, want %d",
+					over, c.name, len(c.sink), len(c.ring), len(c.want))
+			}
+		}
+	}
+}
+
+// A cut that lands on a stray continuation byte backs up over the whole item
+// before it, so no half sequence sits next to the marker. A cut that lands on a
+// rune start keeps everything up to the budget.
+func TestBoundFieldCutOnAStrayContinuationByte(t *testing.T) {
+	t.Parallel()
+	const limit = 32
+	budget := limit - len(truncationMarker)
+	stray := func(n int) string { return strings.Repeat("\x80", n) }
+	tail := strings.Repeat("z", limit)
+	a := func(n int) string { return strings.Repeat("a", n) }
+	cases := []struct {
+		name, value, want string
+	}{
+		{"strays end one short of the budget", a(10) + stray(budget-11) + tail, a(10) + stray(budget-11) + "z"},
+		{"strays end at the budget", a(10) + stray(budget-10) + tail, a(10) + stray(budget-10)},
+		{"one stray over the budget", a(10) + stray(budget-9) + tail, a(9)},
+		{"many strays after ASCII", a(10) + stray(2*limit), a(9)},
+		{"many strays after a line break", a(8) + "\n" + stray(2*limit), a(8)},
+		{"many strays after a carriage return", a(8) + "\r" + stray(2*limit), a(8)},
+	}
+	for _, tc := range cases {
+		if got, want := boundField(tc.value, limit), tc.want+truncationMarker; got != want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, want)
+		}
+	}
+}
+
+// Every plain ASCII byte costs one, a line break costs the two bytes of its
+// escape, and anything from 0x80 up is left to the per-rune path.
+func TestASCIIItemTable(t *testing.T) {
+	t.Parallel()
+	for c := 0; c < len(asciiItem); c++ {
+		out, cost := string([]byte{byte(c)}), 1
+		switch {
+		case c == '\n':
+			out, cost = `\n`, 2
+		case c == '\r':
+			out, cost = `\r`, 2
+		case c >= utf8.RuneSelf:
+			out, cost = "", 0
+		}
+		item := asciiItem[c]
+		got := string([]byte{byte(item), byte(item >> 8)})[:item>>16]
+		if got != out || int(item>>16) != cost {
+			t.Errorf("asciiItem[%#02x] = %q cost %d, want %q cost %d", c, got, item>>16, out, cost)
+		}
+	}
+}
+
+// The clean prefix stops utf8.UTFMax short of the budget, before the first line
+// break, and on a rune start; a value that ends first is taken whole.
+func TestCleanPrefixLen(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		value  string
+		budget int
+		want   int
+	}{
+		{"no budget", "abc", 0, 0},
+		{"budget of one rune", "abc", utf8.UTFMax, 0},
+		{"one short of the value", "abc", 2 + utf8.UTFMax, 2},
+		{"exactly the value", "abc", 3 + utf8.UTFMax, 3},
+		{"one past the value", "abc", 4 + utf8.UTFMax, 3},
+		{"far past the value", "abc", 100, 3},
+		{"stops at a line break", "ab\ncd", 100, 2},
+		{"backs up to a rune start", "aébcdef", 2 + utf8.UTFMax, 1},
+		{"empty value", "", 100, 0},
+	}
+	for _, tc := range cases {
+		if got := cleanPrefixLen(tc.value, tc.budget); got != tc.want {
+			t.Errorf("%s: cleanPrefixLen(%q, %d) = %d, want %d", tc.name, tc.value, tc.budget, got, tc.want)
+		}
+	}
+}
