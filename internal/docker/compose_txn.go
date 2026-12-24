@@ -2580,7 +2580,12 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 		return false
 	} else if err != nil {
 		slog.Error("compose transaction directory can't be listed, left alone", "op", op, "error", applog.Sanitize(err.Error()))
-		cm.markTxnPending(j.Own, opDir)
+		// Only an update still to be undone holds its stack.
+		if j.State == txnApplying || j.State == txnRollingBack {
+			cm.markTxnPending(j.Own, opDir)
+		} else {
+			cm.clearTxn(opDir)
+		}
 		return false
 	}
 	switch j.State {

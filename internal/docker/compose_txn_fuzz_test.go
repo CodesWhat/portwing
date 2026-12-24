@@ -274,7 +274,7 @@ func txnFuzzMayDiscard(stacks string, j txnJournal, n int) bool {
 		return true
 	}
 	for _, c := range j.Changes[:n] {
-		if foldStackKey(c.Rel) == foldStackKey(j.Changes[n].Rel) {
+		if c.Rel == j.Changes[n].Rel {
 			return true
 		}
 	}

@@ -144,6 +144,14 @@ To fix it, stop the agent, then open `STATE_DIR/compose-txn-retained/<id>/retain
 
 A removal renames the directory to `.prune-<id>` in `compose-txn-retained/` before deleting it, so an interruption can't leave a half-deleted directory with a marker. Any `.prune-*` leftover is finished at the next startup, and after each retention, before the directory is listed, so a bad marker doesn't stop that. It's also safe to delete by hand while the agent is stopped. It never counts toward the 16 or the 512 MiB.
 
+If the journal itself is damaged, Portwing doesn't act on it. The stack's files stay as the interrupted update left them, the journal and backups stay in `compose-txn/`, and this is logged at error level on every start:
+
+```text
+compose transaction journal is not one this version can use, left alone
+```
+
+The stack isn't held in this case, so it can be running a mix of old and new files. Compare them with the numbered `.bak` files in `STATE_DIR/compose-txn/<operation id>/`, redeploy the stack, and then remove that directory with the agent stopped.
+
 ### Credential source precedence
 
 When several sources are configured, Portwing selects them in this order:

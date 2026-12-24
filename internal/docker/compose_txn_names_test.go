@@ -325,6 +325,55 @@ func TestRecoveryWaitsForTheOperationDirectoryListing(t *testing.T) {
 	}
 }
 
+// A committed update has nothing left to undo, so a listing that fails must not
+// hold its stack, and its backups are cleaned up on a later pass.
+func TestRecoveryOfACommittedUpdateDoesNotHoldTheStack(t *testing.T) {
+	stacks, state := journalFixture(t)
+	crashMidApply(t, stacks, state)
+	dirs := opDirs(t, state)
+	if len(dirs) != 1 {
+		t.Fatalf("op dirs = %v, want one", dirs)
+	}
+	path := filepath.Join(state, composeTxnDirName, filepath.Base(dirs[0]), txnJournalName)
+	var j txnJournal
+	if err := json.Unmarshal([]byte(readText(t, path)), &j); err != nil {
+		t.Fatal(err)
+	}
+	j.State = txnCommitted
+	data, err := json.Marshal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, path, string(data), 0o600)
+	before := txnTreeSnapshot(t, stacks)
+
+	orig := txnReadDirBatch
+	t.Cleanup(func() { txnReadDirBatch = orig })
+	txnReadDirBatch = func(d *os.File, n int) ([]os.DirEntry, error) {
+		if txnOpNameRe.MatchString(filepath.Base(d.Name())) {
+			return nil, syscall.EIO
+		}
+		return orig(d, n)
+	}
+	cm := journalManager(stacks, state)
+	cm.RecoverComposeTxns()
+	unlock, err := cm.lockStackAdmitted(t.Context(), pwKey(t, cm, "app"))
+	if err != nil {
+		t.Fatalf("a committed update holds its stack: %v", err)
+	}
+	unlock()
+	if len(opDirs(t, state)) != 1 {
+		t.Fatal("the backups were removed without checking them")
+	}
+
+	txnReadDirBatch = orig
+	cm.RecoverComposeTxns()
+	requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
+	if dirs := opDirs(t, state); len(dirs) != 0 {
+		t.Fatalf("op dirs = %v, want none", dirs)
+	}
+}
+
 // Every point a real update can be interrupted at has to recover: the backups
 // on disk there are all named, whether or not the journal has armed them yet.
 func TestRecoveryAcceptsEveryInterruptedUpdate(t *testing.T) {
