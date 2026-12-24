@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/compose-spec/compose-go/v2/consts"
 )
 
 // retainedMarkerOfSize is a valid marker padded with trailing whitespace to
@@ -111,5 +113,16 @@ func TestRecordEffectiveModesClearsTheFlagOnlyOnSuccess(t *testing.T) {
 	}
 	if !failing.modesDirty {
 		t.Fatal("modesDirty cleared although the journal was not written")
+	}
+}
+
+// labelModeEnv of an empty environment is just the disable switch.
+func TestLabelModeEnvOfAnEmptyEnvironment(t *testing.T) {
+	want := consts.ComposeDisableDefaultEnvFile + "=true"
+	for name, env := range map[string][]string{"nil": nil, "empty": {}} {
+		got := labelModeEnv(env)
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("%s: labelModeEnv = %v, want [%s]", name, got, want)
+		}
 	}
 }

@@ -271,7 +271,11 @@ type composeLaunch struct {
 	// is the documented limit, next to the killed-after-the-marker case above.
 	beforeStart func() error
 	started     func()
-	ctx         context.Context
+	// ran runs when the Compose process started, whether or not the run was
+	// cancelled before the launcher's status was read. started is the journal's
+	// hook and doesn't run then.
+	ran func()
+	ctx context.Context
 }
 
 // beforeLaunch runs beforeStart.
@@ -294,13 +298,25 @@ func (l composeLaunch) checkStackUnmoved() error {
 	return pinnedDirIs(l.stack, l.projectDir)
 }
 
-// onStart is the start hook of the process group on the direct path: started
-// runs once the process has started.
+// onStart is the start hook of the process group on the direct path: ran and
+// started run once the process has started.
 func (l composeLaunch) onStart() func(int) {
-	if l.started == nil {
+	if l.started == nil && l.ran == nil {
 		return nil
 	}
-	return func(int) { l.started() }
+	return func(int) {
+		l.markRan()
+		if l.started != nil {
+			l.started()
+		}
+	}
+}
+
+// markRan runs ran.
+func (l composeLaunch) markRan() {
+	if l.ran != nil {
+		l.ran()
+	}
 }
 
 // runCompose runs cmd in its own process group. Without a scratch dir the
@@ -316,8 +332,8 @@ func (l composeLaunch) onStart() func(int) {
 //
 // Both ways, it refuses when the Compose executable is no longer the one the
 // version check approved or the stack path no longer reaches the pinned
-// directory, and under the sandbox when the Docker config comes from
-// STACKS_DIR.
+// directory, and under the sandbox when the Docker config or the agent's own
+// executable comes from STACKS_DIR.
 func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 	// The path the guard validated and Compose is given still reaches the
 	// directory that was pinned before the guard ran.
@@ -386,6 +402,9 @@ func (cm *ComposeManager) runCompose(cmd *exec.Cmd, l composeLaunch) error {
 	dockerConfig := l.dockerConfig
 	if dockerConfig == "" {
 		dockerConfig = cm.dockerConfigDir()
+	}
+	if cm.stackControlled(cm.sandbox.self) {
+		return refuseFinal("the agent executable is under STACKS_DIR")
 	}
 	if cm.stackControlled(dockerConfig) {
 		return refuse("the Docker config dir is under STACKS_DIR")
@@ -525,7 +544,11 @@ func readLauncherStatus(sr *os.File, l composeLaunch, out chan<- launcherStatus)
 	data, err := io.ReadAll(io.LimitReader(sr, 4<<10))
 	statusConfirmHook()
 	marked, msg := parseLauncherStatus(data, err)
-	confirmed := marked && msg == "" && err == nil && l.ctxErr() == nil
+	ran := marked && msg == "" && err == nil
+	if ran {
+		l.markRan()
+	}
+	confirmed := ran && l.ctxErr() == nil
 	if confirmed && l.started != nil {
 		l.started()
 	}

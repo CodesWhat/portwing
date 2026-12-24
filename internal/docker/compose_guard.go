@@ -38,13 +38,24 @@ const (
 
 // composeInputError is the refusal the compose input guard returns. Execute
 // reports it the way it reports any other validation failure: success=false
-// with the message in the response, before any Compose process starts.
-type composeInputError struct{ msg string }
+// with the message in the response, before any Compose process starts. final
+// marks a refusal that doesn't come from what the stack's files say: it is
+// about the executables, the sandbox or the stack directory itself, so it must
+// not fall back to label mode.
+type composeInputError struct {
+	msg   string
+	final bool
+}
 
 func (e *composeInputError) Error() string { return e.msg }
 
 func refuse(reason string) error {
 	return &composeInputError{msg: "refusing compose input: " + reason}
+}
+
+// refuseFinal is refuse for a refusal label mode must not stand in for.
+func refuseFinal(reason string) error {
+	return &composeInputError{msg: "refusing compose input: " + reason, final: true}
 }
 
 // refuseOutside is the refusal for a path key that resolves outside the stack
@@ -71,6 +82,12 @@ type composePlan struct {
 	// files and envFiles as given, including an empty envFiles, instead of
 	// looking for .env.drydock itself.
 	explicit bool
+	// labelMode marks the plan label mode produced for a refused stack (see
+	// compose_label.go): Compose gets only -p, runs in cwd, and reads no file.
+	// note is the line put before its output.
+	labelMode bool
+	cwd       string
+	note      string
 }
 
 // childEnv is the environment the subprocess gets for this plan. A plan with
@@ -78,6 +95,9 @@ type composePlan struct {
 // the project directory's .env, which the guard never validated, so default env
 // file discovery is switched off for the child.
 func (p *composePlan) childEnv(env []string) []string {
+	if p.labelMode {
+		return labelModeEnv(env)
+	}
 	if !p.explicit || len(p.envFiles) > 0 {
 		return env
 	}
@@ -166,7 +186,7 @@ func (cm *ComposeManager) guardComposeInputsPinned(ctx context.Context, req Comp
 func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock string, env []string, pinned *os.File, confined bool, nameFor composeNameFor) (plan *composePlan, err error) {
 	stacksDir, stackPath, err := cm.resolveStackRootRelative(stackDir)
 	if err != nil {
-		return nil, refuse("the stack directory is not valid")
+		return nil, refuseFinal("the stack directory is not valid")
 	}
 	stackAbs := filepath.Join(stacksDir, stackPath)
 	loadDir := stackAbs
@@ -184,7 +204,7 @@ func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock strin
 		g.physicalStacks = evalSymlinksOrSelf(g.stacksDir)
 		g.stacks, err = os.OpenRoot(g.physicalStacks)
 		if err != nil {
-			return nil, refuse("the stacks directory could not be opened")
+			return nil, refuseFinal("the stacks directory could not be opened")
 		}
 		defer func() { _ = g.stacks.Close() }()
 		if loadDir != stackAbs {
@@ -195,14 +215,14 @@ func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock strin
 			links := 0
 			rel, resolveErr := scope.resolve(".", stackPath, false, &links)
 			if resolveErr != nil {
-				return nil, refuse("the stack directory does not exist or is outside the stacks directory")
+				return nil, refuseFinal("the stack directory does not exist or is outside the stacks directory")
 			}
 			g.root = filepath.Join(g.physicalStacks, rel)
 			g.stack, err = g.stacks.OpenRoot(rel)
 		}
 	}
 	if err != nil {
-		return nil, refuse("the stack directory does not exist")
+		return nil, refuseFinal("the stack directory does not exist")
 	}
 	defer func() { _ = g.stack.Close() }()
 	if guardLoadHook != nil {

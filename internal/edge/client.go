@@ -1721,6 +1721,10 @@ func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.Reques
 	// counts as cancelled.
 	if reason, ok := controllerCancelReason(ctx); ok && (err != nil || resp == nil || resp.Cancelled || !resp.Success) {
 		cancelledByController(ctx)
+		// A run by project label is recorded as one, as standard mode does.
+		if resp != nil && resp.LabelMode {
+			reason = audit.ReasonLabelMode
+		}
 		recordCompose(audit.OutcomeCancelled, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), reason)
 		return
 	}
@@ -1739,7 +1743,12 @@ func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.Reques
 	} else if !resp.Success {
 		outcome = audit.OutcomeError
 	}
-	recordCompose(outcome, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), "")
+	// Record label mode the same way as standard mode's handleCompose.
+	reason := ""
+	if resp.LabelMode {
+		reason = audit.ReasonLabelMode
+	}
+	recordCompose(outcome, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), reason)
 
 	// ComposeResponse is a plain struct of strings and bools, so Marshal
 	// cannot fail.

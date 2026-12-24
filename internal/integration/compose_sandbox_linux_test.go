@@ -1073,6 +1073,55 @@ func TestComposeSandbox(t *testing.T) {
 		}
 	})
 
+	t.Run("label_mode", func(t *testing.T) {
+		// The guard stays ON. A stack it refuses is managed by its project
+		// labels, with Compose still under the sandbox and run from the
+		// operation's scratch directory.
+		c := w.newCase(t)
+		shared := c.h.prefix + "-shared.env"
+		writeTestFile(t, filepath.Join(c.stacks, shared), "PW_SHARED=1\n")
+		rel, dir := c.stack("label_mode", sandboxService+"    env_file:\n      - ../"+shared+"\n", nil, nil, "")
+		// Deployed by plain Compose, as an earlier Portwing did.
+		c.h.docker(dir, "compose", "--project-directory", dir, "up", "-d")
+
+		if resp := c.execute("up", rel, false, false); resp.Success || resp.LabelMode || !strings.Contains(resp.Error, "refusing compose input") {
+			t.Fatalf("up: want a refusal, got %+v", resp)
+		}
+		byLabel := func(op string) string {
+			t.Helper()
+			resp := c.execute(op, rel, false, false)
+			t.Logf("%s %s:\n%s", op, rel, resp.Output)
+			if !resp.Success || !resp.LabelMode {
+				t.Fatalf("%s by label failed: %s\n%s", op, resp.Error, resp.Output)
+			}
+			if op != "ps" && !strings.HasPrefix(resp.Output, "compose input refused (") {
+				t.Errorf("%s: no label-mode note:\n%s", op, resp.Output)
+			}
+			return resp.Output
+		}
+		wantState := func(state string) {
+			t.Helper()
+			cs := c.h.containersFor(dir)
+			if len(cs) != 1 || cs[0].State != state {
+				t.Fatalf("want one %s container, got %+v", state, cs)
+			}
+		}
+		if out := byLabel("ps"); !strings.Contains(out, "app") {
+			t.Errorf("ps by label does not show the service:\n%s", out)
+		}
+		byLabel("logs")
+		byLabel("stop")
+		wantState("exited")
+		byLabel("start")
+		wantState("running")
+		byLabel("restart")
+		wantState("running")
+		byLabel("down")
+		if left := c.h.containersFor(dir); len(left) != 0 {
+			t.Errorf("down left containers: %+v", left)
+		}
+	})
+
 	t.Run("proc_environ", func(t *testing.T) {
 		// The agent's environment holds its secrets. The unsandboxed test
 		// process can read it, the sandboxed Compose can't.

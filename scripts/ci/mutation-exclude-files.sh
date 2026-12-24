@@ -53,7 +53,7 @@ fi
 leg_of() {
 	case "$1" in
 	compose.go | compose_guard.go | compose_host.go | compose_integration_hooks.go | \
-		compose_load.go | compose_project.go | compose_registry_config.go | compose_trust.go)
+		compose_label.go | compose_load.go | compose_project.go | compose_registry_config.go | compose_trust.go)
 		echo docker-compose
 		;;
 	compose_txn*.go | compose_sandbox*.go | compose_procgroup*.go | compose_pin*.go)

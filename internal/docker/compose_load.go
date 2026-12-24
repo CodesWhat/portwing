@@ -83,6 +83,8 @@ type ComposeLoadPlan struct {
 type ComposeLoadResponse struct {
 	Plan    *ComposeLoadPlan `json:"plan,omitempty"`
 	Refusal string           `json:"refusal,omitempty"`
+	// Final marks a refusal as final (see composeInputError).
+	Final bool `json:"final,omitempty"`
 }
 
 // RunComposeLoad is the body of `portwing compose-load`. It reads one
@@ -119,7 +121,8 @@ func RunComposeLoad(ctx context.Context, in io.Reader, env []string) (ComposeLoa
 	}
 	plan, err := cm.guardLoad(ctx, req.StackDir, req.EnvFile, env, nil, true, nameFor)
 	if err != nil {
-		return ComposeLoadResponse{Refusal: err.Error()}, nil
+		var refused *composeInputError
+		return ComposeLoadResponse{Refusal: err.Error(), Final: errors.As(err, &refused) && refused.final}, nil
 	}
 	return ComposeLoadResponse{Plan: &ComposeLoadPlan{
 		ProjectDir:  plan.projectDir,
@@ -153,15 +156,15 @@ func (cm *ComposeManager) guardConfined(ctx context.Context, req ComposeRequest,
 	stackDir := effectiveStackDir(req)
 	stacksAbs, stackRel, err := cm.resolveStackRootRelative(stackDir)
 	if err != nil {
-		return nil, refuse("the stack directory is not valid")
+		return nil, refuseFinal("the stack directory is not valid")
 	}
 	stackAbs := filepath.Join(stacksAbs, stackRel)
 	root := evalSymlinksOrSelf(stackAbs)
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
-		return nil, refuse("the stack directory does not exist")
+		return nil, refuseFinal("the stack directory does not exist")
 	}
 	if stack == nil {
-		return nil, refuse("the Compose sandbox needs the pinned stack directory")
+		return nil, refuseFinal("the Compose sandbox needs the pinned stack directory")
 	}
 
 	lreq := ComposeLoadRequest{StacksDir: stacksAbs, StackDir: stackDir}
@@ -186,11 +189,16 @@ func (cm *ComposeManager) guardConfined(ctx context.Context, req ComposeRequest,
 		return nil, cerr
 	}
 	if errors.Is(err, errStackControlled) {
-		return nil, refuse("Compose is refused: " + err.Error())
+		return nil, refuseFinal("Compose is refused: " + err.Error())
 	}
 	if err != nil {
 		slog.Debug("compose load failed", "stack", applog.Sanitize(req.StackName), "error", applog.Sanitize(err.Error()))
-		return nil, refuse(composeLoadFailed)
+		// Only a loader that ran can have failed on the stack's files.
+		var ran loaderFailure
+		if errors.As(err, &ran) {
+			return nil, refuse(composeLoadFailed)
+		}
+		return nil, refuseFinal(composeLoadFailed)
 	}
 	resp, err := parseComposeLoadResponse(out)
 	if err != nil {
@@ -198,7 +206,12 @@ func (cm *ComposeManager) guardConfined(ctx context.Context, req ComposeRequest,
 		return nil, refuse(composeLoadFailed)
 	}
 	if resp.Plan == nil {
-		return nil, loadRefusal(resp.Refusal, nameErr)
+		rerr := loadRefusal(resp.Refusal, nameErr)
+		var refused *composeInputError
+		if resp.Final && errors.As(rerr, &refused) {
+			refused.final = true
+		}
+		return nil, rerr
 	}
 	plan, err := validateLoadPlan(resp.Plan, stackAbs, root, name, nameErr != nil, stack)
 	if err != nil {
@@ -286,7 +299,7 @@ func validateLoadPlan(p *ComposeLoadPlan, stackAbs, root, name string, nameFaile
 	}
 	stack, err := os.OpenRoot(loadDir)
 	if err != nil {
-		return nil, bad()
+		return nil, refuseFinal(composeLoadFailed)
 	}
 	defer func() { _ = stack.Close() }()
 	g := &composeGuard{projectDir: stackAbs, root: root, stack: stack}
@@ -335,6 +348,10 @@ func (cm *ComposeManager) loadSandboxPolicy(stackFD int) (sandbox.Policy, error)
 	return pol, nil
 }
 
+// loaderFailure is the failure of a loader that did start. Any other error from
+// runComposeLoad is one of the sandbox or the agent's executable.
+type loaderFailure struct{ error }
+
 // runComposeLoad runs the loader under the launcher and returns what it wrote
 // to stdout. Descriptor 3 is the policy and descriptor 4 the pinned stack
 // directory Execute opened, as for the Compose run. env is the environment the
@@ -373,10 +390,14 @@ func (cm *ComposeManager) runComposeLoad(ctx context.Context, lreq ComposeLoadRe
 	cmd.ExtraFiles = []*os.File{r, stack}
 
 	if err := runInProcessGroup(cmd); err != nil {
-		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.buf.String()))
+		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.buf.String()))
+		if cmd.Process != nil {
+			err = loaderFailure{err}
+		}
+		return nil, err
 	}
 	if stdout.limiter.isTruncated() {
-		return nil, fmt.Errorf("the loader wrote more than %d bytes", composeLoadMaxOutput)
+		return nil, loaderFailure{fmt.Errorf("the loader wrote more than %d bytes", composeLoadMaxOutput)}
 	}
 	return stdout.buf.Bytes(), nil
 }

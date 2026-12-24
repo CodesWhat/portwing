@@ -185,3 +185,50 @@ func TestRemoveEnvFileRestoresContentsIfCommitFails(t *testing.T) {
 	}
 	requireSameTxnTree(t, txnTreeSnapshot(t, filepath.Join(stacks, "app")), before)
 }
+
+// A label-mode working directory can't be made inside an operation directory
+// that is gone.
+func TestLabelCwdFailsWhenTheOperationDirIsGone(t *testing.T) {
+	cm := &ComposeManager{stacksDir: t.TempDir()}
+	op := &composeOp{dir: filepath.Join(t.TempDir(), "gone")}
+	cwd, cleanup, err := cm.labelCwd(op)
+	if err == nil || !strings.Contains(err.Error(), "creating the label-mode working directory") {
+		t.Fatalf("labelCwd = %q, %v, want the creation failure", cwd, err)
+	}
+	if cleanup != nil {
+		t.Fatal("a failed labelCwd returned a cleanup func")
+	}
+}
+
+// Outside the sandbox the working directory is an operation of its own, which
+// the scratch-root overlap check can still refuse.
+func TestLabelCwdRefusesAScratchRootOverlappingTheStacksDir(t *testing.T) {
+	stacks := useTmpBase(t)
+	cm := &ComposeManager{stacksDir: stacks}
+	if _, _, err := cm.labelCwd(nil); !errors.Is(err, errScratchOverlap) {
+		t.Fatalf("labelCwd(nil) = %v, want errScratchOverlap", err)
+	}
+}
+
+// A refused stack that can't get a label-mode working directory stays refused,
+// and the response names both reasons.
+func TestLabelModeUnavailableWithoutAWorkingDirectoryStaysRefused(t *testing.T) {
+	cm, _ := refusedStack(t)
+	// Point the scratch root at the stacks directory itself, so the operation
+	// directory label mode needs can't be created.
+	base := cm.stacksDir
+	old := composeTmpBase
+	composeTmpBase = func() string { return base }
+	t.Cleanup(func() { composeTmpBase = old })
+
+	resp, err := cm.Execute(t.Context(), ComposeRequest{StackName: "app", Operation: "down"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Success || resp.LabelMode || !strings.Contains(resp.Error, "label mode is not available") {
+		t.Fatalf("resp = %+v, want a refusal that says label mode is not available", resp)
+	}
+	if entries, err := os.ReadDir(filepath.Join(base, composeScratchDir)); err == nil && len(entries) != 0 {
+		t.Fatalf("scratch entries left behind: %v", entries)
+	}
+}
