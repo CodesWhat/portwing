@@ -287,6 +287,8 @@ func TestValidateRequestRegistryServerForms(t *testing.T) {
 		{name: "explicit https hostname and port", server: "https://registry.example.com:5443"},
 		{name: "explicit https bracketed IPv6", server: "https://[2001:db8::1]:5443"},
 		{name: "empty", wantErr: true},
+		{name: "only a no-break space", server: "\u00a0", wantErr: true},
+		{name: "https and only a no-break space", server: "https://\u00a0", wantErr: true},
 		{name: "empty host", server: "https://", wantErr: true},
 		{name: "http scheme", server: "http://registry.example.com", wantErr: true},
 		{name: "userinfo", server: "https://user@registry.example.com", wantErr: true},

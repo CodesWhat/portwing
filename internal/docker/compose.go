@@ -1306,6 +1306,11 @@ func validateRegistryServer(server string) error {
 			return fmt.Errorf("registryAuth.server has an invalid port")
 		}
 	}
+	// A host of nothing but non-ASCII white space parses, then normalizes away,
+	// and docker login would be given an empty server.
+	if normalizeRegistryServer(server) == "" {
+		return fmt.Errorf("registryAuth.server must include a host")
+	}
 	return nil
 }
 
