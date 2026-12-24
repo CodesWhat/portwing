@@ -1,45 +1,50 @@
 ---
 title: Introduction
-description: Portwing is a security-first remote Docker agent — control your containers from anywhere, safely.
+description: Portwing is a Docker agent for remote hosts that authenticates callers, proxies the Docker API and logs what happens.
 ---
 
-A security-first remote Docker agent. Control your containers from anywhere, safely.
+Portwing is a Docker agent for remote hosts. It authenticates callers, proxies the
+Docker API and logs what happens.
 
 ## Why Portwing?
 
 The Docker socket (`/var/run/docker.sock`) is effectively root on your host. Most
 remote-management agents mount it straight in and hope nothing goes wrong — a
 compromised agent, a leaked token, or a single missing check is enough to own the
-box. Portwing is built the other way around: **deny by default, prove every action,
-and never touch the raw socket if you can avoid it.**
+box. Portwing is built the other way around: **authenticate callers, log what they do,
+and put a filter in front of the raw socket if you can.**
 
 Portwing is the remote agent for [Drydock](https://github.com/CodesWhat/drydock) — one
 controller managing containers across every one of your hosts — and it runs happily
 standalone too.
 
-- **Default-deny socket** — bundle the sibling project [Sockguard](https://github.com/CodesWhat/sockguard)
-  and Portwing talks to a filtered unix socket instead of the raw daemon. Even a fully
-  compromised agent is constrained to an explicit Docker API allowlist.
-- **Ed25519 per-client auth** — signed requests with replay protection and no shared
-  secrets on the wire. Prefer a token? Store only its Argon2id hash.
-- **Signed & verifiable** — every release ships cosign signatures, per-archive
-  SBOMs, an image SBOM attestation, and SLSA provenance. Verify the image before
-  you trust it.
-- **Hardened runtime** — ships to run `read_only`, `cap_drop: ALL`, and
+- **Default-deny socket (optional)**: deploy the sibling project [Sockguard](https://github.com/CodesWhat/sockguard)
+  and Portwing talks to a filtered Unix socket instead of the raw daemon. A compromised
+  agent is then limited to an explicit Docker API allowlist.
+- **Ed25519 per-client auth**: in Standard mode, clients can sign each request, with
+  replay protection and no shared secret. Edge mode signs the hello over TLS; later
+  messages aren't individually signed. Standard mode also accepts a shared token, which
+  you can store as an Argon2id hash.
+- **Signed and verifiable**: every release ships cosign signatures, per-archive
+  SBOMs, an image SBOM attestation and SLSA provenance. Verify the image before
+  you run it.
+- **Hardened runtime**: ships to run `read_only`, `cap_drop: ALL` and
   `no-new-privileges`, with tokens delivered as mounted secrets.
-- **Structured audit log** — every action recorded as JSON; auth and key-enrollment
-  events are first-class. Export to immutable storage for tamper evidence.
-- **Zero-dependency metrics** — a cAdvisor-compatible `/metrics` endpoint drops into
+- **Structured audit log**: security-relevant events recorded as JSON and kept in memory
+  by default. Set `AUDIT_LOG` to write them to a file or stdout, and export them to
+  immutable storage for tamper evidence.
+- **Zero-dependency metrics**: a cAdvisor-compatible `/metrics` endpoint drops into
   the dashboards you already run.
-- **AI-native** — a read-only Model Context Protocol server exposes host and container
-  state to MCP-aware agents.
-- **Tiny & multi-arch** — a single static Go binary, ~10 MB, for amd64 · arm64 · arm/v7.
+- **Read-only MCP server**: exposes host and container state to MCP clients. A shared
+  token or full-role key that can call it also authorizes the Docker proxy, so give MCP
+  clients a [`readonly` Ed25519 key](/mcp-server#read-only-tools-not-a-read-only-credential)
+  (Standard mode).
+- **Multi-arch**: a single static Go binary for amd64, arm64 and arm/v7.
 
 <Callout type="info">
-  v1.0 is the first stable line. Pin to an exact version and review
-  the changelog before upgrading; the HTTP API, environment variables, MCP tool
-  surface, and stable `portwing/1.0` protocol follow the published
-  [stability policy](https://github.com/CodesWhat/portwing/blob/main/STABILITY.md).
+  The v1 HTTP API, environment variables, MCP tool surface and `portwing/1.0` protocol
+  follow the [stability policy](https://github.com/CodesWhat/portwing/blob/main/STABILITY.md).
+  Pin an exact version and review the changelog before upgrading.
 </Callout>
 
 Evaluating another agent? The [competitive landscape](/competitive-landscape)
@@ -49,17 +54,20 @@ Sockguard features.
 
 ## Architecture
 
-One Drydock controller connects inbound to a Portwing agent on each host. Each agent
-reaches the Docker Engine only through a Sockguard socket filter:
+One Drydock controller connects inbound to a Portwing agent on each host (standard
+mode). In the recommended deployment each agent reaches the Docker Engine through a
+Sockguard socket filter. Without Sockguard, Portwing doesn't filter what an
+authenticated caller can ask the Docker API to do, apart from `DISABLE_EXEC`,
+`DISABLE_COMPOSE` and `readonly` keys.
 
 ```text
-                         ┌──────────── Remote host A ───────────┐
-                         │  Portwing → sockguard → Docker Engine  │
-   Drydock ──HTTPS+SSE──▶│                                       │
-  (controller)           └───────────────────────────────────────┘
-        │                ┌──────────── Remote host B ───────────┐
-        └─────HTTPS+SSE─▶│  Portwing → sockguard → Docker Engine  │
-                         └───────────────────────────────────────┘
+                         ┌──────────────────── Remote host A ─────────────────────┐
+                         │  Portwing → sockguard (optional) → Docker Engine       │
+   Drydock ──HTTPS+SSE──▶│                                                        │
+  (controller)           └────────────────────────────────────────────────────────┘
+        │                ┌──────────────────── Remote host B ─────────────────────┐
+        └─────HTTPS+SSE─▶│  Portwing → sockguard (optional) → Docker Engine       │
+                         └────────────────────────────────────────────────────────┘
 ```
 
 ## Quick Start

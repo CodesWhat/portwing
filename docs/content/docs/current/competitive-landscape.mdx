@@ -55,7 +55,7 @@ Portwing's standard mode can also use configured shared-secret authentication. R
 
 Arcane v3 offers optional mTLS where the agent generates an ML-DSA-87 key and certificate request. An existing P-384 CA keeps working, and pre-v3 agents keep P-384 certificates until renewal. ML-DSA certificates need TLS 1.3 on every hop ([edge mTLS](https://getarcane.app/docs/security/edge-mtls)). The agent key from enrollment remains part of the flow. A post-quantum certificate signature does not, by itself, establish post-quantum key exchange or an entirely post-quantum channel.
 
-The earlier platform-wide "moved to ML-DSA-87" wording was too broad: current browser sessions, OIDC and passkeys retain other algorithms. Portwing uses classical Ed25519 signatures and has no post-quantum signature option. This comparison does not establish a need for a new Portwing cryptographic subsystem.
+ML-DSA-87 doesn't apply across the whole platform: current browser sessions, OIDC and passkeys retain other algorithms. Portwing uses classical Ed25519 signatures and has no post-quantum signature option.
 
 Komodo v2 added preferred public-key authentication and deprecated legacy passkeys. Configured inbound legacy passkeys remain supported in v2.3.4.
 
@@ -81,7 +81,7 @@ These observations cover the listed release assets, image indexes/platform attes
 
 GitHub immutable-release attestations bind a release's asset digests and tag commit. They are different from SLSA build provenance. The peer provenance statements above were read; only the explicitly named signatures and release attestations were cryptographically verified. One oversized Portainer Windows SBOM was inspected by descriptor only. GHCR referrer API 404s are discovery limits.
 
-The earlier Portainer "300 MB node image" comparison was unsupported and mixed image size with binary size. It has been removed. No runtime size or performance ranking follows from this review.
+No runtime size or performance ranking follows from this review.
 
 ## Adjacent update tools
 

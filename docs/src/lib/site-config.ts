@@ -18,7 +18,7 @@ export const SITE_CONFIG = {
    * Auth: Ed25519 per-client (or token/TOKEN_HASH). sockguard is an optional sibling.
    */
   description:
-    "Lightweight Go agent that gives Drydock a secure foothold on every Docker host. Exposes Docker control via HTTP/SSE (standard mode) or an outbound WebSocket tunnel (edge mode for NAT/firewalled hosts), with Ed25519 per-client auth and a structured audit log ready for immutable export. Part of the CodesWhat stack: Drydock orchestrates, Portwing is the agent, sockguard filters the socket.",
+    "Lightweight Go agent that connects remote Docker hosts to Drydock. Drydock connects to it over HTTP/SSE (standard mode), or it dials out over a WebSocket tunnel from hosts behind NAT or a firewall (edge mode). Standard mode supports Ed25519 signed requests or a shared token, and the audit log records security-relevant events. Part of the CodesWhat stack: Drydock orchestrates, Portwing is the agent, and sockguard can optionally filter the socket.",
   /** Production domain (no protocol, no trailing slash). */
   domain: "portwing.codeswhat.com",
   /** GitHub owner/org. */

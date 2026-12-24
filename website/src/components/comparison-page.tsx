@@ -234,8 +234,7 @@ export function ComparisonPage({
             <div className="cta2">
               <h2 id="vs-cta">Ready to try {name}?</h2>
               <p>
-                Security-first, MIT-licensed, no SaaS required. Drop a secure foothold on any Docker
-                host in minutes.
+                Security-first, MIT-licensed, no SaaS required. Run one agent on each Docker host.
               </p>
               <CtaButtons />
             </div>

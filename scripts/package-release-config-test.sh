@@ -291,6 +291,7 @@ require_verify_before_install() {
 # install line, and the identity must name the current release tag.
 require_verify_first() {
 	local file="$1"
+	local signer_version="${2:-${release_version}}"
 	local first_verify
 	local first_install
 
@@ -300,7 +301,7 @@ require_verify_first() {
 		echo "FAIL: native package examples must verify the publisher before installing (${file} must run cosign verify-blob before apt install ./portwing_)" >&2
 		failures=$((failures + 1))
 	fi
-	require_text "${file}" "release.yml@refs/tags/v${release_version}" "native package examples must pin the signer to the current release tag"
+	require_text "${file}" "release.yml@refs/tags/v${signer_version}" "native package examples must pin the signer to the current release tag"
 }
 
 validate_current_release_example_values() {
@@ -667,7 +668,9 @@ if [ -n "${stale_readme_examples}" ]; then
 	failures=$((failures + 1))
 fi
 require_text "website/src/lib/site-config.ts" "version: \"${release_version}\"" "website metadata must identify the current release"
-require_text "website/src/components/get-started.tsx" "portwing_${release_version}_linux_amd64.deb" "website package examples must use the current release"
+# The website builds its package names from SITE_CONFIG.version, which the check above pins.
+# shellcheck disable=SC2016 # The template placeholder is matched literally.
+require_text "website/src/components/get-started.tsx" 'portwing_${SITE_CONFIG.version}_linux_amd64.deb' "website package examples must use the current release"
 require_text "docs/content/docs/current/installation.mdx" "VERSION=${release_version}" "installation examples must use the current release"
 require_text "docs/content/docs/current/verification.mdx" "TAG=${release_version}" "verification examples must use the current release"
 # The docs version switcher labels the live tree with the minor it documents.
@@ -1953,7 +1956,8 @@ require_text "RELEASING.md" "verify-native-packages" "maintainer release docs mu
 reject_text "website/src/components/get-started.tsx" "codeswhat/tap/portwing" "the website must not advertise the Homebrew cask"
 require_text "website/src/components/get-started.tsx" "apt install ./portwing_" "the website must advertise the deb package"
 require_verify_first "README.md"
-require_verify_first "website/src/components/get-started.tsx"
+# shellcheck disable=SC2016 # The template placeholder is matched literally.
+require_verify_first "website/src/components/get-started.tsx" '${SITE_CONFIG.version}'
 
 require_text "scripts/ci/go-release-check.sh" "bash scripts/package-release-config-test.sh" "CI release adapter must enforce the package release contract"
 require_text "scripts/ci/go-release-check.sh" "bash scripts/install-config-permissions-test.sh" "CI release adapter must enforce installer config permissions"

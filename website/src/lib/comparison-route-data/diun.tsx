@@ -22,7 +22,7 @@ key|Remote Auth (Ed25519)|Diun discovers images through providers, including a c
 shield|Default-Deny Socket Filter|Portwing pairs with Sockguard to constrain Docker API calls at the socket layer. Diun can discover images through several providers, so its exact Docker socket exposure depends on deployment.
 filetext|Structured Audit Log|Portwing emits structured request audit records with cursor-based NDJSON export. Diun records discovery and notification activity, a different surface from management request auditing.
 packagecheck|Both Publish Release Evidence|Diun v4.34.0 archives list SBOM, provenance and Sigstore bundle assets, and its release notes say images and artifacts are now built and signed with Docker GitHub Builder. Cosign verification passed on the linux_amd64 archive and one Docker Hub attestation manifest; other platforms and GHCR were not checked. On v4.33.1 the SPDX SBOMs and SLSA provenance statements were read and the GitHub immutable-release attestation verified, with no Cosign signature found. Portwing publishes Cosign signatures, CycloneDX SBOMs, and SLSA Build L2 provenance. A release attestation is a release/digest binding, not a build assurance level.
-bot|MCP Server (AI-Native)|Portwing ships five read-only MCP tools for container and host inspection. Diun has no documented MCP support.
+bot|Read-only MCP server|Portwing ships five read-only MCP tools for container and host inspection. Diun has no documented MCP support.
 activity|Complementary, Not Competing|Diun and Portwing solve different problems and run happily side-by-side. Diun monitors registries and notifies; Portwing gives Drydock secure remote control. You likely want both.
 `,
   highlightIconMap: {
@@ -56,10 +56,9 @@ activity|Complementary, Not Competing|Diun and Portwing solve different problems
       Diun v4.34.0 (Docker Image Update Notifier) polls container registries for new tags and fires
       notifications through 17 backends, including Apprise. It is a monitoring/notification agent,
       not a remote Docker control agent — an adjacent product, not a direct general-purpose agent
-      peer. Portwing is a <strong>remote access agent</strong> — it gives the Drydock controller a
-      secure authenticated foothold on a Docker host. These tools are complementary: run Diun for
-      registry monitoring and Portwing for remote Docker control from Drydock. Reviewed December 2,
-      2026.
+      peer. Portwing is a <strong>remote access agent</strong> — it gives the Drydock controller
+      authenticated access to a Docker host. These tools are complementary: run Diun for registry
+      monitoring and Portwing for remote Docker control from Drydock. Reviewed December 2, 2026.
     </p>
   ),
   migrationTitle: "Using Diun today?",

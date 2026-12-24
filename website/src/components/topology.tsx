@@ -27,7 +27,7 @@ const STEPS: { key: string; node: React.ReactNode }[] = [
 ];
 
 /**
- * Three-layer topology strip plus the edge handshake, which plays once when it scrolls into
+ * Topology strip plus the edge handshake, which plays once when it scrolls into
  * view. `progress` counts finished steps; the step at that index is the active one. Reduced
  * motion shows every step finished.
  */
@@ -83,7 +83,7 @@ export function Topology() {
   return (
     <div className="topo" id="topology" role="group" aria-label="Topology" ref={root}>
       <h3>
-        <span>Topology · three layers</span>
+        <span>Topology</span>
         <span className="grow" />
         <button type="button" className="btn sm" id="pw-hs-replay" onClick={replay}>
           <Ic name="rewind" />
@@ -141,7 +141,7 @@ export function Topology() {
             />
             <span>
               <b>Sockguard</b>
-              <small>socket filter</small>
+              <small>optional socket filter</small>
             </span>
           </a>
           <span className="arr" aria-hidden="true">
@@ -160,8 +160,9 @@ export function Topology() {
       </ol>
       <div className="hs">
         <p className="dir">
-          Edge mode, as it plays out once: the agent dials out over the <code>portwing/1.0</code>{" "}
-          WebSocket, so there is no inbound control port.
+          The diagram above shows standard mode with the optional Sockguard filter. The steps below
+          illustrate the edge mode handshake: the agent dials out over the <code>portwing/1.0</code>{" "}
+          WebSocket, so no inbound control port is published.
         </p>
         <ol id="pw-hs" aria-label="Edge handshake">
           {STEPS.map((step, i) => (
