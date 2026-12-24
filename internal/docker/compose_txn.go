@@ -2878,6 +2878,11 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 	} else {
 		// pin stays nil: with nothing armed the undo leaves the stack alone.
 		lost, unread = cm.unarmedUnpinned(root, opDir, j)
+		if unread != nil {
+			// Once more before giving up: retaining can push out an older
+			// retained directory, and a read error may not repeat.
+			lost, unread = cm.unarmedUnpinned(root, opDir, j)
+		}
 	}
 	undone, keep := true, true
 	switch {
