@@ -283,7 +283,8 @@ func txnFuzzMayDiscard(stacks string, j txnJournal, n int) bool {
 	for rel, c := range last {
 		data, err := os.ReadFile(filepath.Join(stacks, j.Own, rel))
 		if c.Staged == "" {
-			if !errors.Is(err, fs.ErrNotExist) {
+			// Only clear-env removes a file, so only that one stands as gone.
+			if rel != ".env.drydock" || !errors.Is(err, fs.ErrNotExist) {
 				return false
 			}
 			continue

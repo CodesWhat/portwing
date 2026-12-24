@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -44,6 +45,13 @@ func TestJournalTempNamedAsAChangedFile(t *testing.T) {
 		{"staged differs only in directory normalization", []stackChange{change("e\u0301/"+s1, "", ""), change("\u00e9/x", "\u00e9/"+s1, "")}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Only the env file's removal stages nothing, so every other change
+			// stages something and the case is judged on what it names.
+			for i, c := range tc.changes {
+				if c.Staged == "" && c.Rel != ".env.drydock" {
+					tc.changes[i].Staged = filepath.Join(filepath.Dir(c.Rel), fmt.Sprintf(".portwing-%012x", 0xf0+i))
+				}
+			}
 			j := &txnJournal{Version: txnJournalVersion, Own: "app", Changes: numbered(tc.changes)}
 			if err := j.validate(); (err == nil) != tc.ok {
 				t.Fatalf("validate() = %v, want accepted %v", err, tc.ok)

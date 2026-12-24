@@ -317,7 +317,17 @@ func (j *txnJournal) validate() error {
 			return errors.New("a created directory is not a path inside the stack directory")
 		}
 	}
-	return j.checkTempNames()
+	if err := j.checkTempNames(); err != nil {
+		return err
+	}
+	// The one removal a transaction plans is clear-env's. Recovery reads a
+	// removal whose file is missing as applied, so any other is refused.
+	for _, c := range j.Changes {
+		if c.Staged == "" && c.Rel != ".env.drydock" {
+			return errors.New("a change that stages nothing is not the removal of the env file")
+		}
+	}
+	return nil
 }
 
 // checkTempNames refuses a temp name used twice, or one that is also a changed

@@ -278,11 +278,11 @@ func TestRecoveryOfAJournalWithoutSizesStillRestoresAMix(t *testing.T) {
 
 func TestJournalWithANegativeSizeIsNotUsed(t *testing.T) {
 	bad := int64(-1)
-	j := &txnJournal{Version: txnJournalVersion, Own: "app", Changes: []stackChange{{Rel: "x", AppliedSize: &bad}}}
+	j := &txnJournal{Version: txnJournalVersion, Own: "app", Changes: []stackChange{{Rel: "x", Staged: ".portwing-0000000000a1", AppliedSize: &bad}}}
 	if err := j.validate(); err == nil {
 		t.Fatal("a negative applied size was accepted")
 	}
-	j.Changes[0] = stackChange{Rel: "x", Backup: backupName(0), Restore: ".portwing-r0000000000a1", BackupSize: &bad}
+	j.Changes[0] = stackChange{Rel: "x", Staged: ".portwing-0000000000a1", Backup: backupName(0), Restore: ".portwing-r0000000000a1", BackupSize: &bad}
 	if err := j.validate(); err == nil {
 		t.Fatal("a negative backup size was accepted")
 	}
@@ -407,7 +407,7 @@ func TestRecoveryOfAJournalWithoutModesComparesContentAlone(t *testing.T) {
 
 func TestJournalWithAModeThatIsNotPermissionBitsIsNotUsed(t *testing.T) {
 	bad := uint32(0o4755)
-	j := &txnJournal{Version: txnJournalVersion, Own: "app", Changes: []stackChange{{Rel: "x", AppliedMode: &bad}}}
+	j := &txnJournal{Version: txnJournalVersion, Own: "app", Changes: []stackChange{{Rel: "x", Staged: ".portwing-0000000000a1", AppliedMode: &bad}}}
 	if err := j.validate(); err == nil {
 		t.Fatal("a setuid applied mode was accepted")
 	}

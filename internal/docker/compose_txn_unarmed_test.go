@@ -453,7 +453,7 @@ func TestRecoveryBoundsJournalFieldsInLogs(t *testing.T) {
 				t.Fatal(err)
 			}
 			j := gapsJournal(abs, txnApplying)
-			j.Changes = []stackChange{{Rel: "a.yml", Backup: "0000.bak", Restore: ".portwing-r0000000000a1"}}
+			j.Changes = []stackChange{{Rel: "a.yml", Backup: "0000.bak", Staged: ".portwing-0000000000a1", Restore: ".portwing-r0000000000a1"}}
 			tc.set(&j)
 			gapsWriteJournal(t, op, j)
 			logs := captureJSONSlog(t)
@@ -531,7 +531,7 @@ func TestRefusedJournalNamesItsStack(t *testing.T) {
 			op := seedJournal(t, state, nil)
 			j := gapsJournal(abs, txnApplying)
 			j.Own = own
-			j.Changes = []stackChange{{Rel: "a.yml"}, {Rel: "b.yml"}}
+			j.Changes = []stackChange{{Rel: "a.yml", Staged: ".portwing-0000000000a1"}, {Rel: "b.yml", Staged: ".portwing-0000000000b2"}}
 			tc.set(t, &j, op)
 			gapsWriteJournal(t, op, j)
 
@@ -559,6 +559,46 @@ func TestRefusedJournalNamesItsStack(t *testing.T) {
 			}
 			if entry.Files != tc.files {
 				t.Errorf("files = %d, want %d", entry.Files, tc.files)
+			}
+		})
+	}
+}
+
+// Clear-env's is the only removal planned. A damaged name on it reads as a file
+// already removed, which would keep the update and give up the old compose.yaml.
+func TestRecoveryRefusesADamagedRemovalName(t *testing.T) {
+	stacks, state := journalFixture(t)
+	req := ComposeRequest{StackName: "app", Files: map[string]string{"compose.yaml": "new\n"}, ClearEnvFile: true}
+	crashRequest(t, journalManager(stacks, state), req, "applied", 0)
+	op, j := readTxnJournal(t, state)
+	last := &j.Changes[len(j.Changes)-1]
+	if last.Rel != ".env.drydock" || last.Staged != "" {
+		t.Fatalf("last change = %+v, want the env file's removal", *last)
+	}
+	last.Rel = ".env.drydocl"
+	gapsWriteJournal(t, op, j)
+	requireRefused(t, stacks, state, "stages nothing")
+}
+
+func TestJournalValidateRefusesARemovalThatIsNotTheEnvFiles(t *testing.T) {
+	for _, tc := range []struct {
+		rel string
+		ok  bool
+	}{
+		{".env.drydock", true},
+		{"compose.yaml", false},
+		{".env.drydocl", false},
+		{".ENV.DRYDOCK", false},
+		{"conf/.env.drydock", false},
+	} {
+		t.Run(tc.rel, func(t *testing.T) {
+			j := txnJournal{Version: txnJournalVersion, Own: "app", Changes: []stackChange{{Rel: tc.rel}}}
+			err := j.validate()
+			if tc.ok && err != nil {
+				t.Fatalf("validate() = %v, want accepted", err)
+			}
+			if !tc.ok && (err == nil || !strings.Contains(err.Error(), "stages nothing")) {
+				t.Fatalf("validate() = %v, want refused", err)
 			}
 		})
 	}

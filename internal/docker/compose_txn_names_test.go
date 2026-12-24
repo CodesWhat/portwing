@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -169,7 +170,7 @@ func TestJournalTempAndBackupNames(t *testing.T) {
 		ok      bool
 	}{
 		{"temps beside their file", one("conf/"+s1, "conf/"+r1), true},
-		{"no temps", one("", ""), true},
+		{"no temps", numbered([]stackChange{change(".env.drydock", "", "")}), true},
 		{"backups of their own", []stackChange{backed("a", backupName(0), r1), backed("b", backupName(1), r2)}, true},
 		{"no backup twice", []stackChange{change("a", s1, ""), change("b", s2, "")}, true},
 		{"staged is any name", one("conf/data.db", ""), false},
@@ -202,6 +203,13 @@ func TestJournalTempAndBackupNames(t *testing.T) {
 		{"one file's two listings share a backup", []stackChange{backed("a", backupName(0), r1), backed("a", backupName(0), r2)}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Only the env file's removal stages nothing, so every other case
+			// stages something and is judged on what it names.
+			for i, c := range tc.changes {
+				if c.Staged == "" && c.Rel != ".env.drydock" {
+					tc.changes[i].Staged = filepath.Join(filepath.Dir(c.Rel), fmt.Sprintf(".portwing-%012x", i+1))
+				}
+			}
 			j := &txnJournal{Version: txnJournalVersion, Own: "app", Changes: tc.changes}
 			if err := j.validate(); (err == nil) != tc.ok {
 				t.Fatalf("validate() = %v, want accepted %v", err, tc.ok)
