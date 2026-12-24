@@ -3,6 +3,7 @@
 package config
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -349,12 +350,14 @@ func TestDetectDockerSocketFindsExistingSocket(t *testing.T) {
 
 	// Only files under the temp HOME exist and there's no Podman socket, so
 	// the host's real sockets can't interfere.
-	exists := func(p string) bool {
-		_, err := os.Stat(p)
-		return err == nil && strings.HasPrefix(p, dir)
+	stat := func(p string) error {
+		if !strings.HasPrefix(p, dir) {
+			return fs.ErrNotExist
+		}
+		return statPath(p)
 	}
 	noDial := func(string) bool { return false }
-	got := detectDockerSocketWith(dir, nil, exists, noDial)
+	got := detectDockerSocketWith(dir, nil, stat, noDial)
 	if got != sockPath {
 		t.Errorf("detectDockerSocketWith: got %q want %q", got, sockPath)
 	}

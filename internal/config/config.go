@@ -4,7 +4,9 @@ package config
 
 import (
 	"crypto/subtle"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/url"
@@ -687,18 +689,21 @@ func trustedPodmanSocket(path string, uid int, lstat func(string) (fileOwnership
 	if path == rootfulPodmanSocket {
 		return sock.UID == 0 && safeAncestors(path, uid, lstat)
 	}
-	if uid <= 0 || sock.UID != uint32(uid) {
+	if uid <= 0 || !sameUID(sock.UID, uid) {
 		return false
 	}
 	podmanDir := filepath.Dir(path)
 	for _, dir := range []string{podmanDir, filepath.Dir(podmanDir)} {
 		info, ok := lstat(dir)
-		if !ok || info.IsSymlink || !info.IsDir || info.UID != uint32(uid) || info.WritableByOthers {
+		if !ok || info.IsSymlink || !info.IsDir || !sameUID(info.UID, uid) || info.WritableByOthers {
 			return false
 		}
 	}
 	return safeAncestors(path, uid, lstat)
 }
+
+// sameUID compares a file's owner with a process uid without narrowing either.
+func sameUID(owner uint32, uid int) bool { return int64(owner) == int64(uid) }
 
 // safeAncestors walks every parent directory of path up to "/".
 func safeAncestors(path string, uid int, lstat func(string) (fileOwnership, bool)) bool {
@@ -707,7 +712,7 @@ func safeAncestors(path string, uid int, lstat func(string) (fileOwnership, bool
 		if !ok || info.IsSymlink || !info.IsDir {
 			return false
 		}
-		if info.UID != 0 && (uid < 1 || info.UID != uint32(uid)) {
+		if info.UID != 0 && (uid < 1 || !sameUID(info.UID, uid)) {
 			return false
 		}
 		if info.WritableByOthers && !info.Sticky {
@@ -732,10 +737,16 @@ func dialUnixSocket(path string) bool {
 	return true
 }
 
-func pathExists(path string) bool {
-	// #nosec G703 -- candidates are fixed well-known Docker and Podman socket paths plus HOME and XDG_RUNTIME_DIR-derived local paths.
+func statPath(path string) error {
+	// #nosec G703 -- candidates are fixed well-known Docker socket paths plus HOME-derived local paths.
 	_, err := os.Stat(path)
-	return err == nil
+	return err
+}
+
+// systemDockerSocket reports whether path is one of the Docker candidates that
+// doesn't depend on HOME.
+func systemDockerSocket(path string) bool {
+	return path == "/var/run/docker.sock" || path == "/run/docker.sock"
 }
 
 // trustedPodmanSockets returns the Podman candidates that pass
@@ -756,7 +767,7 @@ func hostPodmanSockets() []string {
 }
 
 func detectDockerSocket() string {
-	return detectDockerSocketWith(os.Getenv("HOME"), hostPodmanSockets(), pathExists, dialUnixSocket)
+	return detectDockerSocketWith(os.Getenv("HOME"), hostPodmanSockets(), statPath, dialUnixSocket)
 }
 
 // detectDockerSocketWith is detectDockerSocket with the host seams injected.
@@ -768,11 +779,24 @@ func detectDockerSocket() string {
 // system socket must not move a root agent on to a HOME-derived one. Podman is
 // considered only when no Docker candidate exists: the first socket that accepts
 // a connection, else the first one, so the startup error names a path.
-func detectDockerSocketWith(home string, podman []string, exists, dial func(string) bool) string {
+//
+// A system path that can't be inspected (permission denied, say) may still be
+// Docker's, so with no existing candidate it is returned instead of a Podman
+// socket and startup fails on it. Errors on HOME-derived paths count as absent:
+// an unreadable HOME, as with ProtectHome=true, says nothing about Docker.
+func detectDockerSocketWith(home string, podman []string, stat func(string) error, dial func(string) bool) string {
+	var uninspectable string
 	for _, p := range dockerSocketCandidates(home) {
-		if exists(p) {
+		err := stat(p)
+		if err == nil {
 			return p
 		}
+		if uninspectable == "" && systemDockerSocket(p) && !errors.Is(err, fs.ErrNotExist) {
+			uninspectable = p
+		}
+	}
+	if uninspectable != "" {
+		return uninspectable
 	}
 	for _, p := range podman {
 		if dial(p) {

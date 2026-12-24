@@ -3,6 +3,7 @@
 package config
 
 import (
+	"io/fs"
 	"runtime"
 	"slices"
 	"strings"
@@ -154,21 +155,35 @@ func TestDetectDockerSocketWith(t *testing.T) {
 		want     string
 		dialled  []string
 		log      string
+		denied   []string
 	}{
-		{"refusing docker beats working podman", []string{dockerSock}, both, both, dockerSock, nil, ""},
-		{"refusing system docker beats accepting home docker", []string{dockerSock, homeSock}, both, []string{homeSock, podmanRootful}, dockerSock, nil, ""},
-		{"first existing docker in order", []string{homeSock, dockerRun}, nil, []string{dockerRun}, homeSock, nil, ""},
-		{"first podman that connects", nil, both, both, podmanRootful, []string{podmanRootful}, "using a Podman socket"},
-		{"connecting podman preferred", nil, both, []string{podmanXDG}, podmanXDG, both, "using a Podman socket"},
-		{"first podman when none connects", nil, both, nil, podmanRootful, both, "no Podman socket accepted a connection"},
-		{"default", nil, nil, nil, dockerSock, nil, ""},
+		{"refusing docker beats working podman", []string{dockerSock}, both, both, dockerSock, nil, "", nil},
+		{"refusing system docker beats accepting home docker", []string{dockerSock, homeSock}, both, []string{homeSock, podmanRootful}, dockerSock, nil, "", nil},
+		{"first existing docker in order", []string{homeSock, dockerRun}, nil, []string{dockerRun}, homeSock, nil, "", nil},
+		{"first podman that connects", nil, both, both, podmanRootful, []string{podmanRootful}, "using a Podman socket", nil},
+		{"connecting podman preferred", nil, both, []string{podmanXDG}, podmanXDG, both, "using a Podman socket", nil},
+		{"first podman when none connects", nil, both, nil, podmanRootful, both, "no Podman socket accepted a connection", nil},
+		{"default", nil, nil, nil, dockerSock, nil, "", nil},
+		{"uninspectable /var/run beats working podman", nil, both, both, dockerSock, nil, "", []string{dockerSock}},
+		{"uninspectable /run beats working podman", nil, both, both, dockerRun, nil, "", []string{dockerRun}},
+		{"first uninspectable system path", nil, both, both, dockerSock, nil, "", []string{dockerSock, dockerRun}},
+		{"uninspectable home path counts as absent", nil, both, both, podmanRootful, []string{podmanRootful}, "using a Podman socket", []string{homeSock}},
+		{"existing later candidate beats uninspectable system path", []string{homeSock}, both, both, homeSock, nil, "", []string{dockerSock}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			logs := captureDetectLog(t)
 			var dialled []string
 			got := detectDockerSocketWith("/home/u", tt.podman,
-				func(p string) bool { return slices.Contains(tt.present, p) },
+				func(p string) error {
+					switch {
+					case slices.Contains(tt.present, p):
+						return nil
+					case slices.Contains(tt.denied, p):
+						return &fs.PathError{Op: "stat", Path: p, Err: fs.ErrPermission}
+					}
+					return &fs.PathError{Op: "stat", Path: p, Err: fs.ErrNotExist}
+				},
 				func(p string) bool {
 					dialled = append(dialled, p)
 					return slices.Contains(tt.connects, p)

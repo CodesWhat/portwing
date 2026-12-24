@@ -5,6 +5,7 @@
 package config
 
 import (
+	"io/fs"
 	"os"
 	"syscall"
 )
@@ -16,6 +17,11 @@ func lstatOwnership(path string) (fileOwnership, bool) {
 	if err != nil {
 		return fileOwnership{}, false
 	}
+	return ownershipFromInfo(info)
+}
+
+// ownershipFromInfo reports ok=false when info carries no Unix stat data.
+func ownershipFromInfo(info fs.FileInfo) (fileOwnership, bool) {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return fileOwnership{}, false

@@ -3,6 +3,8 @@
 package config
 
 import (
+	"errors"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -99,12 +101,12 @@ func TestDockerDialTimeout(t *testing.T) {
 	}
 }
 
-func TestPathExists(t *testing.T) {
+func TestStatPath(t *testing.T) {
 	dir := t.TempDir()
-	if !pathExists(dir) {
+	if err := statPath(dir); err != nil {
 		t.Error("existing path should exist")
 	}
-	if pathExists(filepath.Join(dir, "missing")) {
+	if err := statPath(filepath.Join(dir, "missing")); !errors.Is(err, fs.ErrNotExist) {
 		t.Error("missing path should not exist")
 	}
 }

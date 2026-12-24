@@ -5,11 +5,23 @@
 package config
 
 import (
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+// noSysInfo is a FileInfo with no underlying stat data.
+type noSysInfo struct{ fs.FileInfo }
+
+func (noSysInfo) Sys() any { return nil }
+
+func TestOwnershipFromInfoWithoutStatData(t *testing.T) {
+	if got, ok := ownershipFromInfo(noSysInfo{}); ok || got != (fileOwnership{}) {
+		t.Fatalf("ownershipFromInfo = %+v, %v, want nothing", got, ok)
+	}
+}
 
 func TestLstatOwnership(t *testing.T) {
 	dir := shortTempDir(t)

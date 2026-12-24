@@ -8,6 +8,7 @@ package config
 // accepting any non-empty result.
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -189,13 +190,15 @@ func TestDetectDockerSocketReturnsTheFirstCandidateThatExists(t *testing.T) {
 
 	// Only files under the temp HOME exist and there's no Podman socket, so the
 	// host's real sockets can't change the outcome.
-	exists := func(p string) bool {
-		_, err := os.Stat(p)
-		return err == nil && strings.HasPrefix(p, home)
+	stat := func(p string) error {
+		if !strings.HasPrefix(p, home) {
+			return fs.ErrNotExist
+		}
+		return statPath(p)
 	}
 	noDial := func(string) bool { return false }
 
-	if got := detectDockerSocketWith(home, nil, exists, noDial); got != desktopSocket {
+	if got := detectDockerSocketWith(home, nil, stat, noDial); got != desktopSocket {
 		t.Fatalf("detectDockerSocketWith() = %q, want %q", got, desktopSocket)
 	}
 }
