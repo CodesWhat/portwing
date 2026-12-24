@@ -1459,7 +1459,7 @@ jobs:
           while IFS='|' read -r group package; do
             [ -n "${group}" ] || continue
             if [ -z "${group_present[${group}]:-}" ]; then
-              if compgen -G "rows/mutation-advisory-${group}-*/mutation-advisory-headline.txt" >/dev/null; then
+              if compgen -G "rows/mutation-advisory-${group}-${GITHUB_RUN_ID}/mutation-advisory-headline.txt" >/dev/null; then
                 group_present[${group}]="yes"
               else
                 group_present[${group}]="no"
@@ -1491,7 +1491,7 @@ jobs:
               case "${lived}" in ''|*[!0-9]*) continue ;; esac
               killed_sum=$((killed_sum + killed))
               lived_sum=$((lived_sum + lived))
-            done < <(sed 's/^|//;s/|$//' rows/mutation-advisory-"${group}"-*/mutation-advisory-headline.txt)
+            done < <(sed 's/^|//;s/|$//' rows/mutation-advisory-"${group}-${GITHUB_RUN_ID}"/mutation-advisory-headline.txt)
             total=$((killed_sum + lived_sum))
             if [ "${total}" -gt 0 ]; then
               efficacy="$(awk -v k="${killed_sum}" -v t="${total}" 'BEGIN { printf "%.2f", (k / t) * 100 }')"
