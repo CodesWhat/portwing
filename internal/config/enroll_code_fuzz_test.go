@@ -3,18 +3,22 @@
 package config
 
 import (
+	"regexp"
 	"strings"
 	"testing"
-	"unicode/utf8"
 )
+
+// enrollCodeAccepted is the accept rule for a trimmed code, written apart from
+// validateEnrollCode: 20 to 128 bytes of [A-Za-z0-9_-].
+var enrollCodeAccepted = regexp.MustCompile(`^[A-Za-z0-9_-]{20,128}$`)
 
 // FuzzValidateEnrollCode feeds arbitrary text, as it would arrive from
 // ENROLL_CODE or the first read of ENROLL_CODE_FILE, to the enrollment code
-// check. It may not panic, and the verdict has to hold together: an accepted
-// code is the trimmed input, 20 to 128 bytes of [A-Za-z0-9_-], and checks
-// again to itself; a blank input is "not configured" (empty, no error); a
-// rejected input yields no partial code and an error that is one of the two
-// fixed messages, so the code can never be echoed back.
+// check. It may not panic, and a code is accepted exactly when the trimmed
+// input is 20 to 128 bytes of [A-Za-z0-9_-], as that trimmed text; a blank
+// input is "not configured" (empty, no error); anything else yields no partial
+// code and an error that is one of the two fixed messages, so the code can
+// never be echoed back.
 func FuzzValidateEnrollCode(f *testing.F) {
 	f.Add("Zx9-test_enroll-CODE-0123456789")
 	f.Add("  Zx9-test_enroll-CODE-0123456789\n")
@@ -34,6 +38,7 @@ func FuzzValidateEnrollCode(f *testing.F) {
 	f.Add(" abcdefghijklmnopqrst ")
 	f.Add("　abcdefghijklmnopqrst")
 	f.Add("-_-_-_-_-_-_-_-_-_-_")
+	f.Add("abcdefghij.klmnopqrst")
 
 	_, lenErr := validateEnrollCode("a")
 	_, runeErr := validateEnrollCode(strings.Repeat("!", enrollCodeMinLen))
@@ -44,38 +49,17 @@ func FuzzValidateEnrollCode(f *testing.F) {
 	f.Fuzz(func(t *testing.T, raw string) {
 		code, err := validateEnrollCode(raw)
 		trimmed := strings.TrimSpace(raw)
-		if err != nil {
-			if code != "" {
-				t.Fatalf("validateEnrollCode(%q) returned partial code %q with error %v", raw, code, err)
-			}
-			if trimmed == "" {
-				t.Fatalf("validateEnrollCode(%q) rejected a blank input: %v", raw, err)
-			}
-			if msg := err.Error(); msg != lenErr.Error() && msg != runeErr.Error() {
-				t.Fatalf("validateEnrollCode(%q) error %q is not one of the fixed messages", raw, msg)
+		if trimmed == "" || enrollCodeAccepted.MatchString(trimmed) {
+			if err != nil || code != trimmed {
+				t.Fatalf("validateEnrollCode(%q) = (%q, %v), want (%q, nil)", raw, code, err, trimmed)
 			}
 			return
 		}
-		if trimmed == "" {
-			if code != "" {
-				t.Fatalf("validateEnrollCode(%q) = %q for a blank input", raw, code)
-			}
-			return
+		if err == nil || code != "" {
+			t.Fatalf("validateEnrollCode(%q) = (%q, %v), want a rejection with no code", raw, code, err)
 		}
-		if code != trimmed {
-			t.Fatalf("validateEnrollCode(%q) = %q, want the trimmed input %q", raw, code, trimmed)
-		}
-		if len(code) < enrollCodeMinLen || len(code) > enrollCodeMaxLen {
-			t.Fatalf("validateEnrollCode(%q) accepted a %d byte code", raw, len(code))
-		}
-		for i := 0; i < len(code); i++ {
-			if c := code[i]; c >= utf8.RuneSelf || !isEnrollCodeRune(rune(c)) {
-				t.Fatalf("validateEnrollCode(%q) accepted byte %q at %d", raw, c, i)
-			}
-		}
-		again, err := validateEnrollCode(code)
-		if err != nil || again != code {
-			t.Fatalf("validateEnrollCode is not idempotent: %q -> %q, then (%q, %v)", raw, code, again, err)
+		if msg := err.Error(); msg != lenErr.Error() && msg != runeErr.Error() {
+			t.Fatalf("validateEnrollCode(%q) error %q is not one of the fixed messages", raw, msg)
 		}
 	})
 }

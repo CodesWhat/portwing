@@ -9,6 +9,8 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"strings"
 	"testing"
@@ -17,8 +19,10 @@ import (
 // FuzzParsePrivateKeyPEM feeds arbitrary bytes to the PEM decoder behind
 // EDGE_PRIVATE_KEY_FILE and the edge rotation credentials file, then builds
 // inputs around a key derived from the fuzzed seed. Nothing may panic. A
-// rejected input yields no key and an error no longer than the input plus a
-// fixed allowance, so the error can only carry back what was already read. An
+// rejected input yields no key and an error of bounded length: at most four
+// times the input plus a fixed allowance. The error can quote the PEM type with
+// %q (at most four bytes for each input byte) or print an unknown algorithm's
+// OID in dotted decimal (at most four characters for each DER byte). An
 // accepted input is a first PEM block of type "PRIVATE KEY" whose key is
 // full-size, signs and verifies against its own public half, and re-encodes to
 // bytes that parse back to the same key.
@@ -62,6 +66,22 @@ func FuzzParsePrivateKeyPEM(f *testing.F) {
 	f.Add([]byte("not PEM"), seed, "PRIVATE KEY", []byte("x"), uint8(1))
 	f.Add([]byte("-----BEGIN "+strings.Repeat("A", 4096)+"-----\nYQ==\n-----END "+strings.Repeat("A", 4096)+"-----\n"), seed, "", []byte(""), uint8(0))
 
+	// Errors longer than their input: a long OID, and a PEM type to escape.
+	longOID := asn1.ObjectIdentifier{2, 47}
+	for range 100 {
+		longOID = append(longOID, 127)
+	}
+	oidDER, err := asn1.Marshal(struct {
+		Version    int
+		Algorithm  pkix.AlgorithmIdentifier
+		PrivateKey []byte
+	}{Algorithm: pkix.AlgorithmIdentifier{Algorithm: longOID}})
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: oidDER}), seed, "", []byte(""), uint8(0))
+	f.Add(pem.EncodeToMemory(&pem.Block{Type: strings.Repeat("\x01", 130), Bytes: []byte("a")}), seed, "", []byte(""), uint8(0))
+
 	f.Fuzz(func(t *testing.T, raw, fuzzSeed []byte, otherType string, junk []byte, cut uint8) {
 		// Arbitrary input.
 		parsed, err := ParsePrivateKeyPEM(raw)
@@ -69,7 +89,7 @@ func FuzzParsePrivateKeyPEM(f *testing.F) {
 			if parsed != nil {
 				t.Fatalf("error %v came with a non-nil key", err)
 			}
-			if len(err.Error()) > len(raw)+256 {
+			if len(err.Error()) > 4*len(raw)+512 {
 				t.Fatalf("error of %d bytes for %d bytes of input", len(err.Error()), len(raw))
 			}
 		} else {

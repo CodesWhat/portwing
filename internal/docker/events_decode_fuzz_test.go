@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,10 +17,14 @@ import (
 )
 
 // fuzzEventsTransport answers every Docker API request with 200 and a canned
-// events body.
-type fuzzEventsTransport struct{ body []byte }
+// events body and records what was asked.
+type fuzzEventsTransport struct {
+	body     []byte
+	requests []*http.Request
+}
 
-func (rt fuzzEventsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (rt *fuzzEventsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	rt.requests = append(rt.requests, req)
 	return &http.Response{
 		StatusCode: http.StatusOK,
 		Status:     "200 OK",
@@ -37,6 +42,8 @@ func (rt fuzzEventsTransport) RoundTrip(req *http.Request) (*http.Response, erro
 // agent trusts to be Docker but not to be well formed, and every decoded event
 // goes on to Drydock. The reader may not panic and:
 //
+//   - asks Docker once, with no since on the first attempt and the resume
+//     cursor as since on a later one;
 //   - fails exactly when an independent decode of the same bytes hits an error
 //     other than a clean end of stream;
 //   - delivers only events of type container (or an untyped one) with an
@@ -74,11 +81,12 @@ func FuzzEventStreamDecode(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, body []byte, retry bool) {
 		start := time.Unix(1800000000, 0)
+		transport := &fuzzEventsTransport{body: body}
 		client := &Client{
 			socketPath:   "/var/run/docker.sock",
 			apiVersion:   "v1.44",
-			httpClient:   &http.Client{Transport: fuzzEventsTransport{body}},
-			streamClient: &http.Client{Transport: fuzzEventsTransport{body}},
+			httpClient:   &http.Client{Transport: transport},
+			streamClient: &http.Client{Transport: transport},
 		}
 		es := &EventStream{client: client, attempted: retry, now: func() time.Time { return start }}
 		ch := make(chan DockerEvent, len(body)+1)
@@ -88,6 +96,18 @@ func FuzzEventStreamDecode(f *testing.F) {
 		var got []DockerEvent
 		for ev := range ch {
 			got = append(got, ev)
+		}
+
+		if len(transport.requests) != 1 {
+			t.Fatalf("made %d requests, want 1", len(transport.requests))
+		}
+		query := transport.requests[0].URL.Query()
+		wantSince := []string(nil)
+		if retry {
+			wantSince = []string{"1800000000.000000000"}
+		}
+		if got := query["since"]; !slices.Equal(got, wantSince) {
+			t.Fatalf("since = %q, want %q", got, wantSince)
 		}
 
 		// Reference: decode the same bytes with the same decoder, stopping at

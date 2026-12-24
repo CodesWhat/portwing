@@ -28,6 +28,15 @@ var proxyConnectFixedError = regexp.MustCompile(`^(?:` +
 	`proxy CONNECT to controller\.example:443: unexpected data after the response head|` +
 	`proxy refused CONNECT to controller\.example:443: status -?[0-9]+)$`)
 
+// proxyConnectPlainHead is a reply that must be accepted: a complete 200 head
+// of printable ASCII with nothing after it. It is narrower than what an HTTP
+// parser takes, and the header names that change how a response is framed are
+// left to it, so a match is never a reply the exchange may refuse.
+var (
+	proxyConnectPlainHead = regexp.MustCompile(`^HTTP/1\.[01] 200(?: [ -~]*)?\r?\n(?:[A-Za-z0-9-]+: [ -~]*\r?\n)*\r?\n$`)
+	proxyConnectFraming   = regexp.MustCompile(`(?i)\n(?:content-length|transfer-encoding|trailer):`)
+)
+
 // fuzzConnectConn is a net.Conn that serves a canned proxy reply and records
 // what the agent writes. Only Read and Write are used by the exchange.
 type fuzzConnectConn struct {
@@ -53,6 +62,8 @@ func (c *fuzzConnectConn) Write(p []byte) (int, error) { return c.out.Write(p) }
 //   - reads no more than maxConnectResponseBytes from the proxy;
 //   - accepts a reply only if it opens with an HTTP 200 status line, its head
 //     is closed by a blank line, and nothing it read follows that line;
+//   - accepts every reply of at most 16 KiB that is a plain, complete 200 head
+//     with nothing after it;
 //   - on any refusal returns one of the fixed error texts, so nothing the
 //     proxy sent, and so nothing it reflected of the credentials, reaches the
 //     error;
@@ -120,6 +131,9 @@ func FuzzProxyConnectExchange(f *testing.F) {
 		}
 
 		if err != nil {
+			if len(reply) <= 16<<10 && proxyConnectPlainHead.Match(reply) && !proxyConnectFraming.Match(reply) {
+				t.Fatalf("refused a complete 200 reply: %v (reply %q)", err, reply)
+			}
 			if !proxyConnectFixedError.MatchString(err.Error()) {
 				t.Fatalf("error is not one of the fixed texts: %q (reply %q)", err.Error(), reply)
 			}
