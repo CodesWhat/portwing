@@ -265,6 +265,24 @@ func TestIsEdgeModeReturnsTrueWithPrivateKeyFile(t *testing.T) {
 // detectDockerSocket
 // ---------------------------------------------------------------------------
 
+// A relative DOCKER_SOCKET, or one found under a relative HOME, is resolved
+// against the working directory once, so every user of it agrees.
+func TestLoadDockerSocketMadeAbsolute(t *testing.T) {
+	t.Chdir(t.TempDir())
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	setEnv(t, "DOCKER_SOCKET", "run/docker.sock")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := filepath.Join(wd, "run/docker.sock"); cfg.DockerSocket != want {
+		t.Errorf("DockerSocket: got %q want %q", cfg.DockerSocket, want)
+	}
+}
+
 // TestDetectDockerSocketFindsExistingSocket verifies the "socket found" branch of
 // detectDockerSocket. We create a HOME-derived socket file and only assert the exact
 // path when the fixed system sockets (/var/run/docker.sock, /run/docker.sock) are

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -317,6 +318,13 @@ func Load() (*Config, error) {
 	dockerSocket := getEnv("DOCKER_SOCKET", "")
 	if dockerSocket == "" {
 		dockerSocket = detectDockerSocket()
+	}
+	// Compose runs in the stack directory and the sandbox takes absolute paths
+	// only, so a relative socket is resolved here, against our own directory.
+	if !filepath.IsAbs(dockerSocket) {
+		if dockerSocket, err = filepath.Abs(dockerSocket); err != nil {
+			return nil, fmt.Errorf("resolving DOCKER_SOCKET: %w", err)
+		}
 	}
 
 	tlsCert := getEnv("TLS_CERT", "")
