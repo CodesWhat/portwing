@@ -24,7 +24,9 @@ import (
 // stack whose files reference something outside the stack directory (a stack
 // deployed by an earlier Portwing, or one edited by hand) without the guard
 // having to read them first. Nothing that creates or changes a container is
-// allowed: up and pull stay refused.
+// allowed: up and pull stay refused. The labels carry no lifecycle hooks, so
+// post_start and pre_stop don't run. A final refusal (see composeInputError)
+// never falls back here.
 
 // labelModeOps are the operations label mode may run. Each acts on containers
 // that already exist and loads no project model when given -p and no file.
@@ -166,7 +168,7 @@ func (cm *ComposeManager) labelModePlan(ctx context.Context, req ComposeRequest,
 		explicit:    true,
 		labelMode:   true,
 		cwd:         cwd,
-		note:        fmt.Sprintf("compose input refused (%s); ran by project label only", reason),
+		note:        fmt.Sprintf("compose input refused (%s); ran by project label only, so post_start and pre_stop hooks don't run", reason),
 	}, nil
 }
 

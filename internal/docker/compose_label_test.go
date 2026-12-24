@@ -537,7 +537,7 @@ func TestLabelModeNoteBoundsAndCleansTheRefusal(t *testing.T) {
 	if len(plan.note) > composeLoadMaxRefusal+256 {
 		t.Fatalf("note is %d bytes, want it bounded near %d", len(plan.note), composeLoadMaxRefusal)
 	}
-	if !strings.HasPrefix(plan.note, "compose input refused (service") || !strings.HasSuffix(plan.note, "...); ran by project label only") {
+	if !strings.HasPrefix(plan.note, "compose input refused (service") || !strings.HasSuffix(plan.note, "...); ran by project label only, so post_start and pre_stop hooks don't run") {
 		t.Fatalf("note = %q", plan.note)
 	}
 
@@ -546,7 +546,7 @@ func TestLabelModeNoteBoundsAndCleansTheRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "compose input refused (env_file references a path outside the stack directory); ran by project label only"; plan.note != want {
+	if want := "compose input refused (env_file references a path outside the stack directory); ran by project label only, so post_start and pre_stop hooks don't run"; plan.note != want {
 		t.Fatalf("note = %q, want %q", plan.note, want)
 	}
 }

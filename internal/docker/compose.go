@@ -912,8 +912,9 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		slog.Warn("compose input refused", "stack", applog.Sanitize(req.StackName), "operation", applog.Sanitize(req.Operation), "reason", applog.Sanitize(err.Error()))
 		// A refused stack can still be torn down or inspected by its project
 		// labels, which reads none of the files the guard refused. A request that
-		// writes anything, and up or pull, stays refused.
-		if !labelModeEligible(req) || ctx.Err() != nil {
+		// writes anything, and up or pull, stays refused, and so does a final
+		// refusal, which isn't about those files.
+		if !labelModeEligible(req) || refused.final || ctx.Err() != nil {
 			return &ComposeResponse{Success: false, Error: err.Error()}, nil
 		}
 		cwd, cleanupCwd, cwdErr := cm.labelCwd(op)
@@ -929,10 +930,12 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		plan = lp
 	}
 	// done marks a response as one label mode produced, which the audit record
-	// says. The note goes before the output of an operation whose output is
-	// prose; ps prints JSON that a caller parses, so it gets no extra line.
+	// says, once Compose has started. The note goes before the output of an
+	// operation whose output is prose; ps prints JSON that a caller parses, so
+	// it gets no extra line.
+	var composeRan bool
 	done := func(r *ComposeResponse) *ComposeResponse {
-		if plan.labelMode {
+		if plan.labelMode && composeRan {
 			r.LabelMode = true
 			if req.Operation != "ps" {
 				r.Output = plan.note + "\n" + r.Output
@@ -996,6 +999,7 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 		// failing, and a crash anywhere before the journal is promoted, leave
 		// the previous files to be put back.
 		beforeStart: txn.prepare,
+		ran:         func() { composeRan = true },
 		started: func() {
 			if err := txn.launched(); err != nil {
 				launchErr = err

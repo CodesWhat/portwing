@@ -645,7 +645,7 @@ func pinnedDirIs(pinned *os.File, path string) error {
 		return fmt.Errorf("checking the stack directory: %w", err)
 	}
 	if !os.SameFile(want, got) {
-		return refuse("the stack directory changed while the operation was waiting; retry it")
+		return refuseFinal("the stack directory changed while the operation was waiting; retry it")
 	}
 	return nil
 }

@@ -1721,6 +1721,10 @@ func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.Reques
 	// counts as cancelled.
 	if reason, ok := controllerCancelReason(ctx); ok && (err != nil || resp == nil || resp.Cancelled || !resp.Success) {
 		cancelledByController(ctx)
+		// A run by project label is recorded as one, as standard mode does.
+		if resp != nil && resp.LabelMode {
+			reason = audit.ReasonLabelMode
+		}
 		recordCompose(audit.OutcomeCancelled, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), reason)
 		return
 	}
