@@ -216,15 +216,15 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "https://portwing.codeswhat.com/docs/configuration for the full reference.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Commands:")
-	fmt.Fprintln(w, "  healthcheck  probe the local health endpoint")
-	fmt.Fprintln(w, "  hash-token   hash a token from stdin for use as TOKEN_HASH")
-	fmt.Fprintln(w, "  keygen       generate an Ed25519 keypair for AUTHORIZED_KEYS auth")
+	fmt.Fprintln(w, "  healthcheck     probe the local health endpoint")
+	fmt.Fprintln(w, "  hash-token      hash a token from stdin for use as TOKEN_HASH")
+	fmt.Fprintln(w, "  keygen          generate an Ed25519 keypair for AUTHORIZED_KEYS auth")
 	fmt.Fprintln(w, "  signature-lock  list or clear per-key v3 downgrade locks")
-	fmt.Fprintln(w, "  version      print the agent version")
+	fmt.Fprintln(w, "  version         print the agent version")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Flags:")
-	fmt.Fprintln(w, "  -h, --help      show this help message")
-	fmt.Fprintln(w, "  -V, --version   print the agent version")
+	fmt.Fprintln(w, "  -h, --help        show this help message")
+	fmt.Fprintln(w, "  -V, --version     print the agent version")
 }
 
 // logDisabledCapabilities logs one INFO line naming the capabilities
@@ -322,9 +322,9 @@ func runKeygen(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	fmt.Fprintln(stderr, "# Private key (PKCS#8 PEM) — store securely; set as PRIVATE_KEY_FILE on the client:")
+	fmt.Fprintln(stderr, "# Private key (PKCS#8 PEM). Store it securely and set it as PRIVATE_KEY_FILE on the client:")
 	fmt.Fprint(stdout, string(privPEM))
-	fmt.Fprintln(stderr, "# authorized_keys line — add to AUTHORIZED_KEYS file on agent host:")
+	fmt.Fprintln(stderr, "# authorized_keys line. Add it to the AUTHORIZED_KEYS file on the agent host:")
 	fmt.Fprintln(stdout, authKeyLine)
 	return 0
 }
