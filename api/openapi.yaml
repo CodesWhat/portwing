@@ -1322,11 +1322,12 @@ paths:
           the same file and a key that resolves to `.env.drydock` when
           `envVars` is set or `clearEnvFile` is true.
         - A stack whose Compose model references a file outside its stack
-          directory is refused before Compose runs. `down`, `stop`, `start`,
+          directory is refused before Compose runs. Bind mount sources
+          aren't part of this check. `down`, `stop`, `start`,
           `restart`, `ps` and `logs` can still run on it by project label
           when the request carries no `files`, `envVars`, `clearEnvFile`,
           `registryAuth` or `removeVolumes`.
-        - Compose runs under a Landlock sandbox where the kernel supports it
+        - Compose runs under a Landlock sandbox when one is available
           (`COMPOSE_SANDBOX`).
         - Registry auth passed via `--password-stdin` (never in argv).
       tags: [Compose]

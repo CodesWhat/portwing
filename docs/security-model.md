@@ -110,17 +110,25 @@ Three more controls cover what Compose does with those files:
 
 - **Input guard.** The agent loads the project with compose-go and refuses a
   stack whose model references a file outside its stack directory, before
-  Compose runs. `down`, `stop`, `start`, `restart`, `ps` and `logs` can still
+  Compose runs. Bind mount sources aren't part of this check; Sockguard's
+  policy covers them. `down`, `stop`, `start`, `restart`, `ps` and `logs` can still
   run on a refused stack by project label, without reading its files. A refusal
   about the agent's executable, the sandbox or the stack directory itself is
   final.
 - **Sandbox.** On Linux 5.13 or later with Landlock enabled, Compose runs under
-  a filesystem sandbox (`COMPOSE_SANDBOX`, default `auto`).
-- **Update journal.** An update that fails before Compose starts, or is cut off
-  by a crash, has its previous files put back.
+  a filesystem sandbox when one can be set up. `COMPOSE_SANDBOX=auto`, the
+  default, otherwise runs it without one and logs a warning, and `required`
+  refuses.
+- **Update journal.** An update that fails before Compose starts has its
+  previous files put back. After a crash partway through writing the files, the
+  next start restores them, unless another writer changed the stack since or
+  there's no usable `STATE_DIR`. If every new file was already in place, they're
+  kept.
 
 The [security model page](https://portwing.codeswhat.com/docs/security-model#compose-sandbox)
-has the details and limits of each.
+covers the guard and the sandbox in detail, and
+[Configuration](https://portwing.codeswhat.com/docs/configuration) covers the
+journal.
 
 ### 5. Compose Env Denylist
 

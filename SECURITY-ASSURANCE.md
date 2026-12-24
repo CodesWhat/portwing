@@ -83,9 +83,11 @@ Evidence: [`docs/design/ed25519-auth.md`](docs/design/ed25519-auth.md), Controls
 Compose writes stay beneath the configured stack root, dangerous environment
 variables and flag-like service names are rejected, a stack whose Compose model
 references a file outside its stack directory is refused before Compose reads
-its files (some teardown and read operations can still run by project label),
-on Linux 5.13 or later with Landlock enabled Compose runs under a filesystem
-sandbox unless `COMPOSE_SANDBOX=off`, untrusted paths and image
+its files (bind mount sources aren't part of that check, and some teardown and
+read operations can still run by project label), on Linux 5.13 or later with
+Landlock enabled Compose runs under a filesystem sandbox when one can be set up
+(with `COMPOSE_SANDBOX=auto`, the default, it otherwise runs without one and
+logs a warning, and `required` refuses), untrusted paths and image
 references are parsed before use, and network and streaming operations have
 documented size, concurrency, and time bounds. Panic recovery keeps malformed
 requests from terminating the agent.
