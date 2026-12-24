@@ -253,8 +253,6 @@ describe("select-fuzzers against the real module", () => {
       "FuzzEdgeInboundFrames",
       "FuzzExecDemuxer",
       "FuzzEdgeKeyRotationRequest",
-      // cmd/portwing imports the edge client, so its launcher target follows.
-      "FuzzDecodeComposeExecPolicy",
     ]);
   });
 

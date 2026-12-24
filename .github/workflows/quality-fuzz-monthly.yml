@@ -20,8 +20,9 @@ run-name: >-
 # single 60-minute-per-fuzzer job; quality-fuzz-monthly-rerun.yml exists to
 # triage that failure mode after the fact, but the fix that stops it from
 # happening in the first place lives here: every fuzzer's hour is now six
-# PARALLEL 10-minute legs (`matrix.chunk: [1..6]`) instead of one 60-minute
-# leg. The property that matters is that no leg JOB occupies a runner with
+# PARALLEL 10-minute legs (`matrix.chunk` 1-6) instead of one 60-minute
+# leg. Chunks 1-3 are the `monthly-fuzz` job and 4-6 are `monthly-fuzz-b`,
+# because one matrix is capped at 256 jobs. The property that matters is that no leg JOB occupies a runner with
 # a CPU-saturating workload for more than one fuzztime — which is why the
 # leg's Fuzz step runs with FUZZ_RETRIES=1 rather than the shared default
 # of 2: a retry re-runs the full -fuzztime on a boundary flake, and two
@@ -33,23 +34,23 @@ run-name: >-
 # manual dispatch asking for a longer per-leg budget is exactly the mistake
 # that would reintroduce run 33514192612's failure.
 #
-# A `monthly-fuzz` leg only restores the shared corpus and uploads what it
+# A leg only restores the shared corpus and uploads what it
 # found; it never touches the corpus cache directly, because six legs of the
 # same fuzzer writing to the same cache key would race each other the same
 # way two workflows racing that key already do (see the corpus-touching job's
 # concurrency group below). Instead each leg uploads its own fuzz cache
 # directory as a short-lived (1-day) artifact, and the `merge-corpus` job —
-# one instance per fuzzer, gated on the whole `monthly-fuzz` matrix via
-# `needs: monthly-fuzz` (which has no matrix granularity, so every
-# merge-corpus instance waits for all 60 legs across every fuzzer, not just
-# this one's own six) — downloads the six, folds them into one directory,
+# one instance per fuzzer, gated on both leg matrices via
+# `needs: [monthly-fuzz, monthly-fuzz-b]` (which has no matrix granularity,
+# so every merge-corpus instance waits for all 264 legs across every fuzzer,
+# not just this one's own six) — downloads the six, folds them into one directory,
 # and is the only thing that calls `actions/cache/save`. Go's fuzz corpus
 # entries are named by the content hash of the encoded value, so a file with
 # the same name from two different legs is always the same bytes: copying
 # six overlapping directories into one and letting duplicate names collide
 # is exactly as correct as copying one.
 #
-# 1 hour per fuzzer × 9 fuzzers × matrix-parallel = ~10-12 minutes wall time
+# 1 hour per fuzzer × 44 fuzzers × matrix-parallel = ~10-12 minutes wall time
 # per leg, unchanged total CPU-minutes. Crashes upload with 180-day retention
 # so a failing input from an older monthly run stays recoverable long enough
 # to turn into a committed regression test.
@@ -61,7 +62,7 @@ run-name: >-
 # quality-fuzz-nightly.yml's seed-replay tier (no -fuzz minutes there
 # either), which is the only tier that owns their regression detection now.
 # scripts/fuzz-tier-config-test.sh's `replay_tier_fuzzers` pins the exclusion
-# from this matrix explicitly, in both jobs below.
+# from the leg and merge matrices explicitly.
 
 on:
   workflow_dispatch:
@@ -109,7 +110,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fuzzer:
+        fuzzer: &monthly-fuzzers
           - { name: FuzzParsePHC,            pkg: ./internal/server/ }
           - { name: FuzzParseTrustedProxies, pkg: ./internal/server/ }
           - { name: FuzzMCPHandler,          pkg: ./internal/mcp/ }
@@ -144,7 +145,7 @@ jobs:
           - { name: FuzzEdgeKeyRotationRequest, pkg: ./internal/edge/ }
           - { name: FuzzIsResourceRoute, pkg: ./internal/docker/ }
           - { name: FuzzParseRoute, pkg: ./internal/docker/ }
-          - { name: FuzzDecodeComposeExecPolicy, pkg: ./cmd/portwing/ }
+          - { name: FuzzDecodeComposeExecPolicy, pkg: ./internal/sandbox/ }
           - { name: FuzzComposeLoadRequest, pkg: ./internal/docker/ }
           - { name: FuzzComposeLoadResponse, pkg: ./internal/docker/ }
           - { name: FuzzRecoverComposeTxn, pkg: ./internal/docker/ }
@@ -161,9 +162,9 @@ jobs:
         # this job carries no corpus-writer concurrency group of its own —
         # six legs of the same fuzzer only ever RESTORE the same cache key,
         # and concurrent reads of one immutable cache entry don't race.
-        chunk: [1, 2, 3, 4, 5, 6]
+        chunk: [1, 2, 3]
 
-    steps:
+    steps: &monthly-leg-steps
       - name: Harden Runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
@@ -415,17 +416,34 @@ jobs:
           retention-days: 1
           if-no-files-found: warn
 
+  # The other three chunks. 44 fuzzers x 6 chunks is 264 jobs, over the
+  # 256 that GitHub allows one matrix, so the legs are two jobs. Keep
+  # everything here but the chunk list the same as monthly-fuzz; the fuzzer
+  # list and steps are aliases of that job's.
+  monthly-fuzz-b:
+    name: "Fuzz ${{ matrix.fuzzer.name }} chunk ${{ matrix.chunk }} (monthly)"
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+
+    strategy:
+      fail-fast: false
+      matrix:
+        fuzzer: *monthly-fuzzers
+        chunk: [4, 5, 6]
+
+    steps: *monthly-leg-steps
+
   # One instance per fuzzer (not per leg): downloads that fuzzer's six chunk
   # artifacts, folds their corpus files into one directory, and is the only
   # job in this workflow that writes to the corpus cache — the same
   # restore-then-fuzz-then-save shape quality-fuzz-nightly.yml's single job
   # has, just with the fuzzing moved out to the six legs above it. Also
-  # writes the one step-summary section per target that monthly-fuzz's own
+  # writes the one step-summary section per target that the leg job's own
   # Summarize step used to write, now aggregated across the six legs instead
   # of duplicated six times.
   merge-corpus:
     name: "Merge fuzz corpus ${{ matrix.fuzzer.name }} (monthly)"
-    needs: monthly-fuzz
+    needs: [monthly-fuzz, monthly-fuzz-b]
     # !cancelled(), not always(): always() would also run this job — and its
     # Save fuzz corpus step below — on a run that was CANCELLED, writing a
     # near-empty corpus (download is continue-on-error, and legs_found only
@@ -450,8 +468,8 @@ jobs:
     # the one that finishes second silently overwrites the first's coverage.
     # cancel-in-progress: false because the answer is to queue the second
     # writer, not cancel either run. This lives on merge-corpus rather than
-    # on monthly-fuzz above because merge-corpus is the only job in this
-    # workflow that saves the cache; monthly-fuzz's six legs per fuzzer only
+    # on the leg jobs above because merge-corpus is the only job in this
+    # workflow that saves the cache; the six legs per fuzzer only
     # ever restore it, and concurrent reads don't need serialising against
     # each other or against this group.
     concurrency:
@@ -496,7 +514,7 @@ jobs:
           - { name: FuzzEdgeKeyRotationRequest, pkg: ./internal/edge/ }
           - { name: FuzzIsResourceRoute, pkg: ./internal/docker/ }
           - { name: FuzzParseRoute, pkg: ./internal/docker/ }
-          - { name: FuzzDecodeComposeExecPolicy, pkg: ./cmd/portwing/ }
+          - { name: FuzzDecodeComposeExecPolicy, pkg: ./internal/sandbox/ }
           - { name: FuzzComposeLoadRequest, pkg: ./internal/docker/ }
           - { name: FuzzComposeLoadResponse, pkg: ./internal/docker/ }
           - { name: FuzzRecoverComposeTxn, pkg: ./internal/docker/ }
@@ -512,7 +530,7 @@ jobs:
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
-          # Same list as the monthly-fuzz leg job above (sibling job, same
+          # Same list as the leg jobs above (sibling job, same
           # needs: setup-go for `go env GOCACHE`, the Actions artifact API to
           # download the six chunks, and the Actions cache service to save
           # the merged corpus).

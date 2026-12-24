@@ -63,7 +63,7 @@ const FUZZERS = [
   ["FuzzEdgeKeyRotationRequest", "./internal/edge/"],
   ["FuzzIsResourceRoute", "./internal/docker/"],
   ["FuzzParseRoute", "./internal/docker/"],
-  ["FuzzDecodeComposeExecPolicy", "./cmd/portwing/"],
+  ["FuzzDecodeComposeExecPolicy", "./internal/sandbox/"],
   ["FuzzComposeLoadRequest", "./internal/docker/"],
   ["FuzzComposeLoadResponse", "./internal/docker/"],
   ["FuzzRecoverComposeTxn", "./internal/docker/"],

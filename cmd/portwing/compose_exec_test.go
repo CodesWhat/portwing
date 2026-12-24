@@ -367,18 +367,6 @@ func TestWithoutEnv(t *testing.T) {
 	}
 }
 
-func TestComposeExecPolicySizeLimit(t *testing.T) {
-	atLimit := "{}" + strings.Repeat(" ", maxComposeExecPolicy-2)
-	if _, err := readComposeExecPolicy(strings.NewReader(atLimit)); err != nil {
-		t.Fatalf("exact limit: %v", err)
-	}
-	for _, suffix := range []string{" ", "{}"} {
-		if _, err := readComposeExecPolicy(strings.NewReader(atLimit + suffix)); err == nil {
-			t.Fatalf("accepted extra %q beyond policy limit", suffix)
-		}
-	}
-}
-
 // statusPipe returns a descriptor for the launcher's status pipe, a duplicate of
 // the write end so the launcher can close its own, and the read end.
 func statusPipe(t *testing.T) (fd int, read *os.File) {

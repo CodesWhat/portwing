@@ -26,7 +26,7 @@ run-name: >-
 # they also get no leg in quality-fuzz-monthly.yml's matrix, for the same
 # reason. `targets_expected`/`strategy.job-total` below is unaffected — the
 # matrix itself still carries all forty-six, so the quality-history union's
-# targets_total is 27, the size of the matrix.
+# targets_total is 46, the size of the matrix.
 
 on:
   workflow_dispatch:
@@ -108,7 +108,7 @@ jobs:
           - { name: FuzzEdgeKeyRotationRequest, pkg: ./internal/edge/ }
           - { name: FuzzIsResourceRoute, pkg: ./internal/docker/ }
           - { name: FuzzParseRoute, pkg: ./internal/docker/ }
-          - { name: FuzzDecodeComposeExecPolicy, pkg: ./cmd/portwing/ }
+          - { name: FuzzDecodeComposeExecPolicy, pkg: ./internal/sandbox/ }
           - { name: FuzzComposeLoadRequest, pkg: ./internal/docker/ }
           - { name: FuzzComposeLoadResponse, pkg: ./internal/docker/ }
           - { name: FuzzRecoverComposeTxn, pkg: ./internal/docker/ }

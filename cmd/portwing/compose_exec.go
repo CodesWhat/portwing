@@ -3,8 +3,6 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -33,10 +31,6 @@ const composeExecStatusFD = 5
 // debug field, so the launcher itself never reads it; it is stripped from the
 // environment of the program it execs whether it is set, empty or absent.
 const composeExecDebugEnv = sandbox.DebugEnv
-
-// maxComposeExecPolicy caps the policy read so a runaway writer can't fill
-// memory before the launcher has restricted anything.
-const maxComposeExecPolicy = 1 << 20
 
 // composeExecRestrict is the sandbox call, swapped in tests so they can check
 // what the launcher passes without sandboxing the test process.
@@ -88,7 +82,7 @@ func runComposeExec(args []string, openPolicy func() io.Reader, statusFD int, st
 	// from here on, an unreadable policy included, can be reported on it.
 	status := openComposeExecStatus(statusFD)
 	policy := openPolicy()
-	p, err := readComposeExecPolicy(policy)
+	p, err := sandbox.DecodePolicy(policy)
 	// Close the policy descriptor before exec so it doesn't leak into the
 	// program being launched.
 	if closer, ok := policy.(io.Closer); ok {
@@ -156,32 +150,6 @@ func runComposeExec(args []string, openPolicy func() io.Reader, statusFD int, st
 		fail(err)
 	}
 	return 1
-}
-
-// decodePolicy is readComposeExecPolicy over bytes already in memory, the fuzz
-// target's entry point.
-func decodePolicy(b []byte) (sandbox.Policy, error) {
-	return readComposeExecPolicy(bytes.NewReader(b))
-}
-
-// readComposeExecPolicy decodes exactly one JSON policy object from r. It does
-// not judge the paths or descriptors: sandbox.RestrictAndExecReport validates
-// the policy before it restricts anything.
-func readComposeExecPolicy(r io.Reader) (sandbox.Policy, error) {
-	var p sandbox.Policy
-	if r == nil {
-		return p, errors.New("no policy descriptor")
-	}
-	limited := &io.LimitedReader{R: r, N: maxComposeExecPolicy + 1}
-	dec := json.NewDecoder(limited)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil {
-		return p, fmt.Errorf("invalid policy: %w", err)
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) || limited.N == 0 {
-		return p, errors.New("invalid policy: unexpected data after the JSON object")
-	}
-	return p, nil
 }
 
 // composeExecStatus is the descriptor the launcher's exec or failure is

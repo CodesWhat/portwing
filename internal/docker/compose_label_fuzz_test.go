@@ -3,6 +3,7 @@
 package docker
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +23,14 @@ const (
 	labelFuzzStackMarker = "@S"
 	labelFuzzLinkMarker  = "@L"
 )
+
+// labelFuzzLister lists a fixed set of containers. It lives here because
+// ClusterFuzzLite builds this file without its sibling test files.
+type labelFuzzLister []ContainerJSON
+
+func (l labelFuzzLister) ListContainers(context.Context, bool) ([]ContainerJSON, error) {
+	return l, nil
+}
 
 // FuzzLabelProjectName gives label mode's project resolution up to three
 // containers with arbitrary project and working_dir labels, and a stack
@@ -121,8 +130,8 @@ func FuzzLabelProjectName(f *testing.F) {
 		}
 
 		// HostInfo returns the cached host when no binary is selected.
-		cm := &ComposeManager{lister: fakeLister{containers: containers}, hostSet: true, host: ComposeHost{Version: "2.29.0"}}
-		got, err := cm.labelProjectName(t.Context(), projectDir)
+		cm := &ComposeManager{lister: labelFuzzLister(containers), hostSet: true, host: ComposeHost{Version: "2.29.0"}}
+		got, err := cm.labelProjectName(context.Background(), projectDir)
 
 		want := filepath.Clean(projectDir)
 		wantResolved := evalSymlinksOrSelf(want)
@@ -171,14 +180,14 @@ func FuzzLabelProjectName(f *testing.F) {
 		// The daemon's listing order is arbitrary.
 		reversed := slices.Clone(containers)
 		slices.Reverse(reversed)
-		got2, err2 := (&ComposeManager{lister: fakeLister{containers: reversed}}).labelProjectName(t.Context(), projectDir)
+		got2, err2 := (&ComposeManager{lister: labelFuzzLister(reversed)}).labelProjectName(context.Background(), projectDir)
 		if (err == nil) != (err2 == nil) || got != got2 {
 			t.Fatalf("order changed the result: %q, %v then %q, %v", got, err, got2, err2)
 		}
 
 		// The plan echoes the guard's refusal, cut and cleaned.
 		refused := &composeInputError{msg: "refusing compose input: " + refusal}
-		plan, perr := cm.labelModePlan(t.Context(), ComposeRequest{Operation: "down", StackName: "app"}, refused, projectDir, "")
+		plan, perr := cm.labelModePlan(context.Background(), ComposeRequest{Operation: "down", StackName: "app"}, refused, projectDir, "")
 		if (perr == nil) != (err == nil) {
 			t.Fatalf("labelModePlan error %v disagrees with the name lookup error %v", perr, err)
 		}
@@ -201,7 +210,7 @@ func FuzzLabelProjectName(f *testing.F) {
 
 		// Compose v1 loads a compose file even under -p, so it gets no plan.
 		old := &ComposeManager{lister: cm.lister, hostSet: true, host: ComposeHost{Version: "1.29.2"}}
-		if v1, verr := old.labelModePlan(t.Context(), ComposeRequest{Operation: "down", StackName: "app"}, refused, projectDir, ""); v1 != nil || verr == nil {
+		if v1, verr := old.labelModePlan(context.Background(), ComposeRequest{Operation: "down", StackName: "app"}, refused, projectDir, ""); v1 != nil || verr == nil {
 			t.Fatalf("label mode planned %+v on Compose v1 (%v)", v1, verr)
 		}
 

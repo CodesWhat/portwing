@@ -35,7 +35,7 @@
   { "name": "FuzzEdgeKeyRotationRequest", "pkg": "./internal/edge/" },
   { "name": "FuzzIsResourceRoute", "pkg": "./internal/docker/" },
   { "name": "FuzzParseRoute", "pkg": "./internal/docker/" },
-  { "name": "FuzzDecodeComposeExecPolicy", "pkg": "./cmd/portwing/" },
+  { "name": "FuzzDecodeComposeExecPolicy", "pkg": "./internal/sandbox/" },
   { "name": "FuzzComposeLoadRequest", "pkg": "./internal/docker/" },
   { "name": "FuzzComposeLoadResponse", "pkg": "./internal/docker/" },
   { "name": "FuzzRecoverComposeTxn", "pkg": "./internal/docker/" },

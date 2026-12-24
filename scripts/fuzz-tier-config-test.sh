@@ -50,7 +50,7 @@ fuzzers=(
 	"FuzzEdgeKeyRotationRequest|./internal/edge/"
 	"FuzzIsResourceRoute|./internal/docker/"
 	"FuzzParseRoute|./internal/docker/"
-	"FuzzDecodeComposeExecPolicy|./cmd/portwing/"
+	"FuzzDecodeComposeExecPolicy|./internal/sandbox/"
 	"FuzzComposeLoadRequest|./internal/docker/"
 	"FuzzComposeLoadResponse|./internal/docker/"
 	"FuzzRecoverComposeTxn|./internal/docker/"
@@ -516,25 +516,140 @@ job_block_by_name() {
 
 monthly_workflow=".github/workflows/quality-fuzz-monthly.yml"
 monthly_leg_job="$(job_block_by_name "${monthly_workflow}" "monthly-fuzz")"
+monthly_leg_job_b="$(job_block_by_name "${monthly_workflow}" "monthly-fuzz-b")"
 monthly_merge_job="$(job_block_by_name "${monthly_workflow}" "merge-corpus")"
 
 [ -n "${monthly_leg_job}" ] ||
 	fail "${monthly_workflow} must have a top-level 'monthly-fuzz' job"
+[ -n "${monthly_leg_job_b}" ] ||
+	fail "${monthly_workflow} must have a top-level 'monthly-fuzz-b' job"
 [ -n "${monthly_merge_job}" ] ||
 	fail "${monthly_workflow} must have a top-level 'merge-corpus' job that merges the legs' corpora"
 
+# 44 fuzzers x 6 chunks is over the 256 jobs one matrix allows, so the legs
+# are two jobs. The second takes its fuzzer list and steps from the first by
+# YAML alias, which keeps them from drifting.
+grep -Fxq '        fuzzer: &monthly-fuzzers' <<<"${monthly_leg_job}" ||
+	fail "${monthly_workflow} 'monthly-fuzz' job must anchor its fuzzer list as &monthly-fuzzers"
+grep -Fxq '    steps: &monthly-leg-steps' <<<"${monthly_leg_job}" ||
+	fail "${monthly_workflow} 'monthly-fuzz' job must anchor its steps as &monthly-leg-steps"
+grep -Fxq '        fuzzer: *monthly-fuzzers' <<<"${monthly_leg_job_b}" ||
+	fail "${monthly_workflow} 'monthly-fuzz-b' job must take its fuzzer list from *monthly-fuzzers"
+grep -Fxq '    steps: *monthly-leg-steps' <<<"${monthly_leg_job_b}" ||
+	fail "${monthly_workflow} 'monthly-fuzz-b' job must take its steps from *monthly-leg-steps"
+
+# Expand those two aliases so every per-job check below reads each job whole.
+# Only lines indented under the anchor are copied, so a key added to one job
+# after its steps still shows up as a difference.
+anchored_fuzzers="$(awk '
+	$0 == "        fuzzer: &monthly-fuzzers" { inside = 1; next }
+	inside && !/^          / { exit }
+	inside { print }
+' <<<"${monthly_leg_job}")"
+anchored_steps="$(awk '
+	$0 == "    steps: &monthly-leg-steps" { inside = 1; next }
+	inside && NF && !/^      / { exit }
+	inside { print }
+' <<<"${monthly_leg_job}")"
+expand_leg_job() {
+	local line
+	while IFS= read -r line; do
+		case "${line}" in
+		'        fuzzer: *monthly-fuzzers') printf '        fuzzer:\n%s\n' "${anchored_fuzzers}" ;;
+		'    steps: *monthly-leg-steps') printf '    steps:\n%s\n' "${anchored_steps}" ;;
+		'        fuzzer: &monthly-fuzzers') printf '        fuzzer:\n' ;;
+		'    steps: &monthly-leg-steps') printf '    steps:\n' ;;
+		*) printf '%s\n' "${line}" ;;
+		esac
+	done <<<"$1"
+}
+monthly_leg_job="$(expand_leg_job "${monthly_leg_job}")"
+monthly_leg_job_b="$(expand_leg_job "${monthly_leg_job_b}")"
+
+# Everything but the chunk list must match.
+comparable_leg_job() {
+	grep -Ev '^[[:space:]]*(#|$)|^        chunk: ' <<<"$1" || true
+}
+[ "$(comparable_leg_job "${monthly_leg_job}")" = "$(comparable_leg_job "${monthly_leg_job_b}")" ] ||
+	fail "${monthly_workflow} 'monthly-fuzz' and 'monthly-fuzz-b' must differ only in their chunk list"
+
 # Count as well as match: the per-fuzzer loop above already proves every
 # non-replay-tier target is present and every replay-tier target is absent
-# from each job's matrix individually, but it cannot see an EXTRA entry
-# nobody's inventory accounts for. Both jobs must carry exactly the
-# non-replay-tier count — not the full ten, and not ten minus one.
+# from the file, but it cannot see an EXTRA entry nobody's inventory accounts
+# for. Every job's matrix must carry exactly the non-replay-tier count.
 want_monthly_entries=$((${#fuzzers[@]} - ${#replay_tier_fuzzers[@]}))
-for job_label in "monthly-fuzz:${monthly_leg_job}" "merge-corpus:${monthly_merge_job}"; do
+for job_label in "monthly-fuzz:${monthly_leg_job}" "monthly-fuzz-b:${monthly_leg_job_b}" "merge-corpus:${monthly_merge_job}"; do
 	job_name="${job_label%%:*}"
 	job_body="${job_label#*:}"
 	entry_count="$(grep -Ec '^          - \{ name: Fuzz' <<<"${job_body}" || true)"
 	[ "${entry_count}" -eq "${want_monthly_entries}" ] ||
 		fail "${monthly_workflow} '${job_name}' job must matrix exactly ${want_monthly_entries} fuzzers (the ${#fuzzers[@]}-target inventory minus the ${#replay_tier_fuzzers[@]}-target replay tier), found ${entry_count}"
+done
+
+# GitHub refuses a matrix over 256 jobs. Print "<job> <size>" for every matrix
+# in a workflow, multiplying the dimensions. Any shape not read here prints
+# "?" so it fails instead of being miscounted.
+matrix_sizes() {
+	awk '
+		function close_list() {
+			if (!listing) return
+			if (items == 0) unknown = 1
+			if (anchor != "") anchored[anchor] = items
+			product *= items
+			listing = 0
+		}
+		function close_matrix() {
+			if (!inside) return
+			close_list()
+			if (keys == 0) unknown = 1
+			print job, (unknown ? "?" : product)
+			inside = 0
+		}
+		/^[[:space:]]*(#|$)/ { next }
+		inside && !/^        / { close_matrix() }
+		/^  [A-Za-z0-9_-]+:[[:space:]]*$/ { job = $1; sub(/:$/, "", job) }
+		/^      matrix:/ {
+			inside = 1; product = 1; keys = 0; unknown = 0; listing = 0
+			if ($0 !~ /^      matrix:[[:space:]]*$/) unknown = 1
+			next
+		}
+		!inside { next }
+		/^        [^[:space:]]/ {
+			close_list()
+			keys++
+			if ($0 !~ /^        [A-Za-z0-9_-]+:/ || $1 == "include:" || $1 == "exclude:") { unknown = 1; next }
+			value = $0
+			sub(/^        [A-Za-z0-9_-]+:[[:space:]]*/, "", value)
+			sub(/[[:space:]]+#.*$/, "", value)
+			if (value ~ /^\[[^][{}]+\]$/) {
+				product *= split(value, parts, ",")
+			} else if (value ~ /^\*[A-Za-z0-9_-]+$/) {
+				name = substr(value, 2)
+				if (name in anchored) product *= anchored[name]
+				else unknown = 1
+			} else if (value == "" || value ~ /^&[A-Za-z0-9_-]+$/) {
+				anchor = substr(value, 2)
+				items = 0
+				listing = 1
+			} else {
+				unknown = 1
+			}
+			next
+		}
+		listing && /^          - / { items++ }
+		END { close_matrix() }
+	' "$1"
+}
+
+for workflow in .github/workflows/*fuzz*.yml; do
+	while read -r job_name size; do
+		[ -n "${job_name}" ] || continue
+		if [ "${size}" = "?" ]; then
+			fail "${workflow}: cannot count the '${job_name}' job's matrix, so it cannot be checked against the 256-job limit"
+		elif [ "${size}" -gt 256 ]; then
+			fail "${workflow}: the '${job_name}' job's matrix is ${size} jobs, over the 256 GitHub allows"
+		fi
+	done <<<"$(matrix_sizes "${workflow}")"
 done
 
 # The per-leg fuzztime default must already be inside the 12-minute cap, not
@@ -580,37 +695,45 @@ grep -Fq 'exit 1' <<<"${budget_else_block}" ||
 	fail "${monthly_workflow} budget step's else branch (an unparsed fuzztime) must exit 1, not silently fall back to a default"
 
 # The chunk dimension: exactly 6 legs per fuzzer, matching the 60 CPU-minute
-# budget split into 6×10-minute pieces.
-grep -Fxq "        chunk: [1, 2, 3, 4, 5, 6]" <<<"${monthly_leg_job}" ||
-	fail "${monthly_workflow} 'monthly-fuzz' job must matrix chunk: [1, 2, 3, 4, 5, 6]"
+# budget split into 6×10-minute pieces. The two exact lists together cover
+# 1..6 once each.
+grep -Fxq "        chunk: [1, 2, 3]" <<<"${monthly_leg_job}" ||
+	fail "${monthly_workflow} 'monthly-fuzz' job must matrix chunk: [1, 2, 3]"
+grep -Fxq "        chunk: [4, 5, 6]" <<<"${monthly_leg_job_b}" ||
+	fail "${monthly_workflow} 'monthly-fuzz-b' job must matrix chunk: [4, 5, 6]"
 
-# 15-minute job ceiling: one 12m fuzztime attempt (FUZZ_RETRIES=1, checked
-# above) plus ~2m of setup/checkout/cache overhead is ~14m, so 15m is a
-# backstop above the legitimate maximum, not a number this job is expected
-# to run into — and still comfortably under the ~14-19m runner-shutdown
-# window.
-grep -Fxq "    timeout-minutes: 15" <<<"${monthly_leg_job}" ||
-	fail "${monthly_workflow} 'monthly-fuzz' leg job must set timeout-minutes: 15"
+for job_label in "monthly-fuzz:${monthly_leg_job}" "monthly-fuzz-b:${monthly_leg_job_b}"; do
+	job_name="${job_label%%:*}"
+	job_body="${job_label#*:}"
 
-# Every leg uploads its corpus chunk for merge-corpus to fold back together —
-# pinned to the same actions/upload-artifact SHA the crash-artifact upload
-# above already asserts, with 1-day retention (this artifact is read once by
-# merge-corpus in the same run and never again, unlike the 180-day crash
-# artifact).
-leg_chunk_upload="$(awk '
-    $0 == "      - name: Upload fuzz corpus chunk" { inside = 1; print; next }
-    inside && /^      - name:/ { exit }
-    inside { print }
-' <<<"${monthly_leg_job}")"
-[ -n "${leg_chunk_upload}" ] ||
-	fail "${monthly_workflow} 'monthly-fuzz' job must have an 'Upload fuzz corpus chunk' step"
-grep -Fq "uses: actions/upload-artifact@${upload_artifact_sha}" <<<"${leg_chunk_upload}" ||
-	fail "${monthly_workflow} 'Upload fuzz corpus chunk' step must use actions/upload-artifact pinned to ${upload_artifact_sha}"
-grep -Fxq "          retention-days: 1" <<<"${leg_chunk_upload}" ||
-	fail "${monthly_workflow} 'Upload fuzz corpus chunk' step must set retention-days: 1"
-# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
-grep -Fq 'name: fuzz-corpus-chunk-${{ matrix.fuzzer.name }}-${{ matrix.chunk }}-${{ github.run_id }}' <<<"${leg_chunk_upload}" ||
-	fail "${monthly_workflow} chunk artifact name must be fuzz-corpus-chunk-<fuzzer>-<chunk>-<run_id>"
+	# 15-minute job ceiling: one 12m fuzztime attempt (FUZZ_RETRIES=1, checked
+	# above) plus ~2m of setup/checkout/cache overhead is ~14m, so 15m is a
+	# backstop above the legitimate maximum, not a number this job is expected
+	# to run into — and still comfortably under the ~14-19m runner-shutdown
+	# window.
+	grep -Fxq "    timeout-minutes: 15" <<<"${job_body}" ||
+		fail "${monthly_workflow} '${job_name}' leg job must set timeout-minutes: 15"
+
+	# Every leg uploads its corpus chunk for merge-corpus to fold back together —
+	# pinned to the same actions/upload-artifact SHA the crash-artifact upload
+	# above already asserts, with 1-day retention (this artifact is read once by
+	# merge-corpus in the same run and never again, unlike the 180-day crash
+	# artifact).
+	leg_chunk_upload="$(awk '
+	    $0 == "      - name: Upload fuzz corpus chunk" { inside = 1; print; next }
+	    inside && /^      - name:/ { exit }
+	    inside { print }
+	' <<<"${job_body}")"
+	[ -n "${leg_chunk_upload}" ] ||
+		fail "${monthly_workflow} '${job_name}' job must have an 'Upload fuzz corpus chunk' step"
+	grep -Fq "uses: actions/upload-artifact@${upload_artifact_sha}" <<<"${leg_chunk_upload}" ||
+		fail "${monthly_workflow} '${job_name}' 'Upload fuzz corpus chunk' step must use actions/upload-artifact pinned to ${upload_artifact_sha}"
+	grep -Fxq "          retention-days: 1" <<<"${leg_chunk_upload}" ||
+		fail "${monthly_workflow} '${job_name}' 'Upload fuzz corpus chunk' step must set retention-days: 1"
+	# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+	grep -Fq 'name: fuzz-corpus-chunk-${{ matrix.fuzzer.name }}-${{ matrix.chunk }}-${{ github.run_id }}' <<<"${leg_chunk_upload}" ||
+		fail "${monthly_workflow} '${job_name}' chunk artifact name must be fuzz-corpus-chunk-<fuzzer>-<chunk>-<run_id>"
+done
 
 # merge-corpus must download exactly those chunks and be the one job that
 # saves the cache — the leg job must NOT also save it, or six legs of the
@@ -623,15 +746,17 @@ grep -Fq 'pattern: fuzz-corpus-chunk-${{ matrix.fuzzer.name }}-*-${{ github.run_
 	fail "${monthly_workflow} 'merge-corpus' job must download fuzz-corpus-chunk-<fuzzer>-*-<run_id>"
 grep -Fq "uses: actions/cache/save@${cache_action_sha}" <<<"${monthly_merge_job}" ||
 	fail "${monthly_workflow} 'merge-corpus' job must be the one that saves the corpus cache"
-grep -Fq "uses: actions/cache/save@${cache_action_sha}" <<<"${monthly_leg_job}" &&
-	fail "${monthly_workflow} 'monthly-fuzz' leg job must not itself save the corpus cache; only 'merge-corpus' may, or six legs of one fuzzer would race the same cache key"
+grep -Fq "uses: actions/cache/save@${cache_action_sha}" <<<"${monthly_leg_job}"$'\n'"${monthly_leg_job_b}" &&
+	fail "${monthly_workflow} leg jobs must not themselves save the corpus cache; only 'merge-corpus' may, or six legs of one fuzzer would race the same cache key"
+grep -Fxq '    needs: [monthly-fuzz, monthly-fuzz-b]' <<<"${monthly_merge_job}" ||
+	fail "${monthly_workflow} 'merge-corpus' job must need both leg jobs: needs: [monthly-fuzz, monthly-fuzz-b]"
 
 # Neither the leg job nor the merge job may declare permissions of its own —
 # the same "the corpus-touching job must not carry a credential" property
 # quality-history-config-test.sh guards for the recording jobs, extended here
 # to both halves of the now-split monthly lane. Nothing in this workflow
 # should ever need more than the workflow-level contents: read.
-for job_name_check in "monthly-fuzz" "merge-corpus"; do
+for job_name_check in "monthly-fuzz" "monthly-fuzz-b" "merge-corpus"; do
 	job_block_check="$(job_block_by_name "${monthly_workflow}" "${job_name_check}")"
 	if grep -Eq '^[[:space:]]*permissions:' <<<"${job_block_check}"; then
 		fail "${monthly_workflow}: the '${job_name_check}' job must not declare permissions of its own"

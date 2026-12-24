@@ -35,6 +35,8 @@
 #      between a Fuzz seeding scope and a Test should take no testing type at
 #      all: return an error and let each caller report it.
 #
+# The package also has to be importable, so no target lives in `package main`.
+#
 # Both rules were found the hard way on 2026-09-03: FuzzDecodeContainerLogStream
 # and FuzzComposeRequestValidate failed to build for exactly these reasons while
 # passing every other tier. Nothing in internal/ outside _test.go files is
@@ -134,7 +136,7 @@ build_fuzzer internal/server FuzzServerKeyRotation
 build_fuzzer internal/edge FuzzEdgeKeyRotationRequest
 build_fuzzer internal/docker FuzzIsResourceRoute
 build_fuzzer internal/docker FuzzParseRoute
-build_fuzzer cmd/portwing FuzzDecodeComposeExecPolicy
+build_fuzzer internal/sandbox FuzzDecodeComposeExecPolicy
 build_fuzzer internal/docker FuzzComposeLoadRequest
 build_fuzzer internal/docker FuzzComposeLoadResponse
 build_fuzzer internal/docker FuzzRecoverComposeTxn

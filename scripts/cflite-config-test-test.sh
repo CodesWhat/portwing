@@ -20,6 +20,7 @@ dockerfile_fixture="${test_root}/Dockerfile"
 build_fixture="${test_root}/build.sh"
 nightly_fixture="${test_root}/nightly.yml"
 monthly_fixture="${test_root}/monthly.yml"
+source_fixture="${test_root}/src"
 
 reset_fixtures() {
 	mkdir -p "${test_root}/.github/actions/cflite-build" "${test_root}/.github/actions/cflite-run"
@@ -32,6 +33,13 @@ reset_fixtures() {
 	cp .clusterfuzzlite/build.sh "${build_fixture}"
 	cp .github/workflows/quality-fuzz-nightly.yml "${nightly_fixture}"
 	cp .github/workflows/quality-fuzz-monthly.yml "${monthly_fixture}"
+
+	local pkg fuzzer file
+	while read -r _ pkg fuzzer; do
+		file="$(grep -l "^func ${fuzzer}(" "${pkg}"/*_test.go | head -n 1)"
+		mkdir -p "${source_fixture}/${pkg}"
+		cp "${file}" "${source_fixture}/${pkg}/"
+	done < <(grep -E '^build_fuzzer [^ ]+ Fuzz' .clusterfuzzlite/build.sh)
 }
 
 # BSD and GNU sed disagree about `\n` in a replacement, and this suite has to
@@ -64,7 +72,7 @@ insert_before() {
 run_contract() {
 	(cd "${test_root}" && bash scripts/cflite-config-test.sh \
 		pr.yml batch.yml prune.yml Dockerfile build.sh \
-		nightly.yml monthly.yml 2>&1)
+		nightly.yml monthly.yml src 2>&1)
 }
 
 assert_passes() {
@@ -410,5 +418,27 @@ sed -i.bak '/go get "${shim_module}\/testing@${shim_version}"/d' "${build_fixtur
 assert_rejected \
 	"must add the go-118-fuzz-build testing shim" \
 	"contract must reject a build script missing the go-118-fuzz-build shim"
+
+# --- what the shim can build -------------------------------------------------
+
+reset_fixtures
+mkdir -p "${source_fixture}/cmd/scratch"
+printf 'package main\n\nfunc FuzzScratch(f *testing.F) {}\n' >"${source_fixture}/cmd/scratch/scratch_test.go"
+printf 'build_fuzzer cmd/scratch FuzzScratch\n' >>"${build_fixture}"
+assert_rejected \
+	"FuzzScratch is in package main" \
+	"contract must reject a target in package main"
+
+reset_fixtures
+printf '\nfunc scratch(t *testing.T) { _ = t.Context() }\n' >>"${source_fixture}/internal/mcp/$(basename "$(grep -l '^func FuzzMCPHandler(' internal/mcp/*_test.go)")"
+assert_rejected \
+	"FuzzMCPHandler calls Context()" \
+	"contract must reject a target file that calls Context()"
+
+reset_fixtures
+printf 'build_fuzzer internal/mcp FuzzNotThere\n' >>"${build_fixture}"
+assert_rejected \
+	"declares FuzzNotThere" \
+	"contract must reject a target no test file declares"
 
 echo "ClusterFuzzLite contract self-tests passed."

@@ -19,6 +19,8 @@ build_script="${5:-.clusterfuzzlite/build.sh}"
 # off. Nothing else about them is this file's business.
 nightly_workflow="${6:-.github/workflows/quality-fuzz-nightly.yml}"
 monthly_workflow="${7:-.github/workflows/quality-fuzz-monthly.yml}"
+# Where the target packages in the build script are looked up.
+source_root="${8:-.}"
 
 fuzz_image_tag="ubuntu-24-04"
 corpus_branch="clusterfuzzlite-corpus"
@@ -461,6 +463,25 @@ grep -Fq -- '-Wl,--wrap=LLVMFuzzerInitialize' "${build_script}" ||
 # shellcheck disable=SC2016 # Asserting the literal text of the file under test.
 grep -Fq '"${CC}" -c .clusterfuzzlite/initialize.c -o "${WORK}/cflite-initialize.o"' "${build_script}" ||
 	fail "${build_script}: must compile the startup bridge without coverage instrumentation"
+
+# --- what the shim can build -------------------------------------------------
+#
+# Two things `go test` accepts and go-118-fuzz-build does not. A target in
+# `package main` can't be imported by the generated entry point, and the shim's
+# T and F have no Context method. Either one fails the whole build.
+while read -r _ pkg fuzzer; do
+	file="$(grep -l "^func ${fuzzer}(" "${source_root}/${pkg}"/*_test.go 2>/dev/null | head -n 1 || true)"
+	if [ -z "${file}" ]; then
+		fail "${build_script}: no _test.go file in ${pkg} declares ${fuzzer}"
+		continue
+	fi
+	if grep -Eq '^package main([[:space:]]|$)' "${file}"; then
+		fail "${build_script}: ${fuzzer} is in package main, which go-118-fuzz-build cannot import"
+	fi
+	if grep -Eq '(^|[^[:alnum:]_])[tf]\.Context\(\)' "${file}"; then
+		fail "${build_script}: ${fuzzer} calls Context(), which the go-118-fuzz-build shim does not have"
+	fi
+done < <(grep -E '^build_fuzzer [^ ]+ Fuzz' "${build_script}")
 
 if [ "${failures}" -ne 0 ]; then
 	echo "${failures} ClusterFuzzLite contract check(s) failed" >&2

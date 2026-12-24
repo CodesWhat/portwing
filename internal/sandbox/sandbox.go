@@ -7,8 +7,10 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"path/filepath"
 )
@@ -133,6 +135,30 @@ func (p Policy) validate() error {
 		}
 	}
 	return nil
+}
+
+// maxPolicySize caps the policy read so a runaway writer can't fill memory
+// before the launcher has restricted anything.
+const maxPolicySize = 1 << 20
+
+// DecodePolicy decodes exactly one JSON policy object from r. It does not judge
+// the paths or descriptors: RestrictAndExecReport validates the policy before it
+// restricts anything.
+func DecodePolicy(r io.Reader) (Policy, error) {
+	var p Policy
+	if r == nil {
+		return p, errors.New("no policy descriptor")
+	}
+	limited := &io.LimitedReader{R: r, N: maxPolicySize + 1}
+	dec := json.NewDecoder(limited)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		return p, fmt.Errorf("invalid policy: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) || limited.N == 0 {
+		return p, errors.New("invalid policy: unexpected data after the JSON object")
+	}
+	return p, nil
 }
 
 // landlockFD checks the signed 32-bit descriptor field in the kernel ABI.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-package main
+package sandbox
 
 import (
 	"bytes"
@@ -21,7 +21,7 @@ import (
 // _test.go file that holds the Fuzz function into a package build.
 func FuzzDecodeComposeExecPolicy(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
-		p, err := decodePolicy(data)
+		p, err := DecodePolicy(bytes.NewReader(data))
 		if err != nil {
 			return
 		}
@@ -29,7 +29,7 @@ func FuzzDecodeComposeExecPolicy(f *testing.F) {
 		if err != nil {
 			t.Fatalf("an accepted policy does not encode: %v", err)
 		}
-		again, err := decodePolicy(first)
+		again, err := DecodePolicy(bytes.NewReader(first))
 		if err != nil {
 			t.Fatalf("an accepted policy does not decode again: %v\nencoded: %s", err, first)
 		}
