@@ -1622,10 +1622,13 @@ func checkRootedTarget(root *os.Root, name string) error {
 	return nil
 }
 
+// stagingSuffixBytes is how many random bytes stagingSuffix encodes.
+const stagingSuffixBytes = 6
+
 // Tests can force name collisions and descriptor or write failures during staging.
 var (
 	stagingSuffix = func() string {
-		var suffix [6]byte
+		var suffix [stagingSuffixBytes]byte
 		_, _ = rand.Read(suffix[:]) // never returns an error (crypto/rand docs)
 		return hex.EncodeToString(suffix[:])
 	}

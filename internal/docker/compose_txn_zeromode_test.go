@@ -53,10 +53,10 @@ func TestRecoverRestoresTheRecordedModeWhenItHasNoReadBit(t *testing.T) {
 		Backed:    1,
 		Changes: []stackChange{{
 			Rel:         "compose.yaml",
-			Backup:      backupName(1),
+			Backup:      backupName(0),
 			Mode:        0, // the previous file had no permission bits
-			Staged:      ".new-compose.yaml",
-			Restore:     ".restore-compose.yaml",
+			Staged:      ".portwing-0000000000a1",
+			Restore:     ".portwing-r0000000000a1",
 			Hashed:      true,
 			Applied:     hex.EncodeToString(sum[:]),
 			AppliedSize: &newSize,
@@ -70,7 +70,7 @@ func TestRecoverRestoresTheRecordedModeWhenItHasNoReadBit(t *testing.T) {
 	}
 	for path, data := range map[string]string{
 		filepath.Join(opDir, txnJournalName): string(journal),
-		filepath.Join(opDir, backupName(1)):  oldText,
+		filepath.Join(opDir, backupName(0)):  oldText,
 		filepath.Join(app, "compose.yaml"):   newText,
 	} {
 		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {

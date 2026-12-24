@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -177,6 +178,11 @@ const (
 	txnRetainedDirName = "compose-txn-retained"
 	// txnReadBatch is how many operation directories recovery lists at a time.
 	txnReadBatch = 128
+	// A transaction's temp file is txnTempPrefix, its kind and a stagingSuffix
+	// (see tempName).
+	txnTempPrefix  = ".portwing-"
+	txnStagedKind  = ""
+	txnRestoreKind = "r"
 	// logSampleNames is how many changed files a recovery warning names, each
 	// at most logNameBytes long, and the whole list at most logSampleBytes.
 	logSampleNames = 8
@@ -220,7 +226,11 @@ var (
 	// name it has until it is locked. Recovery touches nothing else.
 	txnOpNameRe  = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	txnTmpNameRe = regexp.MustCompile(`^tmp-[0-9a-f]{16}$`)
-	txnBackupRe  = regexp.MustCompile(`^[0-9]{4,}\.bak$`)
+	// txnBackupRe is the shape of the names backupName gives.
+	txnBackupRe = regexp.MustCompile(`^[0-9]{4,}\.bak$`)
+
+	txnStagedRe  = txnTempRe(txnStagedKind)
+	txnRestoreRe = txnTempRe(txnRestoreKind)
 )
 
 // txnJournal is journal.json: what a restart needs to undo an interrupted
@@ -238,6 +248,17 @@ type txnJournal struct {
 	Backed  int           `json:"backed"`
 	Changes []stackChange `json:"changes"`
 	Dirs    []string      `json:"dirs"`
+}
+
+// txnTempRe matches the base name tempName gives a temp file of kind.
+func txnTempRe(kind string) *regexp.Regexp {
+	return regexp.MustCompile(fmt.Sprintf(`^%s[0-9a-f]{%d}$`, regexp.QuoteMeta(txnTempPrefix+kind), 2*stagingSuffixBytes))
+}
+
+// validTemp reports whether name is empty, or a temp file beside rel with a
+// base name that matches re.
+func validTemp(name, rel string, re *regexp.Regexp) bool {
+	return name == "" || (validRel(name) && filepath.Dir(name) == filepath.Dir(rel) && re.MatchString(filepath.Base(name)))
 }
 
 // validRel reports whether p is a clean path below its base.
@@ -263,12 +284,18 @@ func (j *txnJournal) validate() error {
 	if j.Backed > 0 && j.OwnID == nil {
 		return errors.New("the journal does not record the stack directory")
 	}
-	for _, c := range j.Changes {
-		if !validRel(c.Rel) || (c.Staged != "" && !validRel(c.Staged)) || (c.Restore != "" && !validRel(c.Restore)) {
+	for i, c := range j.Changes {
+		if !validRel(c.Rel) {
 			return errors.New("a changed file is not a path inside the stack directory")
 		}
-		if c.Backup != "" && (!txnBackupRe.MatchString(c.Backup) || c.Restore == "") {
-			return errors.New("a backup is named outside the operation directory or has no restore file")
+		if !validTemp(c.Staged, c.Rel, txnStagedRe) || !validTemp(c.Restore, c.Rel, txnRestoreRe) {
+			return errors.New("a temp file is not named as this agent names one")
+		}
+		if (c.Backup == "") != (c.Restore == "") {
+			return errors.New("a change has a backup or a restore file without the other")
+		}
+		if c.Backup != "" && c.Backup != backupName(i) {
+			return errors.New("a backup is not named for its change")
 		}
 		if (c.AppliedSize != nil && *c.AppliedSize < 0) || (c.BackupSize != nil && *c.BackupSize < 0) {
 			return errors.New("a recorded file size is negative")
@@ -285,22 +312,60 @@ func (j *txnJournal) validate() error {
 	return j.checkTempNames()
 }
 
-// checkTempNames refuses a temp name that is also a changed file's. A rollback
-// unlinks every temp name, so it would take the stack's own file with it, on a
+// checkTempNames refuses a temp name used twice, or one that is also a changed
+// file's: a stack can hold an upload named like a temp file. A rollback unlinks
+// every temp name, so it would take the stack's own file with it, on a
 // case-insensitive volume under any spelling the stack locks fold together.
 func (j *txnJournal) checkTempNames() error {
 	rels := make(map[string]bool, len(j.Changes))
 	for _, c := range j.Changes {
 		rels[foldStackKey(c.Rel)] = true
 	}
+	temps := make(map[string]bool, 2*len(j.Changes))
 	for _, c := range j.Changes {
 		for _, tmp := range []string{c.Staged, c.Restore} {
-			if tmp != "" && rels[foldStackKey(tmp)] {
+			if tmp == "" {
+				continue
+			}
+			key := foldStackKey(tmp)
+			if rels[key] {
 				return errors.New("a temp file is named as a changed file")
 			}
+			if temps[key] {
+				return errors.New("a temp file is named twice")
+			}
+			temps[key] = true
 		}
 	}
 	return nil
+}
+
+var errUnnamedBackup = errors.New("the operation directory holds a backup the journal does not name")
+
+// checkBackups refuses a journal that leaves a backup in the operation
+// directory op unnamed. A backup is only written once a journal naming it is
+// durable, so an unnamed one means the journal has lost a change or its backup
+// name, and acting on it could delete that copy. The journal must be valid.
+func (j *txnJournal) checkBackups(op *os.File) error {
+	for {
+		entries, err := txnReadDirBatch(op, txnReadBatch)
+		for _, e := range entries {
+			name := e.Name()
+			if !txnBackupRe.MatchString(name) {
+				continue
+			}
+			n, perr := strconv.Atoi(strings.TrimSuffix(name, ".bak"))
+			if perr != nil || n >= len(j.Changes) || j.Changes[n].Backup != name {
+				return errUnnamedBackup
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }
 
 // open returns the stacks directory root the transaction works through,
@@ -904,7 +969,7 @@ func (t *stackTxn) plan(files []txnFile) error {
 				return fmt.Errorf("refusing non-regular file %q", f.rel)
 			}
 			c.Backup = backupName(len(t.changes))
-			if c.Restore, err = t.tempName(f.rel, "r"); err != nil {
+			if c.Restore, err = t.tempName(f.rel, txnRestoreKind); err != nil {
 				return err
 			}
 		} else if errors.Is(err, fs.ErrNotExist) {
@@ -915,7 +980,7 @@ func (t *stackTxn) plan(files []txnFile) error {
 			return fmt.Errorf("checking %q: %w", f.rel, err)
 		}
 		if f.staged {
-			if c.Staged, err = t.tempName(f.rel, ""); err != nil {
+			if c.Staged, err = t.tempName(f.rel, txnStagedKind); err != nil {
 				return err
 			}
 		}
@@ -934,7 +999,7 @@ func (t *stackTxn) plan(files []txnFile) error {
 func (t *stackTxn) tempName(rel, kind string) (string, error) {
 	dir := filepath.Dir(rel)
 	for range 8 {
-		name := filepath.Join(dir, ".portwing-"+kind+stagingSuffix())
+		name := filepath.Join(dir, txnTempPrefix+kind+stagingSuffix())
 		_, err := t.root.Lstat(filepath.Join(t.own, name))
 		if errors.Is(err, fs.ErrNotExist) {
 			return name, nil
@@ -2365,8 +2430,8 @@ func (cm *ComposeManager) setScanIncomplete(v bool) {
 	cm.txnScanIncomplete = v
 }
 
-// txnReadDirBatch lists up to n entries of the transaction directory, a
-// variable so tests can fail a listing.
+// txnReadDirBatch lists up to n entries of the transaction directory or of an
+// operation directory, a variable so tests can fail a listing.
 var txnReadDirBatch = func(d *os.File, n int) ([]os.DirEntry, error) { return d.ReadDir(n) }
 
 // scanTxns recovers every operation directory in the transaction directory and
@@ -2507,6 +2572,20 @@ func (cm *ComposeManager) recoverTxn(opDir string) bool {
 	if err != nil || filepath.Clean(j.StacksDir) != current {
 		slog.Warn("compose transaction belongs to another stacks directory, left alone", "op", op, "stacksDir", applog.Sanitize(j.StacksDir))
 		cm.clearTxn(opDir)
+		return false
+	}
+	if err := j.checkBackups(lock); errors.Is(err, errUnnamedBackup) {
+		slog.Error("compose transaction journal is not one this version can use, left alone", "op", op, "error", applog.Sanitize(err.Error()))
+		cm.clearTxn(opDir)
+		return false
+	} else if err != nil {
+		slog.Error("compose transaction directory can't be listed, left alone", "op", op, "error", applog.Sanitize(err.Error()))
+		// Only an update still to be undone holds its stack.
+		if j.State == txnApplying || j.State == txnRollingBack {
+			cm.markTxnPending(j.Own, opDir)
+		} else {
+			cm.clearTxn(opDir)
+		}
 		return false
 	}
 	switch j.State {

@@ -104,7 +104,7 @@ func TestRecoveryRetainsKeptCopiesWhenTheStackItCreatedIsGone(t *testing.T) {
 	stacks, state := journalFixture(t)
 	keptOpDir(t, stacks, state, txnJournal{
 		Own: "gone", OwnID: &dirID{Dev: 1, Ino: 2}, OwnCreated: true, State: txnRollingBack, Backed: 1,
-		Changes: []stackChange{{Rel: "x.txt", Staged: ".new-x.txt"}},
+		Changes: []stackChange{{Rel: "x.txt", Staged: ".portwing-0000000000a1"}},
 	}, "the workload's save\n")
 	logs := captureWarnings(t)
 

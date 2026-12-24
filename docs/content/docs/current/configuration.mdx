@@ -144,6 +144,26 @@ To fix it, stop the agent, then open `STATE_DIR/compose-txn-retained/<id>/retain
 
 A removal renames the directory to `.prune-<id>` in `compose-txn-retained/` before deleting it, so an interruption can't leave a half-deleted directory with a marker. Any `.prune-*` leftover is finished at the next startup, and after each retention, before the directory is listed, so a bad marker doesn't stop that. It's also safe to delete by hand while the agent is stopped. It never counts toward the 16 or the 512 MiB.
 
+If the journal itself is damaged, Portwing doesn't act on it. The stack's files stay as the interrupted update left them, the journal and backups stay in `compose-txn/`, and one of these is logged at error level on every start:
+
+```text
+compose transaction journal is not one this version can read, left alone
+compose transaction journal is not one this version can use, left alone
+```
+
+The stack isn't held in this case, so it can be running a mix of old and new files. To clean up:
+
+1. Stop the agent.
+2. Move the whole `STATE_DIR/compose-txn/<operation id>/` directory somewhere outside `compose-txn/`. Don't delete it. It can hold the only copy of a file, and left in place, an older Portwing could still act on it.
+3. Compare the stack's files with the copies in it. The backups are numbered `.bak` files, and a damaged journal may not say which file each one belongs to.
+4. Start the agent and redeploy the stack. A redeploy that works doesn't mean every file was recovered, so keep the directory until you've checked them.
+
+A journal file that can't be read at all, because of a disk or permission error, is different. Portwing can't tell which stack it belongs to, so every stack refuses compose operations until it can be read or its operation directory is moved out of `compose-txn/`. This is what it logs:
+
+```text
+compose transaction journal is unreadable, left alone
+```
+
 ### Credential source precedence
 
 When several sources are configured, Portwing selects them in this order:

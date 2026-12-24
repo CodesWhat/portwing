@@ -282,7 +282,7 @@ func TestJournalWithANegativeSizeIsNotUsed(t *testing.T) {
 	if err := j.validate(); err == nil {
 		t.Fatal("a negative applied size was accepted")
 	}
-	j.Changes[0] = stackChange{Rel: "x", Backup: "0001.bak", Restore: ".r", BackupSize: &bad}
+	j.Changes[0] = stackChange{Rel: "x", Backup: backupName(0), Restore: ".portwing-r0000000000a1", BackupSize: &bad}
 	if err := j.validate(); err == nil {
 		t.Fatal("a negative backup size was accepted")
 	}
