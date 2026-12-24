@@ -100,7 +100,7 @@ func BenchmarkComposeExecPolicyDecode(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := readComposeExecPolicy(bytes.NewReader(data)); err != nil {
+		if _, err := sandbox.DecodePolicy(bytes.NewReader(data)); err != nil {
 			b.Fatal(err)
 		}
 	}

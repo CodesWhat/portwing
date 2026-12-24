@@ -1,0 +1,5 @@
+go test fuzz v1
+[]byte("4242 (bad\nname) S 1 5 5 34816 4242 4194560 1000 0 0 0 5 3 0 0 20 0 1 0 98765\n")
+[]byte("bad\nname) S 1 5 5 (")
+byte(83)
+int(5)

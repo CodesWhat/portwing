@@ -1,0 +1,11 @@
+go test fuzz v1
+string("")
+string("proj")
+string("@S")
+string("proj")
+string("")
+string("other")
+string("@S")
+string("r")
+string("A=1")
+string("B=2")

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"version\":2,\"stacksDir\":\"@STACKS@\",\"own\":\"gone\",\"ownId\":{\"dev\":@DEV@,\"ino\":@INO@},\"ownCreated\":true,\"state\":\"rolling_back\",\"backed\":1,\"changes\":[{\"rel\":\"x.txt\",\"backup\":\"\",\"staged\":\".new-x.txt\"}],\"dirs\":[]}\n@LEFTOVERS@\n\x03\x00\x00\x00")

@@ -1,0 +1,5 @@
+go test fuzz v1
+[]byte("4242 (bash)\tS\t1\t4242\n")
+[]byte("")
+byte(83)
+int(4242)

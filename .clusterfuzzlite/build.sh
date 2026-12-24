@@ -6,7 +6,7 @@
 # has already exported $SRC, $OUT, $WORK, $CC/$CXX, $CFLAGS/$CXXFLAGS,
 # $LIB_FUZZING_ENGINE and $SANITIZER; do not set them here.
 #
-# Every target below is one of the thirty-seven Go native `func Fuzz*(f *testing.F)`
+# Every target below is one of the forty-six Go native `func Fuzz*(f *testing.F)`
 # functions the other tiers already run. The fuzz bodies are the same code in
 # every tier; see "what a target may depend on" below for the two placement
 # rules this tier adds:
@@ -34,6 +34,8 @@
 #      T and F, but no TB interface, and its F has no Fatalf. A helper shared
 #      between a Fuzz seeding scope and a Test should take no testing type at
 #      all: return an error and let each caller report it.
+#
+# The package also has to be importable, so no target lives in `package main`.
 #
 # Both rules were found the hard way on 2026-09-03: FuzzDecodeContainerLogStream
 # and FuzzComposeRequestValidate failed to build for exactly these reasons while
@@ -134,6 +136,15 @@ build_fuzzer internal/server FuzzServerKeyRotation
 build_fuzzer internal/edge FuzzEdgeKeyRotationRequest
 build_fuzzer internal/docker FuzzIsResourceRoute
 build_fuzzer internal/docker FuzzParseRoute
+build_fuzzer internal/sandbox FuzzDecodeComposeExecPolicy
+build_fuzzer internal/docker FuzzComposeLoadRequest
+build_fuzzer internal/docker FuzzComposeLoadResponse
+build_fuzzer internal/docker FuzzRecoverComposeTxn
+build_fuzzer internal/docker FuzzReadComposeOwner
+build_fuzzer internal/docker FuzzParseProcStartTime
+build_fuzzer internal/docker FuzzParseComposeVersion
+build_fuzzer internal/docker FuzzLabelProjectName
+build_fuzzer internal/docker FuzzParseProcGroupState
 build_fuzzer internal/mcp FuzzDecodeContainerLogTail
 
 # No seeds are copied out of internal/*/testdata/fuzz/, even though every target

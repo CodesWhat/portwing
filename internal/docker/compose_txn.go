@@ -282,6 +282,24 @@ func (j *txnJournal) validate() error {
 			return errors.New("a created directory is not a path inside the stack directory")
 		}
 	}
+	return j.checkTempNames()
+}
+
+// checkTempNames refuses a temp name that is also a changed file's. A rollback
+// unlinks every temp name, so it would take the stack's own file with it, on a
+// case-insensitive volume under any spelling the stack locks fold together.
+func (j *txnJournal) checkTempNames() error {
+	rels := make(map[string]bool, len(j.Changes))
+	for _, c := range j.Changes {
+		rels[foldStackKey(c.Rel)] = true
+	}
+	for _, c := range j.Changes {
+		for _, tmp := range []string{c.Staged, c.Restore} {
+			if tmp != "" && rels[foldStackKey(tmp)] {
+				return errors.New("a temp file is named as a changed file")
+			}
+		}
+	}
 	return nil
 }
 

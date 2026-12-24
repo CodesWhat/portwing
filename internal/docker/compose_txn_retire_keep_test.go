@@ -12,10 +12,6 @@ import (
 	"time"
 )
 
-// txnFuzzOp is the operation directory name these tests use. The recovery fuzz
-// target that lands later shares it and takes over this definition.
-const txnFuzzOp = "0123456789abcdef"
-
 // keptOpDir writes an operation directory for journal j under the state
 // directory, with one copy a v1.11 undo kept in displaced/ and its sidecar, the
 // way a v1.11 recovery pass that was cut off before the directory was retained

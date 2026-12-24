@@ -1,0 +1,11 @@
+go test fuzz v1
+string("")
+string("proj")
+string("@S")
+string("")
+string("")
+string("")
+string("")
+string("\x1b[31m\x00\ninjected\r\xff\xfe")
+string("COMPOSE_FILE=a")
+string("COMPOSE_DISABLE_ENV_FILE=false")

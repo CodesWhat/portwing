@@ -20,8 +20,9 @@ run-name: >-
 # single 60-minute-per-fuzzer job; quality-fuzz-monthly-rerun.yml exists to
 # triage that failure mode after the fact, but the fix that stops it from
 # happening in the first place lives here: every fuzzer's hour is now six
-# PARALLEL 10-minute legs (`matrix.chunk: [1..6]`) instead of one 60-minute
-# leg. The property that matters is that no leg JOB occupies a runner with
+# PARALLEL 10-minute legs (`matrix.chunk` 1-6) instead of one 60-minute
+# leg. Chunks 1-3 are the `monthly-fuzz` job and 4-6 are `monthly-fuzz-b`,
+# because one matrix is capped at 256 jobs. The property that matters is that no leg JOB occupies a runner with
 # a CPU-saturating workload for more than one fuzztime — which is why the
 # leg's Fuzz step runs with FUZZ_RETRIES=1 rather than the shared default
 # of 2: a retry re-runs the full -fuzztime on a boundary flake, and two
@@ -33,35 +34,35 @@ run-name: >-
 # manual dispatch asking for a longer per-leg budget is exactly the mistake
 # that would reintroduce run 33514192612's failure.
 #
-# A `monthly-fuzz` leg only restores the shared corpus and uploads what it
+# A leg only restores the shared corpus and uploads what it
 # found; it never touches the corpus cache directly, because six legs of the
 # same fuzzer writing to the same cache key would race each other the same
 # way two workflows racing that key already do (see the corpus-touching job's
 # concurrency group below). Instead each leg uploads its own fuzz cache
 # directory as a short-lived (1-day) artifact, and the `merge-corpus` job —
-# one instance per fuzzer, gated on the whole `monthly-fuzz` matrix via
-# `needs: monthly-fuzz` (which has no matrix granularity, so every
-# merge-corpus instance waits for all 60 legs across every fuzzer, not just
-# this one's own six) — downloads the six, folds them into one directory,
+# one instance per fuzzer, gated on both leg matrices via
+# `needs: [monthly-fuzz, monthly-fuzz-b]` (which has no matrix granularity,
+# so every merge-corpus instance waits for all 264 legs across every fuzzer,
+# not just this one's own six) — downloads the six, folds them into one directory,
 # and is the only thing that calls `actions/cache/save`. Go's fuzz corpus
 # entries are named by the content hash of the encoded value, so a file with
 # the same name from two different legs is always the same bytes: copying
 # six overlapping directories into one and letting duplicate names collide
 # is exactly as correct as copying one.
 #
-# 1 hour per fuzzer × 9 fuzzers × matrix-parallel = ~10-12 minutes wall time
+# 1 hour per fuzzer × 44 fuzzers × matrix-parallel = ~10-12 minutes wall time
 # per leg, unchanged total CPU-minutes. Crashes upload with 180-day retention
 # so a failing input from an older monthly run stays recoverable long enough
 # to turn into a committed regression test.
 #
-# Only 35 of the repo's 37 fuzz targets appear in the matrix below (PW-7.37).
+# Only 44 of the repo's 46 fuzz targets appear in the matrix below (PW-7.37).
 # FuzzParseImageRef and FuzzParseLabels are saturated — 5.5M/6.8M executions
 # with zero new interesting inputs, and path derivation was verified correct
 # — so a monthly hour finds nothing for either. They still run every night in
 # quality-fuzz-nightly.yml's seed-replay tier (no -fuzz minutes there
 # either), which is the only tier that owns their regression detection now.
 # scripts/fuzz-tier-config-test.sh's `replay_tier_fuzzers` pins the exclusion
-# from this matrix explicitly, in both jobs below.
+# from the leg and merge matrices explicitly.
 
 on:
   workflow_dispatch:
@@ -144,6 +145,15 @@ jobs:
           - { name: FuzzEdgeKeyRotationRequest, pkg: ./internal/edge/ }
           - { name: FuzzIsResourceRoute, pkg: ./internal/docker/ }
           - { name: FuzzParseRoute, pkg: ./internal/docker/ }
+          - { name: FuzzDecodeComposeExecPolicy, pkg: ./internal/sandbox/ }
+          - { name: FuzzComposeLoadRequest, pkg: ./internal/docker/ }
+          - { name: FuzzComposeLoadResponse, pkg: ./internal/docker/ }
+          - { name: FuzzRecoverComposeTxn, pkg: ./internal/docker/ }
+          - { name: FuzzReadComposeOwner, pkg: ./internal/docker/ }
+          - { name: FuzzParseProcStartTime, pkg: ./internal/docker/ }
+          - { name: FuzzParseComposeVersion, pkg: ./internal/docker/ }
+          - { name: FuzzLabelProjectName, pkg: ./internal/docker/ }
+          - { name: FuzzParseProcGroupState, pkg: ./internal/docker/ }
           - { name: FuzzDecodeContainerLogTail, pkg: ./internal/mcp/ }
         # 6 legs × 10 minutes = the same 60 CPU-minute budget one 60-minute
         # job used to spend, split so no single leg is a shutdown-signal
@@ -152,7 +162,320 @@ jobs:
         # this job carries no corpus-writer concurrency group of its own —
         # six legs of the same fuzzer only ever RESTORE the same cache key,
         # and concurrent reads of one immutable cache entry don't race.
-        chunk: [1, 2, 3, 4, 5, 6]
+        chunk: [1, 2, 3]
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: block
+          # The last three are the Actions cache service: the v2 API host plus
+          # its Azure blob backing store, which the corpus restore/save steps
+          # below cannot reach without them. Leaving them out does not fail the
+          # job — actions/cache logs a warning and moves on — so the lane would
+          # report green while persisting nothing. Same trio, same wildcards,
+          # that quality-soak-weekly.yml and quality-fuzz-monthly-rerun.yml
+          # already use here; the blob account name is not stable, so a literal
+          # host would break the first time GitHub moved storage accounts.
+          allowed-endpoints: >
+            api.github.com:443
+            dl.google.com:443
+            github.com:443
+            go.dev:443
+            proxy.golang.org:443
+            release-assets.githubusercontent.com:443
+            *.actions.githubusercontent.com:443
+            *.blob.core.windows.net:443
+            results-receiver.actions.githubusercontent.com:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Resolve corpus paths
+        id: corpus
+        env:
+          FUZZER: ${{ matrix.fuzzer.name }}
+          PKG: ${{ matrix.fuzzer.pkg }}
+        run: |
+          set -euo pipefail
+          # Two directories hold a fuzz corpus and they are not interchangeable.
+          #
+          #   seed      = <pkg>/testdata/fuzz/<Target>, committed, and also
+          #               where the engine writes a CRASHING input.
+          #   generated = $GOCACHE/fuzz/<import path>/<Target>, the engine's own
+          #               cache of coverage-expanding inputs, and the thing that
+          #               makes a run resume instead of restarting from f.Add().
+          #
+          # A crasher never lands in the generated cache and a coverage input
+          # never lands in the seed dir, so persisting one and not the other
+          # loses either every crasher or every hour of coverage.
+          #
+          # Only `generated` is cached (by merge-corpus below, not this job).
+          # `seed` is git-tracked, and actions/cache restores by extracting
+          # `tar -xf -P -C $GITHUB_WORKSPACE` over the checkout without
+          # cleaning the destination first, so a stale cache entry silently
+          # outranks HEAD for that directory: a `git rm` of an obsolete seed
+          # would come back on every scheduled run and get re-saved by
+          # `always()`. Git stays authoritative for the seed corpus instead,
+          # and a crasher found mid-run is preserved by the run's own failure
+          # plus the "Upload fuzz corpus on failure or cancel" artifact below
+          # (180-day retention here), not by a cache entry silently outliving
+          # a commit.
+          #
+          # The module path is read out of go.mod rather than `go list -m` so
+          # this stays a pure file read with no module-graph load behind it.
+          rel="${PKG#./}"
+          rel="${rel%/}"
+          module="$(awk '$1 == "module" { print $2; exit }' go.mod)"
+          # A wrong derivation here would still look fine: mkdir -p below
+          # creates whatever path was computed, actions/cache saves and
+          # restores it without complaint, and the corpus would silently
+          # persist against a path go itself never reads from — indefinitely,
+          # since nothing downstream ever notices. `go list` reports the
+          # toolchain's own import path for PKG, so a derivation that drifted
+          # from it (a module rename, a package moved between directories) is
+          # caught here instead of costing another investigation.
+          listed="$(go list -f '{{.ImportPath}}' "${PKG}" 2>/dev/null || true)"
+          if [ -z "${listed}" ]; then
+            echo "::warning::corpus path cross-check skipped: go list produced no import path for '${PKG}'"
+          elif [ "${listed}" != "${module}/${rel}" ]; then
+            echo "::error::corpus path derivation is wrong: go list says '${listed}', derived '${module}/${rel}'"
+            exit 1
+          fi
+          generated="$(go env GOCACHE)/fuzz/${module}/${rel}/${FUZZER}"
+          seed="${rel}/testdata/fuzz/${FUZZER}"
+          # Both have to exist before this leg fuzzes: actions/cache treats
+          # "none of the paths exist" as a warning, not an error, so a missing
+          # directory would store nothing and still report success — and the
+          # upload-artifact step below needs `generated` to exist too.
+          mkdir -p "${generated}" "${seed}"
+          {
+            echo "generated=${generated}"
+            echo "seed=${seed}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore fuzz corpus
+        id: corpus-restore
+        # The key namespace is deliberately shared with quality-fuzz-nightly.yml
+        # and carries no workflow discriminator. That is the whole reason this
+        # lane gets a corpus at all: GitHub deletes a cache entry after 7 days
+        # without an access, so a monthly-private key would miss on every single
+        # run, forever. The nightly touches this prefix daily, so the entry is
+        # always warm and every leg here starts from at most yesterday's corpus.
+        # All six legs of a given fuzzer restore the same key independently —
+        # concurrent reads of one immutable cache entry are safe, unlike the
+        # single SAVE that only merge-corpus performs once per fuzzer below.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ${{ steps.corpus.outputs.generated }}
+          key: fuzz-corpus-v1-${{ runner.os }}-${{ matrix.fuzzer.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fuzz-corpus-v1-${{ runner.os }}-${{ matrix.fuzzer.name }}-
+
+      - name: Resolve fuzz budget
+        id: budget
+        env:
+          INPUT_FUZZTIME: ${{ github.event.inputs.fuzztime }}
+        run: |
+          set -euo pipefail
+          FUZZTIME="${INPUT_FUZZTIME:-10m}"
+          # Parse the trailing unit (h, m, or s) and convert to seconds. The
+          # 120-second cushion added to test_timeout below only bounds the
+          # post-fuzz corpus-verification phase: go test -fuzz ignores
+          # -timeout while fuzzing itself is running (measured:
+          # -fuzztime=60s -timeout=8s ran the full 61s at 963% CPU and
+          # PASSED), so this cushion does not bound the CPU-saturating fuzz
+          # loop — the 12-minute per-leg cap below and the leg job's own
+          # timeout-minutes are what bound that.
+          if [[ "${FUZZTIME}" =~ ^([0-9]+)h$ ]]; then
+            budget_s=$(( BASH_REMATCH[1] * 3600 ))
+          elif [[ "${FUZZTIME}" =~ ^([0-9]+)m$ ]]; then
+            budget_s=$(( BASH_REMATCH[1] * 60 ))
+          elif [[ "${FUZZTIME}" =~ ^([0-9]+)s$ ]]; then
+            budget_s=${BASH_REMATCH[1]}
+          else
+            echo "::error::fuzztime '${FUZZTIME}' is not a plain <integer><h|m|s> duration (e.g. 5m, 600s). go test -fuzz ignores -timeout during fuzzing, so an unrecognized value would be passed to -fuzztime unchecked and could run far past the 12-minute per-leg cap." >&2
+            exit 1
+          fi
+          # Hard cap: 12 minutes (720s). This workflow now runs the fuzzer's
+          # hour as six PARALLEL legs instead of one long job specifically to
+          # stay under the ~14-19 minute window where a hosted ubuntu-24.04
+          # runner kills a CPU-saturating job with a shutdown signal (run
+          # 33514192612, 2026-09-01, died at 19m into what was then a single
+          # 60m job). A per-leg fuzztime above 12m would put a single leg
+          # right back in that window, so this refuses rather than silently
+          # clamping — a manual dispatch that asks for more than the cap is a
+          # mistake to surface, not to quietly downgrade.
+          if [ "${budget_s}" -gt 720 ]; then
+            echo "::error::fuzztime '${FUZZTIME}' resolves to ${budget_s}s, above the 12-minute (720s) per-leg cap. The monthly workflow runs 6 parallel 10-minute legs per fuzzer instead of one long job specifically to stay under the runner's CPU-saturation shutdown window (~14-19m); a longer per-leg fuzztime defeats that. Dispatch with a smaller fuzztime, or raise the total budget by adding legs instead." >&2
+            exit 1
+          fi
+          echo "fuzztime=${FUZZTIME}" >> "$GITHUB_OUTPUT"
+          echo "test_timeout=$(( budget_s + 120 ))s" >> "$GITHUB_OUTPUT"
+
+      # Retry-once-on-flake and crash classification live in
+      # scripts/ci/fuzz-run.sh (PW-5.10), shared with quality-fuzz-nightly.yml,
+      # lefthook.yml and scripts/ci/go-fuzz.sh. It also classifies exit 143
+      # (SIGTERM) as kind=infra rather than a code failure — the weaker
+      # variant where the step process takes the signal but the job survives
+      # long enough to keep running. In a full teardown nothing here executes
+      # at all; on run 33514192612 the Summarize step below never appeared in
+      # the log and Upload was killed 3ms after starting. The authoritative
+      # kind=infra for THAT case still comes from
+      # quality-fuzz-monthly-rerun.yml, which greps the runner's own
+      # "shutdown signal" line from a different runner after the fact and
+      # decides whether to re-run — unaffected by anything in this step.
+      # Neither classification subsumes the other. It writes this step's
+      # `kind`/`reason` outputs straight to $GITHUB_OUTPUT, which the leg
+      # status file below still reads exactly as before.
+      - name: Fuzz ${{ matrix.fuzzer.name }} chunk ${{ matrix.chunk }}
+        id: fuzz
+        env:
+          FUZZER: ${{ matrix.fuzzer.name }}
+          PKG: ${{ matrix.fuzzer.pkg }}
+          FUZZTIME: ${{ steps.budget.outputs.fuzztime }}
+          FUZZ_TIMEOUT: ${{ steps.budget.outputs.test_timeout }}
+          # FUZZ_PARALLEL=3 leaves the coordinator a core on a 4-core
+          # runner, matching scripts/ci/go-fuzz.sh: unset here, a leg runs
+          # one worker per core and starves the coordinator, which is what
+          # produces the "context deadline exceeded" boundary flake in the
+          # first place.
+          FUZZ_PARALLEL: 3
+        run: |
+          # FUZZ_RETRIES=1, not the shared default of 2: a retry re-runs the
+          # FULL -fuzztime on that flake, so two retries is two full legs —
+          # 10m + 10m + ~2m setup = ~22m, past this job's timeout-minutes and
+          # back inside the 14-19m runner-shutdown window this chunking exists
+          # to stay out of. One attempt plus setup is ~12m; see the
+          # timeout-minutes comment below for the arithmetic.
+          FUZZ_RETRIES=1 FUZZ_OUTPUT_FILE="$GITHUB_OUTPUT" FUZZ_LOG_FILE="fuzz-run-${FUZZER}-${{ matrix.chunk }}.log" bash scripts/ci/fuzz-run.sh "${PKG}" "${FUZZER}" "${FUZZTIME}"
+
+      - name: Upload fuzz corpus on failure or cancel
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: fuzz-corpus-${{ matrix.fuzzer.name }}-${{ matrix.chunk }}-${{ github.run_id }}
+          path: "**/testdata/fuzz/${{ matrix.fuzzer.name }}/"
+          retention-days: 180
+          if-no-files-found: ignore
+
+      # Stages this leg's contribution for merge-corpus: a copy of the
+      # generated corpus dir, this leg's raw fuzz log (read for the
+      # aggregate execs/new-interesting totals below), and a small status
+      # record of this leg's own classification — kind/reason/status/
+      # restored-from — so the per-target summary the merge job writes can
+      # report "did any of this target's six legs crash", not just "did the
+      # leg the merge job happens to run alongside".
+      - name: Stage chunk artifact
+        if: always()
+        id: stage
+        env:
+          GENERATED: ${{ steps.corpus.outputs.generated }}
+          FUZZER: ${{ matrix.fuzzer.name }}
+          CHUNK: ${{ matrix.chunk }}
+          FUZZTIME: ${{ steps.budget.outputs.fuzztime }}
+          KIND: ${{ steps.fuzz.outputs.kind }}
+          REASON: ${{ steps.fuzz.outputs.reason }}
+          FUZZ_STATUS: ${{ steps.fuzz.outputs.status }}
+          MATCHED_KEY: ${{ steps.corpus-restore.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          stage="${RUNNER_TEMP}/fuzz-chunk-stage"
+          mkdir -p "${stage}/corpus"
+          if [ -d "${GENERATED}" ]; then
+            find "${GENERATED}" -mindepth 1 -maxdepth 1 -exec cp -a -t "${stage}/corpus/" {} +
+          fi
+          if [ -f "fuzz-run-${FUZZER}-${CHUNK}.log" ]; then
+            cp "fuzz-run-${FUZZER}-${CHUNK}.log" "${stage}/fuzz-run.log"
+          fi
+          jq -cn \
+            --arg chunk "${CHUNK}" \
+            --arg fuzztime "${FUZZTIME}" \
+            --arg kind "${KIND}" \
+            --arg reason "${REASON}" \
+            --arg status "${FUZZ_STATUS}" \
+            --arg matched_key "${MATCHED_KEY}" \
+            '{chunk: ($chunk | tonumber), fuzztime: $fuzztime, kind: $kind, reason: $reason, status: $status, matched_key: $matched_key}' \
+            > "${stage}/leg-status.json"
+          echo "dir=${stage}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload fuzz corpus chunk
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: fuzz-corpus-chunk-${{ matrix.fuzzer.name }}-${{ matrix.chunk }}-${{ github.run_id }}
+          path: ${{ steps.stage.outputs.dir }}
+          retention-days: 1
+          if-no-files-found: warn
+
+  # The other three chunks. 44 fuzzers x 6 chunks is 264 jobs, over the
+  # 256 that GitHub allows one matrix, so the legs are two jobs. Keep
+  # everything here but the chunk list the same as monthly-fuzz;
+  # scripts/fuzz-tier-config-test.sh fails if they differ. It's a copy, not a
+  # YAML alias, because Grype can't read an aliased action's version and
+  # reports old advisories against its commit hash.
+  monthly-fuzz-b:
+    name: "Fuzz ${{ matrix.fuzzer.name }} chunk ${{ matrix.chunk }} (monthly)"
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+
+    strategy:
+      fail-fast: false
+      matrix:
+        fuzzer:
+          - { name: FuzzParsePHC,            pkg: ./internal/server/ }
+          - { name: FuzzParseTrustedProxies, pkg: ./internal/server/ }
+          - { name: FuzzMCPHandler,          pkg: ./internal/mcp/ }
+          - { name: FuzzEnvelope,            pkg: ./internal/protocol/ }
+          - { name: FuzzVerifyRequest,       pkg: ./internal/auth/ }
+          - { name: FuzzDecodeContainerLogStream, pkg: ./internal/docker/ }
+          - { name: FuzzComposeRequestValidate,   pkg: ./internal/docker/ }
+          - { name: FuzzParseKeyLine,        pkg: ./internal/auth/ }
+          - { name: FuzzEdgeRequestPath,     pkg: ./internal/edge/ }
+          - { name: FuzzEdgeInboundFrames, pkg: ./internal/edge/ }
+          - { name: FuzzPrecheckSignatureHeaders, pkg: ./internal/auth/ }
+          - { name: FuzzDrydockPayloads, pkg: ./internal/adapter/drydock/ }
+          - { name: FuzzComposeStackInputs, pkg: ./internal/docker/ }
+          - { name: FuzzParseTimeoutHeader, pkg: ./internal/docker/ }
+          - { name: FuzzParseForwardedHop, pkg: ./internal/server/ }
+          - { name: FuzzParseCursor, pkg: ./internal/audit/ }
+          - { name: FuzzParseAllowlists, pkg: ./internal/config/ }
+          - { name: FuzzParseOperatorConfig, pkg: ./internal/docker/ }
+          - { name: FuzzEnrollerServeHTTP, pkg: ./internal/auth/ }
+          - { name: FuzzParseSourceAllowlist, pkg: ./internal/config/ }
+          - { name: FuzzSourceAllowlistAdmits, pkg: ./internal/config/ }
+          - { name: FuzzGenericFilterLabels, pkg: ./internal/generic/ }
+          - { name: FuzzGenericContainerLogsQuery, pkg: ./internal/generic/ }
+          - { name: FuzzIsExecRoute, pkg: ./internal/docker/ }
+          - { name: FuzzReadonlyAllowed, pkg: ./internal/server/ }
+          - { name: FuzzExecDemuxer, pkg: ./internal/edge/ }
+          - { name: FuzzParseHostAllowlist, pkg: ./internal/config/ }
+          - { name: FuzzParseOriginAllowlist, pkg: ./internal/config/ }
+          - { name: FuzzLoadReplayMarks, pkg: ./internal/auth/ }
+          - { name: FuzzLoadRotationState, pkg: ./internal/auth/ }
+          - { name: FuzzServerKeyRotation, pkg: ./internal/server/ }
+          - { name: FuzzEdgeKeyRotationRequest, pkg: ./internal/edge/ }
+          - { name: FuzzIsResourceRoute, pkg: ./internal/docker/ }
+          - { name: FuzzParseRoute, pkg: ./internal/docker/ }
+          - { name: FuzzDecodeComposeExecPolicy, pkg: ./internal/sandbox/ }
+          - { name: FuzzComposeLoadRequest, pkg: ./internal/docker/ }
+          - { name: FuzzComposeLoadResponse, pkg: ./internal/docker/ }
+          - { name: FuzzRecoverComposeTxn, pkg: ./internal/docker/ }
+          - { name: FuzzReadComposeOwner, pkg: ./internal/docker/ }
+          - { name: FuzzParseProcStartTime, pkg: ./internal/docker/ }
+          - { name: FuzzParseComposeVersion, pkg: ./internal/docker/ }
+          - { name: FuzzLabelProjectName, pkg: ./internal/docker/ }
+          - { name: FuzzParseProcGroupState, pkg: ./internal/docker/ }
+          - { name: FuzzDecodeContainerLogTail, pkg: ./internal/mcp/ }
+        chunk: [4, 5, 6]
 
     steps:
       - name: Harden Runner
@@ -411,12 +734,12 @@ jobs:
   # job in this workflow that writes to the corpus cache — the same
   # restore-then-fuzz-then-save shape quality-fuzz-nightly.yml's single job
   # has, just with the fuzzing moved out to the six legs above it. Also
-  # writes the one step-summary section per target that monthly-fuzz's own
+  # writes the one step-summary section per target that the leg job's own
   # Summarize step used to write, now aggregated across the six legs instead
   # of duplicated six times.
   merge-corpus:
     name: "Merge fuzz corpus ${{ matrix.fuzzer.name }} (monthly)"
-    needs: monthly-fuzz
+    needs: [monthly-fuzz, monthly-fuzz-b]
     # !cancelled(), not always(): always() would also run this job — and its
     # Save fuzz corpus step below — on a run that was CANCELLED, writing a
     # near-empty corpus (download is continue-on-error, and legs_found only
@@ -441,8 +764,8 @@ jobs:
     # the one that finishes second silently overwrites the first's coverage.
     # cancel-in-progress: false because the answer is to queue the second
     # writer, not cancel either run. This lives on merge-corpus rather than
-    # on monthly-fuzz above because merge-corpus is the only job in this
-    # workflow that saves the cache; monthly-fuzz's six legs per fuzzer only
+    # on the leg jobs above because merge-corpus is the only job in this
+    # workflow that saves the cache; the six legs per fuzzer only
     # ever restore it, and concurrent reads don't need serialising against
     # each other or against this group.
     concurrency:
@@ -487,6 +810,15 @@ jobs:
           - { name: FuzzEdgeKeyRotationRequest, pkg: ./internal/edge/ }
           - { name: FuzzIsResourceRoute, pkg: ./internal/docker/ }
           - { name: FuzzParseRoute, pkg: ./internal/docker/ }
+          - { name: FuzzDecodeComposeExecPolicy, pkg: ./internal/sandbox/ }
+          - { name: FuzzComposeLoadRequest, pkg: ./internal/docker/ }
+          - { name: FuzzComposeLoadResponse, pkg: ./internal/docker/ }
+          - { name: FuzzRecoverComposeTxn, pkg: ./internal/docker/ }
+          - { name: FuzzReadComposeOwner, pkg: ./internal/docker/ }
+          - { name: FuzzParseProcStartTime, pkg: ./internal/docker/ }
+          - { name: FuzzParseComposeVersion, pkg: ./internal/docker/ }
+          - { name: FuzzLabelProjectName, pkg: ./internal/docker/ }
+          - { name: FuzzParseProcGroupState, pkg: ./internal/docker/ }
           - { name: FuzzDecodeContainerLogTail, pkg: ./internal/mcp/ }
 
     steps:
@@ -494,7 +826,7 @@ jobs:
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
-          # Same list as the monthly-fuzz leg job above (sibling job, same
+          # Same list as the leg jobs above (sibling job, same
           # needs: setup-go for `go env GOCACHE`, the Actions artifact API to
           # download the six chunks, and the Actions cache service to save
           # the merged corpus).
