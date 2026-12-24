@@ -123,6 +123,38 @@ func TestIsStreamingRequestContainerStatsQuery(t *testing.T) {
 	}
 }
 
+// Podman reads stats on a container named "libpod" with its libpod decoder,
+// which ignores an empty stream value and so streams. Every other value it
+// accepts as false stays a single read, and the rest it answers 400.
+func TestIsStreamingRequestStatsOnContainerNamedLibpod(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		target string
+		want   bool
+	}{
+		{"/containers/libpod/stats?stream=", true},
+		{"/containers/libpod/stats?stream", true},
+		{"/containers/libpod/stats?stream=false&stream=", true},
+		{"/containers/LibPod/stats?stream=", true},
+		{"/containers/%6Cibpod/stats?stream=", true},
+		{"/v1.47/containers/libpod/stats?stream=", true},
+		{"/containers/libpod/stats?stream=false", false},
+		{"/containers/libpod/stats?stream=FALSE&one-shot=true", false},
+		{"/containers/libpod/stats?stream=0", false},
+		{"/containers/libpod/stats?stream=no", false},
+		{"/containers/libpod/stats?stream=+", false},
+		{"/containers/libpods/stats?stream=", false},
+		{"/containers/abc/stats?stream=", false},
+		{"/containers/abc/stats?stream", false},
+		{"/containers/libpod/top?stream=", false},
+	}
+	for _, tc := range tests {
+		if got := IsStreamingRequest(http.MethodGet, tc.target); got != tc.want {
+			t.Errorf("IsStreamingRequest(GET, %q) = %v, want %v", tc.target, got, tc.want)
+		}
+	}
+}
+
 func manyParams(n int) string {
 	b := make([]byte, 0, 4*n)
 	for range n {
@@ -138,6 +170,7 @@ func TestStreamQueryClassificationDoesNotAllocate(t *testing.T) {
 		"/v1.47/containers/abc/top?ps_args=aux&stream=NONE",
 		"/v1.47/containers/abc/stats?stream=FALSE&one-shot=true",
 		"/v1.47/containers/abc/stats?stream=true",
+		"/containers/libpod/stats?stream=",
 	} {
 		if n := testing.AllocsPerRun(100, func() { _ = IsStreamingRequest(http.MethodGet, target) }); n != 0 {
 			t.Errorf("IsStreamingRequest(%q) allocates %v times, want 0", target, n)

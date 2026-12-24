@@ -58,7 +58,7 @@ info:
     Docker daemon (Unix socket). This includes every endpoint in the
     [Docker Engine API](https://docs.docker.com/engine/api/) — streaming
     endpoints (`/logs`, `/attach`, `/exec/*/start`, `/events`, `/build`,
-    `/images/create`, `/images/{name}/push`, `/containers/{id}/stats` (streaming is disabled only when `stream` is present and every `stream` value, in any letter case of the key, is empty, `0`, `no`, `false`, or `none`)), interactive exec hijacking
+    `/images/create`, `/images/{name}/push`, `/containers/{id}/stats` (streaming is disabled only when `stream` is present and every `stream` value, in any letter case of the key, is empty, `0`, `no`, `false`, or `none`; an empty value on a container named `libpod` still streams)), interactive exec hijacking
     (`Upgrade: tcp`), and binary responses. Paths are forwarded verbatim; the
     agent negotiates the API version on startup (fallback: `v1.44`).
 
@@ -2284,7 +2284,7 @@ paths:
         the daemon as sent, and the daemon uses its own version.
 
         Streaming endpoints (`/logs`, `/attach`, `/exec/*/start`, `/events`,
-        `/build`, `/images/create`, `/images/{name}/push`, `/containers/{id}/stats` (streaming is disabled only when `stream` is present and every `stream` value, in any letter case of the key, is empty, `0`, `no`, `false`, or `none`), and Podman's `/containers/{id}/top` when `stream` has any other value) are detected by path and
+        `/build`, `/images/create`, `/images/{name}/push`, `/containers/{id}/stats` (streaming is disabled only when `stream` is present and every `stream` value, in any letter case of the key, is empty, `0`, `no`, `false`, or `none`; an empty value on a container named `libpod` still streams), and Podman's `/containers/{id}/top` when `stream` has any other value) are detected by path and
         forwarded with flush-on-read streaming. Interactive exec sessions
         using `Upgrade: tcp` or `Upgrade: websocket` are handled via HTTP
         hijacking. Bearer auth is required for all proxy paths.

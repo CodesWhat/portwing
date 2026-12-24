@@ -23,7 +23,7 @@ func IsStreamingRequest(method, path string) bool {
 func (r Route) IsStreaming(method string) bool {
 	stats, push := r.streamingFamily()
 	if stats {
-		return method == http.MethodGet && statsStreamRequested(r.Query)
+		return method == http.MethodGet && r.statsStreamRequested()
 	}
 	if push {
 		return method == http.MethodPost
@@ -47,15 +47,26 @@ const maxQueryPairs = 10000
 // daemon to stream, which both engines do by default. It is a single read only
 // when an exact "stream" key is present, because Docker ignores "Stream", and
 // every value under a key that Podman reads as stream is false.
-func statsStreamRequested(query string) bool {
-	exact, truthy := streamParams(query)
-	return !exact || truthy || strings.Count(query, "&") >= maxQueryPairs
+//
+// Podman picks its query decoder by the second path segment, so a container
+// named "libpod" gets the libpod one. That ignores an empty value and keeps the
+// default of true.
+func (r Route) statsStreamRequested() bool {
+	exact, truthy, empty := streamParams(r.Query)
+	if !exact || truthy || strings.Count(r.Query, "&") >= maxQueryPairs {
+		return true
+	}
+	if !empty {
+		return false
+	}
+	name, _ := r.Name("containers", "stats")
+	return strings.EqualFold(name, "libpod")
 }
 
 // topStreamRequested reports whether a container top query could ask Podman to
 // stream. The default is false.
 func topStreamRequested(query string) bool {
-	_, truthy := streamParams(query)
+	_, truthy, _ := streamParams(query)
 	return truthy
 }
 
@@ -63,8 +74,9 @@ func topStreamRequested(query string) bool {
 // pairs it drops, without building a url.Values. exact is whether a "stream" key
 // is present. truthy is whether any key that equals "stream" without regard to
 // case, as Podman matches it, has a value that reads as true. Any such pair
-// counts, since which of several differently cased keys wins is not fixed.
-func streamParams(query string) (exact, truthy bool) {
+// counts, since which of several differently cased keys wins is not fixed. empty
+// is whether any of those keys has an empty value.
+func streamParams(query string) (exact, truthy, empty bool) {
 	for query != "" {
 		var pair string
 		pair, query, _ = strings.Cut(query, "&")
@@ -82,14 +94,17 @@ func streamParams(query string) (exact, truthy bool) {
 		}
 		exact = exact || key == "stream"
 		truthy = truthy || !falseValue(value)
+		empty = empty || value == ""
 	}
-	return exact, truthy
+	return exact, truthy, empty
 }
 
 // falseValue reports whether a boolean query value reads as false, to Docker's
 // BoolValue and to the converter Podman's compatible API uses for it: empty, 0,
-// no, false or none, in any case and with surrounding space. The length check
-// keeps a non-ASCII rune that only folds to one of these letters from matching.
+// no, false or none, in any case and with surrounding space. Podman's libpod
+// decoder differs: it ignores an empty value, and answers 400 to "no", "none" or
+// surrounding space. The length check keeps a non-ASCII rune that only folds to
+// one of these letters from matching.
 func falseValue(v string) bool {
 	switch v = strings.TrimSpace(v); len(v) {
 	case 0:

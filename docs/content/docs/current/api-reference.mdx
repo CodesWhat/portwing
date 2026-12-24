@@ -632,7 +632,9 @@ are flushed as data arrives. An omitted `stream` on stats defaults to streaming.
 A stats request uses the normal request timeout only when a key spelled exactly
 `stream` is present (Docker ignores `Stream`) and every `stream` value, whatever
 the key's letter case (Podman reads them all), is empty, `0`, `no`, `false`, or
-`none` (case-insensitive, with surrounding whitespace ignored). Podman's `top`
+`none` (case-insensitive, with surrounding whitespace ignored). The exception is
+a container named `libpod`, where Podman reads an empty value as a stream, and
+so does Portwing. Podman's `top`
 (`GET /containers/{id}/top`) is the other way round: it streams only when
 `stream`, in any letter case, has a value other than those. Interactive exec
 sessions using `Upgrade: tcp` or
