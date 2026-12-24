@@ -1128,3 +1128,34 @@ func TestDrainBeforeShutdownWarnsOnTimeout(t *testing.T) {
 		t.Fatalf("missing drain timeout warning in %q", got)
 	}
 }
+
+type deadlineDrainer struct {
+	deadline time.Time
+	bounded  bool
+	err      error
+}
+
+func (d *deadlineDrainer) DrainEvents(ctx context.Context) error {
+	d.deadline, d.bounded = ctx.Deadline()
+	d.err = ctx.Err()
+	return nil
+}
+
+// The drain gets a live context with four seconds on it: one full three-second
+// inspect plus time to dispatch.
+func TestDrainBeforeShutdownGivesTheDrainFourSeconds(t *testing.T) {
+	t.Parallel()
+	d := &deadlineDrainer{}
+	before := time.Now()
+	drainBeforeShutdown(context.Background(), d)
+	after := time.Now()
+	if d.err != nil {
+		t.Fatalf("drain context was already done: %v", d.err)
+	}
+	if !d.bounded {
+		t.Fatal("drain context has no deadline")
+	}
+	if d.deadline.Before(before.Add(4*time.Second)) || d.deadline.After(after.Add(4*time.Second)) {
+		t.Fatalf("drain deadline is %v after the call, want 4s", d.deadline.Sub(before))
+	}
+}
