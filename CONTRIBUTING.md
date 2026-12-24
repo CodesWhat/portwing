@@ -95,6 +95,15 @@ go test -run=^$ -fuzz=^FuzzServerKeyRotation$ -fuzztime=5s ./internal/server/
 go test -run=^$ -fuzz=^FuzzEdgeKeyRotationRequest$ -fuzztime=5s ./internal/edge/
 go test -run=^$ -fuzz=^FuzzIsResourceRoute$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzDecodeContainerLogTail$ -fuzztime=5s ./internal/mcp/
+go test -run=^$ -fuzz=^FuzzProxyConnectExchange$ -fuzztime=5s ./internal/edge/
+go test -run=^$ -fuzz=^FuzzEventStreamDecode$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzRegistryServer$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzLoadOrCreateAgentID$ -fuzztime=5s ./internal/auth/
+go test -run=^$ -fuzz=^FuzzServeExportQuery$ -fuzztime=5s ./internal/audit/
+go test -run=^$ -fuzz=^FuzzValidateEnrollCode$ -fuzztime=5s ./internal/config/
+go test -run=^$ -fuzz=^FuzzParsePrivateKeyPEM$ -fuzztime=5s ./internal/auth/
+go test -run=^$ -fuzz=^FuzzParseProcStat$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzFoldStackKey$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzParseRoute$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzDecodeComposeExecPolicy$ -fuzztime=5s ./internal/sandbox/
 go test -run=^$ -fuzz=^FuzzComposeLoadRequest$ -fuzztime=5s ./internal/docker/

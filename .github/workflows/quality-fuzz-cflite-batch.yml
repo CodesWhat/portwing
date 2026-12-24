@@ -5,7 +5,7 @@ run-name: >-
     format('ClusterFuzzLite — batch, manual by {0}', github.actor)
   }}
 
-# The batch half of tier 4: 60 seconds per fuzz target a week (600s total)
+# The batch half of tier 4: 8 seconds per fuzz target a week (480s total)
 # against the whole project, writing everything it finds back to the corpus
 # branch. The pull-request half is quality-fuzz-cflite-pr.yml, which carries
 # the full rationale for the tier, for the corpus-persistence design, and for
@@ -79,10 +79,11 @@ jobs:
     # shutdown signal" once it sustains high CPU for roughly 14-19 minutes;
     # low-CPU jobs survive for hours. Measured repeatedly against this job on
     # 2026-09-03/04: a 25-minute sustained-CPU probe survived 10/10, but two
-    # runs at the old hour-long budget both died mid-run. 600s total (12s
-    # per fuzzer across the forty-eight targets) keeps the image pull, the toolchain
-    # download, forty-eight libFuzzer builds, the fuzzing itself and the corpus push
-    # comfortably under that ceiling.
+    # runs at the old hour-long budget both died mid-run. 480s total (8s
+    # per fuzzer across the fifty-seven targets) keeps the image pull, the toolchain
+    # download, fifty-seven libFuzzer builds, the fuzzing itself and the corpus push
+    # under that ceiling. It was 600s until nine more targets added about two
+    # minutes of building; the nightly lane is where targets get real time.
     timeout-minutes: 20
 
     permissions:
@@ -136,9 +137,9 @@ jobs:
         env:
           LANGUAGE: go
           GITHUB_TOKEN: ${{ github.token }}
-          # 600s total, split across the forty-eight targets by run_fuzzers.py (12s
+          # 480s total, split across the fifty-seven targets by run_fuzzers.py (8s
           # each). See the job's timeout-minutes comment above for why.
-          FUZZ_SECONDS: "600"
+          FUZZ_SECONDS: "480"
           MODE: batch
           SANITIZER: address
           GIT_STORE_REPO: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git

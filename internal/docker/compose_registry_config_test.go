@@ -516,6 +516,9 @@ func TestNormalizeRegistryServer(t *testing.T) {
 		"HTTPS://Index.Docker.IO/V1/":      "docker.io",
 		"https://registry-1.docker.io/v2/": "docker.io",
 		"ghcr.io":                          "ghcr.io",
+		"https:// ghcr.io":                 "ghcr.io",
+		"https:// ghcr.io /v2/":            "ghcr.io",
+		"https:// index.docker.io/v1/":     "docker.io",
 	} {
 		if got := normalizeRegistryServer(in); got != want {
 			t.Errorf("normalizeRegistryServer(%q) = %q, want %q", in, got, want)

@@ -62,6 +62,15 @@ fuzzers=(
 	"FuzzLabelProjectName|./internal/docker/"
 	"FuzzParseProcGroupState|./internal/docker/"
 	"FuzzDecodeContainerLogTail|./internal/mcp/"
+	"FuzzProxyConnectExchange|./internal/edge/"
+	"FuzzEventStreamDecode|./internal/docker/"
+	"FuzzRegistryServer|./internal/docker/"
+	"FuzzLoadOrCreateAgentID|./internal/auth/"
+	"FuzzServeExportQuery|./internal/audit/"
+	"FuzzValidateEnrollCode|./internal/config/"
+	"FuzzParsePrivateKeyPEM|./internal/auth/"
+	"FuzzParseProcStat|./internal/docker/"
+	"FuzzFoldStackKey|./internal/docker/"
 )
 
 # --- seed-replay tier (PW-7.37) ----------------------------------------------
@@ -527,7 +536,7 @@ monthly_merge_job="$(job_block_by_name "${monthly_workflow}" "merge-corpus")"
 [ -n "${monthly_merge_job}" ] ||
 	fail "${monthly_workflow} must have a top-level 'merge-corpus' job that merges the legs' corpora"
 
-# 46 fuzzers x 6 chunks is over the 256 jobs one matrix allows, so the legs
+# 55 fuzzers x 6 chunks is over the 256 jobs one matrix allows, so the legs
 # are two jobs. The second is a copy, held to the first below. YAML aliases
 # would avoid the copy, but Grype can't read the version of an aliased action
 # and reports old advisories against its commit hash.

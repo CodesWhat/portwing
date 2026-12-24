@@ -1,0 +1,2 @@
+go test fuzz v1
+string("cursor=bad.cursor&limit=2")
