@@ -32,7 +32,7 @@ export const metadata: Metadata = {
 
 type Badge = { href: string; src: string; alt: string };
 
-// The README's badges, live. Each link goes where the README links it.
+// Live project badges. Each link goes to the page that reports the value.
 const BADGES: Badge[] = [
   {
     href: `${GITHUB_URL}/blob/main/LICENSE`,
@@ -232,8 +232,8 @@ export default function Home() {
           id="features"
           headingId="features-h"
           eyebrow="What it does"
-          title={`${features.length} reasons your Docker hosts are safer`}
-          subtitle="Security isn't a checkbox — it's every layer. Here's what we built."
+          title="What Portwing does"
+          subtitle="Auth, socket policy, audit logging and release signing."
           split
         >
           <FeaturePalette />
@@ -245,7 +245,7 @@ export default function Home() {
           id="demo"
           headingId="demo-h"
           eyebrow="In the real CLI"
-          title="See it in action!"
+          title="Watch a signed request, then four rejected ones"
           subtitle="Recorded from the real CLI: generate a key, boot the agent, sign a request, and watch it reject four kinds of tampering in the audit log."
           strikeEyebrow
           split

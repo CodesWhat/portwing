@@ -3,7 +3,6 @@
 export type Milestone = {
   version: string;
   title: string;
-  emoji: string;
   status: "released" | "next" | "planned";
   items: string[];
 };
@@ -15,7 +14,6 @@ export const roadmap: Milestone[] = [
   {
     version: "v0.1.0",
     title: "Foundation",
-    emoji: "🛡️",
     status: "released",
     items: [
       "Standard mode: HTTP/SSE inbound server and transparent Docker Engine API proxy",
@@ -28,8 +26,7 @@ export const roadmap: Milestone[] = [
   },
   {
     version: "v0.2.0",
-    title: "Security & Observability",
-    emoji: "🔒",
+    title: "Security & observability",
     status: "released",
     items: [
       "Ed25519 per-request signatures with nonce LRU replay protection and SIGHUP key reload",
@@ -43,8 +40,7 @@ export const roadmap: Milestone[] = [
   },
   {
     version: "v0.3.0",
-    title: "Rename & Edge Fixes",
-    emoji: "🏷️",
+    title: "Rename & edge fixes",
     status: "released",
     items: [
       "Renamed from Lookout to Portwing: module path, binary, image, headers, and metrics",
@@ -57,8 +53,7 @@ export const roadmap: Milestone[] = [
   },
   {
     version: "v0.4.0",
-    title: "Quality Gates",
-    emoji: "🧪",
+    title: "Quality gates",
     status: "released",
     items: [
       "Monthly one-hour deep fuzz pass, completing the smoke, nightly, and monthly tiers",
@@ -73,7 +68,6 @@ export const roadmap: Milestone[] = [
   {
     version: "v0.5.0",
     title: "Hardening",
-    emoji: "🔐",
     status: "released",
     items: [
       "Request and application Prometheus metrics: request counts, duration, in-flight, auth failures, rate limits",
@@ -87,25 +81,23 @@ export const roadmap: Milestone[] = [
   },
   {
     version: "v0.6.0",
-    title: "Non-Root & Cross-Repo Parity",
-    emoji: "🔐",
+    title: "Non-root & cross-repo parity",
     status: "released",
     items: [
-      "Agent info surfaced in the Drydock UI — memoryGb, logLevel, and pollInterval reported on every dd:ack",
-      "Edge-mode container deletion — dd:container_delete_request/response over the WebSocket tunnel",
+      "Agent info surfaced in the Drydock UI: memoryGb, logLevel, and pollInterval reported on every dd:ack",
+      "Edge-mode container deletion: dd:container_delete_request/response over the WebSocket tunnel",
       "Container environment variables in RuntimeDetails, parsed from Docker's Config.Env",
-      "COMPATIBILITY.md — canonical cross-repo version matrix for Portwing × Drydock × sockguard",
-      "BREAKING: container image now runs as non-root (UID 65532) by default — root is an explicit opt-in",
-      "CI egress lockdown — harden-runner egress-policy: block across all jobs in every workflow",
+      "COMPATIBILITY.md: canonical cross-repo version matrix for Portwing × Drydock × sockguard",
+      "BREAKING: container image now runs as non-root (UID 65532) by default. Root is an explicit opt-in",
+      "CI egress lockdown with harden-runner egress-policy: block across all jobs in every workflow",
     ],
   },
   {
     version: "v0.7.0",
-    title: "Fail-Closed Security",
-    emoji: "🛡️",
+    title: "Fail-closed security",
     status: "released",
     items: [
-      "Standard mode fails closed without credentials — unauthenticated development requires explicit loopback and remote opt-ins",
+      "Standard mode fails closed without credentials; unauthenticated development requires explicit loopback and remote opt-ins",
       "Ed25519 HTTP signature v2 binds the escaped path and exact raw query; legacy signatures are query-free only",
       "Cold Argon2id work is capped agent-wide and per IP; raw-token verifiers retain fixed-size digests",
       "Credential files require regular-file descriptors and safe Unix permissions, checked after open",
@@ -117,20 +109,18 @@ export const roadmap: Milestone[] = [
   {
     version: "v0.8.0",
     title: "Toward v1.0",
-    emoji: "🧭",
     status: "released",
     items: [
-      "Edge mode graduated to production support — enabled by default in Drydock 1.6 and gated by a real cross-repo multi-agent load/soak",
-      "Published stability policy — semver guarantees for the HTTP API, env-var surface, MCP tools, and DrydockCompat wire contract",
-      "Package-manager distribution — apt/rpm packages via the existing GoReleaser pipeline",
+      "Edge mode graduated to production support, enabled by default in Drydock 1.6 and gated by a real cross-repo multi-agent load/soak",
+      "Published stability policy: semver guarantees for the HTTP API, env-var surface, MCP tools, and DrydockCompat wire contract",
+      "Package-manager distribution: apt/rpm packages via the existing GoReleaser pipeline",
       "Continuous edge live-tail under the dd: namespace, with cancellation, stdout/stderr framing, and bounded backpressure",
       "Mode-aware liveness/readiness, edge/backpressure metrics, stable cursor-based NDJSON audit export, and runnable observability examples",
     ],
   },
   {
     version: "v0.9.0",
-    title: "Controller-Owned Updates",
-    emoji: "🔄",
+    title: "Controller-owned updates",
     status: "released",
     items: [
       "Drydock watcher/update execution runs controller-side through Portwing's authenticated Docker proxy in Standard and Edge modes",
@@ -138,18 +128,17 @@ export const roadmap: Milestone[] = [
       "Edge sends component ownership before raw inventory; full feature compatibility requires Drydock v1.6.0-rc.11+ while DrydockCompat remains 1.4.0",
       "Edge mode shares the cursor-based NDJSON audit exporter on its explicitly private, unauthenticated operations listener",
       "Exec and Docker proxy failures preserve bounded daemon/sockguard error details through the controller path",
-      "Tagged Portwing × Drydock × Sockguard acceptance matrix passed in standard and edge modes — completed 2026-08-29",
-      "Controller-backed enrollment, overlapping-key rotation, revocation, and clock-skew recovery exercised against a real Drydock controller — completed 2026-08-29",
+      "Tagged Portwing × Drydock × Sockguard acceptance matrix passed in standard and edge modes, completed 2026-08-29",
+      "Controller-backed enrollment, overlapping-key rotation, revocation, and clock-skew recovery exercised against a real Drydock controller, completed 2026-08-29",
     ],
   },
   {
     version: "v1.0",
-    title: "Stable Release",
-    emoji: "🚀",
+    title: "Stable release",
     status: "released",
     items: [
       "Stable HTTP API and environment-variable surface under semantic-versioning guarantees",
-      "Stable agent ↔ controller wire protocol — no breaking changes without a major bump",
+      "Stable agent ↔ controller wire protocol: no breaking changes without a major bump",
       "Threat model review; the HIGH+ CVE gate is already enforced on every release image, and v1.0 keeps it",
       "Competitive review refreshed against primary sources",
       "Final v0.9 docs archived from the release tag with byte-for-byte provenance checks",
@@ -158,8 +147,7 @@ export const roadmap: Milestone[] = [
   },
   {
     version: "v1.1",
-    title: "Audience-Bound Signatures",
-    emoji: "🔏",
+    title: "Audience-bound signatures",
     status: "released",
     items: [
       "Ed25519 request signature version 3 binds each signature to one agent, so a captured request can't be replayed against another agent that trusts the same key (needs Drydock 1.9 or later)",
@@ -169,8 +157,7 @@ export const roadmap: Milestone[] = [
   },
   {
     version: "v1.2",
-    title: "Enrollment TLS and Container Runtime",
-    emoji: "🔐",
+    title: "Enrollment TLS and container runtime",
     status: "released",
     items: [
       "Enrollment requires native TLS or HTTPS reported by a trusted proxy unless ALLOW_INSECURE_ENROLLMENT=true opts in for trusted local testing",
@@ -180,8 +167,7 @@ export const roadmap: Milestone[] = [
   },
   {
     version: "v1.3",
-    title: "Native Client Certificates",
-    emoji: "📜",
+    title: "Native client certificates",
     status: "released",
     items: [
       "Opt-in native Standard HTTPS client certificates through TLS_CLIENT_CA, on top of existing request authentication",
@@ -191,8 +177,7 @@ export const roadmap: Milestone[] = [
   },
   {
     version: "v1.4",
-    title: "Container Lifecycle Events",
-    emoji: "📡",
+    title: "Container lifecycle events",
     status: "released",
     items: [
       "Container die, oom, stop, start and restart events forwarded to Drydock as dd:container_event for state alerts, in Standard and Edge mode",
@@ -202,8 +187,7 @@ export const roadmap: Milestone[] = [
   },
   {
     version: "v1.5",
-    title: "Correctness, Robustness and Gates",
-    emoji: "🧰",
+    title: "Correctness, robustness and gates",
     status: "released",
     items: [
       "Valid requests no longer get sporadic 429s, and signed Compose bodies can carry the documented 32 MiB",
@@ -214,8 +198,7 @@ export const roadmap: Milestone[] = [
   },
   {
     version: "v1.6",
-    title: "Timeouts, Cancel and Enrollment",
-    emoji: "⏱️",
+    title: "Timeouts, cancel and enrollment",
     status: "released",
     items: [
       "dd:request-timeout: a controller can send a per-request deadline hint so long stop, wait, images/load and prune calls no longer die at REQUEST_TIMEOUT",
@@ -227,8 +210,7 @@ export const roadmap: Milestone[] = [
   },
   {
     version: "v1.7",
-    title: "Audit Hardening and Verified Releases",
-    emoji: "🛡️",
+    title: "Audit hardening and verified releases",
     status: "released",
     items: [
       "The 2026-11-29 audit in two waves: a replay floor that survives restarts, a bounded audit ring, a shared pre-auth upload pool and per-source limits on bearer guesses",
@@ -239,8 +221,7 @@ export const roadmap: Milestone[] = [
   },
   {
     version: "v1.8",
-    title: "Compose Env and Secret File Checks",
-    emoji: "🔐",
+    title: "Compose env and secret file checks",
     status: "released",
     items: [
       "clearEnvFile on compose deploys removes a stale .env.drydock and skips --env-file for that run",
@@ -250,8 +231,7 @@ export const roadmap: Milestone[] = [
   },
   {
     version: "v1.9",
-    title: "Access Control and Observability",
-    emoji: "🛂",
+    title: "Access control and observability",
     status: "released",
     items: [
       "SIGHUP reloads TLS_CERT, TLS_KEY and TLS_CLIENT_CA in Standard mode, so certificate renewals need no restart",
@@ -265,8 +245,7 @@ export const roadmap: Milestone[] = [
   },
   {
     version: "Post-v1",
-    title: "Demand-Driven",
-    emoji: "🧭",
+    title: "Demand-driven",
     status: "planned",
     items: [
       "Controller-owned upgrade and rollback waves",

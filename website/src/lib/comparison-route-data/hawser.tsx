@@ -20,11 +20,11 @@ Documented read-only MCP endpoint|Not documented|Yes|self
 License|MIT|MIT|tie
 `,
   highlightsTable: `
-network|The Closest Scope Match|Hawser and Portwing are both small Go agents, transparent Docker proxies, Compose runners, metrics collectors, and outbound WebSocket clients. Neither product should pretend the topology itself is unique.
-keyround|Signed Edge Authentication|Hawser authenticates with a shared token over WSS. Portwing signs the edge hello with an Ed25519 private key and signs individual standard-mode requests with timestamp bounds and nonce replay checks.
-shieldcheck|Default-Deny Socket Boundary|Hawser's documented deployment mounts the Docker socket directly. Portwing's production path uses a separate Sockguard process with method-and-path allowlist rules. Hawser also starts an unauthenticated health-only listener, defaulting to 0.0.0.0:2376; BIND_ADDRESS=127.0.0.1 restricts it to loopback. That container listener is not necessarily published on the host, and management still connects outbound. Portwing's edge health listener defaults to loopback and requires an explicit opt-out for a non-loopback bind.
-activity|Structured Agent Audit|Hawser can log Docker requests at debug level. Portwing emits stable structured events for API access, auth failures, enrollment, Compose, and exec, with cursor-based NDJSON export.
-gauge|Different Metrics Surfaces|Hawser sends host metrics to Dockhand in edge mode. Portwing supports controller metrics and a Prometheus endpoint that can be scraped independently.
+network|The closest scope match|Hawser and Portwing are both small Go agents, transparent Docker proxies, Compose runners, metrics collectors, and outbound WebSocket clients. Neither product should pretend the topology itself is unique.
+keyround|Signed edge authentication|Hawser authenticates with a shared token over WSS. Portwing signs the edge hello with an Ed25519 private key and signs individual standard-mode requests with timestamp bounds and nonce replay checks.
+shieldcheck|Default-deny socket boundary|Hawser's documented deployment mounts the Docker socket directly. Portwing's production path uses a separate Sockguard process with method-and-path allowlist rules. Hawser also starts an unauthenticated health-only listener, defaulting to 0.0.0.0:2376; BIND_ADDRESS=127.0.0.1 restricts it to loopback. That container listener is not necessarily published on the host, and management still connects outbound. Portwing's edge health listener defaults to loopback and requires an explicit opt-out for a non-loopback bind.
+activity|Structured agent audit|Hawser can log Docker requests at debug level. Portwing emits stable structured events for API access, auth failures, enrollment, Compose, and exec, with cursor-based NDJSON export.
+gauge|Different metrics surfaces|Hawser sends host metrics to Dockhand in edge mode. Portwing supports controller metrics and a Prometheus endpoint that can be scraped independently.
 bot|Read-Only MCP|Portwing exposes list_containers, inspect_container, container_logs, host_metrics, and container_stats. Hawser does not document an MCP endpoint.
 `,
   highlightIconMap: {
@@ -35,7 +35,7 @@ bot|Read-Only MCP|Portwing exposes list_containers, inspect_container, container
     gauge: "chart-bar",
     bot: "cpu",
   },
-  metadataTitle: "Hawser vs Portwing — Remote Docker Agent Comparison",
+  metadataTitle: "Hawser vs Portwing: remote Docker agent comparison",
   metadataDescription: `Compare Hawser v0.2.54 and Portwing v${SITE_CONFIG.version}. Both are lightweight Go Docker proxies with standard and edge modes; compare auth, socket policy, auditing, metrics, and release evidence.`,
   metadataKeywords: [
     "hawser vs portwing",
@@ -66,6 +66,6 @@ bot|Read-Only MCP|Portwing exposes list_containers, inspect_container, container
   migrationTitle: "Coming from Hawser?",
   migrationDescription:
     "The agent capabilities map closely, but the wire controllers do not. Move the environment to Drydock, deploy Portwing with Ed25519 keys, choose the smallest Sockguard preset that covers the Dockhand workflows you used, and test Compose paths and streaming behavior against tagged artifacts.",
-  jsonLdName: "Hawser vs Portwing — Remote Docker Agent Comparison",
+  jsonLdName: "Hawser vs Portwing: remote Docker agent comparison",
   jsonLdDescription: `Evidence-backed comparison of Hawser v0.2.54 and Portwing v${SITE_CONFIG.version} for remote Docker access.`,
 } satisfies ComparisonRouteRawConfig;

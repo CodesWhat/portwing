@@ -273,6 +273,7 @@ html[data-mode="dark"] .lt,html[data-mode="light"] .dk{display:none}
 .faq details[open] .pm{transform:rotate(45deg)}
 .faq .a{padding:0 18px 18px;color:var(--tx-sec);font-size:13px;line-height:1.75;max-width:68em}
 .faq .a p{margin:0}
+.faq .a p+p{margin-top:10px}
 
 /* footer */
 footer{margin-top:84px;border-top:1px solid var(--dd-border-strong);background:var(--dd-bg-sidebar)}

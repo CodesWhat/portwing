@@ -19,11 +19,11 @@ Documented read-only MCP endpoint|Not documented|Yes|self
 License|BSD-3-Clause|MIT|tie
 `,
   highlightsTable: `
-keyround|Different Authentication Options|Arcane offers opt-in agent mTLS where new CAs and agent keys use ML-DSA-87. Agents under an existing P-384 CA keep classical certificates until renewal, and the agent key from enrollment remains part of the flow. This does not establish post-quantum key exchange. Portwing uses classical Ed25519 for request-bound HTTP signatures and its signed edge hello; standard mode can also use configured shared-secret authentication.
-shieldcheck|Compare the Actual Socket Policy|Arcane recommends a wollomatic method/path allowlist for its manager, including builds and Swarm. Its remote-agent examples mount the raw socket. Portwing recommends Sockguard presets scoped to the agent's needs, with builds denied by default and explicit opt-in build presets.
-network|Transparent Docker Compatibility|Portwing preserves Docker Engine request and response formats for compatible clients. Arcane exposes its own controller API and UI workflows.
-activity|Mediation-Point Audit|Portwing records API, authentication, enrollment, Compose, and exec activity at the host agent and supports cursor-based export. Arcane persists agent and controller events and can export logs and traces through OTLP.
-packagecheck|Both Publish Verifiable Artifacts|On v2.16.1, Arcane image signatures and signed checksums verified successfully (v3.x was not re-verified); its images also carry SPDX SBOMs and BuildKit/GitHub provenance statements. Portwing publishes Cosign signatures, CycloneDX SBOMs, and SLSA Build L2 provenance. SBOM format is a difference, not evidence that Arcane lacks provenance.
+keyround|Different authentication options|Arcane offers opt-in agent mTLS where new CAs and agent keys use ML-DSA-87. Agents under an existing P-384 CA keep classical certificates until renewal, and the agent key from enrollment remains part of the flow. This does not establish post-quantum key exchange. Portwing uses classical Ed25519 for request-bound HTTP signatures and its signed edge hello; standard mode can also use configured shared-secret authentication.
+shieldcheck|Compare the actual socket policy|Arcane recommends a wollomatic method/path allowlist for its manager, including builds and Swarm. Its remote-agent examples mount the raw socket. Portwing recommends Sockguard presets scoped to the agent's needs, with builds denied by default and explicit opt-in build presets.
+network|Transparent Docker compatibility|Portwing preserves Docker Engine request and response formats for compatible clients. Arcane exposes its own controller API and UI workflows.
+activity|Mediation-point audit|Portwing records API, authentication, enrollment, Compose, and exec activity at the host agent and supports cursor-based export. Arcane persists agent and controller events and can export logs and traces through OTLP.
+packagecheck|Both publish verifiable artifacts|On v2.16.1, Arcane image signatures and signed checksums verified successfully (v3.x was not re-verified); its images also carry SPDX SBOMs and BuildKit/GitHub provenance statements. Portwing publishes Cosign signatures, CycloneDX SBOMs, and SLSA Build L2 provenance. SBOM format is a difference, not evidence that Arcane lacks provenance.
 bot|Read-Only MCP|Portwing exposes five read-only host and container inspection tools over MCP. Arcane does not document an MCP endpoint in the reviewed material.
 `,
   highlightIconMap: {
@@ -34,7 +34,7 @@ bot|Read-Only MCP|Portwing exposes five read-only host and container inspection 
     packagecheck: "package",
     bot: "cpu",
   },
-  metadataTitle: "Arcane Agent vs Portwing — Remote Docker Agent Comparison",
+  metadataTitle: "Arcane Agent vs Portwing: remote Docker agent comparison",
   metadataDescription: `Compare Arcane Agent v3.2.1 and Portwing v${SITE_CONFIG.version} across edge transport, ML-DSA-87 mTLS and Ed25519 auth, Docker API compatibility, socket policy, auditing, and fleet scope.`,
   metadataKeywords: [
     "arcane agent vs portwing",
@@ -66,6 +66,6 @@ bot|Read-Only MCP|Portwing exposes five read-only host and container inspection 
   migrationTitle: "Evaluating Arcane Agent?",
   migrationDescription:
     "Choose the controller first. Arcane Agent belongs to Arcane's integrated UI and fleet model; Portwing belongs to Drydock and can also expose a generic REST or transparent Docker API. If moving to Portwing, use the matching Sockguard preset and Ed25519 keys, then validate every required Arcane workflow against Drydock rather than assuming controller-level parity.",
-  jsonLdName: "Arcane Agent vs Portwing — Remote Docker Agent Comparison",
+  jsonLdName: "Arcane Agent vs Portwing: remote Docker agent comparison",
   jsonLdDescription: `Evidence-backed comparison of Arcane Agent v3.2.1 and Portwing v${SITE_CONFIG.version} for remote Docker access.`,
 } satisfies ComparisonRouteRawConfig;

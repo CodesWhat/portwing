@@ -95,7 +95,7 @@ test("the native installation guide renders the verification instructions", asyn
   const response = await page.goto("/docs/installation");
   expect(response?.status()).toBe(200);
   await expect(
-    page.getByRole("heading", { name: "Native Installation", exact: true }),
+    page.getByRole("heading", { name: "Native installation", exact: true }),
   ).toBeVisible();
   await expect(page.getByRole("heading", { name: "Verify before installing" })).toBeVisible();
 });
@@ -103,7 +103,7 @@ test("the native installation guide renders the verification instructions", asyn
 test("current docs keep their canonical URL and sidebar links", async ({ page }) => {
   const response = await page.goto("/docs/getting-started");
   expect(response?.status()).toBe(200);
-  await expect(page).toHaveTitle(/Getting Started/);
+  await expect(page).toHaveTitle(/Getting started/);
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
     "href",
     /\/docs\/getting-started$/,
