@@ -21,6 +21,8 @@ test("both products in a comparison fit on a phone", async ({ page }) => {
   await page.goto("/compare/komodo");
   const table = page.getByRole("table");
   await expect(table.getByRole("columnheader", { name: "Portwing" })).toBeVisible();
+  // All three headers stay in the accessibility tree, or each value is read under the wrong product.
+  await expect(table.getByRole("columnheader")).toHaveText(["Feature", "Komodo", "Portwing"]);
   const hidden = await table.evaluate((element) => {
     const box = element.parentElement as HTMLElement;
     return box.scrollWidth - box.clientWidth;

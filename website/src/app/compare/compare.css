@@ -67,7 +67,9 @@ section.cs .sec-h{margin-bottom:28px}
   table.cmp.vs.mxt{display:block;min-width:0}
   .cmp.vs thead,.cmp.vs tbody{display:block}
   .cmp.vs tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
-  .cmp.vs thead th:first-child{display:none}
+  /* Hidden by eye only: without it a screen reader puts each value under the wrong product. */
+  .cmp.vs thead tr{position:relative}
+  .cmp.vs thead th:first-child{position:absolute;width:1px;height:1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%)}
   .cmp.vs thead th{white-space:normal}
   table.cmp.vs.mxt tbody th:first-child{position:static;grid-column:1/-1;box-shadow:none;border-bottom:0;padding-bottom:0}
   .cmp.vs td{overflow-wrap:anywhere}
