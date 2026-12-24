@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -99,6 +101,11 @@ func BenchmarkContainerEventDelivered(b *testing.B) {
 // BenchmarkSSEBroadcastContainerEvent measures fanning one event out to ten
 // connected SSE clients whose buffers a drain goroutine keeps empty.
 func BenchmarkSSEBroadcastContainerEvent(b *testing.B) {
+	// A slow drain logs "buffer full" into the middle of the result line. The
+	// records are still formatted, so their cost stays in the measurement.
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	b.Cleanup(func() { slog.SetDefault(prev) })
 	br := NewSSEBroadcaster(fakeContainerProvider{}, "v-test", AgentInfo{})
 	stop := make(chan struct{})
 	b.Cleanup(func() { close(stop) })

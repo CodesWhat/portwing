@@ -14,6 +14,7 @@ import (
 // non-stream Docker GET whose body is a few KB, the path that read the first
 // chunk and copied the rest through per-request buffers.
 func BenchmarkProxyNonStream(b *testing.B) {
+	silenceSlog(b)
 	body := strings.Repeat(`{"Id":"0123456789ab","Names":["/web"],"State":"running"},`, 80)
 	s, _ := newStreamRouteServer(b, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
