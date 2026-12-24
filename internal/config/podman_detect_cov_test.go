@@ -5,7 +5,11 @@ package config
 import (
 	"bytes"
 	"log/slog"
-	"strings"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -20,38 +24,61 @@ func captureDetectLog(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-// With no Docker socket present and a trusted rootless Podman socket that
-// accepts a connection, detection picks the Podman socket and says why.
-func TestDetectDockerSocketFallsBackToATrustedPodmanSocket(t *testing.T) {
-	const podman = "/run/user/1/podman/podman.sock"
-	logs := captureDetectLog(t)
-	exists := func(p string) bool { return p == podman }
-	dial := func(p string) bool { return p == podman }
-
-	got := detectDockerSocketWith(t.TempDir(), "", 1, rootlessFake(1), exists, dial)
-	if got != podman {
-		t.Fatalf("detectDockerSocketWith = %q, want %q", got, podman)
+// The rootless socket under the given XDG_RUNTIME_DIR is listed.
+func TestTrustedPodmanSocketsUsesTheGivenRuntimeDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Podman socket detection is unix-only")
 	}
-	if !strings.Contains(logs.String(), "using the first Podman socket that did") {
-		t.Fatalf("log = %q, want the Podman fallback named", logs.String())
+	const sock = "/srv/xdg/podman/podman.sock"
+	lstat := func(p string) (fileOwnership, bool) {
+		if p == sock {
+			return fileOwnership{IsSocket: true, UID: 1}, true
+		}
+		return fileOwnership{IsDir: true, UID: 1}, p != rootfulPodmanSocket
+	}
+	if got := trustedPodmanSockets("/srv/xdg", 1, lstat); !slices.Equal(got, []string{sock}) {
+		t.Fatalf("trustedPodmanSockets = %v, want [%s]", got, sock)
 	}
 }
 
-// A Podman socket the process doesn't trust is never picked, and a lone
-// existing Docker path that refuses connections still wins by existence.
-func TestDetectDockerSocketIgnoresAnUntrustedPodmanSocket(t *testing.T) {
-	const podman = "/run/user/1/podman/podman.sock"
-	logs := captureDetectLog(t)
-	exists := func(p string) bool { return p == podman }
-	dial := func(string) bool { return true }
-
-	// Owned by another user: not trusted, so the candidate list stays empty and
-	// nothing is probed.
-	got := detectDockerSocketWith(t.TempDir(), "", 1, rootlessFake(2), exists, dial)
-	if got == podman {
-		t.Fatalf("detectDockerSocketWith picked the untrusted Podman socket %q", got)
+// A Podman socket the process doesn't trust is never listed.
+func TestTrustedPodmanSocketsDropsAnUntrustedSocket(t *testing.T) {
+	if got := trustedPodmanSockets("", 1, rootlessFake(2)); len(got) != 0 {
+		t.Fatalf("trustedPodmanSockets = %v, want none", got)
 	}
-	if strings.Contains(logs.String(), "Podman socket") {
-		t.Fatalf("log = %q, want no Podman fallback line", logs.String())
+}
+
+// The real environment, uid and filesystem reach the trust check.
+func TestHostPodmanSockets(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Podman socket detection is unix-only")
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root ignores XDG_RUNTIME_DIR")
+	}
+	// Short and symlink-free: unix socket paths are limited to 104 bytes on
+	// macOS, and a symlinked ancestor isn't trusted.
+	tmp, err := os.MkdirTemp("", "lk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+	dir, err := filepath.EvalSymlinks(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "podman"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(dir, "podman", "podman.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+
+	if got := hostPodmanSockets(); !slices.Contains(got, sock) {
+		t.Fatalf("hostPodmanSockets = %v, want %s listed", got, sock)
 	}
 }

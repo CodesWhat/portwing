@@ -4,6 +4,7 @@ package config
 
 import (
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -104,6 +105,10 @@ func TestTrustedPodmanSocket(t *testing.T) {
 		{"rootless podman dir shared-writable", rootless, 1000, with(podDir, dir(1000, true)), false},
 		{"rootless runtime dir is symlink", rootless, 1000, with(runDir, fileOwnership{IsSymlink: true, IsDir: true, UID: 1000}), false},
 		{"rootless runtime dir missing", rootless, 1000, without(runDir), false},
+		{"rootless runtime dir sticky shared-writable", rootless, 1000, with(runDir, fileOwnership{IsDir: true, UID: 1000, WritableByOthers: true, Sticky: true}), false},
+		{"rootless podman dir sticky shared-writable", rootless, 1000, with(podDir, fileOwnership{IsDir: true, UID: 1000, WritableByOthers: true, Sticky: true}), false},
+		{"rootless runtime dir owned by root", rootless, 1000, with(runDir, rootDir()), false},
+		{"rootless podman dir owned by root", rootless, 1000, with(podDir, rootDir()), false},
 		{"rootless as root", rootless, 0, good, false},
 		{"shared writable non-sticky ancestor", rootless, 1000, with("/run", fileOwnership{IsDir: true, UID: 0, WritableByOthers: true}), false},
 		{"shared writable sticky ancestor", rootless, 1000, with("/run/user", fileOwnership{IsDir: true, UID: 0, WritableByOthers: true, Sticky: true}), true},
@@ -131,49 +136,57 @@ func TestTrustedPodmanSocket(t *testing.T) {
 	}
 }
 
-func TestPickDockerSocket(t *testing.T) {
+func TestDetectDockerSocketWith(t *testing.T) {
 	const (
 		dockerSock    = "/var/run/docker.sock"
+		dockerRun     = "/run/docker.sock"
+		homeSock      = "/home/u/.docker/run/docker.sock"
 		podmanRootful = "/run/podman/podman.sock"
 		podmanXDG     = "/run/user/1000/podman/podman.sock"
 	)
-	docker := dockerSocketCandidates("")
-	podman := podmanSocketCandidates("/run/user/1000", 1000)
+	both := []string{podmanRootful, podmanXDG}
 
 	tests := []struct {
-		name       string
-		present    []string
-		connects   []string
-		want       string
-		wantPodman bool
+		name     string
+		present  []string
+		podman   []string
+		connects []string
+		want     string
+		dialled  []string
+		log      string
 	}{
-		{"docker only", []string{dockerSock}, []string{dockerSock}, dockerSock, false},
-		{"podman rootful only", []string{podmanRootful}, []string{podmanRootful}, podmanRootful, true},
-		{"podman rootless only", []string{podmanXDG}, []string{podmanXDG}, podmanXDG, true},
-		{"both working keeps docker", []string{dockerSock, podmanRootful, podmanXDG}, []string{dockerSock, podmanRootful, podmanXDG}, dockerSock, false},
-		{"unusable docker, working podman", []string{dockerSock, podmanRootful}, []string{podmanRootful}, podmanRootful, true},
-		{"none connect keeps first existing docker", []string{dockerSock, podmanRootful}, nil, dockerSock, false},
-		{"none connect, only podman exists", []string{podmanXDG}, nil, podmanXDG, true},
-		{"neither exists falls back to docker default", nil, nil, dockerSock, false},
+		{"refusing docker beats working podman", []string{dockerSock}, both, both, dockerSock, nil, ""},
+		{"refusing system docker beats accepting home docker", []string{dockerSock, homeSock}, both, []string{homeSock, podmanRootful}, dockerSock, nil, ""},
+		{"first existing docker in order", []string{homeSock, dockerRun}, nil, []string{dockerRun}, homeSock, nil, ""},
+		{"first podman that connects", nil, both, both, podmanRootful, []string{podmanRootful}, "using a Podman socket"},
+		{"connecting podman preferred", nil, both, []string{podmanXDG}, podmanXDG, both, "using a Podman socket"},
+		{"first podman when none connects", nil, both, nil, podmanRootful, both, "no Podman socket accepted a connection"},
+		{"default", nil, nil, nil, dockerSock, nil, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			set := func(l []string) map[string]bool {
-				m := map[string]bool{}
-				for _, p := range l {
-					m[p] = true
+			logs := captureDetectLog(t)
+			var dialled []string
+			got := detectDockerSocketWith("/home/u", tt.podman,
+				func(p string) bool { return slices.Contains(tt.present, p) },
+				func(p string) bool {
+					dialled = append(dialled, p)
+					return slices.Contains(tt.connects, p)
+				})
+			if got != tt.want {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+			if !slices.Equal(dialled, tt.dialled) {
+				t.Fatalf("dialled %v, want %v", dialled, tt.dialled)
+			}
+			if tt.log == "" {
+				if logs.Len() != 0 {
+					t.Fatalf("log = %q, want none", logs.String())
 				}
-				return m
+				return
 			}
-			present, connects := set(tt.present), set(tt.connects)
-			got, isPodman, probed := pickDockerSocket(docker, podman,
-				func(p string) bool { return present[p] },
-				func(p string) bool { return connects[p] })
-			if got != tt.want || isPodman != tt.wantPodman {
-				t.Fatalf("got (%q, %v), want (%q, %v)", got, isPodman, tt.want, tt.wantPodman)
-			}
-			if wantProbed := connects[got]; probed != wantProbed {
-				t.Fatalf("probed = %v, want %v", probed, wantProbed)
+			if !strings.Contains(logs.String(), tt.log) || !strings.Contains(logs.String(), "socket="+got) {
+				t.Fatalf("log = %q, want %q naming %q", logs.String(), tt.log, got)
 			}
 		})
 	}

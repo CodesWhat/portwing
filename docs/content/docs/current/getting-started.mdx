@@ -147,7 +147,7 @@ If you manage Docker Compose stacks through Portwing, the bundled `sockguard.yam
 
 ## Standard mode (no sockguard)
 
-If you want a simpler setup — Drydock or another client connects inbound to port 3000 and Portwing talks to the raw Docker socket directly — use the standard compose file. It keeps all the runtime hardening but drops the sockguard layer. The steps below assume Docker. On a Podman host, see [Configuration > Podman](/configuration#podman) for the socket to mount; running Portwing in a container there is untested.
+If you want a simpler setup — Drydock or another client connects inbound to port 3000 and Portwing talks to the raw Docker socket directly — use the standard compose file. It keeps all the runtime hardening but drops the sockguard layer. The steps below assume Docker. On a Podman host (set `DOCKER_SOCKET` if it runs Docker too), see [Configuration > Podman](/configuration#podman) for the socket to mount; running Portwing in a container there is untested.
 
 ```bash
 mkdir -m 0700 portwing-creds && cd portwing-creds &&

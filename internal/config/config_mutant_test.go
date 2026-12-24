@@ -187,17 +187,15 @@ func TestDetectDockerSocketReturnsTheFirstCandidateThatExists(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	// Only files under the temp HOME exist, and nothing accepts a connection or
-	// is a trusted Podman socket, so the host's real sockets can't change the
-	// outcome and the first existing candidate wins.
+	// Only files under the temp HOME exist and there's no Podman socket, so the
+	// host's real sockets can't change the outcome.
 	exists := func(p string) bool {
 		_, err := os.Stat(p)
 		return err == nil && strings.HasPrefix(p, home)
 	}
 	noDial := func(string) bool { return false }
-	noLstat := func(string) (fileOwnership, bool) { return fileOwnership{}, false }
 
-	if got := detectDockerSocketWith(home, "", 1000, noLstat, exists, noDial); got != desktopSocket {
+	if got := detectDockerSocketWith(home, nil, exists, noDial); got != desktopSocket {
 		t.Fatalf("detectDockerSocketWith() = %q, want %q", got, desktopSocket)
 	}
 }

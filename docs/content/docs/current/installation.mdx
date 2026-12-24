@@ -237,7 +237,10 @@ Podman host, copy `/usr/lib/systemd/system/portwing.service` to
 `/etc/systemd/system/` and replace `docker.service` with `podman.socket`. For a
 rootless socket, also set `User=` to the user that owns it and
 `ProtectHome=read-only`; that user needs to be able to read your credential
-files and write `/data/stacks`. These edits haven't been tested on a Podman
+files and write `/data/stacks`. Without `loginctl enable-linger <user>`, the
+user socket normally only exists while that user is logged in. If the host also
+has Docker, set `DOCKER_SOCKET`, because Portwing only looks for Podman when
+none of the Docker socket paths exist. These edits haven't been tested on a Podman
 host. See [Configuration > Podman](/configuration#podman).
 
 ### Compose on native installs

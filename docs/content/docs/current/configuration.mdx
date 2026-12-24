@@ -215,7 +215,7 @@ unauthenticated listener on a non-loopback address.
 
 | Variable | Default | Description |
 |---|---|---|
-| `DOCKER_SOCKET` | Auto-detect | Path to the Docker or Podman Unix socket, without a `unix://` prefix. A relative path is taken from the agent's working directory. When unset, Portwing checks `/var/run/docker.sock`, `~/.docker/run/docker.sock`, `~/.orbstack/run/docker.sock`, and `/run/docker.sock` in that order, then the Podman sockets (see [Podman](#podman)), and takes the first that accepts a connection. If none does, it takes the first of those that exists, or `/var/run/docker.sock` if none do. |
+| `DOCKER_SOCKET` | Auto-detect | Path to the Docker or Podman Unix socket, without a `unix://` prefix. A relative path is taken from the agent's working directory. When unset, Portwing takes the first of `/var/run/docker.sock`, `~/.docker/run/docker.sock`, `~/.orbstack/run/docker.sock`, and `/run/docker.sock` that exists. Only if none exists does it look for a Podman socket (see [Podman](#podman)), and `/var/run/docker.sock` is the last resort. |
 | `STACKS_DIR` | `/data/stacks` | Directory where Compose stack files are stored and managed. |
 
 Compose stack paths use rooted filesystem access. Relative symlinks that remain
@@ -231,9 +231,14 @@ Portwing talks to the Docker daemon over the Unix socket only — there is no `D
 ### Podman
 
 Portwing uses the Docker-compatible API, which Podman serves. With
-`DOCKER_SOCKET` unset, Portwing takes the first socket that accepts a
-connection: the Docker paths first, then the Podman paths below, so a host
-running both keeps using Docker.
+`DOCKER_SOCKET` unset, Portwing considers Podman only when none of the Docker
+paths exist. An existing Docker path wins even if nothing is answering on it.
+Among the Podman paths below, it takes the first that accepts a connection, or
+the first one that passes the ownership check if none does.
+
+If a host runs both engines, set `DOCKER_SOCKET`. Detection runs once at
+startup, so a Docker socket that hasn't been created yet when the agent starts
+doesn't count.
 
 A root agent only considers the rootful path. Any other user considers all
 three:
@@ -260,8 +265,9 @@ Podman doesn't create the socket by default. Rootful hosts need
 readable by root only, so an agent running as another user can't reach the
 rootful socket unless you grant it access. Rootless hosts need the user socket,
 `systemctl --user enable --now podman.socket`, and Portwing has to run as that
-same user. Without systemd you can run `podman system service --time=0`
-instead. For the packaged systemd unit, see
+same user. Without `loginctl enable-linger <user>`, the user socket normally
+only exists while that user is logged in. Without systemd you can run
+`podman system service --time=0` instead. For the packaged systemd unit, see
 [Installation](/installation).
 
 The compose examples are written for Docker, and running Portwing itself in a

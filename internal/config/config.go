@@ -719,7 +719,7 @@ func safeAncestors(path string, uid int, lstat func(string) (fileOwnership, bool
 	}
 }
 
-// dockerDialTimeout bounds the connect probe used to pick among detected sockets.
+// dockerDialTimeout bounds the connect probe used to pick among Podman sockets.
 func dockerDialTimeout() time.Duration { return 250 * time.Millisecond }
 
 func dialUnixSocket(path string) bool {
@@ -732,71 +732,59 @@ func dialUnixSocket(path string) bool {
 	return true
 }
 
-// pickDockerSocket returns the first existing candidate that accepts a
-// connection, Docker candidates before Podman ones so a host running both keeps
-// Docker. When none connect it returns the first existing candidate so the
-// startup error still names a path, and with none existing the default Docker
-// path. isPodman reports whether the result came from the Podman list and
-// probed whether it accepted a connection.
-func pickDockerSocket(docker, podman []string, exists, dial func(string) bool) (path string, isPodman, probed bool) {
-	var firstExisting string
-	var firstIsPodman bool
-	try := func(list []string, podmanList bool) (string, bool) {
-		for _, p := range list {
-			if !exists(p) {
-				continue
-			}
-			if firstExisting == "" {
-				firstExisting, firstIsPodman = p, podmanList
-			}
-			if dial(p) {
-				return p, true
-			}
-		}
-		return "", false
-	}
-	if p, ok := try(docker, false); ok {
-		return p, false, true
-	}
-	if p, ok := try(podman, true); ok {
-		return p, true, true
-	}
-	if firstExisting != "" {
-		return firstExisting, firstIsPodman, false
-	}
-	return "/var/run/docker.sock", false, false
-}
-
 func pathExists(path string) bool {
 	// #nosec G703 -- candidates are fixed well-known Docker and Podman socket paths plus HOME and XDG_RUNTIME_DIR-derived local paths.
 	_, err := os.Stat(path)
 	return err == nil
 }
 
+// trustedPodmanSockets returns the Podman candidates that pass
+// trustedPodmanSocket, in candidate order.
+func trustedPodmanSockets(xdgRuntimeDir string, uid int, lstat func(string) (fileOwnership, bool)) []string {
+	var trusted []string
+	for _, p := range podmanSocketCandidates(xdgRuntimeDir, uid) {
+		if trustedPodmanSocket(p, uid, lstat) {
+			trusted = append(trusted, p)
+		}
+	}
+	return trusted
+}
+
+// hostPodmanSockets is trustedPodmanSockets for this process and filesystem.
+func hostPodmanSockets() []string {
+	return trustedPodmanSockets(os.Getenv("XDG_RUNTIME_DIR"), os.Getuid(), lstatOwnership)
+}
+
 func detectDockerSocket() string {
-	return detectDockerSocketWith(
-		os.Getenv("HOME"), os.Getenv("XDG_RUNTIME_DIR"), os.Getuid(),
-		lstatOwnership, pathExists, dialUnixSocket,
-	)
+	return detectDockerSocketWith(os.Getenv("HOME"), hostPodmanSockets(), pathExists, dialUnixSocket)
 }
 
 // detectDockerSocketWith is detectDockerSocket with the host seams injected.
-func detectDockerSocketWith(home, xdgRuntimeDir string, uid int, lstat func(string) (fileOwnership, bool), exists, dial func(string) bool) string {
-	var podman []string
-	for _, p := range podmanSocketCandidates(xdgRuntimeDir, uid) {
-		if trustedPodmanSocket(p, uid, lstat) {
-			podman = append(podman, p)
+// podman holds the trusted Podman sockets.
+//
+// The first Docker candidate that exists wins without a connect probe. A Docker
+// that isn't accepting yet must fail the startup so the supervisor restarts the
+// agent, not leave it on another engine for its whole lifetime, and a refusing
+// system socket must not move a root agent on to a HOME-derived one. Podman is
+// considered only when no Docker candidate exists: the first socket that accepts
+// a connection, else the first one, so the startup error names a path.
+func detectDockerSocketWith(home string, podman []string, exists, dial func(string) bool) string {
+	for _, p := range dockerSocketCandidates(home) {
+		if exists(p) {
+			return p
 		}
 	}
-
-	path, isPodman, probed := pickDockerSocket(dockerSocketCandidates(home), podman, exists, dial)
-	switch {
-	case probed && isPodman:
-		slog.Info("no Docker socket accepted a connection, using the first Podman socket that did", "socket", path)
-	case !probed && exists(path):
-		slog.Info("no socket accepted a connection, using the first existing path", "socket", path)
+	for _, p := range podman {
+		if dial(p) {
+			slog.Info("no Docker socket found, using a Podman socket", "socket", p)
+			return p
+		}
 	}
-	return path
+	if len(podman) > 0 {
+		slog.Info("no Docker socket found and no Podman socket accepted a connection, using the first one", "socket", podman[0])
+		return podman[0]
+	}
+	return "/var/run/docker.sock"
 }
 
 func getEnv(key, fallback string) string {
