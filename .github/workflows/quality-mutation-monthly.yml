@@ -954,9 +954,9 @@ jobs:
     # A scoped dispatch (`packages` set) measures the gating matrix only.
     if: inputs.packages == ''
     runs-on: ubuntu-26.04
-    # edge and server set their own budgets: edge runs at a capped worker
-    # count (below), and server has outgrown the 20 minutes the other groups
-    # need.
+    # Some groups set their own budget: edge runs at a capped worker count
+    # (below), and server, misc-b and the docker-compose groups have outgrown
+    # the 20 minutes the others need.
     timeout-minutes: ${{ matrix.timeout_minutes || 20 }}
 
     strategy:
@@ -1026,6 +1026,9 @@ jobs:
             # Measured 94.52% in run 33901506579 (2026-09-04): killed 138,
             # lived 8 summed across docker, mcp and metrics.
             floor: 92
+            # 45 minute budget: run 51670793095 was cancelled at the 20 minute
+            # cap while still working through ./internal/docker.
+            timeout_minutes: 45
             packages: |
               ./internal/docker|docker|93.48
               ./internal/mcp|mcp|93.78
