@@ -18,23 +18,30 @@ func TestJournalTempNamedAsAChangedFile(t *testing.T) {
 	change := func(rel, staged, restore string) stackChange {
 		return stackChange{Rel: rel, Staged: staged, Restore: restore}
 	}
-	env := change(".env.drydock", ".portwing-b", ".portwing-rb")
+	// Real temp names, and uploads that happen to be called the same.
+	const (
+		s1, r1 = ".portwing-0000000000a1", ".portwing-r0000000000a1"
+		s2, r2 = ".portwing-0000000000b2", ".portwing-r0000000000b2"
+		upper  = ".PORTWING-0000000000A1"
+	)
+	env := change(".env.drydock", s2, r2)
 	for _, tc := range []struct {
 		name    string
 		changes []stackChange
 		ok      bool
 	}{
-		{"temps of their own", []stackChange{change("compose.yaml", ".portwing-a", ".portwing-ra"), env}, true},
-		{"the same file changed twice", []stackChange{change("compose.yaml", ".portwing-a", ""), change("compose.yaml", ".portwing-b", ".portwing-rb")}, true},
-		{"files that differ only in case", []stackChange{change("a.yml", ".portwing-a", ".portwing-ra"), change("A.yml", ".portwing-b", ".portwing-rb")}, true},
-		{"staged is its own file", []stackChange{change("compose.yaml", "compose.yaml", ".portwing-ra"), env}, false},
-		{"restore is its own file", []stackChange{change("compose.yaml", ".portwing-a", "compose.yaml"), env}, false},
-		{"staged is another file", []stackChange{change("compose.yaml", ".env.drydock", ".portwing-ra"), env}, false},
-		{"restore is another file", []stackChange{change("compose.yaml", ".portwing-a", ".env.drydock"), env}, false},
-		{"staged is an earlier file", []stackChange{env, change("compose.yaml", ".env.drydock", "")}, false},
-		{"staged differs only in case", []stackChange{change("compose.yaml", "Compose.YAML", "")}, false},
-		{"restore differs only in case", []stackChange{change("conf/\u00e9.txt", "", "Conf/\u00c9.txt")}, false},
-		{"staged differs only in normalization", []stackChange{change("\u00e9.yml", "e\u0301.yml", "")}, false},
+		{"temps of their own", []stackChange{change("compose.yaml", s1, r1), env}, true},
+		{"the same file changed twice", []stackChange{change("compose.yaml", s1, ""), change("compose.yaml", s2, r2)}, true},
+		{"files that differ only in case", []stackChange{change("a.yml", s1, r1), change("A.yml", s2, r2)}, true},
+		{"an upload named like a temp file", []stackChange{change(s1, s2, r2)}, true},
+		{"staged is its own file", []stackChange{change(s1, s1, r1), env}, false},
+		{"restore is its own file", []stackChange{change(r1, s1, r1), env}, false},
+		{"staged is another file", []stackChange{change("compose.yaml", s1, r1), change(s1, "", "")}, false},
+		{"restore is another file", []stackChange{change("compose.yaml", "", r1), change(r1, "", "")}, false},
+		{"staged is an earlier file", []stackChange{change(s1, "", ""), change("compose.yaml", s1, "")}, false},
+		{"staged differs only in case", []stackChange{change(upper, s1, "")}, false},
+		{"restore differs only in directory case", []stackChange{change("Conf/"+r1, "", ""), change("conf/x", "", "conf/"+r1)}, false},
+		{"staged differs only in directory normalization", []stackChange{change("e\u0301/"+s1, "", ""), change("\u00e9/x", "\u00e9/"+s1, "")}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			j := &txnJournal{Version: txnJournalVersion, Own: "app", Changes: tc.changes}
@@ -87,10 +94,11 @@ func TestJournalsATransactionWritesAreValid(t *testing.T) {
 
 func TestRecoveryKeepsTheFileATempNameAliases(t *testing.T) {
 	const oldText, newText = "old compose\n", "new compose\n"
-	for name, temps := range map[string]struct{ staged, restore string }{
-		"staged":       {"compose.yaml", ".portwing-r"},
-		"restore":      {".portwing-s", "compose.yaml"},
-		"case variant": {"Compose.yaml", ".portwing-r"},
+	const upload, other = ".portwing-0000000000a1", ".portwing-r0000000000a1"
+	for name, tc := range map[string]struct{ rel, staged, restore string }{
+		"staged":       {upload, upload, other},
+		"restore":      {other, upload, other},
+		"case variant": {".PORTWING-0000000000A1", upload, other},
 	} {
 		t.Run(name, func(t *testing.T) {
 			stacks, state := t.TempDir(), t.TempDir()
@@ -114,8 +122,8 @@ func TestRecoveryKeepsTheFileATempNameAliases(t *testing.T) {
 				Version: txnJournalVersion, StacksDir: stacks, Own: "app", OwnID: &id,
 				State: txnRollingBack, Backed: 1, Dirs: []string{},
 				Changes: []stackChange{{
-					Rel: "compose.yaml", Backup: backupName(0), Mode: 0o600,
-					Staged: temps.staged, Restore: temps.restore,
+					Rel: tc.rel, Backup: backupName(0), Mode: 0o600,
+					Staged: tc.staged, Restore: tc.restore,
 					Hashed: true, Applied: hex.EncodeToString(sum[:]),
 				}},
 			})
@@ -123,7 +131,7 @@ func TestRecoveryKeepsTheFileATempNameAliases(t *testing.T) {
 				t.Fatal(err)
 			}
 			for path, content := range map[string][]byte{
-				filepath.Join(app, "compose.yaml"):   []byte(newText),
+				filepath.Join(app, tc.rel):           []byte(newText),
 				filepath.Join(opDir, backupName(0)):  []byte(oldText),
 				filepath.Join(opDir, txnJournalName): journal,
 			} {
@@ -134,7 +142,7 @@ func TestRecoveryKeepsTheFileATempNameAliases(t *testing.T) {
 
 			journalManager(stacks, state).RecoverComposeTxns()
 
-			requireStackFile(t, stacks, "compose.yaml", newText)
+			requireStackFile(t, stacks, tc.rel, newText)
 			for _, kept := range []string{txnJournalName, backupName(0)} {
 				if _, err := os.Stat(filepath.Join(opDir, kept)); err != nil {
 					t.Fatalf("the refused transaction lost %s: %v", kept, err)

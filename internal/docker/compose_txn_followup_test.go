@@ -493,7 +493,7 @@ func TestMissingStackKeepsTheJournalWhenAnArmedChangeHasABackup(t *testing.T) {
 		return seedJournal(t, state, map[string]any{
 			"version": 2, "stacksDir": abs, "own": "ghost", "ownId": map[string]any{"dev": 1, "ino": 2},
 			"ownCreated": true, "state": "applying", "backed": 1,
-			"changes": []any{map[string]any{"rel": "compose.yaml", "backup": backup, "restore": ".portwing-rabc", "staged": ".portwing-abc"}},
+			"changes": []any{map[string]any{"rel": "compose.yaml", "backup": backup, "restore": ".portwing-r0000000000a1", "staged": ".portwing-0000000000a1"}},
 			"dirs":    []any{},
 		})
 	}

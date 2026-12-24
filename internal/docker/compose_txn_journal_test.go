@@ -420,7 +420,7 @@ func TestRecoverComposeTxnsHandlesUnusableOpDirs(t *testing.T) {
 	noJournal := mk("0000000000000001", "")
 	garbage := mk("0000000000000002", "{not json")
 	future := mk("0000000000000003", `{"version":99}`)
-	escape := mk("0000000000000004", fmt.Sprintf(`{"version":2,"stacksDir":%q,"own":"app","state":"applying","backed":1,"ownId":{"dev":1,"ino":1},"changes":[{"rel":"compose.yaml","backup":"../../x","restore":".compose.yaml.portwing-r1"}],"dirs":[]}`, abs))
+	escape := mk("0000000000000004", fmt.Sprintf(`{"version":2,"stacksDir":%q,"own":"app","state":"applying","backed":1,"ownId":{"dev":1,"ino":1},"changes":[{"rel":"compose.yaml","backup":"../../x","restore":".portwing-r0000000000a1"}],"dirs":[]}`, abs))
 	unknown := mk("0000000000000005", fmt.Sprintf(`{"version":2,"stacksDir":%q,"own":"app","state":"weird","changes":[],"dirs":[]}`, abs))
 	// A directory that isn't an operation directory is never entered: the name
 	// is the only thing that says a directory is the journal's own.

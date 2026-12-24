@@ -53,7 +53,7 @@ const (
 //	  stacks/app/...         the stacks directory, with a symlink out of it
 //	  outside/               sentinel files recovery must never touch
 //	  state/compose-txn/<16 hex>/  the operation directory: journal.json,
-//	                         0001.bak, 0002.bak
+//	                         0000.bak, 0001.bak
 //	  state/compose-txn-retained/  where recovery may move it
 //	  state/compose-txn-retained.lock  the lock retention takes
 //
@@ -164,8 +164,8 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 		txnFuzzCheckModes(t, stacks, parsed, journal)
 		txnFuzzRequireCopies(t, onlyCopies, stacks, opDir, retained, input)
 		kept := txnFuzzCheckRetained(t, retained, map[string]string{
-			backupName(1): "old compose\n",
-			backupName(2): "OLD=1\n",
+			backupName(0): "old compose\n",
+			backupName(1): "OLD=1\n",
 		}, keptCopies, journal)
 		if kept == nil {
 			return
@@ -226,8 +226,8 @@ func txnFuzzStackFiles(t *testing.T, world, stacks, outside, opDir string) {
 		filepath.Join(outside, "compose.yaml"):          "outside compose\n",
 		filepath.Join(world, "state", "marker"):         "state\n",
 		filepath.Join(world, "top-level.txt"):           "top\n",
-		filepath.Join(opDir, backupName(1)):             "old compose\n",
-		filepath.Join(opDir, backupName(2)):             "OLD=1\n",
+		filepath.Join(opDir, backupName(0)):             "old compose\n",
+		filepath.Join(opDir, backupName(1)):             "OLD=1\n",
 	} {
 		if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
 			t.Fatal(err)
