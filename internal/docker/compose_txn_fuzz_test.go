@@ -64,7 +64,8 @@ const (
 // directory was retained, the retained directory holds exactly it, with its
 // journal, a marker, the backups as they were staged and the copies a v1.11
 // undo kept in displaced/, and a second recovery leaves that copy as it is.
-// Nothing may panic.
+// A file present before recovery that the journal only replaces or removes is
+// still there afterwards. Nothing may panic.
 //
 // After the journal an input can list what a v1.11 agent leaves behind when it
 // is downgraded to this version: .portwing-displaced-<operation>-<n> entries in
@@ -136,8 +137,14 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 
 		before := txnFuzzSnapshot(t, world, stacks, opDir)
 		onlyCopies := txnFuzzOnlyCopies(t, stacks, opDir, parsed)
+		live := txnFuzzBackedFiles(stacks, parsed)
 		cm := &ComposeManager{stacksDir: stacks, txnDir: txnDir}
 		cm.RecoverComposeTxns()
+		for _, path := range live {
+			if _, err := os.Lstat(path); err != nil {
+				t.Fatalf("recovery lost the stack file %s: %v\njournal: %q", path, err, journal)
+			}
+		}
 		after := txnFuzzSnapshot(t, world, stacks, opDir)
 
 		for path, want := range before {
@@ -174,6 +181,30 @@ func FuzzRecoverComposeTxn(f *testing.F) {
 			}
 		}
 	})
+}
+
+// txnFuzzBackedFiles lists the files present before recovery that the journal
+// only ever replaces or removes: every change of them has a backup. Undoing
+// those puts a file there and never takes one away. Names a v1.11 agent's
+// displaced entries use are left out, since recovery moves those.
+func txnFuzzBackedFiles(stacks string, j txnJournal) []string {
+	created := map[string]bool{}
+	for _, c := range j.Changes {
+		if c.Backup == "" {
+			created[foldStackKey(c.Rel)] = true
+		}
+	}
+	var live []string
+	for _, c := range j.Changes {
+		if c.Backup == "" || created[foldStackKey(c.Rel)] || strings.HasPrefix(filepath.Base(c.Rel), compatDisplacedPrefix) {
+			continue
+		}
+		path := filepath.Join(stacks, j.Own, c.Rel)
+		if info, err := os.Lstat(path); err == nil && !info.IsDir() {
+			live = append(live, path)
+		}
+	}
+	return live
 }
 
 // txnFuzzStackFiles fills the world a journal that recovery acts on needs:
