@@ -141,3 +141,30 @@ func TestLoadSandboxPolicyGrantsBothSpellingsOfALinkedExecutable(t *testing.T) {
 		t.Fatalf("ReadExec for a plain executable = %v, want only %s", got, real)
 	}
 }
+
+// A scratch dir that can't be locked, because another descriptor holds the
+// lock, leaves no descriptor open.
+func TestNewComposeOpClosesTheDirectoryItCannotLock(t *testing.T) {
+	useTmpBase(t)
+	var opened *os.File
+	replaceScratchCall(t, &composeScratchOpen, func(dir string) (*os.File, error) {
+		holder, err := os.Open(dir)
+		if err != nil {
+			return nil, err
+		}
+		t.Cleanup(func() { _ = holder.Close() })
+		if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			return nil, err
+		}
+		opened, err = os.Open(dir)
+		return opened, err
+	})
+	op, err := newComposeOp("")
+	if !errors.Is(err, syscall.EWOULDBLOCK) {
+		op.Close()
+		t.Fatalf("newComposeOp error = %v, want the held lock", err)
+	}
+	if err := opened.Close(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("closing the scratch dir again = %v, want it already closed", err)
+	}
+}

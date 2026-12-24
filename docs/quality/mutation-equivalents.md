@@ -54,7 +54,7 @@ next CI Gremlins run.
 | compose_procgroup.go:20; compose_procgroup_linux.go:24, 26 | ARITHMETIC_BASE | `composeWaitDelaySlack`, `composeGroupReapTimeout`, `composeGroupProbeInterval` initializers |
 | deadline.go:22, 26 | ARITHMETIC_BASE | `MaxRequestTimeout`, `stopTimeoutMargin` initializers |
 | compose_procgroup_other.go:37, 42, 44 | NEGATION, ARITHMETIC_BASE | non-Linux build of the process group wrapper. It is not compiled into the Linux test binary the run measures |
-| compose.go:574, 788, 988; compose_registry_config.go:92, 339 | ARITHMETIC_BASE | `make` map capacity hints. A negative map hint is treated as zero. The slice hint in `buildEnv` (compose.go:1299) is not here: a negative slice capacity panics, and `TestBuildEnvWithEmptyProcessEnvironment` kills it |
+| compose.go `validateRequest` `make(map[string]string, len(req.Files)+1)`, `prepareStackWrites` `make(map[string]string, len(relPaths)+1)`; compose_registry_config.go `make([]string, 0, 3*len(dockerHubAliases)+1)` and `make(map[string]json.RawMessage, len(op.passthrough)+3)` | ARITHMETIC_BASE | Capacity hints. A negative map hint is treated as zero, and `dockerHubAliases` isn't empty, so the slice capacity stays positive. The slice hint in `buildEnv`, `len(parent)+2`, is not here: a negative slice capacity panics, and `TestBuildEnvWithEmptyProcessEnvironment` kills it |
 | compose_registry_config.go:151 | CONDITIONALS_BOUNDARY | `from < len(lower)` against `<=` in `registryHostSpellings`. At `from == len(lower)` `bytes.Index` of the non-empty needle returns -1 and the loop breaks, so the same spellings are found |
 | events.go:181 | CONDITIONALS_BOUNDARY | `time.Since(connectedAt) > 30s`, exact clock equality |
 | health_probe.go:48 | CONDITIONALS_BOUNDARY | `time.Since(p.at) < ttl`, exact clock equality |
@@ -283,6 +283,15 @@ Source: the first run of the three `./internal/docker` legs (`docker`,
 `*_mutation_test.go` file in `internal/docker`, and a few of those files are
 Linux-only. Line numbers are from that run; match by code.
 
+Three rows from this run have been removed since, because tests now kill their
+mutants: `lock != nil` in `newComposeOp`
+(`TestNewComposeOpClosesTheDirectoryItCannotLock`), `own == ""` in
+`recoverOwned` (`TestRecoverOwnedEdges` and
+`TestRetryTxnsStopsWhenTheStackCannotBeLocked`) and the `len(...) > 0`
+boundaries around the stack update in `Execute`
+(`TestExecuteWithNothingToWriteSkipsTheStackUpdate`). Later sections that say
+their mutants are rows recorded above include these.
+
 | Location | Mutant | Why |
 | --- | --- | --- |
 | pool/buffer.go:13 | ARITHMETIC_BASE | `StreamBufferSize` initializer (the pool package, in the same list) |
@@ -293,17 +302,14 @@ Linux-only. Line numbers are from that run; match by code.
 | compose_host.go:277, 280; compose_load.go:105, 250, 252; compose_sandbox_run.go:142, 211; compose_sandbox.go:841; compose_txn.go:784, 1823, 1893, 1895, 1929; compose.go:1367, 1369 | CONDITIONALS_NEGATION, CONDITIONALS_BOUNDARY | `case` expressions (NC) |
 | compose_sandbox.go:814 | ARITHMETIC_BASE | The `sandbox.DebugEnv+"="` operand of a `case` expression (NC) |
 | compose_sandbox_run.go:525 | ARITHMETIC_BASE | `"its status pipe could not be read: " + err.Error()` is string concatenation. `-` does not compile on strings, so there is no mutant to run |
-| compose_sandbox.go:673 | CONDITIONALS_NEGATION | `lock != nil` after a failed `Flock` on a directory the process created a line earlier. The open succeeded for the flock to run at all, and a flock on a fresh directory has no way to fail here |
 | compose_guard.go:738 | CONDITIONALS_BOUNDARY | `len(top) < guardMaxLstatPath` against `<=`. A path of 4096 bytes is past PATH_MAX, so the `Lstat` the mutant adds fails and the result is the same |
 | compose.go:1211 | ARITHMETIC_BASE | `make(map, len(relPaths)+1)` capacity hint |
-| compose.go:694 | CONDITIONALS_BOUNDARY | `len(req.Files) > 0` and `len(req.EnvVars) > 0` against `>= 0` in `Execute`. With nothing to upload or clear, `updateStackTxn` repeats `rootedPath` and `setOwn` on a stack the lock step already resolved and writes nothing |
-| compose_txn.go:1637 | CONDITIONALS_NEGATION | `own == ""` in `recoverOwned`. With the other branch taken, `recoverTxn` reads the same journal under the lock and settles the directory the same way |
 | compose_registry_config.go:151; events.go:181, 235; health_probe.go:48 | CONDITIONALS_BOUNDARY | Already recorded in the docker table and the run 48475118635 table above (`registryHostSpellings` `from < len(lower)`, `time.Since(connectedAt) > 30s`, `n > es.cursor`, `time.Since(p.at) < ttl`) |
 
 Run 49159242871 also listed compose_sandbox_run.go:441, 517, compose_sandbox.go:113,
 808, 975, compose_load.go:334, compose_txn.go:1012, 1417, compose.go:1413, 1599 and
-compose_guard.go:605. None is an equivalent: `compose_survivors_mutation_test.go`
-kills each one, and the map capacity hints at compose.go:988 and
+compose_guard.go:605. None is an equivalent: tests in `internal/docker` kill
+each one, most of them in `compose_survivors_mutation_test.go`, and the map capacity hints at compose.go:988 and
 compose_registry_config.go:339 are recorded in the docker table above.
 
 ## docker-compose-runtime, run 49259991448 (rehearsal f97818ee)
@@ -341,16 +347,15 @@ to new lines, or are the rows below.
 | Location | Mutant | Why |
 | --- | --- | --- |
 | compose_txn_compat.go `putBackStranded`, `n > cur` | CONDITIONALS_BOUNDARY | `>` against `>=` choosing the newest displaced name of one change. Two names only have the same `n` when one is zero-padded (`7` and `07`), and no agent writes that: a v1.11 name is `strconv.Itoa` of the number. Which of the two is picked is also the directory listing order in both versions, so no test can pin it |
-| apipath.go `StripAPIVersion`, `n <= 0` | CONDITIONALS_BOUNDARY | `n <= 0` against `< 0`. At `n == 0` the segment is `""`, `isVersionSegment("")` is false, and the path is returned unchanged, the same as the early return |
-| compose_txn_retain.go `prepareRetained` sleep, `20 * time.Millisecond` | ARITHMETIC_BASE | `/` makes it `Sleep(0)`. The poll spins instead of waiting 20 ms and the lock result is the same, with no clock seam to see the interval |
+| apipath.go `StripAPIVersion`, `n <= 0` (rehearsal only; this branch tests `n == 0`) | CONDITIONALS_BOUNDARY | `n <= 0` against `< 0`. At `n == 0` the segment is `""`, `isVersionSegment("")` is false, and the path is returned unchanged, the same as the early return |
+| compose_txn_retain.go `lockRetainedFile` sleep, `20 * time.Millisecond` | ARITHMETIC_BASE | `/` makes it `Sleep(0)`. The poll spins instead of waiting 20 ms and the lock result is the same, with no clock seam to see the interval |
 | compose_txn_retain.go `slices.SortFunc` in the retained-operation sort, `a.seq < b.seq` | CONDITIONALS_BOUNDARY | `<` against `<=`. It sits inside `if a.seq != b.seq`, so equality can't reach it |
 | compose_txn.go `boundLog`, `cut > 0` | CONDITIONALS_BOUNDARY | `> 0` against `>= 0`. `StripControl` replaces invalid UTF-8 with U+FFFD first, so `value[0]` is always a rune start and the loop stops at `cut == 0` either way |
-| compose_label.go `labelScrubEnv` map, `len(labelScrubEnv)+1` | ARITHMETIC_BASE | Map capacity hint. A negative map hint is treated as zero |
+| compose_label.go `labelScrubEnv` map, `len(labelScrubEnv)+1` (rehearsal only; this branch has no compose_label.go) | ARITHMETIC_BASE | Map capacity hint. A negative map hint is treated as zero |
 | compose_txn.go:1680, 1682 `make(..., len(chain)+1)` | ARITHMETIC_BASE | The `planRecovery` capacity hints recorded above, moved from 1673 and 1675 |
 | compose_txn.go:1720 `pos > 0` | CONDITIONALS_BOUNDARY | The `planRecovery` row recorded above, moved from 1713 |
 
-Re-keyed rows that still hold, same expression as recorded: `compose.go:701`
-(was 694), `compose.go:1024` (map hint, was 988), `compose.go:1247` (was 1211),
+Re-keyed rows that still held, same expression as recorded: `compose.go:1024` (map hint, was 988), `compose.go:1247` (was 1211),
 `compose_guard.go:747` (was 738), `compose_registry_config.go:154` (was 151) and
 `:342` (was 338), `events.go:181` and `:235`, `health_probe.go:48`.
 
@@ -361,7 +366,7 @@ except `compose_registry_config.go` (the rehearsal has one more `TrimSpace`,
 which moves the rows below it by three lines), so the compose line numbers here
 are bce29975's. 23 lived: 3 are new and killed (`sameDirectoryAsRoot` in
 `compose.go`, `retainKeptOpDir`'s `stacksDir != ""` in `compose_txn.go`, and
-the `streaming.go` `isBare` negation, which only exists on the rehearsal), and
+the `streaming.go` `isBare` negation, which only the rehearsal had then), and
 the other 20 are rows recorded above that only moved.
 
 The `docker-compose` leg listed `case` expressions as not covered at new lines.
@@ -375,10 +380,10 @@ and `:612`'s `refExtendsFile` operand), `TestLoadRefusalKeepsAMessageAtTheSizeLi
 | --- | --- | --- |
 | compose_guard.go:435, 437, 482, 484, 609, 610, 612, 830, 855, 859; compose_host.go:279, 282; compose_load.go:105, 250, 252; compose.go:1446, 1448 | CONDITIONALS_NEGATION, CONDITIONALS_BOUNDARY | `case` expressions (NC), moved from the lines in the run 49140069713 table. 859 is the `cwd://` Dockerfile case in `checkBuild` (`ctxRef.path == "" && !g.classic`), new in this line |
 | apipath.go:59 | CONDITIONALS_NEGATION, CONDITIONALS_BOUNDARY | The character-class `case` in `isVersionSegment`, on the rehearsal only. Case expression (NC) |
-| handshake.go:16 | ARITHMETIC_BASE | `HandshakeStageDeadline HandshakeStage = iota + 1` constant initializer, on the rehearsal only |
+| handshake.go:16 | ARITHMETIC_BASE | `HandshakeStageDeadline HandshakeStage = iota + 1` constant initializer, only on the rehearsal at the time |
 
-Re-keyed rows that still hold, same expression as recorded: `compose.go:717`
-(was 701), `:1040` (was 1024) and `:1270` (was 1247), `compose_guard.go:753`
+Re-keyed rows that still held, same expression as recorded: `compose.go:1040`
+(was 1024) and `:1270` (was 1247), `compose_guard.go:753`
 (was 747), `compose_registry_config.go:154` and `:342` (the rehearsal's lines for
 151 and 338 above), `compose_txn.go:1734`, `:1736`, `:1774` and `:1817` (the
 `planRecovery` and `boundLog` rows, moved 54 lines by the guard follow-up),
@@ -403,12 +408,18 @@ already recorded for the rehearsal.
 
 Four survivors sat in `compose_sandbox_owner_linux.go` (`i < 0` at 48,
 `len(fields) < 3` at 52, the two digit bounds at 74), on `parseProcGroupState`
-and `groupHasLiveMember`. The `)` and field-count bounds are pinned by
-`TestParseProcGroupStateAcceptsALeadingParenthesis` and the `> '9'` bound by
-`TestGroupHasLiveMemberInFindsAMemberPastTheFirstBatch` (pid 9999999). Only the
-`< '0'` bound stays, in the table. Those tests are Linux-only and weren't run
-on a Linux runner here, so the next runtime leg is their measure.
+and `groupHasLiveMember`. None is an equivalent. The `)` and field-count bounds
+are pinned by `TestParseProcGroupStateAcceptsALeadingParenthesis`, the `> '9'`
+bound by `TestGroupHasLiveMemberInFindsAMemberPastTheFirstBatch` (pid 9999999)
+and the `< '0'` bound by `TestGroupHasLiveMemberInReadsAnEntryNamedZero`, a
+fixture proc tree with an entry named `0`. Those tests are Linux-only.
 
-| Location | Mutant | Why |
-| --- | --- | --- |
-| compose_sandbox_owner_linux.go `groupHasLiveMemberIn`, `name[0] < '0'` (was 74:28) | CONDITIONALS_BOUNDARY | `<` against `<=`. `/proc` lists no entry whose name starts with `0`, so the filter never sees one; it only keeps non-numeric names away from the `ReadFile` |
+## Run 51432469952 (a3572c0a)
+
+All three Docker legs passed their floors. Seven survivors weren't recorded
+above, and none is an equivalent. `compose_guard_resolve_mutation_test.go`
+kills the five in `compose_guard.go` (`loadDir != stackAbs`, `*links > 40`,
+`g.real == g.projectDir` in `lstat`, and `g.real != g.projectDir` and the
+`filepath.Rel` `err != nil` in `checkOpenedFiles`).
+`compose_load_pin_mutation_linux_test.go` kills the two in `validateLoadPlan`
+(`pinned != nil` and `path != ""`), which only Linux can observe.

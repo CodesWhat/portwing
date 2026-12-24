@@ -12,29 +12,35 @@ import (
 
 // TestGuardOpenedFilesGrowTheBaseSet pins the two arms of the switch in
 // checkOpenedFiles that add a directory to the bases a later reference is tried
-// against. Each case hides its out-of-stack reference one hop down, where only
-// that arm's directory resolves it to a file that exists.
+// against. The only file over the size limit is sub/big.yaml, so the refusal
+// happens only when the first reference added sub to the bases.
 func TestGuardOpenedFilesGrowTheBaseSet(t *testing.T) {
-	runGuardCases(t, []guardCase{
-		{
-			// ../../../outside/x.yaml exists only from sub/, the extended file's directory.
-			name:    "extended file directory resolves the extends one hop down",
-			compose: "services:\n  web:\n    extends:\n      file: sub/base.yaml\n      service: base\n",
-			files:   map[string]string{"sub/base.yaml": "services:\n  base:\n    extends:\n      file: ../../../outside/x.yaml\n      service: a\n"},
-			want:    `extends.file`,
-		},
-		{
-			// The include's project_directory is a directory, so it joins the bases and
-			// the nested ../../../outside/x.yaml resolves to the real file from it.
-			name:    "include project directory resolves the extends one hop down",
-			compose: "include:\n  - path: inc.yaml\n    project_directory: sub\n",
-			files: map[string]string{
-				"inc.yaml":  "services:\n  web:\n    extends:\n      file: ../../../outside/x.yaml\n      service: a\n",
-				"sub/.keep": "",
-			},
-			want: `extends.file`,
-		},
-	})
+	for _, tc := range []struct {
+		name  string
+		first guardRef
+	}{
+		{"an extended file adds its directory", guardRef{kind: refExtendsFile, value: "sub/base.yaml"}},
+		{"an include project directory adds itself", guardRef{kind: refIncludeDir, value: "sub"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			mkfile(t, filepath.Join(dir, "sub", "base.yaml"), []byte("services: {}\n"), 0o600)
+			sparseFile(t, filepath.Join(dir, "sub", "big.yaml"), guardMaxFileBytes+1)
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = root.Close() })
+			g := &composeGuard{projectDir: dir, root: dir, stack: root}
+			g.refs = []guardRef{tc.first, {kind: refExtendsFile, value: "big.yaml"}}
+			if err := g.checkOpenedFiles(); err == nil || !strings.Contains(err.Error(), "larger than the size limit") {
+				t.Fatalf("checkOpenedFiles = %v, want the file under sub refused for its size", err)
+			}
+		})
+	}
 }
 
 // A directory holding kept copies is not retained into a retained directory

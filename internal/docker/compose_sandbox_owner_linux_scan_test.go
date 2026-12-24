@@ -116,3 +116,12 @@ func TestGroupHasLiveMemberInFindsAMemberPastTheFirstBatch(t *testing.T) {
 		t.Fatalf("an absent group: live %v known %v, want false, true", live, known)
 	}
 }
+
+// An entry named "0" passes the digit filter, so its process is counted.
+func TestGroupHasLiveMemberInReadsAnEntryNamedZero(t *testing.T) {
+	root := t.TempDir()
+	writeFakeProcStat(t, root, 0, "S", 100)
+	if live, known := groupHasLiveMemberIn(root, 100); !live || !known {
+		t.Fatalf("groupHasLiveMemberIn = %v, %v, want a live member", live, known)
+	}
+}
