@@ -81,7 +81,7 @@ services:
       - SOCKGUARD_LISTEN_SOCKET=/var/run/sockguard/sockguard.sock
 
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.9.0
+    image: ghcr.io/codeswhat/portwing:1.10.0
     restart: unless-stopped
     depends_on:
       - sockguard
@@ -340,6 +340,10 @@ Any other descriptor the launcher inherited is closed before the exec.
 
 **Credential helpers.** The helper programs named in a Docker config (`credsStore`, `credHelpers`) aren't on the executable list, so they can't run inside the sandbox. A registry that depends on one fails to authenticate under the sandbox. Use a `registryAuth` login or the file store (`auths`) for registries Compose pulls from.
 
+**Docker config and builders.** The per-operation Docker config carries no `proxies` entry and no contexts, and `BUILDX_CONFIG` points into the scratch directory, so a builder made with `docker buildx create` isn't visible to Compose. Set `COMPOSE_SANDBOX=off` if a stack needs one of these.
+
+**Temp directory.** Each sandboxed operation creates its scratch directory under the temp directory, so a `read_only` container needs a writable `/tmp`, such as a tmpfs.
+
 **Checked on a real kernel.** The hosted CI job runs on a kernel with Landlock and logs the kernel version and ABI. With the userspace input guard off, it asserts that `env_file` and `include` reads outside the stack fail with permission denied, and that builds reaching outside it (build context, additional contexts, `cache_to`, a `.dockerignore` symlink, a `cwd://` Dockerfile, an OCI layout) don't get or write the outside files. Two `cache_to` spellings with stray spaces are rejected by Buildx Bake before it touches a file, so they don't test the sandbox. Through a bind mount of the stacks directory, a sibling stack's file is denied, while the stack's own file is allowed, because the kernel judges the file and not the path's spelling. A bind mount of the stacks directory inside itself is refused by the agent. The bind-mount cases skip if the runner won't allow a mount, and a case-alias case only runs on a case-insensitive volume. The job also checks that `/proc/<agent pid>/environ` is denied, that the daemon socket and a registry pull still work, and that normal stacks deploy with Buildx and with the classic builder.
 
 **Host Compose.** On a native deb or rpm install the sandbox runs the host's Compose, and the agent resolves it at startup and again for each operation (see [Installation](/installation#compose-on-native-installs)). Each operation takes one verified Compose identity (device, inode, size and modification time) after it has the stack lock. The version decision and the launch policy use that same file, and the operation is refused if it is replaced before launch. A Compose plugin replaced after that last check is the exception described under launch confirmation. Docker, Compose and Buildx go to the launcher as executable descriptors opened and verified after the journal sync, right before the launch. A relative `DOCKER_CONFIG` is resolved against the agent's working directory and passed on as an absolute path, so the config the agent inspects is the config Compose reads, and with `HOME` unset the account's home from the user database is used, as Docker does. `COMPOSE_VERSION_CHECK` is covered below.
@@ -453,7 +457,7 @@ Every release is built in GitHub Actions with reproducible flags (`CGO_ENABLED=0
 Verify a release before running it:
 
 ```bash
-VERSION=1.9.0
+VERSION=1.10.0
 
 # Verify the checksums file
 cosign verify-blob \

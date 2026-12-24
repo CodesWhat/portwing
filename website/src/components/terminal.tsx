@@ -274,13 +274,15 @@ export function Terminal() {
       <details className="term-more">
         <summary>Provenance and redactions</summary>
         <div>
-          Real output from the binary built from the v{TERM_RECORDING_VERSION} tag (commit db6c0b1),
-          recorded 2026-10-29, standard mode, against a local stub on a unix socket instead of a
-          Docker daemon. Requests are signed by <code>dswsign</code>, a small Go program that calls
-          portwing's own <code>internal/auth</code> (CanonicalMessage, BodyHashHex, NewNonce), the
-          same calls the repo's <code>signRequest</code> test helper makes. Redacted: the private
-          key body in the keygen output, and the machine hostname in the agent's info reply. The
-          displayed version identifies this recording.
+          Real output from portwing built from the v{TERM_RECORDING_VERSION} release code (commit
+          e7466645) before the tag, so it isn't the published binary. Recorded 2026-12-24 on Ubuntu
+          24.04, standard mode, with the Docker Compose 5.8.1 client, against a local stub on a unix
+          socket instead of a Docker daemon, so the Docker version shown is the stub's. Requests are
+          signed by <code>dswsign</code>, a small Go program that isn't shipped with portwing. It
+          calls portwing's own <code>internal/auth</code> (CanonicalMessage, BodyHashHex, NewNonce),
+          the same calls the repo's <code>signRequest</code> test helper makes. Redacted: the
+          private key body in the keygen output, and the machine hostname in the agent's info reply.
+          The displayed version identifies this recording.
         </div>
       </details>
       <p className="sr" id="term-live" ref={liveRef} aria-live="polite" />

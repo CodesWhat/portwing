@@ -244,6 +244,19 @@ export const roadmap: Milestone[] = [
     ],
   },
   {
+    version: "v1.10",
+    title: "Compose file boundaries and Podman detection",
+    status: "released",
+    items: [
+      "Compose up and pull are refused when a stack references a file outside its own directory",
+      "On Linux 5.13 and later with Landlock, Compose runs under a filesystem sandbox (COMPOSE_SANDBOX, default auto), and it gets no SSH agent unless COMPOSE_SSH_AGENT=allow",
+      "Stack file updates are journaled under STATE_DIR, so the next start can recover an interrupted one",
+      "A refused stack can still be stopped, inspected and removed by its Compose project labels, without removing volumes",
+      "The proxy serves only the Docker-compatible API, and Portwing can detect a Podman socket when there is no Docker socket; Compose is untested on Podman",
+      "Drydock die events take their exit code from engine inspect, and the api_request audit record of a refused request now says denied",
+    ],
+  },
+  {
     version: "Post-v1",
     title: "Demand-driven",
     status: "planned",
