@@ -281,6 +281,7 @@ func TestCleanPrefixLen(t *testing.T) {
 		{"far past the value", "abc", 100, 3},
 		{"stops at a line break", "ab\ncd", 100, 2},
 		{"backs up to a rune start", "aébcdef", 2 + utf8.UTFMax, 1},
+		{"stray bytes back to the start", "\x80\x80\x80", 2 + utf8.UTFMax, 0},
 		{"empty value", "", 100, 0},
 	}
 	for _, tc := range cases {

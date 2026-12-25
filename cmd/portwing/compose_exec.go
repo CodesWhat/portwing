@@ -161,7 +161,7 @@ type composeExecStatus struct{ f *os.File }
 // caller sees end of file when that exec succeeds. A descriptor that isn't an
 // inherited one (stdio, the policy's own, one that isn't open) is none.
 func openComposeExecStatus(fd int) composeExecStatus {
-	if fd < 3 || fd == composeExecPolicyFD {
+	if fd <= composeExecPolicyFD {
 		return composeExecStatus{}
 	}
 	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil { // #nosec G115 -- fd is at least 3.
@@ -201,9 +201,7 @@ func (s composeExecStatus) report(err error) {
 		code = int(errno)
 	}
 	msg := strings.ReplaceAll(err.Error(), "\n", " ")
-	if len(msg) > maxComposeExecStatus-16 {
-		msg = msg[:maxComposeExecStatus-16]
-	}
+	msg = msg[:min(len(msg), maxComposeExecStatus-16)]
 	_, _ = fmt.Fprintf(s.f, "%d %s\n", code, msg)
 	_ = s.f.Close()
 }

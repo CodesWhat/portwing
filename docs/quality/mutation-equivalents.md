@@ -174,14 +174,14 @@ Source: advisory run 47854383780 (the six default-off mutators) at c2e345b7, for
 
 Source: run 47454012585 (7 lived). Two are killed in `mutation_survivors_test.go`, two were loop bounds in the old O(n) scan inside `removeOldestPreAuthLocked`, which 8d0b0224 replaced with an O(1) slot queue, so they no longer exist.
 
-| Location | Mutant | Why |
-| --- | --- | --- |
-| http_export.go:35 | CONDITIONALS_BOUNDARY | `len(rawCursor) > 0` against `>= 0`. A `cursor` key parsed from a URL always carries at least one value, so the empty-slice branch is unreachable |
-| http_export.go:124 | CONDITIONALS_BOUNDARY | `i >= 0` against `> 0` in `parseCursor`. A dot at index 0 either fails the empty-epoch check or, with the mutant, fails `ParseUint` on the whole string, so both return an error |
-| ring.go:411 | CONDITIONALS_BOUNDARY | `limit < n` against `<=` in `records` and in `recordsAfterLocked`. At equality `n = limit` assigns the same value |
-| ring.go:355 | CONDITIONALS_BOUNDARY | `out[n-1].Cursor > rb.exported` against `>=` in `exportAfterChecked`. At equality the watermark is assigned the value it already holds |
-| ring.go:370 | CONDITIONALS_BOUNDARY | `i < len(value)` against `<=` in `boundField`'s cut loop. The loop only runs when the escaped value is over `limit` (either `len(value) > limit`, or the escaped form is), and its per-byte cost matches `applog.Sanitize`, so the total cost is over `budget` and the loop always leaves by `break` before `i` reaches `len(value)` |
-| ring.go:394 | CONDITIONALS_BOUNDARY | `i < len(value)` against `<=` in the stray-continuation-byte check after the loop. The loop always breaks with `i < len(value)`, so the guard is always true and `i <= len(value)` takes the same path |
+The rows this section held have been removed since. `http_export.go:35`
+(`len(rawCursor) > 0`), the `limit < n` clamps in `records` and
+`recordsAfterLocked`, the watermark comparison in `exportAfterChecked` and both
+`i < len(value)` guards in the `boundField` cut walk are gone: the code now
+reads `rawCursor[0]`, uses `min`/`max` or has no guard. The `http_export.go`
+`i >= 0` row for `parseCursor` is gone because
+`TestParseCursorRejectsLeadingSeparatorWithSyntaxError` kills that mutant. What
+remains in audit is listed under run 51670793095.
 
 ## Advisory mutators: edge, adapter, docker
 
@@ -269,9 +269,11 @@ Two more sit in the `boundField` cut loop and are recorded separately.
 The last five are unkillable and recorded here, and the `limit < n` in
 `recordsAfterLocked` joined the `records` row in the audit table.
 
+The audit rows named in that paragraph have been removed since, including the
+`first: -1` row, whose initializer is gone. See run 51670793095.
+
 | Location | Mutant | Why |
 | --- | --- | --- |
-| audit ring.go:147 | INVERT_NEGATIVES, ARITHMETIC_BASE | `first: -1` in `newRing`. `first` is only read when `size > 0` or the ring is full, and `linkNewest` sets it whenever `last < 0`, so the starting value is never read |
 | server http.go:103, 105 | CONDITIONALS_BOUNDARY (103), CONDITIONALS_NEGATION (103, 105) | `case limit <= 0` and `case limit == 1` in `readonlyStreamShare`. Go's coverage profile has no block for a tagless `switch` case expression (only for the case bodies), so Gremlins reports them NOT COVERED although `TestReadonlyStreamShare` drives both limits and pins the result |
 | server http.go:1238 | ARITHMETIC_BASE | `var hijackHandshakeTimeout = defaultHijackHandshakeTimeout`, a package-level var initializer (NC). Tests override the var for their own timing, but the initializer has no coverage block, so Gremlins reports it NOT COVERED |
 
@@ -424,3 +426,45 @@ kills the five in `compose_guard.go` (`loadDir != stackAbs`, `*links > 40`,
 `filepath.Rel` `err != nil` in `checkOpenedFiles`).
 `compose_load_pin_mutation_linux_test.go` kills the two in `validateLoadPlan`
 (`pinned != nil` and `path != ""`), which only Linux can observe.
+
+## Run 51670793095 (dev/v1.0 at e7466645)
+
+Source: the audit leg of the 2026-12-24 [Gremlins run](https://github.com/CodesWhat/portwing/actions/runs/51670793095):
+38 LIVED and 4 NOT COVERED. This section covers audit only. The line
+numbers below are not the run's: they are keyed to f779707a, which refactored
+this code after the run. No Gremlins run has measured f779707a. Each row was
+checked by applying the mutant by hand: the `internal/audit` tests passed, and
+so did a throwaway differential test against the functions as they were before
+the refactor.
+
+f779707a removed the code behind these survivors: `http_export.go:35`, the
+`first: -1` initializer in `newRing`, the clean-run bulk copy in the cut walk
+(`clean`, `cleanRunTrigger` and the second `cleanPrefixLen` call), the
+`i < len(value)` loop condition and the guard after the loop, the `i+8 > n`
+clamp in `indexLineBreak` (now `min`), the `end <= 0` return in
+`cleanPrefixLen` (now `max`), the watermark comparison (now `max`) and both
+`limit < n` clamps (now `min`). The `lf == 0` and `lf > 0` pair in
+`indexLineBreak` is one `lf >= 0` test now, and tests fail on its `> 0` mutant.
+
+The four NOT COVERED mutants were the `n < 8` and `n <= 32` conditions of a
+tagless `switch` in `boundField`, which has no coverage block for a `case` line.
+It is an `if` / `else if` chain now and the coverage profile has a block for
+each condition. That turns their two boundary mutants into the second and third
+rows below.
+
+Survivors that newer tests or f779707a's test case now cover, each confirmed by
+applying a mutant by hand: the `o.keyID` and `o.role` checks in
+`resolveOptions`, the `lastStart` arithmetic in the cut walk, the `asciiItem`
+loop condition and `end > 0` in `cleanPrefixLen`.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| ring.go:364 | CONDITIONALS_BOUNDARY | `n <= limit` against `<` in `boundField`. A value of exactly `limit` bytes goes to `boundFieldSlow`, which returns it through `Sanitize`, the same bytes, or cuts it as before when its escaped form is longer |
+| ring.go:365 | CONDITIONALS_BOUNDARY | `n < 8` against `<=`. Eight bytes are scanned one at a time instead of a word at a time, with the same answer |
+| ring.go:369 | CONDITIONALS_BOUNDARY | `n <= 32` against `<`. A 32-byte value goes to `indexLineBreak`, with the same answer |
+| ring.go:371 | CONDITIONALS_BOUNDARY | `n <= 16` against `<` and `n <= 24` against `<`. At equality the extra word read is in range and covers bytes of the value, so a clean value still returns and any other falls through to the byte scan |
+| ring.go:388 | CONDITIONALS_BOUNDARY | `len(value) <= limit` against `<` in `boundFieldSlow`. At equality the value got here because it holds a line break, so its escaped form is over `limit` and both sides cut it |
+| ring.go:447 | CONDITIONALS_BOUNDARY | `n > len(scratch)-utf8.UTFMax` against `>=`. It only moves when the scratch buffer is flushed, not what is written |
+| ring.go:512 | CONDITIONALS_BOUNDARY, CONDITIONALS_NEGATION | `len(s) > swarMaxLen` against `>=` and `<=` in `indexLineBreak`. It only chooses between two searches that return the same index at any length |
+| ring.go:523, 526 | CONDITIONALS_BOUNDARY | `n < 8` against `<=` and `n <= 32` against `<`. The next search up or down returns the same index |
+| ring.go:529 | CONDITIONALS_BOUNDARY | `n > 16` and `n > 24` against `>=`. At equality the extra word read is in range and is the same word as the one at `n-8`, so the answer does not change |
