@@ -735,8 +735,10 @@ or beyond the bounds are not replayed.
 |---------|-------|
 | Minimum version | TLS 1.2 |
 | Cipher suites (1.2) | ECDHE+AES-256-GCM, ECDHE+AES-128-GCM, ECDHE+ChaCha20-Poly1305 |
-| Curves | X25519, P-256 |
+| Key exchange | X25519MLKEM768, X25519, P-256 |
 | Reload | `SIGHUP` re-reads `TLS_CERT`, `TLS_KEY` and `TLS_CLIENT_CA` in Standard mode. Invalid material is refused and the old material keeps serving; open connections keep what they negotiated |
+
+The `X25519MLKEM768` hybrid helps protect recorded traffic from being decrypted later by a quantum computer. It needs TLS 1.3 and a client that supports it, and it doesn't change the certificate or request signature algorithms.
 
 ### 11.3 Resource Limits
 
