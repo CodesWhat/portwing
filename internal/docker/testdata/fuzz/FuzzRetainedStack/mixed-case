@@ -1,3 +1,3 @@
 go test fuzz v1
-[]byte("{\"version\":2,\"own\":\"App\"}")
+[]byte("{\"version\":2,\"stacksDir\":\"/stacks\",\"own\":\"App\"}")
 uint8(0)

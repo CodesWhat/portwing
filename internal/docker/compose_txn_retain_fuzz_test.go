@@ -20,19 +20,21 @@ import (
 // retained operation directory. The directory sits on disk, so what is in it
 // is input: retention reads its journal to learn which stack it protects, and
 // that read has to stay bounded and never hand back a name the stacks
-// directory can't hold. Nothing may panic, and three properties hold.
+// directory can't hold. Nothing may panic, and these properties hold.
 //
-// A plain journal file gives the folded stack of its own field when it is
-// within the size limit, ends in the checksum of its JSON, has the journal
-// version and names a path inside the stacks directory (validRel), and nothing
-// otherwise. A file within the limit that fails the checksum is reported as
-// refused, and only that. A journal of exactly the limit is read and one byte
-// more is not. A journal that is a symlink, a directory, a FIFO or missing is
-// not read at all. And whatever name comes back is itself a valid path inside
-// the stacks directory.
+// A plain journal file within the size limit that ends in the checksum of its
+// JSON gives the cleaned stacks directory with the folded own when the JSON has
+// the journal version, a usable own (validRel) and an absolute stacks directory.
+// Any other journal leaves the directory counting as its own: over the limit (a
+// journal of exactly the limit is read and one byte more is not), a failed
+// checksum, not JSON, another version, no usable own or absolute stacks
+// directory, a symlink, a directory or a FIFO. So does a missing journal beside a
+// backup, while a directory with at most its marker has nothing to protect.
+// Whatever own comes back is a valid path inside the stacks directory.
 //
-// shape picks what is on disk. The journal is sealed with its checksum, as
-// every journal the agent writes is, unless shape&8 is set.
+// shape picks what is on disk. The low three bits pick the journal, shape&8
+// leaves off the checksum every journal the agent writes has, shape&16 adds the
+// marker and shape&32 a backup.
 //
 // The size limit is lowered for the run so the boundary is cheap to reach.
 //
@@ -57,8 +59,16 @@ func FuzzRetainedStack(f *testing.F) {
 		if sealed {
 			overhead = len("\nsha256:\n") + 2*sha256.Size
 		}
+		for bit, name := range map[uint8]string{16: txnRetainedMarkerName, 32: "0001.bak"} {
+			if shape&bit == 0 {
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(opDir, name), journal, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		body := journal
-		readable := true
+		readable, missing := true, false
 		switch shape % 8 {
 		case 0: // as given
 		case 1: // padded with JSON white space to a file of exactly the limit
@@ -85,7 +95,7 @@ func FuzzRetainedStack(f *testing.F) {
 			}
 			readable = false
 		case 6: // missing
-			readable = false
+			readable, missing = false, true
 		case 7: // a dangling symlink
 			if err := os.Symlink(filepath.Join(retained, "nowhere.json"), path); err != nil {
 				t.Fatal(err)
@@ -102,16 +112,19 @@ func FuzzRetainedStack(f *testing.F) {
 			}
 		}
 
-		got, refused := retainedStack(retained, "op")
-		want, wantRefused := "", false
-		if readable {
-			want, wantRefused = referenceRetainedStack(data, limit)
+		got := retainedStack(retained, "op")
+		want := retainedKey{op: "op"}
+		switch {
+		case readable:
+			want = referenceRetainedStack(data, limit)
+		case missing && shape&32 == 0:
+			want = retainedKey{}
 		}
-		if got != want || refused != wantRefused {
-			t.Fatalf("retainedStack = %q, %t, want %q, %t (shape %d, %d bytes)\njournal: %q", got, refused, want, wantRefused, shape%16, len(data), data)
+		if got != want {
+			t.Fatalf("retainedStack = %+v, want %+v (shape %d, %d bytes)\njournal: %q", got, want, shape%64, len(data), data)
 		}
-		if got != "" && !validRel(got) {
-			t.Fatalf("retainedStack returned %q, which is not a path inside the stacks directory\njournal: %q", got, data)
+		if got.own != "" && !validRel(got.own) {
+			t.Fatalf("retainedStack returned %q, which is not a path inside the stacks directory\njournal: %q", got.own, data)
 		}
 	})
 }
@@ -128,20 +141,29 @@ func padJournal(journal []byte, size int) []byte {
 // referenceRetainedStack is the plain reading retainedStack must agree with for
 // the content of a regular journal file: the JSON ends at the first newline and
 // the rest is its checksum line.
-func referenceRetainedStack(file []byte, limit int) (stack string, refused bool) {
-	if len(file) > limit {
-		return "", false
-	}
+func referenceRetainedStack(file []byte, limit int) retainedKey {
+	unknown := retainedKey{op: "op"}
 	data, sum, _ := bytes.Cut(file, []byte{'\n'})
-	if string(sum) != fmt.Sprintf("sha256:%x\n", sha256.Sum256(data)) {
-		return "", true
+	if len(file) > limit || string(sum) != fmt.Sprintf("sha256:%x\n", sha256.Sum256(data)) {
+		return unknown
 	}
-	var j struct {
-		Version int    `json:"version"`
-		Own     string `json:"own"`
+	// One field at a time: a problem with any of them leaves the stack unknown.
+	var version struct {
+		Version int `json:"version"`
 	}
-	if json.Unmarshal(data, &j) != nil || j.Version != txnJournalVersion || !validRel(j.Own) {
-		return "", false
+	var own struct {
+		Own string `json:"own"`
 	}
-	return foldStackKey(j.Own), false
+	var stacks struct {
+		Dir string `json:"stacksDir"`
+	}
+	for _, field := range []any{&version, &own, &stacks} {
+		if json.Unmarshal(data, field) != nil {
+			return unknown
+		}
+	}
+	if version.Version != txnJournalVersion || !validRel(own.Own) || !strings.HasPrefix(stacks.Dir, "/") {
+		return unknown
+	}
+	return retainedKey{stacksDir: filepath.Clean(stacks.Dir), own: foldStackKey(own.Own)}
 }
