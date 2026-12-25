@@ -109,8 +109,8 @@ func TestLoadEnrollmentTokenFileMissingErrors(t *testing.T) {
 }
 
 // TestLoadEdgeModeNoCredentialsNoPrivateKeyErrors verifies that DRYDOCK_URL with no
-// credentials and no PRIVATE_KEY_FILE returns the "requires TOKEN, AUTHORIZED_KEYS,
-// or PRIVATE_KEY_FILE" error.
+// credentials and no PRIVATE_KEY_FILE returns the "requires PRIVATE_KEY_FILE"
+// error.
 func TestLoadEdgeModeNoCredentialsNoPrivateKeyErrors(t *testing.T) {
 	setEnv(t, "DRYDOCK_URL", "https://drydock.example.com")
 	_, err := Load()

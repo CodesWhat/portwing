@@ -58,8 +58,9 @@ export function CompareMatrix() {
       <MarkLegend extra="· Click a tool for the full breakdown" />
       <p className="sub">
         Sockguard is an optional separate deployment that enforces the configured Docker API
-        allowlist when deployed. Portwing's MCP tools are read-only; their credentials also
-        authorize the mutating Docker proxy. See the{" "}
+        allowlist when deployed. Portwing's MCP tools are read-only. A shared token or full-role key
+        used for MCP also opens the Docker proxy. An Ed25519 key with the readonly role only reaches
+        read routes and the MCP endpoint. See the{" "}
         <Link href="/docs/security-model">security model</Link> and{" "}
         <Link href="/docs/mcp-server#read-only-tools-not-a-read-only-credential">
           MCP credential boundary

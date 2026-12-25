@@ -40,8 +40,11 @@ release workflow for the tag you selected, which is what catches an asset that
 was replaced or uploaded outside that workflow.
 
 To check the checksum manifest as well, follow
-[Release verification](/verification). The release workflow also installs the
-published `amd64` deb and rpm in clean distribution containers.
+[Release verification](/verification). Before it publishes a release, the
+workflow also installs the `amd64` deb on Ubuntu 24.04 and the `amd64` rpm on
+Fedora 42, both with the package manager and with the install script. The
+`arm64` and `armv7` packages have their signatures checked but aren't
+install-tested.
 
 ## Debian and Ubuntu
 

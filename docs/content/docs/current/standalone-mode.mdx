@@ -18,7 +18,7 @@ The generic adapter exposes a clean REST and SSE surface under `/api/v1/*`, back
 
 ## Enabling the generic adapter
 
-Pass `ADAPTER=generic` when starting the container. You must also configure at least one auth mechanism unless you are on an isolated private network.
+Pass `ADAPTER=generic` when starting the container. Configure at least one auth mechanism. Without one the agent refuses to start unless you set `ALLOW_UNAUTHENTICATED=true`, plus `ALLOW_UNAUTHENTICATED_REMOTE=true` for a non-loopback bind.
 
 Generate a credential that only you know. Anyone who can reach the loopback listener and has the credential controls the Docker daemon, so never use a fixed or published value. This creates an owner-only directory, a random credential for the agent, and a matching header file for your own `curl` clients. The agent reads its copy from a read-only mounted file, so the value never appears in `docker run` arguments or `docker inspect`:
 
@@ -192,7 +192,7 @@ curl -s -H "@$AUTH_HEADER_FILE" \
   http://localhost:3000/_portwing/info | jq .
 ```
 
-The base capabilities `compose`, `exec`, `metrics`, and `events` are always present regardless of adapter, followed by the generic adapter's own `containers`, `logs`, `events`, and `version`. This means the full array is `["compose", "exec", "metrics", "events", "containers", "logs", "events", "version"]`. Note `events` appears twice, since it is both a base capability and one the generic adapter reports.
+Every Standard-mode agent reports `compose`, `exec`, `metrics`, `events` and `dd:request-timeout`; the generic adapter adds `containers`, `logs` and `version`. The full array is `["compose","exec","metrics","events","dd:request-timeout","containers","logs","version"]`. Disabling exec or Compose removes that entry.
 
 ---
 
@@ -200,7 +200,7 @@ The base capabilities `compose`, `exec`, `metrics`, and `events` are always pres
 
 Any path not matched by a named route is transparently proxied to the local Docker daemon over the Unix socket. This covers every endpoint in the Docker Engine API, including streaming endpoints (`/logs`, `/attach`, `/exec/*/start`, `/events`, `/build`), binary responses, and interactive exec sessions using `Upgrade: tcp`.
 
-The agent negotiates the API version on startup; `v1.44` is the fallback. You can address the proxy with or without the version prefix. The agent prepends it automatically when omitted.
+The agent negotiates the API version on startup; `v1.44` is the fallback. You can address the proxy with or without the version prefix. The path goes to the daemon as sent, and an unversioned path gets the daemon's own version.
 
 ```bash
 # List running containers via the Docker proxy

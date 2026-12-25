@@ -40,7 +40,7 @@ DRYDOCK_URL set + PRIVATE_KEY_FILE set  ->  Edge Mode (outbound WebSocket)
 DRYDOCK_URL unset                       ->  Standard Mode (inbound HTTP server)
 ```
 
-`PRIVATE_KEY_FILE` is mandatory whenever `DRYDOCK_URL` is set, unless first-start enrollment supplies the key (see below): the controller's edge endpoint is Ed25519-only and rejects token-only agents. `TOKEN` or `AUTHORIZED_KEYS` may also be set, but neither satisfies the edge-mode requirement on its own, and the checks are ordered: `TOKEN_HASH` set without `TOKEN` or `AUTHORIZED_KEYS` fails first with a `TOKEN_HASH`-specific error (`requires TOKEN or AUTHORIZED_KEYS, not TOKEN_HASH alone`), even if `PRIVATE_KEY_FILE` is also set. Past that check, `DRYDOCK_URL` without `PRIVATE_KEY_FILE` is a fatal startup error (`edge mode (DRYDOCK_URL) requires PRIVATE_KEY_FILE for Ed25519 authentication; drydock rejects token-only agents`), not a silent fallback to Standard Mode.
+`PRIVATE_KEY_FILE` is mandatory whenever `DRYDOCK_URL` is set, unless first-start enrollment supplies the key (see below): the controller's edge endpoint is Ed25519-only and rejects token-only agents. `TOKEN` or `AUTHORIZED_KEYS` may also be set, but neither satisfies the edge-mode requirement on its own, and the checks are ordered: `TOKEN_HASH` set without `TOKEN` or `AUTHORIZED_KEYS` fails first with a `TOKEN_HASH`-specific error (`edge mode (DRYDOCK_URL) doesn't use TOKEN_HASH`), even if `PRIVATE_KEY_FILE` is also set. Past that check, `DRYDOCK_URL` without `PRIVATE_KEY_FILE` is a fatal startup error (`edge mode (DRYDOCK_URL) requires PRIVATE_KEY_FILE for Ed25519 authentication; drydock rejects token-only agents`), not a silent fallback to Standard Mode.
 
 **First-start enrollment (`dd:enroll`).** With `DRYDOCK_URL` set, no `PRIVATE_KEY_FILE`, and `ENROLL_CODE` (or `ENROLL_CODE_FILE`) set, the agent resolves its key from `<STATE_DIR>/enrolled-edge-key.pem`:
 
@@ -62,7 +62,7 @@ Portwing runs an HTTP(S) server. The Drydock controller connects inbound.
 
 ### 2.3 Edge Mode
 
-Portwing initiates an outbound WebSocket connection to the Drydock controller's edge endpoint (`/api/portwing/ws`). All communication is multiplexed over this single connection. The endpoint is Ed25519-only and uses the stable `portwing/1.0` protocol. Drydock `v1.6.0-rc.11+` provides the complete Portwing v0.9.0 controller-owned watcher/update contract; older compatible controllers may still establish the wire connection without those additive feature semantics. Portwing itself remains pre-`v1.0`.
+Portwing initiates an outbound WebSocket connection to the Drydock controller's edge endpoint (`/api/portwing/ws`). All communication is multiplexed over this single connection. The endpoint is Ed25519-only and uses the stable `portwing/1.0` protocol. Full watcher/update support requires Drydock `v1.6.0-rc.11+`; older compatible controllers may still establish the wire connection without those additive feature semantics.
 
 - Works behind NAT, firewalls, dynamic IPs
 - Auto-reconnect with exponential backoff + jitter
@@ -622,7 +622,7 @@ type VolumeInfo struct {
 
 ### 10.3 Controller-Owned Watcher and Update Model
 
-Portwing v0.9.0's `docker` watcher descriptor declares
+Portwing's `docker` watcher descriptor declares
 `transport=docker-api`, `execution=controller`, and `events=portwing`.
 
 1. Drydock `v1.6.0-rc.11+` runs its native watcher and update trigger through
@@ -639,7 +639,7 @@ Portwing v0.9.0's `docker` watcher descriptor declares
    inventory after its controller-owned registry check and owns update state.
 
 These fields are additive, so `DrydockCompat` remains `1.4.0`; older controllers
-can be wire-compatible without providing the full v0.9.0 feature contract.
+can be wire-compatible without providing full watcher/update support.
 
 ### 10.4 SSE Backward Compatibility
 
@@ -851,6 +851,6 @@ or TLS, according to the agent configuration.
 ## 15. Migration Strategy
 
 1. **Phase 1: Drop-in Standard Mode** -- Replace existing Node.js agent with Portwing binary
-2. **Phase 2: Edge Mode** -- Complete; the stable `portwing/1.0` endpoint is production supported, and Drydock `v1.6.0-rc.11+` implements the full v0.9.0 controller-owned watcher/update contract
+2. **Phase 2: Edge Mode** -- Complete; the stable `portwing/1.0` endpoint is production supported, and Drydock `v1.6.0-rc.11+` implements the full controller-owned watcher/update contract
 3. **Phase 3: Native WebSocket in Drydock** -- Replace AgentClient SSE with WebSocket
 4. **Phase 4: Deprecate SSE** -- Remove SSE endpoints after one release cycle

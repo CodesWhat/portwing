@@ -24,7 +24,9 @@ table.cmp.vs.mxt{min-width:600px}
 .cmp.vs td .v.good .ic{color:var(--tx-success)}
 .cmp.vs td .v.gap .ic{color:var(--tx-warning)}
 .cmp.vs td .v.no .ic{color:var(--tx-danger)}
-.cmp.vs td .v.tie .ic{color:var(--tx-neutral)}
+.cmp.vs td .v.unk .ic{color:var(--tx-neutral)}
+/* No mark on a tie: keep its text in line with the marked cells (18px icon, 10px gap). */
+.cmp.vs td .v.tie{padding-left:28px}
 .cmp.vs tbody th{font-weight:600;font-size:13px}
 .cmp.vs thead th{text-transform:none;letter-spacing:.04em;font-size:12px}
 .cmp.vs thead .me{color:var(--tx-primary)}
