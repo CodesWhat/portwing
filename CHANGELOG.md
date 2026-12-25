@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A compose request now refuses a file key with a path segment that starts with `.portwing-`, in any case. The agent uses those names for its own temporary files while it updates a stack, so an upload could collide with one. `.portwing` and `a.portwing-x` are still accepted.
 - When Portwing prunes the backups it kept from interrupted Compose updates, one stack can no longer push out another stack's only copy. Past 16 directories or 512 MiB, the oldest used to go whichever stack it belonged to. Now a stack's own older directories go first, and a stack's newest goes only when every stack is down to one. The same name in two stacks directories is two stacks, and a directory whose stack can't be worked out counts as its own. Both limits still hold, and the one just kept is never removed.
 - Site analytics no longer count choosing an install tab as an install click. Clicking a tab sends `install_tab`, and `install_quick`, `install_secure` and `install_native` are sent only when text is copied from that tab's command block. Moving between tabs with the arrow, Home and End keys sends nothing.
+- A long Compose launch error is no longer cut in the middle of a multi-byte character.
 
 ## [v1.10.0] - 2026-12-25
 
