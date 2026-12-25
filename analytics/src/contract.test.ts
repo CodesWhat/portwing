@@ -90,6 +90,13 @@ test("CTA events accept only real Portwing component combinations", () => {
   assert.equal(buildCtaEvent("/", "docs_root", "free-form" as never), null);
 });
 
+test("the install tab CTA is accepted only in the get_started placement", () => {
+  assert.equal(buildCtaEvent("/", "install_tab", "get_started")?.properties.cta_id, "install_tab");
+  for (const placement of ["header", "hero", "comparison", "footer"] as const) {
+    assert.equal(buildCtaEvent("/", "install_tab", placement), null, placement);
+  }
+});
+
 // posthog-js attaches these to every envelope by default (PostHog/posthog-js
 // packages/browser-common/src/utils/event-utils.ts, getEventProperties()).
 // before_send must forward them: PostHog's cookieless server-hash ingestion

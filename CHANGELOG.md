@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The homepage opens with what Portwing does, puts the demo and topology before the install steps, and lists every capability at once with links to its docs.
+
+### Fixed
+
+- Site analytics no longer count choosing an install tab as an install click. Clicking a tab sends `install_tab`, and `install_quick`, `install_secure` and `install_native` are sent only when text is copied from that tab's command block. Moving between tabs with the arrow, Home and End keys sends nothing.
+
 ## [v1.10.0] - 2026-12-25
 
 ### Upgrade notes

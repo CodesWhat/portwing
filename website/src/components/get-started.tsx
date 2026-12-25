@@ -87,8 +87,19 @@ export function GetStarted() {
 
   const selectTab = (next: Tab, focus = false) => {
     setTab(next);
-    captureCta(pathname, INSTALL_CTA[next], "get_started");
     if (focus) buttons.current[next]?.focus();
+  };
+
+  // Enter and Space on a button arrive here as clicks. Arrow, Home and End don't.
+  const onTabClick = (next: Tab) => {
+    if (next !== tab) captureCta(pathname, "install_tab", "get_started");
+    selectTab(next);
+  };
+
+  // Only the fact that something was copied is counted, never the text.
+  const onCopy = (source: Tab) => {
+    if (!window.getSelection()?.toString()) return;
+    captureCta(pathname, INSTALL_CTA[source], "get_started");
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
@@ -124,7 +135,7 @@ export function GetStarted() {
             aria-selected={tab === id}
             aria-controls={`panel-${id}`}
             tabIndex={tab === id ? 0 : -1}
-            onClick={() => selectTab(id)}
+            onClick={() => onTabClick(id)}
           >
             <Ic name={icon} />
             {label}
@@ -133,7 +144,7 @@ export function GetStarted() {
       </div>
 
       <div id="panel-quick" role="tabpanel" aria-labelledby="tab-quick" hidden={tab !== "quick"}>
-        <div className="code">
+        <div className="code" onCopy={() => onCopy("quick")}>
           <div className="lab">
             <Ic name="terminal-window" />
             Quick start · docker run
@@ -167,7 +178,7 @@ export function GetStarted() {
       </div>
 
       <div id="panel-secure" role="tabpanel" aria-labelledby="tab-secure" hidden={tab !== "secure"}>
-        <div className="code">
+        <div className="code" onCopy={() => onCopy("secure")}>
           <div className="lab">
             <Ic name="terminal-window" />
             docker-compose.standard.yml
@@ -211,7 +222,7 @@ export function GetStarted() {
             .
           </span>
         </p>
-        <div className="code">
+        <div className="code" onCopy={() => onCopy("native")}>
           <div className="lab">
             <Ic name="package" />
             Native packages
