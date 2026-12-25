@@ -288,6 +288,10 @@ type ComposeManager struct {
 	// adoptionLogged records project directories already announced as adopted
 	// so the info log fires once per stack, not per operation.
 	adoptionLogged sync.Map
+	// recoveryLoads holds the stacks (by their own name, a *recoveryLoad) whose recovery guard
+	// load is still running after the guard gave up on it at its deadline, an
+	// in-process load that can't be interrupted. See guardInterrupted.
+	recoveryLoads sync.Map
 
 	// composeVersion is the host Compose version parsed from the output of the
 	// detection run. versionCheck is COMPOSE_VERSION_CHECK ("" means warn).
@@ -1060,6 +1064,9 @@ func checkNameMax(p string) error {
 	return nil
 }
 
+// envDrydockKey is the folded key of the generated env file.
+const envDrydockKey = ".env.drydock"
+
 // validateRequest checks the request for invalid or dangerous inputs. On
 // success it also returns the physical stack lock identity. File operations
 // retain their original paths and the existing os.Root checks.
@@ -1144,24 +1151,39 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("invalid stack file path %q: %w", relPath, err)
 		}
+		// Lengths are checked on the cleaned path, which is what gets written.
 		if err := checkNameMax(clean); err != nil {
 			return "", fmt.Errorf("invalid stack file path %q: %w", relPath, err)
 		}
-		if req.ClearEnvFile && clean == ".env.drydock" {
+		// Compare by the stack lock's fold, not the exact spelling: on a
+		// case- or normalization-insensitive volume (APFS, NTFS) "a.txt" and
+		// "A.txt" are one file and the later write would replace the earlier.
+		// The writer still keeps the caller's spelling.
+		folded := foldStackKey(clean)
+		if name, bad := reservedTxnSegment(folded); bad {
+			return "", fmt.Errorf("invalid stack file path %q: %q is reserved for the agent's own temp files and asides", relPath, name)
+		}
+		if req.ClearEnvFile && folded == envDrydockKey {
 			return "", fmt.Errorf("clearEnvFile conflicts with files[%q]", relPath)
 		}
-		if other, dup := targets[clean]; dup {
+		if other, dup := targets[folded]; dup {
 			return "", fmt.Errorf("invalid stack file path: %q and %q resolve to the same file", other, relPath)
 		}
-		targets[clean] = relPath
-		cleaned = append(cleaned, clean)
+		targets[folded] = relPath
+		cleaned = append(cleaned, folded)
 	}
 	if len(req.EnvVars) > 0 {
-		if other, dup := targets[".env.drydock"]; dup {
+		if other, dup := targets[envDrydockKey]; dup {
 			return "", fmt.Errorf("invalid stack file path: %q and the envVars file resolve to the same file", other)
 		}
-		targets[".env.drydock"] = ".env.drydock"
-		cleaned = append(cleaned, ".env.drydock")
+		targets[envDrydockKey] = ".env.drydock"
+		cleaned = append(cleaned, envDrydockKey)
+	}
+	if req.ClearEnvFile {
+		// The removal's target is a file too. envVars and clearEnvFile can't both
+		// be set, and a key that is this file was refused above.
+		targets[envDrydockKey] = ".env.drydock"
+		cleaned = append(cleaned, envDrydockKey)
 	}
 	if err := checkStackPathConflicts(targets, cleaned); err != nil {
 		return "", fmt.Errorf("invalid stack file path: %w", err)
@@ -1190,6 +1212,27 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 		return "", errStackIsStacksDir
 	}
 	return lockKey, nil
+}
+
+// reservedTxnPrefix starts every name the stack transaction creates beside a
+// stack file: the asides (displacedPrefix, ".portwing-displaced-<op>-<n>") and
+// the staging and restore temp files (tempName, ".portwing-<12 hex>" and
+// ".portwing-r<12 hex>"). None is derived from the target's name, so the whole
+// namespace is the agent's. A caller key with a segment in it, as a file or as
+// a directory the transaction would have to create beside a temp name, could
+// land on one of them.
+const reservedTxnPrefix = ".portwing-"
+
+// reservedTxnSegment reports the first segment of folded, a key already run
+// through foldStackKey, that starts in the reserved namespace. Folding means a
+// case-insensitive volume's spelling of the name is caught too.
+func reservedTxnSegment(folded string) (string, bool) {
+	for seg := range strings.SplitSeq(filepath.ToSlash(folded), "/") {
+		if strings.HasPrefix(seg, reservedTxnPrefix) {
+			return seg, true
+		}
+	}
+	return "", false
 }
 
 // sameDirectoryAsRoot reports whether relative, looked up inside root, is the

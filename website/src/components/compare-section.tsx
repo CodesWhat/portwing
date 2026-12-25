@@ -13,7 +13,6 @@ export function CompareSection() {
     <Section
       id="compare"
       headingId="cmp-h"
-      eyebrow="Why Portwing"
       title="How we compare"
       subtitle="A sourced snapshot of the four closest remote-agent peers. Sockguard is an optional separate deployment that enforces the configured Docker API allowlist when deployed. Portwing's MCP tools are read-only; their credentials also authorize the mutating Docker proxy."
       variant="c"

@@ -50,7 +50,7 @@ Download the package for your architecture and its signature bundle from the
 install it only if the check passes. For example:
 
 ```bash
-VERSION=1.10.0
+VERSION=1.11.0
 PKG="portwing_${VERSION}_linux_amd64.deb"
 gh release download "v${VERSION}" \
   --repo CodesWhat/portwing \
@@ -74,7 +74,7 @@ Download the matching package and its signature bundle, then verify and install
 it the same way:
 
 ```bash
-VERSION=1.10.0
+VERSION=1.11.0
 PKG="portwing_${VERSION}_linux_amd64.rpm"
 gh release download "v${VERSION}" \
   --repo CodesWhat/portwing \
@@ -100,7 +100,7 @@ host. For an older version, check its [release assets](https://github.com/CodesW
 and use the instructions for the package or archive it provides.
 
 ```bash
-VERSION=1.10.0
+VERSION=1.11.0
 BASE="https://github.com/CodesWhat/portwing/releases/download/v${VERSION}"
 curl -fsSLO "${BASE}/install-package.sh"
 curl -fsSLO "${BASE}/install-package.sh.bundle"
@@ -271,7 +271,7 @@ Verify the new package before installing it, the same as a first install. Set
 Debian or Ubuntu:
 
 ```bash
-VERSION=1.10.0
+VERSION=1.11.0
 PKG="portwing_${VERSION}_linux_amd64.deb"
 gh release download "v${VERSION}" \
   --repo CodesWhat/portwing \
@@ -290,7 +290,7 @@ cosign verify-blob \
 Fedora, RHEL, or compatible distributions:
 
 ```bash
-VERSION=1.10.0
+VERSION=1.11.0
 PKG="portwing_${VERSION}_linux_amd64.rpm"
 gh release download "v${VERSION}" \
   --repo CodesWhat/portwing \
@@ -310,11 +310,16 @@ Review the [changelog](https://github.com/CodesWhat/portwing/blob/main/CHANGELOG
 and [stability policy](/stability-policy) before upgrading between
 releases.
 
-Coming from v1.9, check your Compose stacks first. `up` and `pull` refuse a stack
+Coming from v1.10, `files` keys that differ only in case or Unicode
+normalization, or that have a `.portwing-` path segment, are now refused, and an
+interrupted update stays held until it can be checked. See the v1.11.0 upgrade
+notes in the changelog.
+
+Coming from v1.9 or earlier, check your Compose stacks first. `up` and `pull` refuse a stack
 that references files outside its own directory, the
 [Compose sandbox](/security-model#compose-sandbox) is on by default and can't run
 Docker credential helpers, and Compose no longer gets your SSH agent unless
-`COMPOSE_SSH_AGENT=allow`. The v1.10.0 upgrade notes in the changelog have the
+`COMPOSE_SSH_AGENT=allow`. The v1.10 upgrade notes in the changelog have the
 full list.
 
 ## Uninstall

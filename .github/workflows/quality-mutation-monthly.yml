@@ -39,6 +39,9 @@ permissions:
 
 env:
   GREMLINS_VERSION: v0.6.0
+  # Gremlins runs a package's tests again for every mutant, and the Compose
+  # crash simulator alone takes about a minute. Unit tests cover the same paths.
+  PORTWING_CRASH_SIM: "off"
 
 concurrency:
   group: mutation-testing-${{ github.workflow }}-${{ github.ref }}-${{ inputs.packages == '' && 'full' || 'scoped' }}
@@ -76,9 +79,9 @@ jobs:
       # One name|package per line, equal to the gating matrix below
       # (scripts/mutation-config.test.mjs cross-checks it, as it does the
       # history job's MUTATION_PACKAGES). This job runs before the matrix and
-      # has no access to its context. ./internal/docker is measured in three
-      # legs, so its package is listed three times; selecting it selects all
-      # three.
+      # has no access to its context. ./internal/docker is measured in four
+      # legs, so its package is listed four times; selecting it selects all
+      # four.
       - name: Resolve the packages to measure
         id: scope
         env:
@@ -94,6 +97,7 @@ jobs:
             config|./internal/config
             docker|./internal/docker
             docker-compose|./internal/docker
+            docker-compose-txn|./internal/docker
             docker-compose-runtime|./internal/docker
             edge|./internal/edge
             generic|./internal/generic
@@ -212,7 +216,7 @@ jobs:
             package: ./internal/config
             efficacy: 97.75
             mcover: 100
-          # ./internal/docker is measured in three legs, split by file with
+          # ./internal/docker is measured in four legs, split by file with
           # Gremlins' --exclude-files (scripts/ci/mutation-exclude-files.sh owns
           # which file is in which leg). The compose stack added ~9,000
           # production lines and ~27,000 lines with tests, and every mutant
@@ -220,7 +224,10 @@ jobs:
           # runner). One leg decided 1,463 mutants in the 118 minutes run
           # 48967838968 had before the 120 minute timeout cancelled it, with
           # compose_txn.go still going. The compose files are about 1,400 of
-          # those mutants, so they take two legs of roughly an hour each.
+          # those mutants. The files that run a compose update then took 1h45m
+          # in one leg (run 51432469952, 777 mutants run) before the recovery
+          # code grew them, so the compose files take three legs, each meant to
+          # stay under 80 minutes.
           - name: docker
             package: ./internal/docker
             # Everything that isn't compose*.go, with the floors it had before
@@ -249,15 +256,26 @@ jobs:
             timeout_coefficient: 5
             efficacy: 93.74
             mcover: 94.28
+          - name: docker-compose-txn
+            package: ./internal/docker
+            # MUT-COMPOSE-STACK-DOCKER: the transaction journal's core:
+            # compose_txn.go, compose_txn_fd.go and compose_txn_guard.go. The
+            # floors are the ones the leg that held these files had: no run
+            # has measured the two halves on their own yet. Same coefficient
+            # reason as docker-compose.
+            timeout_minutes: 120
+            timeout_coefficient: 5
+            efficacy: 94.73
+            mcover: 95.59
           - name: docker-compose-runtime
             package: ./internal/docker
-            # MUT-COMPOSE-STACK-DOCKER: the files that run it: the transaction
-            # journal (compose_txn*), the sandbox, the process group and the
-            # pinned stack directory. Run 49140069713 measured 95.73% efficacy
-            # and 96.59% mutator coverage; the floors are those less 1.0 point,
-            # floored to two places. Several of these are Linux-only (Landlock,
-            # pidfd), so this leg can only be measured on the runner. Same
-            # coefficient reason as docker-compose.
+            # MUT-COMPOSE-STACK-DOCKER: the rest of what runs an update: the
+            # displaced entries and retained operations
+            # (compose_txn_displaced*, compose_txn_retain), the sandbox, the
+            # process group, the pinned stack directory and the no-replace
+            # rename. Floors and coefficient as docker-compose-txn. Several of
+            # these are Linux-only (Landlock, pidfd), so this leg can only be
+            # measured on the runner.
             timeout_minutes: 120
             timeout_coefficient: 5
             efficacy: 94.73
@@ -700,6 +718,7 @@ jobs:
             config|./internal/config
             docker|./internal/docker
             docker-compose|./internal/docker
+            docker-compose-txn|./internal/docker
             docker-compose-runtime|./internal/docker
             edge|./internal/edge
             generic|./internal/generic
@@ -1044,6 +1063,12 @@ jobs:
             timeout_minutes: 90
             packages: |
               ./internal/docker|docker-compose|93.74|5
+          - group: docker-compose-txn
+            # MUT-COMPOSE-STACK-DOCKER: see docker-compose above.
+            floor: 0
+            timeout_minutes: 90
+            packages: |
+              ./internal/docker|docker-compose-txn|94.73|5
           - group: docker-compose-runtime
             # MUT-COMPOSE-STACK-DOCKER: see docker-compose above.
             floor: 0
@@ -1421,6 +1446,7 @@ jobs:
             misc-b|./internal/mcp
             misc-b|./internal/metrics
             docker-compose|./internal/docker
+            docker-compose-txn|./internal/docker
             docker-compose-runtime|./internal/docker
             misc-c|./cmd/portwing
             misc-c|./internal/banner
@@ -1442,6 +1468,7 @@ jobs:
             misc-a|92
             misc-b|92
             docker-compose|0
+            docker-compose-txn|0
             docker-compose-runtime|0
             misc-c|90
             sandbox|0

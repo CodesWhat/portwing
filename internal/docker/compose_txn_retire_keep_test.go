@@ -3,6 +3,8 @@
 package docker
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,9 +15,8 @@ import (
 )
 
 // keptOpDir writes an operation directory for journal j under the state
-// directory, with one copy a v1.11 undo kept in displaced/ and its sidecar, the
-// way a v1.11 recovery pass that was cut off before the directory was retained
-// leaves it for this version.
+// directory, with one kept copy in displaced/ and its sidecar, the way a
+// recovery pass that was cut off before the directory was retained leaves it.
 func keptOpDir(t *testing.T, stacks, state string, j txnJournal, content string) (opDir string) {
 	t.Helper()
 	abs, err := filepath.Abs(stacks)
@@ -24,7 +25,7 @@ func keptOpDir(t *testing.T, stacks, state string, j txnJournal, content string)
 	}
 	j.Version, j.StacksDir = txnJournalVersion, abs
 	opDir = filepath.Join(state, composeTxnDirName, txnFuzzOp)
-	keptDir := filepath.Join(opDir, compatKeptDir)
+	keptDir := filepath.Join(opDir, txnDisplacedKeepDir)
 	if err := os.MkdirAll(keptDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -32,14 +33,15 @@ func keptOpDir(t *testing.T, stacks, state string, j txnJournal, content string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	side, err := json.Marshal(map[string]any{"rel": "x.txt", "aside": compatDisplacedPrefix + txnFuzzOp + "-0", "mode": 0o600, "size": len(content), "sha256": "00"})
+	sum := sha256.Sum256([]byte(content))
+	side, err := json.Marshal(displacedCopy{Rel: "x.txt", Aside: displacedName(txnFuzzOp, 0), Mode: 0o600, Size: int64(len(content)), SHA256: hex.EncodeToString(sum[:])})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for path, b := range map[string][]byte{
-		filepath.Join(opDir, txnJournalName): sealJournal(data),
-		filepath.Join(keptDir, "0"):          []byte(content),
-		filepath.Join(keptDir, "0.json"):     side,
+		filepath.Join(opDir, txnJournalName):            sealJournal(data),
+		filepath.Join(keptDir, "0"):                     []byte(content),
+		filepath.Join(keptDir, "0"+txnDisplacedSidecar): side,
 	} {
 		if err := os.WriteFile(path, b, 0o600); err != nil {
 			t.Fatal(err)
@@ -49,16 +51,12 @@ func keptOpDir(t *testing.T, stacks, state string, j txnJournal, content string)
 }
 
 // requireKeptOpRetained checks that recovery retained the operation directory
-// with its kept copy byte for byte and its journal, logged the retention once
-// (by the warning that names the stack, or by the one the undo path logs) and
-// claimed no removal, and holds no stack for it.
+// with its kept copy byte for byte and its journal, logged it naming the stack,
+// and holds no stack for it.
 func requireKeptOpRetained(t *testing.T, cm *ComposeManager, state string, logs fmt.Stringer, stack, content string) {
 	t.Helper()
 	out := logs.String()
-	retention := "holds kept copies"
-	if strings.Contains(out, "copies a newer agent kept") {
-		retention = "copies a newer agent kept"
-	} else if !strings.Contains(out, retention) || !strings.Contains(out, "stack="+stack) {
+	if !strings.Contains(out, "holds kept copies") || !strings.Contains(out, "stack="+stack) {
 		t.Fatalf("the log does not say the directory was retained for its kept copies:\n%s", out)
 	}
 	for _, claim := range []string{"journal retired", "backups removed", "had no journal, discarded", "discarding it", "could not be discarded"} {
@@ -66,7 +64,7 @@ func requireKeptOpRetained(t *testing.T, cm *ComposeManager, state string, logs 
 			t.Fatalf("the log claims a removal (%q) of a directory that was retained:\n%s", claim, out)
 		}
 	}
-	if got := strings.Count(out, retention); got != 1 {
+	if got := strings.Count(out, "holds kept copies"); got != 1 {
 		t.Fatalf("the retention is logged %d times, want once:\n%s", got, out)
 	}
 	if left := opDirs(t, state); len(left) != 0 {
@@ -77,7 +75,7 @@ func requireKeptOpRetained(t *testing.T, cm *ComposeManager, state string, logs 
 		t.Fatalf("retained = %v, want only %s", ops, txnFuzzOp)
 	}
 	retained := filepath.Join(state, txnRetainedDirName, txnFuzzOp)
-	got, err := os.ReadFile(filepath.Join(retained, compatKeptDir, "0"))
+	got, err := os.ReadFile(filepath.Join(retained, txnDisplacedKeepDir, "0"))
 	if err != nil || string(got) != content {
 		t.Fatalf("the retained kept copy = %q, %v; want %q", got, err, content)
 	}
@@ -97,8 +95,8 @@ func requireKeptOpRetained(t *testing.T, cm *ComposeManager, state string, logs 
 }
 
 // The stack directory the transaction created is gone and nothing it replaced
-// was ever in it, which discards the journal. A copy a v1.11 undo kept before
-// it was cut off is the workload's only copy of a file: the directory is
+// was ever in it, which discards the journal. A kept copy a recovery pass made
+// before it was cut off is the workload's only copy of a file: the directory is
 // retained with the copy, not removed.
 func TestRecoveryRetainsKeptCopiesWhenTheStackItCreatedIsGone(t *testing.T) {
 	stacks, state := journalFixture(t)
@@ -113,9 +111,9 @@ func TestRecoveryRetainsKeptCopiesWhenTheStackItCreatedIsGone(t *testing.T) {
 	requireKeptOpRetained(t, cm, state, logs, "gone", "the workload's save\n")
 }
 
-// A journal that backed up nothing has no stack directory to open, and its
-// undo already retains a directory with a kept copy. It is pinned so a change
-// to either path keeps doing so.
+// A journal that backed up nothing has no stack directory to open, so recovery
+// has no displaced entries to settle and retires the directory. A kept copy in
+// it is retained all the same.
 func TestRecoveryRetainsKeptCopiesOfAJournalThatBackedNothingUp(t *testing.T) {
 	stacks, state := journalFixture(t)
 	keptOpDir(t, stacks, state, txnJournal{Own: "app", State: txnRollingBack}, "a save\n")
@@ -157,7 +155,7 @@ func TestRecoveryRetainsKeptCopiesOfADirectoryWithNoJournal(t *testing.T) {
 	if left := opDirs(t, state); len(left) != 0 {
 		t.Fatalf("the operation directory is still in the transaction directory: %v", left)
 	}
-	got, err := os.ReadFile(filepath.Join(state, txnRetainedDirName, txnFuzzOp, compatKeptDir, "0"))
+	got, err := os.ReadFile(filepath.Join(state, txnRetainedDirName, txnFuzzOp, txnDisplacedKeepDir, "0"))
 	if err != nil || string(got) != "a save\n" {
 		t.Fatalf("the retained kept copy = %q, %v", got, err)
 	}
@@ -177,7 +175,7 @@ func TestRetireOpDirLeavesAKeptCopyWhereItIsWhenItCannotRetainIt(t *testing.T) {
 	if err == nil {
 		t.Fatalf("retireOpDir = %v, nil; want the retention's error", retained)
 	}
-	got, readErr := os.ReadFile(filepath.Join(opDir, compatKeptDir, "0"))
+	got, readErr := os.ReadFile(filepath.Join(opDir, txnDisplacedKeepDir, "0"))
 	if readErr != nil || string(got) != "a save\n" {
 		t.Fatalf("the kept copy = %q, %v; want it left in place", got, readErr)
 	}
@@ -199,7 +197,7 @@ func TestRetireOpDirRetainsKeptCopiesAndRemovesAnEmptyDisplacedDirectory(t *test
 	if _, err := os.Lstat(opDir); err == nil {
 		t.Fatal("the operation directory is still in the transaction directory")
 	}
-	if got, err := os.ReadFile(filepath.Join(state, txnRetainedDirName, txnFuzzOp, compatKeptDir, "0")); err != nil || string(got) != "a save\n" {
+	if got, err := os.ReadFile(filepath.Join(state, txnRetainedDirName, txnFuzzOp, txnDisplacedKeepDir, "0")); err != nil || string(got) != "a save\n" {
 		t.Fatalf("the retained kept copy = %q, %v", got, err)
 	}
 	if !strings.Contains(logs.String(), "holds kept copies") {
@@ -207,7 +205,7 @@ func TestRetireOpDirRetainsKeptCopiesAndRemovesAnEmptyDisplacedDirectory(t *test
 	}
 
 	empty := filepath.Join(state, composeTxnDirName, "fedcba9876543210")
-	if err := os.MkdirAll(filepath.Join(empty, compatKeptDir), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(empty, txnDisplacedKeepDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if retained, err := retireOpDir(empty); err != nil || retained {

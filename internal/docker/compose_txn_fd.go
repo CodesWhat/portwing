@@ -58,6 +58,9 @@ func walkDir(pin *os.File, dir string, create bool) (dirRef, error) {
 	return cur, nil
 }
 
+// txnUnlinkat removes a stack entry. Tests replace it to fail a removal.
+var txnUnlinkat = unix.Unlinkat
+
 // unlinkPinned removes the file rel below the pinned directory. A file or
 // parent directory that is already gone is not an error.
 func unlinkPinned(pin *os.File, rel string) error {
@@ -66,7 +69,63 @@ func unlinkPinned(pin *os.File, rel string) error {
 		return err
 	}
 	defer parent.close()
-	return unix.Unlinkat(parent.fd, filepath.Base(rel), 0)
+	return txnUnlinkat(parent.fd, filepath.Base(rel), 0)
+}
+
+// fileID names an inode: the device and inode number of a file.
+type fileID struct{ dev, ino uint64 }
+
+func fileIDOf(st *unix.Stat_t) fileID {
+	return fileID{dev: uint64(st.Dev), ino: uint64(st.Ino)} // #nosec G115 -- identity only, any width.
+}
+
+// fileIDOfFd is the identity of the file an open descriptor refers to.
+func fileIDOfFd(fd int) (fileID, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return fileID{}, err
+	}
+	return fileIDOf(&st), nil
+}
+
+// txnBeforeUnlinkInspected is called with the path of an entry just before the
+// check that its name still refers to the file that was inspected, so a test
+// can swap another file in at the moment a workload would.
+var txnBeforeUnlinkInspected = func(rel string) {}
+
+// unlinkInspected removes the file rel below the pinned directory only if the
+// name still refers to the inode id, the one that was hashed or copied through
+// a descriptor. A name that now holds another inode, or anything that is not a
+// regular file, was not inspected: it stays and swapped is true. A name that is
+// already gone is an ENOENT error, as for unlinkPinned.
+func unlinkInspected(pin *os.File, rel string, id fileID) (swapped bool, err error) {
+	parent, err := walkDir(pin, filepath.Dir(rel), false)
+	if err != nil {
+		return false, err
+	}
+	defer parent.close()
+	return unlinkInspectedAt(parent.fd, filepath.Base(rel), rel, id, true)
+}
+
+// unlinkInspectedAt is unlinkInspected for a name below the directory
+// descriptor dirfd. rel is the path handed to txnBeforeUnlinkInspected. With
+// regular unset an entry of another type is removed when it is the same inode
+// (undisplace puts links and directories back, so it moves any type).
+//
+// The check is an fstatat without following a link, and the unlink follows it.
+// Linux has no unlink-if-inode, so a swap in the few instructions between the
+// two still removes the new entry. The check shrinks the window from
+// everything after the hash to those two system calls.
+func unlinkInspectedAt(dirfd int, name, rel string, id fileID, regular bool) (swapped bool, err error) {
+	txnBeforeUnlinkInspected(rel)
+	var st unix.Stat_t
+	if err := unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return false, err
+	}
+	if (regular && st.Mode&unix.S_IFMT != unix.S_IFREG) || fileIDOf(&st) != id {
+		return true, nil
+	}
+	return false, txnUnlinkat(dirfd, name, 0)
 }
 
 // rmdirPinned removes the empty directory rel below the pinned directory.
@@ -76,7 +135,7 @@ func rmdirPinned(pin *os.File, rel string) error {
 		return err
 	}
 	defer parent.close()
-	return unix.Unlinkat(parent.fd, filepath.Base(rel), unix.AT_REMOVEDIR)
+	return txnUnlinkat(parent.fd, filepath.Base(rel), unix.AT_REMOVEDIR)
 }
 
 // syncPinnedDir flushes the directory dir below the pinned directory. A

@@ -1,0 +1,338 @@
+---
+title: Native installation
+description: Install, verify, configure, upgrade, and remove Portwing with deb or rpm packages.
+---
+
+<Callout type="info">
+The documentation site can update before a release finishes publishing. Confirm
+the version is available on the [GitHub releases page](https://github.com/CodesWhat/portwing/releases)
+before using its image or package commands. If publication is still running, use
+the latest completed release.
+</Callout>
+
+Portwing releases ship native packages in addition to the multi-architecture
+container image and tar archives:
+
+- `deb` packages for Linux `amd64`, `arm64`, and `armv7`;
+- `rpm` packages for Linux `amd64`, `arm64`, and `armv7`.
+
+Prereleases remain available from the GitHub release page but do not move the
+stable container `latest` tag.
+
+There are no macOS binaries or Homebrew cask. On a Mac, run the container image
+with Docker Desktop, OrbStack, or Colima; see [Getting started](/getting-started).
+
+<Callout type="warn">
+Installing Portwing does not make Docker access safe by itself. A process that
+can use the Docker socket effectively has root-equivalent control of the host.
+Use strong authentication, TLS in standard mode, and the
+[sockguard deployment](/getting-started) when you need an API allowlist.
+</Callout>
+
+## Verify before installing
+
+Every native package is listed in `checksums.txt`. The release pipeline signs
+both that checksum manifest and each `deb`/`rpm` artifact with keyless Sigstore
+bundles. Native packages install as root, so check the signature before you run
+the installer. The commands below chain the two with `&&`, so a failed
+`cosign verify-blob` stops the install. The check pins the identity to the
+release workflow for the tag you selected, which is what catches an asset that
+was replaced or uploaded outside that workflow.
+
+To check the checksum manifest as well, follow
+[Release verification](/verification). The release workflow also installs the
+published `amd64` deb and rpm in clean distribution containers.
+
+## Debian and Ubuntu
+
+Download the package for your architecture and its signature bundle from the
+[GitHub release](https://github.com/CodesWhat/portwing/releases), verify it, and
+install it only if the check passes. For example:
+
+```bash
+VERSION=1.10.0
+PKG="portwing_${VERSION}_linux_amd64.deb"
+gh release download "v${VERSION}" \
+  --repo CodesWhat/portwing \
+  --pattern "${PKG}" \
+  --pattern "${PKG}.bundle"
+
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle="${PKG}.bundle" \
+  "${PKG}" \
+  && sudo apt install "./${PKG}"
+portwing version
+```
+
+Use `linux_arm64.deb` on 64-bit Arm or `linux_armv7.deb` on 32-bit Arm.
+
+## Fedora, RHEL, and compatible distributions
+
+Download the matching package and its signature bundle, then verify and install
+it the same way:
+
+```bash
+VERSION=1.10.0
+PKG="portwing_${VERSION}_linux_amd64.rpm"
+gh release download "v${VERSION}" \
+  --repo CodesWhat/portwing \
+  --pattern "${PKG}" \
+  --pattern "${PKG}.bundle"
+
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle="${PKG}.bundle" \
+  "${PKG}" \
+  && sudo rpm --install "./${PKG}"
+portwing version
+```
+
+Use `linux_arm64.rpm` on 64-bit Arm or `linux_armv7.rpm` on 32-bit Arm.
+
+## Scripted install
+
+Releases since v1.9 include `install-package.sh`. Download the script,
+verify its signature, then run it from disk to install the deb or rpm for your
+host. For an older version, check its [release assets](https://github.com/CodesWhat/portwing/releases)
+and use the instructions for the package or archive it provides.
+
+```bash
+VERSION=1.10.0
+BASE="https://github.com/CodesWhat/portwing/releases/download/v${VERSION}"
+curl -fsSLO "${BASE}/install-package.sh"
+curl -fsSLO "${BASE}/install-package.sh.bundle"
+
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle="install-package.sh.bundle" \
+  "install-package.sh" \
+  && sudo sh install-package.sh \
+    --version "v${VERSION}" \
+    --drydock-url https://drydock.example:3001 \
+    --enroll-code-file ./enroll-code
+```
+
+The script is a short POSIX shell file, so read it before you run it.
+
+What it does, in order. A validation or verification failure (steps 1 to 4)
+stops it before anything is installed. The Drydock URL must be `https://` or
+`wss://`; plaintext `http://` and `ws://` are refused up front:
+
+1. Detects the distribution family (deb or rpm) and the architecture (`amd64`,
+   `arm64`, `armv7`). Anything else is refused.
+2. Downloads the package, `checksums.txt` and `checksums.txt.bundle` into a
+   temporary directory it removes on exit. Without `--version` it installs the
+   latest release.
+3. Verifies `checksums.txt` with `cosign verify-blob`, pinned to the
+   `release.yml@refs/tags/<tag>` identity and the GitHub Actions OIDC issuer.
+   If `cosign` isn't installed the script refuses. `--skip-signature` installs
+   anyway and prints a warning.
+4. Checks the package's SHA-256 against `checksums.txt`. This is always
+   enforced, including with `--skip-signature`.
+5. Runs `dpkg -i` or `rpm -U`.
+6. Writes `/etc/portwing/config` (mode `0600`, the file the systemd unit reads)
+   and enables and restarts the service.
+
+If the package installs but writing the config or starting the service then
+fails, you can be left with a partial install. Rerun the script with `--force`
+to replace the config, or check `systemctl status portwing` for the reason the
+service didn't start.
+
+The enroll code is single-use and secret, so the script takes it from a file
+(`--enroll-code-file`) or a prompt that doesn't echo, never from an argument
+that would show in `ps` and your shell history. Make the file with `0600`
+permissions before you put the code in it:
+
+```bash
+install -m 0600 /dev/null enroll-code
+cat > enroll-code   # paste the code, press Enter, then Ctrl-D
+```
+
+An enroll code is for Edge mode, so it comes with `--drydock-url`. Leave the
+code out and the script still installs the package, but it won't start the
+service until `/etc/portwing/config` exists. An existing config is kept unless you pass
+`--force`, which saves the old file as `/etc/portwing/config.bak` (mode `0600`) first.
+
+Other options: `--version vX.Y.Z`, `--from-dir DIR` to use release files you
+already downloaded (it still checks them), and `--help`.
+
+## Install script
+
+`scripts/install.sh` installs the release binary, a config template and a
+service unit on Linux. It refuses to run on macOS, where Portwing ships only as
+a container image. It checks what it downloads before it
+extracts anything or calls `sudo`:
+
+- `checksums.txt` must list the archive and its SHA-256 must match. The script
+  uses `sha256sum` or `shasum -a 256`, and stops if neither exists,
+  the archive has no line, or the hash differs.
+- It verifies `checksums.txt` against the release's keyless bundle with
+  `cosign`, using the `release.yml@refs/tags/<tag>` identity and the GitHub
+  Actions OIDC issuer. A missing `cosign`, a missing bundle or a rejected
+  signature stops the install. The checksum comes from the same release as the
+  archive, so on its own it only catches a corrupted download.
+- To install without `cosign` anyway, set `PORTWING_REQUIRE_SIGNATURE=0`. The
+  script warns and installs on the checksum alone. A `cosign` that rejects the
+  bundle still stops the install in that mode.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/codeswhat/portwing/main/scripts/install.sh | bash
+```
+
+To verify by hand, follow [Release verification](/verification).
+
+## Configure the systemd service
+
+Native Linux packages install:
+
+- `/usr/bin/portwing`;
+- `/usr/lib/systemd/system/portwing.service`;
+- `/etc/portwing/` for operator-owned configuration;
+- `/data/stacks/` for Compose stack state.
+
+Signature version 3 needs a writable, persistent state directory for the agent
+ID and the downgrade locks, and setting `AGENT_ID` does not replace it. The
+packaged unit sets `StateDirectory=portwing`, so systemd creates
+`/var/lib/portwing` (mode `0700`, owned by root) and keeps it writable under
+`ProtectSystem=strict`. Set `STATE_DIR=/var/lib/portwing` in
+`/etc/portwing/config`. Only a custom path needs `install -d` and a
+`ReadWritePaths` drop-in. Without a writable directory the agent serves version
+2 and legacy signatures only and refuses version 3 (`agent-id-not-persistent`,
+or `state-not-writable` when it has an ID).
+The unit sets no `User=`, so it runs as root and root ownership is right; if
+you add a service user, own the directory with it. `AGENT_ID` stays optional. See [Authentication](/authentication#signature-version-3-audience-bound).
+
+The package deliberately does **not** enable or start `portwing.service`.
+Portwing fails closed without authentication, so create the configuration first:
+
+```bash
+sudo install -d -m 0750 /etc/portwing
+sudo sh -c 'umask 077; cat > /etc/portwing/config' <<'EOF'
+TOKEN_FILE=/etc/portwing/token
+PORT=3000
+BIND_ADDRESS=127.0.0.1
+LOG_LEVEL=info
+STATE_DIR=/var/lib/portwing
+EOF
+openssl rand -hex 32 | sudo tee /etc/portwing/token >/dev/null
+sudo chmod 0600 /etc/portwing/config /etc/portwing/token
+sudo systemctl enable --now portwing.service
+```
+
+The packaged unit runs as root by default because Docker socket access is
+privileged on typical Linux hosts. It applies `NoNewPrivileges`,
+`ProtectSystem=strict`, `ProtectHome`, and a narrow writable stacks directory.
+If your host provides a dedicated socket-owning group or a filtered sockguard
+socket, add a systemd drop-in with `User=`, `Group=`, and `DOCKER_SOCKET`
+appropriate for that host. Do not assume that membership in the `docker` group
+is a meaningful privilege boundary.
+
+The packaged unit is written for Docker. It has `Requires=docker.service`, which
+a drop-in can't remove, and `ProtectHome=true`, which hides `/run/user`. On a
+Podman host, copy `/usr/lib/systemd/system/portwing.service` to
+`/etc/systemd/system/` and edit the copy. It's a system unit, so a
+`podman.socket` named in it is the rootful one, never a user's.
+
+- **Rootful:** replace `docker.service` with `podman.socket`.
+- **Rootless:** remove `docker.service` from `After=`, delete the `Requires=`
+  line, set `User=` to the user that owns the socket and set
+  `ProtectHome=read-only`. Set `DOCKER_SOCKET` to
+  `/run/user/<uid>/podman/podman.sock`, or a reachable rootful socket gets picked
+  first. Enable that user's `podman.socket` and lingering as described in
+  [Configuration > Podman](/configuration#podman).
+
+The user in `User=` needs to be able to read your credential files and write
+`/data/stacks`. If the host also has Docker, set `DOCKER_SOCKET`, because
+Portwing only looks for Podman when none of the Docker socket paths exist. These
+edits haven't been tested on a Podman host.
+
+### Compose on native installs
+
+At startup, and again for each compose operation, the agent finds the host's
+`docker compose` plugin or a standalone `docker-compose` and resolves it, along
+with the docker CLI and Buildx, to a real path. It runs that path under the
+[Compose sandbox](/security-model#compose-sandbox) (`COMPOSE_SANDBOX`). A binary
+it can't resolve makes the sandbox unavailable: `auto` falls back to running
+unsandboxed with a startup warning, and `required` refuses compose operations.
+A docker, Compose or Buildx binary, or a plugin directory, under `STACKS_DIR` is
+refused in every mode instead.
+The agent also logs the host Compose's compose-go version (see
+`COMPOSE_VERSION_CHECK` in [Configuration](/configuration)).
+
+## Upgrade
+
+Verify the new package before installing it, the same as a first install. Set
+`VERSION` to the release you are moving to.
+
+Debian or Ubuntu:
+
+```bash
+VERSION=1.10.0
+PKG="portwing_${VERSION}_linux_amd64.deb"
+gh release download "v${VERSION}" \
+  --repo CodesWhat/portwing \
+  --pattern "${PKG}" \
+  --pattern "${PKG}.bundle"
+
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle="${PKG}.bundle" \
+  "${PKG}" \
+  && sudo apt install "./${PKG}" \
+  && sudo systemctl restart portwing.service
+```
+
+Fedora, RHEL, or compatible distributions:
+
+```bash
+VERSION=1.10.0
+PKG="portwing_${VERSION}_linux_amd64.rpm"
+gh release download "v${VERSION}" \
+  --repo CodesWhat/portwing \
+  --pattern "${PKG}" \
+  --pattern "${PKG}.bundle"
+
+cosign verify-blob \
+  --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  --bundle="${PKG}.bundle" \
+  "${PKG}" \
+  && sudo rpm --upgrade "./${PKG}" \
+  && sudo systemctl restart portwing.service
+```
+
+Review the [changelog](https://github.com/CodesWhat/portwing/blob/main/CHANGELOG.md)
+and [stability policy](/stability-policy) before upgrading between
+releases.
+
+Coming from v1.9, check your Compose stacks first. `up` and `pull` refuse a stack
+that references files outside its own directory, the
+[Compose sandbox](/security-model#compose-sandbox) is on by default and can't run
+Docker credential helpers, and Compose no longer gets your SSH agent unless
+`COMPOSE_SSH_AGENT=allow`. The v1.10.0 upgrade notes in the changelog have the
+full list.
+
+## Uninstall
+
+Debian or Ubuntu:
+
+```bash
+sudo systemctl disable --now portwing.service
+sudo apt remove portwing
+```
+
+Fedora, RHEL, or compatible distributions:
+
+```bash
+sudo systemctl disable --now portwing.service
+sudo rpm --erase portwing
+```
+
+Package removal does not delete operator-created secrets in `/etc/portwing` or
+Compose data in `/data/stacks`. Remove those directories separately only after
+confirming you no longer need their contents.

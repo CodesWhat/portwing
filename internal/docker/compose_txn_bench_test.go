@@ -410,10 +410,13 @@ type txnRecoveryCase struct {
 var txnRecoveryCases = []txnRecoveryCase{
 	{"roll_forward", "", []int{1, 20},
 		func(int) bool { return true }, func(int) bool { return true }},
-	// The first file is back at its original content, the rest are applied: a
-	// crash between renames. The scan restores the applied ones.
+	// The first file is applied, the rest are at their original content: a crash
+	// between renames (the journal applies its changes in order). The scan
+	// restores the applied one. The other way round, a later file applied and an
+	// earlier one not, is out of order: someone wrote the stack, and nothing is
+	// restored.
 	{"restore_mixed", "", []int{2, 20},
-		func(i int) bool { return i != 0 }, func(int) bool { return false }},
+		func(i int) bool { return i == 0 }, func(int) bool { return false }},
 	{"rolling_back", txnRollingBack, []int{1, 20},
 		func(int) bool { return true }, func(int) bool { return false }},
 	// Only retired: the stack is not looked at.
@@ -461,7 +464,7 @@ func txnCheckStack(b *testing.B, r *txnBenchRig, applied func(int) bool) {
 // "app" stack with a journal that hashes what it wrote:
 //
 //	roll_forward   every file already applied: kept as it is, the journal retired
-//	restore_mixed  one file original, the rest applied: the applied ones restored
+//	restore_mixed  the first file applied, the rest original: the applied one restored
 //	rolling_back   a rollback that didn't finish, all files applied: all restored
 //	committed      the decision was made: the directory is only retired
 //

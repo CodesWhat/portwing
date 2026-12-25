@@ -6,7 +6,10 @@ package docker
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // This file exists only in builds with the integration tag, so a release binary
@@ -57,4 +60,59 @@ func NewComposeManagerForTest(stacksDir, apiVersion, dockerSocket, composeBin st
 		dockerSocket: dockerSocket,
 		composeBin:   composeBin,
 	}
+}
+
+// InterruptComposeUpdateForTest applies files to the stack through the update
+// transaction and abandons it there, the way a process that died after the last
+// rename and before the commit marker does: every file is at the applied
+// revision and the journal still reads applying. cm needs a transaction
+// directory (WithTxnDir) and must not have the stack's lock held.
+func InterruptComposeUpdateForTest(cm *ComposeManager, stack string, files map[string]string) error {
+	var txn stackTxn
+	err := cm.writeStackFilesTxn(ComposeRequest{StackName: stack, Files: files}, &txn)
+	if txn.stack != nil {
+		_ = txn.stack.Close()
+	}
+	if txn.pin != nil {
+		_ = txn.pin.Close()
+	}
+	if txn.lock != nil {
+		_ = txn.lock.Close()
+	}
+	if txn.root != nil {
+		_ = txn.root.Close()
+	}
+	return err
+}
+
+// ComposeTxnJournalStateForTest is the state of the one operation directory's
+// journal under stateDir, or "" when recovery left none.
+func ComposeTxnJournalStateForTest(stateDir string) (string, error) {
+	base := filepath.Join(stateDir, composeTxnDirName)
+	entries, err := os.ReadDir(base)
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if len(entries) == 0 {
+		return "", nil
+	}
+	if len(entries) != 1 {
+		return "", fmt.Errorf("%d operation directories under %s, want at most one", len(entries), base)
+	}
+	file, err := os.ReadFile(filepath.Join(base, entries[0].Name(), txnJournalName))
+	if err != nil {
+		return "", err
+	}
+	data, err := openJournal(file)
+	if err != nil {
+		return "", err
+	}
+	var j txnJournal
+	if err := json.Unmarshal(data, &j); err != nil {
+		return "", err
+	}
+	return j.State, nil
 }

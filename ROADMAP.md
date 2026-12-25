@@ -1,6 +1,6 @@
 # Portwing Roadmap
 
-> Portwing is stable software. The current release line is `v1.10.0`.
+> Portwing is stable software. The current release line is `v1.11.0`.
 > The v1.2 line requires TLS for enrollment by default and uses a glibc-free
 > container runtime.
 > [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published. This roadmap describes
@@ -233,6 +233,13 @@ Docker socket Portwing can detect a Podman socket. Drydock `die` events take
 their exit code from engine inspect, and the `api_request` audit record of a
 refused request now says `denied`. These narrow what earlier releases accepted, so read the upgrade notes
 in [CHANGELOG.md](CHANGELOG.md).
+
+**Shipped in v1.11: safer compose update recovery.** Recovery of an interrupted
+update keeps the new files only when the compose input guard accepts them, and
+holds the stack when the guard can't decide. A file saved while an update is
+being undone is kept, and pruning the retained backups is done per stack. File
+keys that collide by case or Unicode normalization, or that use a `.portwing-`
+name, are refused. Read the upgrade notes in [CHANGELOG.md](CHANGELOG.md).
 
 **Next.** Drydock v1.9.0-rc.3 (prerelease) and later send the request-timeout
 hint and cancel.

@@ -257,6 +257,17 @@ export const roadmap: Milestone[] = [
     ],
   },
   {
+    version: "v1.11",
+    title: "Safer compose update recovery",
+    status: "released",
+    items: [
+      "Recovery of an interrupted update keeps the new files only when the compose input guard accepts them, and holds the stack when it can't decide",
+      "A file saved while an update is being undone is kept instead of overwritten",
+      "Retained backups are pruned per stack, so one stack can't push out another stack's only copy",
+      "Compose file keys that collide by case or Unicode normalization, or use a .portwing- name, are refused",
+    ],
+  },
+  {
     version: "Post-v1",
     title: "Demand-driven",
     status: "planned",

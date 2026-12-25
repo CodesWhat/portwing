@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Portwing Agent API
-  version: 1.10.0
+  version: 1.11.0
   description: |
     Portwing is a lightweight remote Docker agent for the Drydock container
     monitoring platform. This specification covers the **Standard Mode** HTTP API
@@ -201,7 +201,7 @@ components:
         version:
           type: string
           description: Portwing agent version.
-          example: "1.10.0"
+          example: "1.11.0"
         uptimeSeconds:
           type: number
           minimum: 0
@@ -222,7 +222,7 @@ components:
         version:
           type: string
           description: Portwing agent version
-          example: "1.10.0"
+          example: "1.11.0"
         dockerVersion:
           type: string
           description: Docker Engine version string
@@ -776,7 +776,7 @@ components:
       properties:
         agentVersion:
           type: string
-          example: "1.10.0"
+          example: "1.11.0"
         protocolName:
           type: string
           example: "portwing"
@@ -1032,7 +1032,7 @@ paths:
                 live: true
                 ready: true
                 mode: standard
-                version: "1.10.0"
+                version: "1.11.0"
                 uptimeSeconds: 120
                 docker: connected
                 controller: not_applicable
@@ -1047,7 +1047,7 @@ paths:
                 live: true
                 ready: false
                 mode: standard
-                version: "1.10.0"
+                version: "1.11.0"
                 uptimeSeconds: 120
                 docker: disconnected
                 controller: not_applicable
@@ -1322,8 +1322,11 @@ paths:
         - Each `files` key is judged by where it lands inside the stack
           directory. A key that lands on the stack directory itself (empty,
           `.` or `../<stack>`) is refused, as are two keys that resolve to
-          the same file and a key that resolves to `.env.drydock` when
-          `envVars` is set or `clearEnvFile` is true.
+          the same file (including keys that differ only in case or Unicode
+          normalization) and a key that resolves to `.env.drydock` when
+          `envVars` is set or `clearEnvFile` is true. A key with a path
+          segment that starts with `.portwing-` (any case) is refused too:
+          the agent names its own temp files and asides that way.
         - A stack whose Compose model references a file outside its stack
           directory is refused before Compose runs. Bind mount sources
           aren't part of this check. `down`, `stop`, `start`,
@@ -1641,7 +1644,7 @@ paths:
 
         **Example stream:**
         ```
-        data: {"type":"dd:ack","data":{"version":"1.10.0","os":"linux","arch":"amd64","cpus":4,"memoryGb":0,"uptimeSeconds":3600,"lastSeen":"2024-07-23T10:00:00Z","containers":{"total":5,"running":4,"stopped":1},"images":3,"capabilities":["dd:container-sync","dd:container-event","dd:logs","dd:request-timeout"]}}
+        data: {"type":"dd:ack","data":{"version":"1.11.0","os":"linux","arch":"amd64","cpus":4,"memoryGb":0,"uptimeSeconds":3600,"lastSeen":"2024-07-23T10:00:00Z","containers":{"total":5,"running":4,"stopped":1},"images":3,"capabilities":["dd:container-sync","dd:container-event","dd:logs","dd:request-timeout"]}}
 
         data: {"type":"dd:watcher-snapshot","data":{"watcher":{...WatcherComponent...},"containers":[{...Container...}]}}
 

@@ -110,17 +110,23 @@ func FuzzComposeLoadResponse(f *testing.F) {
 		// The final flag decides whether label mode may stand in for a refusal,
 		// so parsing has to keep it as the child wrote it, both ways.
 		var sent struct {
-			Final bool `json:"final"`
+			Final     bool  `json:"final"`
+			Undecided *bool `json:"undecided"`
 		}
 		if err := json.Unmarshal(data, &sent); err != nil || sent.Final != resp.Final {
 			t.Fatalf("parsed final=%v, the response says %v (%v)\ninput: %q", resp.Final, sent.Final, err, data)
+		}
+		// Recovery restores only on an answer that says it is decided, so an
+		// absent field must stay absent and a set one must keep its value.
+		if !sameUndecided(sent.Undecided, resp.Undecided) {
+			t.Fatalf("parsed undecided=%v, the response says %v\ninput: %q", resp.Undecided, sent.Undecided, data)
 		}
 		encoded, err := json.Marshal(resp)
 		if err != nil {
 			t.Fatalf("an accepted response does not encode: %v", err)
 		}
 		again, err := parseComposeLoadResponse(encoded)
-		if err != nil || again.Final != resp.Final || again.Refusal != resp.Refusal {
+		if err != nil || again.Final != resp.Final || again.Refusal != resp.Refusal || !sameUndecided(again.Undecided, resp.Undecided) {
 			t.Fatalf("a response changed across a round trip: %+v then %+v (%v)\ninput: %q", resp, again, err, data)
 		}
 		if resp.Plan == nil {
@@ -199,4 +205,8 @@ func loadFuzzInside(root, p string) bool {
 		pending = append(strings.Split(trel, string(filepath.Separator)), pending...)
 	}
 	return true
+}
+
+func sameUndecided(a, b *bool) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }

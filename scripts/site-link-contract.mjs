@@ -310,9 +310,11 @@ export function checkLlmsTxt(outputRoot) {
 }
 
 // Where each tracked CTA in analytics/src/contract.ts is expected to point.
-// null marks the CTAs that are copy buttons rather than links. A new CTA id in
-// the contract has no entry here until someone decides where it goes.
+// null marks the CTAs that are not links: the install tabs and the command
+// copies. A new CTA id in the contract has no entry here until someone decides
+// where it goes.
 export const CTA_TARGETS = {
+  install_tab: null,
   install_quick: null,
   install_secure: null,
   install_native: null,

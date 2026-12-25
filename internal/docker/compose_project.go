@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"go.yaml.in/yaml/v4"
 
@@ -309,7 +310,7 @@ func declaresNameAtStackRoot(stack *os.Root, projectDir string, files []string) 
 func composeFileDeclaresName(stack *os.Root, rel string) (bool, error) {
 	data, err := readCappedFile(stack, rel, guardMaxFileBytes)
 	if err != nil {
-		return false, refuse("a compose file could not be read to find the project name")
+		return false, refuseRead("a compose file could not be read to find the project name", err)
 	}
 	name, err := composeFileName(data)
 	if err != nil {
@@ -319,9 +320,12 @@ func composeFileDeclaresName(stack *os.Root, rel string) (bool, error) {
 }
 
 // readCappedFile reads a regular file in full, refusing one over limit bytes
-// instead of returning a prefix of it.
+// instead of returning a prefix of it. The file is opened below root without
+// blocking and its type is checked on the descriptor, so a FIFO swapped in for
+// a compose file after the guard's own check can't hold the open past the
+// caller's deadline.
 func readCappedFile(root *os.Root, path string, limit int64) ([]byte, error) {
-	f, err := root.Open(path)
+	f, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}

@@ -280,7 +280,7 @@ test("the Star History chart origin lands only on the page that renders it", () 
   }
 });
 
-test("only the home page source references Star History", () => {
+test("only the home page project block references Star History", () => {
   const srcDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
   const hits = [];
   const walk = (dir) => {
@@ -296,5 +296,5 @@ test("only the home page source references Star History", () => {
     }
   };
   walk(srcDir);
-  assert.deepEqual(hits, [path.join("app", "page.tsx")]);
+  assert.deepEqual(hits, [path.join("components", "project-block.tsx")]);
 });

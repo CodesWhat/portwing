@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/compose-spec/compose-go/v2/consts"
@@ -45,6 +46,10 @@ const (
 type composeInputError struct {
 	msg   string
 	final bool
+	// unread is the failed read behind a refusal that is therefore no verdict
+	// on the stack's files (see readFailed). Recovery leaves such an update
+	// undecided. Execute refuses it like any other.
+	unread error
 }
 
 func (e *composeInputError) Error() string { return e.msg }
@@ -56,6 +61,47 @@ func refuse(reason string) error {
 // refuseFinal is refuse for a refusal label mode must not stand in for.
 func refuseFinal(reason string) error {
 	return &composeInputError{msg: "refusing compose input: " + reason, final: true}
+}
+
+// refuseRead is refuse after a read that failed, keeping cause when it was the
+// system's failure and not something the files say.
+func refuseRead(reason string, cause error) error {
+	e := &composeInputError{msg: "refusing compose input: " + reason}
+	if readFailed(cause) {
+		e.unread = cause
+	}
+	return e
+}
+
+// readFailed reports whether err is the system failing to give an answer
+// (permissions, descriptors, memory, a bad disk) instead of an answer about
+// what the stack holds, which every retry would get again: a name that isn't
+// there, is too long or holds a NUL, a directory, socket or FIFO where a file
+// belongs, or a path that loops or runs through a file.
+func readFailed(err error) bool {
+	var errno syscall.Errno
+	if !errors.As(err, &errno) {
+		return false
+	}
+	switch errno {
+	case syscall.ENOENT, syscall.ELOOP, syscall.ENOTDIR, syscall.EISDIR, syscall.ENAMETOOLONG,
+		syscall.EINVAL, syscall.ENXIO, syscall.EOPNOTSUPP:
+		return false
+	}
+	return true
+}
+
+// markUnread records cause, a read that failed, on what the guard concluded
+// without it: the refusal in err, else the plan.
+func markUnread(plan *composePlan, err, cause error) {
+	var refused *composeInputError
+	switch {
+	case cause == nil:
+	case errors.As(err, &refused):
+		refused.unread = cause
+	case plan != nil:
+		plan.unread = cause
+	}
 }
 
 // refuseOutside is the refusal for a path key that resolves outside the stack
@@ -88,6 +134,10 @@ type composePlan struct {
 	labelMode bool
 	cwd       string
 	note      string
+	// unread is a read that failed on the way to this plan, so something may be
+	// missing from what was checked. Execute runs it, recovery doesn't take it
+	// as a verdict.
+	unread error
 }
 
 // childEnv is the environment the subprocess gets for this plan. A plan with
@@ -175,12 +225,19 @@ func (cm *ComposeManager) guardComposeInputs(ctx context.Context, req ComposeReq
 // named by descriptor. The sandboxed loader opens only its permitted stack.
 func (cm *ComposeManager) guardComposeInputsPinned(ctx context.Context, req ComposeRequest, env []string, stack *os.File, nameFor composeNameFor) (*composePlan, error) {
 	var drydock string
+	var unread error
 	if !req.ClearEnvFile {
-		if p, err := cm.statRootedEnvFile(effectiveStackDir(req)); err == nil {
+		p, err := cm.statRootedEnvFile(effectiveStackDir(req))
+		switch {
+		case err == nil:
 			drydock = p
+		case readFailed(err):
+			unread = err
 		}
 	}
-	return cm.guardLoad(ctx, effectiveStackDir(req), drydock, env, stack, false, nameFor)
+	plan, err := cm.guardLoad(ctx, effectiveStackDir(req), drydock, env, stack, false, nameFor)
+	markUnread(plan, err, unread)
+	return plan, err
 }
 
 func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock string, env []string, pinned *os.File, confined bool, nameFor composeNameFor) (plan *composePlan, err error) {
@@ -196,19 +253,21 @@ func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock strin
 		}
 	}
 	g := &composeGuard{projectDir: loadDir, real: stackAbs, classic: classicBuilder(env)}
+	// Deferred before the recover below, so it sees that refusal too.
+	defer func() { markUnread(plan, err, g.unread) }()
 	if confined {
-		g.root = evalSymlinksOrSelf(loadDir)
+		g.root = g.evalSymlinks(loadDir)
 		g.stack, err = os.OpenRoot(g.root)
 	} else {
 		g.stacksDir = stacksDir
-		g.physicalStacks = evalSymlinksOrSelf(g.stacksDir)
+		g.physicalStacks = g.evalSymlinks(g.stacksDir)
 		g.stacks, err = os.OpenRoot(g.physicalStacks)
 		if err != nil {
 			return nil, refuseFinal("the stacks directory could not be opened")
 		}
 		defer func() { _ = g.stacks.Close() }()
 		if loadDir != stackAbs {
-			g.root = evalSymlinksOrSelf(loadDir)
+			g.root = g.evalSymlinks(loadDir)
 			g.stack, err = os.OpenRoot(loadDir)
 		} else {
 			scope := composeGuard{projectDir: g.stacksDir, root: g.physicalStacks, stack: g.stacks}
@@ -256,7 +315,7 @@ func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock strin
 	}
 	po.EnvFiles = envFiles
 	if err := cli.WithDotEnv(po); err != nil {
-		return nil, refuse("an env file could not be read")
+		return nil, refuseRead("an env file could not be read", err)
 	}
 
 	files, err := g.selectComposeFiles(po.Environment)
@@ -282,7 +341,7 @@ func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock strin
 		cli.WithLoadOptions(g.observeDeclarations),
 	} {
 		if err := opt(po); err != nil {
-			return nil, refuse("the compose project could not be loaded")
+			return nil, refuseRead("the compose project could not be loaded", err)
 		}
 	}
 
@@ -299,7 +358,7 @@ func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock strin
 		return nil, err
 	}
 	if loadErr != nil {
-		return nil, refuse("the compose project could not be loaded")
+		return nil, refuseRead("the compose project could not be loaded", loadErr)
 	}
 	if err := g.checkProject(project); err != nil {
 		return nil, err
@@ -317,6 +376,10 @@ func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock strin
 // reads from and before it reads anything. Tests use it to change the stack's
 // pathname while the guard runs. Nothing outside tests assigns it.
 var guardLoadHook func()
+
+// guardReadlink reads a link in a stack, a variable so tests can fail it the
+// way a bad disk does.
+var guardReadlink = (*os.Root).Readlink
 
 type composeGuard struct {
 	// projectDir is the stack directory the guard reads through: the lexical
@@ -343,6 +406,25 @@ type composeGuard struct {
 	// refs are the relative include and extends declarations seen while
 	// loading, kept to work out afterwards which files the loader opened.
 	refs []guardRef
+	// unread is the first of the guard's own reads that failed (see
+	// readFailed). Several are swallowed where they happen, and whatever was
+	// concluded without them is no verdict on the files.
+	unread error
+}
+
+func (g *composeGuard) note(err error) {
+	if g.unread == nil && readFailed(err) {
+		g.unread = err
+	}
+}
+
+func (g *composeGuard) evalSymlinks(path string) string {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		g.note(err)
+		return path
+	}
+	return resolved
 }
 
 type refKind int
@@ -455,6 +537,7 @@ func (g *composeGuard) resolve(base, path string, allowMissing bool, links *int)
 			return rest, nil
 		}
 		if err != nil {
+			g.note(err)
 			return "", err
 		}
 		if info.Mode()&os.ModeSymlink == 0 {
@@ -465,8 +548,9 @@ func (g *composeGuard) resolve(base, path string, allowMissing bool, links *int)
 		if *links > 40 {
 			return "", errOutsideComposeStack
 		}
-		target, err := g.stack.Readlink(next)
+		target, err := guardReadlink(g.stack, next)
 		if err != nil {
+			g.note(err)
 			return "", err
 		}
 		if filepath.IsAbs(target) {
@@ -522,7 +606,9 @@ func (g *composeGuard) stat(p string) (os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return g.stack.Stat(resolved)
+	info, err := g.stack.Stat(resolved)
+	g.note(err)
+	return info, err
 }
 
 func (g *composeGuard) lstat(p string) (os.FileInfo, error) {
@@ -536,16 +622,21 @@ func (g *composeGuard) lstat(p string) (os.FileInfo, error) {
 			if err != nil {
 				return nil, err
 			}
-			return g.stacks.Lstat(rel)
+			return g.noted(g.stacks.Lstat(rel))
 		}
-		return g.stack.Lstat(rel)
+		return g.noted(g.stack.Lstat(rel))
 	}
 	links := 0
 	parent, err := g.resolve(".", filepath.Dir(rel), false, &links)
 	if err != nil {
 		return nil, err
 	}
-	return g.stack.Lstat(filepath.Join(parent, filepath.Base(rel)))
+	return g.noted(g.stack.Lstat(filepath.Join(parent, filepath.Base(rel))))
+}
+
+func (g *composeGuard) noted(info os.FileInfo, err error) (os.FileInfo, error) {
+	g.note(err)
+	return info, err
 }
 
 func (g *composeGuard) regularFileWithinCap(p string) bool {
@@ -738,6 +829,9 @@ func (g *composeGuard) checkOpenedFiles() error {
 		if !seen[dir] {
 			seen[dir] = true
 			bases = append(bases, dir)
+			// compose-go drops the error from its lookup of an included
+			// project's default .env. Look again so a failed one is noted.
+			_, _ = g.stat(filepath.Join(dir, ".env"))
 		}
 	}
 	var outside, matched []bool
@@ -768,7 +862,7 @@ func (g *composeGuard) checkOpenedFiles() error {
 					if err != nil {
 						return refuseOutside(ref.kind.key(), "", "")
 					}
-					if _, err := g.stacks.Lstat(rel); !errors.Is(err, os.ErrNotExist) {
+					if _, err := g.noted(g.stacks.Lstat(rel)); !errors.Is(err, os.ErrNotExist) {
 						return refuseOutside(ref.kind.key(), "", "")
 					}
 					continue

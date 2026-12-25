@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Explicit stable or RC version, e.g. 1.10.0 or v1.10.0-rc.1. Leave blank to auto-compute from conventional commits since the last stable tag."
+        description: "Explicit stable or RC version, e.g. 1.11.0 or v1.11.0-rc.1. Leave blank to auto-compute from conventional commits since the last stable tag."
         required: false
         type: string
 
@@ -30,7 +30,8 @@ jobs:
   cut:
     name: "Release: Cut Tag"
     runs-on: ubuntu-26.04
-    timeout-minutes: 25
+    # The CI wait below takes up to 45 minutes; the rest is for the tag steps.
+    timeout-minutes: 60
     environment: Release
     permissions:
       actions: read
@@ -98,7 +99,9 @@ jobs:
         with:
           workflow-file: ${{ env.CI_WORKFLOW_FILE }}
           target-sha: ${{ steps.target.outputs.sha }}
-          max-attempts: "76"
+          # 180 polls 15s apart, about 45 minutes: CI can queue on the shared
+          # runner pool.
+          max-attempts: "180"
           github-token: ${{ github.token }}
 
       - name: Find latest release tag

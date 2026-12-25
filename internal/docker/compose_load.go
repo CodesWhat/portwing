@@ -85,7 +85,17 @@ type ComposeLoadResponse struct {
 	Refusal string           `json:"refusal,omitempty"`
 	// Final marks a refusal as final (see composeInputError).
 	Final bool `json:"final,omitempty"`
+	// Undecided says a read failed on the way to the plan or the refusal, so
+	// neither is a verdict on the files (see readFailed). The loader always sets
+	// it. One that doesn't is from before it existed, which the agent can run
+	// after its executable was replaced without a restart, and its answer is no
+	// verdict either.
+	Undecided *bool `json:"undecided,omitempty"`
 }
+
+// errLoaderUnread is the cause the agent records for a loader answer that
+// recovery must not take as a verdict.
+var errLoaderUnread = errors.New("the compose loader could not read everything it needed, or did not say")
 
 // RunComposeLoad is the body of `portwing compose-load`. It reads one
 // ComposeLoadRequest from in and runs the input guard with env as the
@@ -114,14 +124,33 @@ func RunComposeLoad(ctx context.Context, in io.Reader, env []string) (ComposeLoa
 	plan, err := cm.guardLoad(ctx, req.StackDir, req.EnvFile, env, nil, true, nameFor)
 	if err != nil {
 		var refused *composeInputError
-		return ComposeLoadResponse{Refusal: err.Error(), Final: errors.As(err, &refused) && refused.final}, nil
+		ok := errors.As(err, &refused)
+		undecided := ok && refused.unread != nil
+		return ComposeLoadResponse{Refusal: boundRefusal(err.Error()), Final: ok && refused.final, Undecided: &undecided}, nil
 	}
-	return ComposeLoadResponse{Plan: &ComposeLoadPlan{
+	undecided := plan.unread != nil
+	return ComposeLoadResponse{Undecided: &undecided, Plan: &ComposeLoadPlan{
 		ProjectDir:  plan.projectDir,
 		ProjectName: plan.projectName,
 		Files:       plan.files,
 		EnvFiles:    plan.envFiles,
 	}}, nil
+}
+
+// boundRefusal makes one of the guard's own refusals fit what the agent takes
+// (see loadRefusal). The guard quotes names from the compose file in its
+// messages, so an oversized or odd name would make a true refusal read as a
+// loader failure, which recovery leaves pending forever. The prefix stays, a
+// cut lands on a character boundary with "..." in place of the rest, control
+// characters (a newline, a NUL) are dropped and bytes that aren't UTF-8 become
+// U+FFFD before the cut, so the message is under the limit as the agent reads
+// it back. Any other message (the failed name lookup the agent passed in, which
+// it compares whole) is left as it is.
+func boundRefusal(msg string) string {
+	if !strings.HasPrefix(msg, refusalPrefix) {
+		return msg
+	}
+	return boundLog(msg, composeLoadMaxRefusal)
 }
 
 // decodeComposeLoadRequest reads exactly one request object from in and checks
@@ -178,9 +207,15 @@ func (cm *ComposeManager) guardConfined(ctx context.Context, req ComposeRequest,
 	}
 
 	lreq := ComposeLoadRequest{StacksDir: stacksAbs, StackDir: stackDir}
+	// unread is a failed read behind what the loader is told or answers.
+	var unread error
 	if !req.ClearEnvFile {
-		if p, err := cm.statRootedEnvFile(stackDir); err == nil {
+		p, err := cm.statRootedEnvFile(stackDir)
+		switch {
+		case err == nil:
 			lreq.EnvFile = p
+		case readFailed(err):
+			unread = err
 		}
 	}
 	name, adopted, nameErr := cm.undeclaredProjectName(ctx, stackDir, stackAbs)
@@ -203,17 +238,20 @@ func (cm *ComposeManager) guardConfined(ctx context.Context, req ComposeRequest,
 	}
 	if err != nil {
 		slog.Debug("compose load failed", "stack", applog.Sanitize(req.StackName), "error", applog.Sanitize(err.Error()))
-		// Only a loader that ran can have failed on the stack's files.
+		failed := failedLoad(err)
+		// Only a loader that ran can have failed on the stack's files, so only
+		// that one may fall back to label mode.
 		var ran loaderFailure
-		if errors.As(err, &ran) {
-			return nil, refuse(composeLoadFailed)
-		}
-		return nil, refuseFinal(composeLoadFailed)
+		failed.refusal.final = !errors.As(err, &ran)
+		return nil, failed
 	}
 	resp, err := parseComposeLoadResponse(out)
 	if err != nil {
 		slog.Debug("compose load output rejected", "stack", applog.Sanitize(req.StackName), "error", applog.Sanitize(err.Error()))
-		return nil, refuse(composeLoadFailed)
+		return nil, failedLoad(err)
+	}
+	if unread == nil && (resp.Undecided == nil || *resp.Undecided) {
+		unread = errLoaderUnread
 	}
 	if resp.Plan == nil {
 		rerr := loadRefusal(resp.Refusal, nameErr)
@@ -221,12 +259,20 @@ func (cm *ComposeManager) guardConfined(ctx context.Context, req ComposeRequest,
 		if resp.Final && errors.As(rerr, &refused) {
 			refused.final = true
 		}
+		markUnread(nil, rerr, unread)
 		return nil, rerr
 	}
 	plan, err := validateLoadPlan(resp.Plan, stackAbs, root, name, nameErr != nil, stack)
 	if err != nil {
+		// A plan the agent won't accept is loader output it can't use: Execute
+		// refuses it, and recovery takes it as no judgement on the files.
+		var refused *composeInputError
+		if errors.As(err, &refused) {
+			return nil, &composeLoaderError{refusal: refused, cause: errors.New("the loader's plan is not one the agent accepts")}
+		}
 		return nil, err
 	}
+	markUnread(plan, nil, unread)
 	if adopted && plan.projectName == name {
 		if _, seen := cm.adoptionLogged.LoadOrStore(stackAbs, struct{}{}); !seen {
 			slog.Info("adopting existing compose project for stack deployed by an earlier Portwing version",
@@ -254,9 +300,31 @@ func (cm *ComposeManager) undeclaredProjectName(ctx context.Context, stackDir, p
 	return deriveProjectName(stackDir), false, nil
 }
 
+// composeLoaderError is the refusal Execute reports when the confined loader
+// failed without refusing anything: the child was killed or exited non-zero,
+// ran out of memory, or wrote output (or a "refusal" that isn't the guard's
+// own) the agent can't use. It is a *composeInputError to Execute, which
+// fails closed, and errors.As finds that refusal through Unwrap. Recovery
+// tells the two apart (see guardInterrupted): a loader that failed has not
+// judged the files.
+type composeLoaderError struct {
+	refusal *composeInputError
+	cause   error
+}
+
+func (e *composeLoaderError) Error() string { return e.refusal.Error() }
+func (e *composeLoaderError) Unwrap() error { return e.refusal }
+
+// failedLoad is the error for a confined loader that failed, as opposed to one
+// that refused.
+func failedLoad(cause error) *composeLoaderError {
+	return &composeLoaderError{refusal: &composeInputError{msg: refusalPrefix + composeLoadFailed}, cause: cause}
+}
+
 // loadRefusal turns the loader's refusal into the error Execute reports. A
 // message that isn't one of the guard's own refusals (or is oversized) is not
-// repeated. The failed name lookup the agent passed in comes back as itself.
+// repeated, and counts as a loader failure. The failed name lookup the agent
+// passed in comes back as itself.
 func loadRefusal(msg string, nameErr error) error {
 	switch {
 	case nameErr != nil && msg == nameErr.Error():
@@ -264,7 +332,7 @@ func loadRefusal(msg string, nameErr error) error {
 	case strings.HasPrefix(msg, refusalPrefix) && len(msg) <= composeLoadMaxRefusal && !strings.ContainsAny(msg, "\n\r\x00"):
 		return &composeInputError{msg: msg}
 	}
-	return refuse(composeLoadFailed)
+	return failedLoad(errors.New("the loader's refusal is not a guard refusal"))
 }
 
 // parseComposeLoadResponse decodes exactly one response object carrying either

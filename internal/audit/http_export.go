@@ -31,11 +31,8 @@ func ServeExportHTTP(w http.ResponseWriter, r *http.Request, logger *Logger, met
 	cursorEpoch := ""
 	rawCursor, cursorProvided := r.URL.Query()["cursor"]
 	if cursorProvided {
-		raw := ""
-		if len(rawCursor) > 0 {
-			raw = rawCursor[0]
-		}
-		epoch, parsed, err := parseCursor(raw)
+		// A key present in a parsed query always has at least one value.
+		epoch, parsed, err := parseCursor(rawCursor[0])
 		if err != nil {
 			recordExport(logger, metrics, false)
 			http.Error(w, "invalid cursor", http.StatusBadRequest)

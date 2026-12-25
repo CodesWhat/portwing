@@ -132,7 +132,8 @@ func TestRecoveryRejectsClosedDescriptors(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readDisplacedNames(f, "00000000000000a1"); err == nil {
+	d := newDisplacer(f, "00000000000000a1", &txnJournal{})
+	if _, _, err := d.readDisplaced(f); err == nil {
 		t.Error("accepted failed directory read")
 	}
 	if _, err := lockRetainedFile(f, 0); !errors.Is(err, syscall.EBADF) {

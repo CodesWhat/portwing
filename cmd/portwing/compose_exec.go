@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 
@@ -161,7 +162,7 @@ type composeExecStatus struct{ f *os.File }
 // caller sees end of file when that exec succeeds. A descriptor that isn't an
 // inherited one (stdio, the policy's own, one that isn't open) is none.
 func openComposeExecStatus(fd int) composeExecStatus {
-	if fd < 3 || fd == composeExecPolicyFD {
+	if fd <= composeExecPolicyFD {
 		return composeExecStatus{}
 	}
 	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil { // #nosec G115 -- fd is at least 3.
@@ -201,11 +202,27 @@ func (s composeExecStatus) report(err error) {
 		code = int(errno)
 	}
 	msg := strings.ReplaceAll(err.Error(), "\n", " ")
-	if len(msg) > maxComposeExecStatus-16 {
-		msg = msg[:maxComposeExecStatus-16]
-	}
+	msg = cutAtRune(msg, maxComposeExecStatus-16)
 	_, _ = fmt.Fprintf(s.f, "%d %s\n", code, msg)
 	_ = s.f.Close()
+}
+
+// cutAtRune returns s cut to at most limit bytes without splitting a character.
+// Bytes that aren't part of a valid one are cut at limit.
+func cutAtRune(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	// Only the last rune start before limit can begin a character that runs past it.
+	for i := limit - 1; i >= 0 && i > limit-utf8.UTFMax; i-- {
+		if utf8.RuneStart(s[i]) {
+			if _, size := utf8.DecodeRuneInString(s[i:]); i+size > limit {
+				return s[:i]
+			}
+			break
+		}
+	}
+	return s[:limit]
 }
 
 // composeExecPolicyFile wraps the inherited policy descriptor. A descriptor

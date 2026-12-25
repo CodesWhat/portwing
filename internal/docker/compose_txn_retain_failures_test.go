@@ -27,7 +27,7 @@ func TestReconcileRetainedWithInvalidLock(t *testing.T) {
 
 	log := captureSlog(t)
 	cm := &ComposeManager{txnDir: filepath.Join(state, composeTxnDirName)}
-	cm.reconcileRetained()
+	cm.reconcileRetained(root)
 	if !strings.Contains(log.String(), "could not lock the retained compose transactions") {
 		t.Fatalf("missing lock error: %s", log.String())
 	}
