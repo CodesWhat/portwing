@@ -53,6 +53,7 @@ const DOCS_PATHS = new Set([
 export type Surface = "marketing" | "docs";
 export type WebVitalName = "CLS" | "FCP" | "INP" | "LCP";
 export type CtaId =
+  | "install_tab"
   | "install_quick"
   | "install_secure"
   | "install_native"
@@ -103,6 +104,7 @@ export type PostHogOptions = {
 };
 
 const CTA_COMBINATIONS = new Set<string>([
+  "install_tab:get_started",
   "install_quick:get_started",
   "install_secure:get_started",
   "install_native:get_started",

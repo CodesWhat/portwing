@@ -8,7 +8,6 @@ export function FAQ() {
     <Section
       id="faq"
       headingId="faq-h"
-      eyebrow="FAQ"
       title="Frequently asked questions"
       subtitle="Common questions about how Portwing works and how to deploy it securely."
       split

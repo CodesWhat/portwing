@@ -112,6 +112,7 @@ test("the finite CTA source map covers actual tracked component calls", () => {
   ].map(read);
 
   for (const id of [
+    "install_tab",
     "install_quick",
     "install_secure",
     "install_native",

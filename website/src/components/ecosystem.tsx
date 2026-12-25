@@ -9,7 +9,6 @@ export function Ecosystem() {
     <Section
       id="ecosystem"
       headingId="eco-h"
-      eyebrow="Ecosystem"
       title="Part of the CodesWhat stack"
       subtitle="Drydock updates containers, Portwing connects remote hosts, and Sockguard filters the Docker socket."
       variant="b"

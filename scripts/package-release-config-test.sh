@@ -415,6 +415,33 @@ if [ "${archive_mtime_overrides}" -ne 3 ]; then
 fi
 # shellcheck disable=SC2016 # literal GoReleaser template, not a shell expansion
 require_text ".goreleaser.yml" 'signature: "${artifact}.bundle"' "checksums and packages must keep their .bundle cosign signatures"
+# GoReleaser runs sign entries concurrently and concurrent cosign processes race
+# on ~/.sigstore, so every entry must be `flock <the one lock> cosign ...`. Read
+# with a YAML parser (mikefarah yq v4) so indentation can't hide an entry, and
+# list the five known signers exactly so a missing or extra one fails too.
+expected_signers='docker_signs - flock /tmp/portwing-cosign.lock cosign sign
+signs checksums flock /tmp/portwing-cosign.lock cosign sign-blob
+signs checksums-sigstore flock /tmp/portwing-cosign.lock cosign sign-blob
+signs install-script flock /tmp/portwing-cosign.lock cosign sign-blob
+signs packages flock /tmp/portwing-cosign.lock cosign sign-blob'
+# shellcheck disable=SC2016 # $root and $block are yq variables, not shell
+signer_query='. as $root | ("signs", "docker_signs", "binary_signs") as $block
+	| ($root[$block] // [])[]
+	| [$block, .id // "-", .cmd // "-", .args[0] // "-", .args[1] // "-", .args[2] // "-"]
+	| join(" ")'
+if ! command -v yq >/dev/null 2>&1 || ! yq_version="$(yq --version 2>&1)" || ! grep -Eq 'mikefarah/yq.* v?4\.' <<<"${yq_version}"; then
+	echo "FAIL: mikefarah yq v4 is required to check the cosign signers and was not found on PATH" >&2
+	failures=$((failures + 1))
+elif ! signers="$(yq eval -r "${signer_query}" .goreleaser.yml 2>&1)"; then
+	echo "FAIL: every cosign signer must run through the shared lock (.goreleaser.yml is not readable YAML: ${signers})" >&2
+	failures=$((failures + 1))
+elif [ "$(LC_ALL=C sort <<<"${signers}")" != "${expected_signers}" ]; then
+	signer_count="$(grep -c . <<<"${signers}" || true)"
+	echo "FAIL: every cosign signer must run through the shared lock: expected exactly 4 signs and 1 docker_signs entries running flock /tmp/portwing-cosign.lock cosign sign-blob|sign, found ${signer_count}:" >&2
+	echo "${signers}" >&2
+	failures=$((failures + 1))
+fi
+
 for install_block in checksum release; do
 	if ! awk -v block="${install_block}" '
 		/^[a-z_]+:/ { in_block = ($1 == block ":") }
@@ -1007,6 +1034,20 @@ release_cut_tag_line="$(grep -nF -- '- name: Create and push release tag' \
 if [ -z "${release_cut_main_line}" ] || [ -z "${release_cut_tag_line}" ] ||
 	[ "${release_cut_main_line:-0}" -ge "${release_cut_tag_line:-0}" ]; then
 	echo "FAIL: release-cut.yml must prove TARGET_SHA is on origin/main before creating the release tag" >&2
+	failures=$((failures + 1))
+fi
+
+# The cut waits for main's CI, which can queue behind other repos on the shared
+# runner pool: at least 45 minutes of polling, inside a job limit that leaves 10
+# minutes for checkout, the contract tests and the tag push.
+cut_job="$(workflow_job_block ".github/workflows/release-cut.yml" "cut")"
+cut_attempts="$(sed -nE 's/^          max-attempts: "([0-9]+)"$/\1/p' <<<"${cut_job}")"
+cut_limit_minutes="$(sed -nE 's/^    timeout-minutes: ([0-9]+)$/\1/p' <<<"${cut_job}")"
+poll_seconds="$(sed -nE 's/^ +sleep_seconds=([0-9]+)$/\1/p' .github/actions/verify-ci-success/action.yml)"
+cut_wait_seconds=$((${cut_attempts:-0} * ${poll_seconds:-0}))
+if [ "${cut_wait_seconds}" -lt 2700 ] ||
+	[ $((${cut_limit_minutes:-0} * 60)) -lt $((cut_wait_seconds + 600)) ]; then
+	echo "FAIL: release-cut.yml must wait at least 45 minutes for CI inside a job limit with 10 minutes to spare (wait ${cut_wait_seconds}s, limit ${cut_limit_minutes:-none} minutes)" >&2
 	failures=$((failures + 1))
 fi
 
