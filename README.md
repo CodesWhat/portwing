@@ -77,7 +77,7 @@ Sockguard mounts the raw Docker socket and enforces an allowlist of Docker API o
 
 services:
   sockguard:
-    image: ghcr.io/codeswhat/sockguard:3.5.12
+    image: ghcr.io/codeswhat/sockguard:3.5.15
     restart: unless-stopped
     read_only: true
     cap_drop:
