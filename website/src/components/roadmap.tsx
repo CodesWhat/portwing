@@ -61,7 +61,6 @@ export function Roadmap() {
     <Section
       id="roadmap"
       headingId="rm-h"
-      eyebrow="On the horizon"
       title="Roadmap"
       subtitle="Where we've been and where we're headed. Direction, not commitments."
       split

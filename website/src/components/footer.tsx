@@ -17,6 +17,8 @@ const BLURB =
   "Security-first remote Docker agent. Lightweight Go binary, Ed25519 auth, sockguard-ready socket filter, structured audit log.";
 const GO_REFERENCE_URL = "https://pkg.go.dev/github.com/codeswhat/portwing";
 
+const SPONSOR_URL = "https://github.com/sponsors/CodesWhat";
+
 type FooterLink = { label: string; href: string; ctaId?: CtaId };
 
 const PROJECT_SHORT: FooterLink[] = [
@@ -25,6 +27,7 @@ const PROJECT_SHORT: FooterLink[] = [
   { label: "GitHub", href: GITHUB_URL, ctaId: "github_repository" },
   { label: "Releases", href: GITHUB_RELEASES_URL },
   { label: "License", href: SITE_CONFIG.licenseUrl },
+  { label: "Sponsor", href: SPONSOR_URL },
 ];
 
 const PROJECT_FULL: FooterLink[] = [
@@ -35,6 +38,7 @@ const PROJECT_FULL: FooterLink[] = [
   { label: "Discord", href: SITE_CONFIG.discordUrl, ctaId: "community_discord" },
   { label: "GHCR package", href: GHCR_PACKAGE_URL },
   { label: "Go Reference", href: GO_REFERENCE_URL },
+  { label: "Sponsor", href: SPONSOR_URL },
 ];
 
 const COMPARE: FooterLink[] = [

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-import { expect } from "@playwright/test";
+import { gunzipSync } from "node:zlib";
+import { expect, type Page } from "@playwright/test";
 import { MOBILE, overflowsHorizontally, test } from "./fixtures";
 
 test.describe("home at 375px", () => {
@@ -52,77 +53,70 @@ test.describe("home on desktop", () => {
     await expect(toggle).toHaveAttribute("aria-pressed", "true");
   });
 
-  test("Cmd/Ctrl+K focuses the feature search", async ({ page }) => {
-    await page.goto("/");
-    const search = page.getByRole("searchbox", { name: "Search capabilities" });
-    await expect(search).toBeVisible();
-    await expect(search).not.toBeFocused();
-
-    // The page is server-rendered, so the search box is visible before React hydrates and
-    // attaches the keydown listener. A press before then does nothing, so keep pressing until
-    // the handler is live.
-    await expect(async () => {
-      await page.keyboard.press("ControlOrMeta+k");
-      await expect(search).toBeFocused({ timeout: 500 });
-    }).toPass();
-
-    await search.fill("zzzz-no-such-capability");
-    await expect(page.locator("#pempty")).toBeVisible();
-  });
-
-  test("capability descriptions render code spans and search matches their text", async ({
+  test("the hero ends with a plain release line instead of badges and a chart", async ({
     page,
   }) => {
     await page.goto("/");
-    const list = page.getByRole("list", { name: "Capabilities" });
-    await expect(list.locator("code").filter({ hasText: /^sockguard\.yaml$/ })).toBeVisible();
-    await expect(list).not.toContainText("`");
-
-    // Retried because typing before React hydrates does not filter.
-    const search = page.getByRole("searchbox", { name: "Search capabilities" });
-    await expect(async () => {
-      await search.fill("");
-      await search.fill("in sockguard.yaml");
-      await expect(page.locator("#pcount")).toHaveText(/^1 of /, { timeout: 500 });
-    }).toPass();
-    // Filtered-out rows must leave the screen, not only the count.
-    await expect(list.locator("li.it:visible")).toHaveCount(1);
+    const hero = page.locator("#hero");
+    await expect(hero.locator(".relline")).toHaveText(
+      /^v\d+\.\d+\.\d+ · MIT · amd64, arm64, arm\/v7$/,
+    );
+    await expect(hero.getByRole("link", { name: /^v\d/ })).toHaveAttribute("href", /\/releases$/);
+    await expect(hero.locator("img")).toHaveCount(1);
   });
 
-  test("Escape clears the search and Clear search returns focus to it", async ({ page }) => {
+  test("badges and the star chart sit in the project block, Sponsor in the footer", async ({
+    page,
+  }) => {
     await page.goto("/");
-    const search = page.getByRole("searchbox", { name: "Search capabilities" });
-    const clear = page.getByRole("button", { name: "Clear search" });
-    const empty = async () => {
-      await expect(async () => {
-        await search.fill("");
-        await search.fill("zzzz-no-such-capability");
-        await expect(clear).toBeVisible({ timeout: 500 });
-      }).toPass();
-      await expect(page.locator("#plist li:visible")).toHaveCount(0);
-    };
-
-    await empty();
-    await search.press("Escape");
-    await expect(search).toHaveValue("");
-    await expect(search).not.toBeFocused();
-    await expect(clear).toHaveCount(0);
-
-    await empty();
-    await clear.click();
-    await expect(search).toHaveValue("");
-    await expect(search).toBeFocused();
-    await expect(clear).toHaveCount(0);
+    const project = page.getByRole("region", { name: "Project" });
+    await expect(project.getByRole("list", { name: "Project badges" })).toBeAttached();
+    await expect(project.locator(".starcard img").first()).toHaveAttribute("loading", "lazy");
+    await expect(page.locator("#footer").getByRole("link", { name: "Sponsor" })).toHaveAttribute(
+      "href",
+      "https://github.com/sponsors/CodesWhat",
+    );
   });
 
-  test("the capability list scrolls from the keyboard", async ({ page }) => {
+  test("sections run from the demo through install and capabilities to the FAQ", async ({
+    page,
+  }) => {
     await page.goto("/");
-    const list = page.getByRole("list", { name: "Capabilities" });
-    await list.focus();
-    await expect(list).toBeFocused();
-    // Held briefly: WebKit animates key scrolling and an instant release moves nothing.
-    await page.keyboard.press("ArrowDown", { delay: 150 });
-    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    const ids = await page
+      .locator("main > section")
+      .evaluateAll((sections) => sections.map((section) => section.id));
+    expect(ids).toEqual([
+      "hero",
+      "demo",
+      "get-started",
+      "features",
+      "roadmap",
+      "compare",
+      "ecosystem",
+      "project",
+      "faq",
+    ]);
+  });
+
+  test("capability rows render code spans and link to existing docs sections", async ({
+    page,
+    request,
+  }) => {
+    await page.goto("/");
+    const section = page.locator("#features");
+    await expect(section.locator("code").filter({ hasText: /^sockguard\.yaml$/ })).toBeVisible();
+    await expect(section).not.toContainText("`");
+
+    const hrefs = await section
+      .locator("h4 a")
+      .evaluateAll((links) => links.map((link) => link.getAttribute("href") ?? ""));
+    expect(hrefs).toHaveLength(14);
+    for (const href of hrefs) {
+      const [path, anchor] = href.split("#");
+      const response = await request.get(path);
+      expect(response.status(), href).toBe(200);
+      if (anchor) expect(await response.text(), href).toContain(`id="${anchor}"`);
+    }
   });
 
   test("terminal replay plays and reaches its done state", async ({ page }) => {
@@ -194,5 +188,196 @@ test.describe("home with reduced motion", () => {
     await expect(term).toHaveAttribute("data-state", "done");
     expect(await term.locator("#term-body .tl").count()).toBeGreaterThan(1);
     await expect(term.locator(".caret")).toHaveCount(0);
+  });
+});
+
+test.describe("install analytics", () => {
+  // Analytics only runs on the production hostname with a project key. Both are faked here: the
+  // hostname is served from the local export, the key is written into the bundle, and every
+  // request to the PostHog proxy is answered by the test, so nothing reaches the real one.
+  const SITE = "https://portwing.codeswhat.com";
+  const PROXY = "https://e.codeswhat.com";
+  const BUILD_ENV = {
+    NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN: "phc_e2e",
+    NEXT_PUBLIC_POSTHOG_HOST: PROXY,
+    NEXT_PUBLIC_POSTHOG_UI_HOST: "https://us.posthog.com",
+  };
+  type Sent = { event: string; properties: Record<string, unknown> };
+  let sent: Sent[] = [];
+
+  const ctas = () => sent.filter(({ event }) => event === "cta activated");
+  const ctaIds = () => ctas().map(({ properties }) => properties.cta_id);
+
+  // WebKit preconnects to the page's own origin outside request routing, which would open a
+  // connection to the real site. Anything not on loopback goes to a dead proxy instead.
+  test.use({ hasTouch: true, proxy: { server: "http://127.0.0.1:1", bypass: "127.0.0.1" } });
+
+  // That preconnect then fails, and only that exact report is expected.
+  test.afterEach(({ problems }) => {
+    const expected = `console error: Failed to preconnect to ${SITE}/. Error: `;
+    for (let i = problems.length - 1; i >= 0; i--) {
+      if (problems[i].startsWith(expected)) problems.splice(i, 1);
+    }
+  });
+
+  test.beforeEach(async ({ page, context, baseURL }) => {
+    sent = [];
+    await context.route(`${SITE}/**`, async (route) => {
+      const { pathname, search } = new URL(route.request().url());
+      const response = await route.fetch({ url: `${baseURL}${pathname}${search}` });
+      if (!pathname.endsWith(".js")) return route.fulfill({ response });
+      let body = await response.text();
+      for (const [name, value] of Object.entries(BUILD_ENV)) {
+        body = body.replace(new RegExp(`\\b[\\w$.]+\\.env\\.${name}\\b`, "g"), `"${value}"`);
+      }
+      return route.fulfill({ response, body });
+    });
+    await context.route(`${PROXY}/**`, async (route) => {
+      const body = route.request().postDataBuffer();
+      if (body) {
+        const text = (body[0] === 0x1f && body[1] === 0x8b ? gunzipSync(body) : body).toString();
+        const payload = JSON.parse(
+          text.startsWith("data=")
+            ? Buffer.from(decodeURIComponent(text.slice(5)), "base64").toString()
+            : text,
+        );
+        sent.push(...[payload.batch ?? payload].flat());
+      }
+      await route.fulfill({
+        status: 200,
+        headers: {
+          "access-control-allow-origin": SITE,
+          "access-control-allow-credentials": "true",
+        },
+        contentType: "application/json",
+        body: "{}",
+      });
+    });
+    // A beacon sent while the page unloads can slip past request routing, so none is sent.
+    await page.addInitScript(() => {
+      Navigator.prototype.sendBeacon = () => true;
+    });
+    // posthog-js drops events from automated browsers.
+    await page.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, "webdriver", { get: () => false });
+      // Headless Chromium also names itself in the client hint brands.
+      Object.defineProperty(Navigator.prototype, "userAgentData", { get: () => undefined });
+    });
+    await page.goto(`${SITE}/`);
+    // The pageview is sent from an effect, so the page is hydrated and PostHog is loaded.
+    await expect.poll(() => sent.map(({ event }) => event)).toContain("$pageview");
+  });
+
+  const tabNamed = (page: Page, name: string) => page.getByRole("tab", { name });
+
+  test("only a click or tap on another tab counts as a tab choice", async ({ page }) => {
+    await tabNamed(page, "Quick").click();
+    await tabNamed(page, "Secure").click();
+    await tabNamed(page, "Secure").click();
+    await tabNamed(page, "Native").tap();
+    await tabNamed(page, "Native").tap();
+
+    await expect.poll(ctaIds).toEqual(["install_tab", "install_tab"]);
+    for (const { properties } of ctas()) expect(properties.placement).toBe("get_started");
+  });
+
+  test("arrow, Home and End move the selection without sending", async ({ page }) => {
+    await tabNamed(page, "Quick").focus();
+    for (const [key, name] of [
+      ["ArrowRight", "Secure"],
+      ["ArrowLeft", "Quick"],
+      ["ArrowLeft", "Native"],
+      ["Home", "Quick"],
+      ["End", "Native"],
+      // Enter and Space on the selected tab are not a new choice either.
+      ["Enter", "Native"],
+      ["Space", "Native"],
+    ]) {
+      await page.keyboard.press(key);
+      await expect(tabNamed(page, name)).toBeFocused();
+      await expect(tabNamed(page, name)).toHaveAttribute("aria-selected", "true");
+    }
+
+    // Events leave in order, so these two arriving alone means the keys above sent nothing.
+    for (const [key, name] of [
+      ["Enter", "Quick"],
+      ["Space", "Secure"],
+    ]) {
+      await tabNamed(page, name).focus();
+      await page.keyboard.press(key);
+      await expect(tabNamed(page, name)).toHaveAttribute("aria-selected", "true");
+    }
+    await expect.poll(ctaIds).toEqual(["install_tab", "install_tab"]);
+  });
+
+  test("copying from a command block sends that tab's install CTA once", async ({ page }) => {
+    // Records, per copy event, whether the page cancelled it and so took over the clipboard.
+    await page.evaluate(() => {
+      const copies: boolean[] = [];
+      Object.assign(window, { copies });
+      window.addEventListener("copy", (event) => copies.push(event.defaultPrevented));
+    });
+    const copy = async (selector: string) => {
+      await page.locator(selector).evaluate((node) => {
+        window.getSelection()?.selectAllChildren(node);
+      });
+      await page.keyboard.press("ControlOrMeta+c");
+    };
+
+    // Outside every command block, then an empty selection inside one.
+    await copy("#gs-h");
+    await copy("#panel-quick .note");
+    await page.locator("#panel-quick pre code").evaluate((node) => {
+      window.getSelection()?.collapse(node, 0);
+      node.dispatchEvent(new ClipboardEvent("copy", { bubbles: true }));
+    });
+
+    await copy("#panel-quick pre code");
+    await tabNamed(page, "Secure").click();
+    await copy("#panel-secure pre code");
+    await tabNamed(page, "Native").click();
+    await copy("#panel-native pre code");
+
+    await expect
+      .poll(ctaIds)
+      .toEqual(["install_quick", "install_tab", "install_secure", "install_tab", "install_native"]);
+    expect(JSON.stringify(ctas())).not.toMatch(/docker|cosign|Install Portwing/);
+    const copies = await page.evaluate(() => (window as unknown as { copies: boolean[] }).copies);
+    // Two outside, one synthetic with nothing selected, one per tab.
+    expect(copies).toHaveLength(6);
+    expect(copies).not.toContain(true);
+  });
+
+  test("a copy counts only with command text in the selection", async ({ page }) => {
+    // Selects from a point in one node to a point in another, then copies.
+    const copy = async (panel: string, from: [string, number], to: [string, number]) => {
+      await page.locator(`#panel-${panel} .code`).evaluate(
+        (block, [[start, startOffset], [end, endOffset]]) => {
+          const at = (selector: string) => block.querySelector(selector) as Node;
+          window.getSelection()?.setBaseAndExtent(at(start), startOffset, at(end), endOffset);
+        },
+        [from, to],
+      );
+      await page.keyboard.press("ControlOrMeta+c");
+    };
+
+    // The label alone, the label up to the edge of the command, and a line break inside it.
+    await copy("quick", [".lab", 0], [".lab", 2]);
+    await copy("quick", [".lab", 0], ["pre", 0]);
+    await page.locator("#panel-quick pre code").evaluate((code) => {
+      const lineBreak = [...code.childNodes].find((node) => node.textContent === "\n");
+      if (!lineBreak) throw new Error("no line break in the command");
+      window.getSelection()?.selectAllChildren(code);
+      window.getSelection()?.setBaseAndExtent(lineBreak, 0, lineBreak, 1);
+    });
+    await page.keyboard.press("ControlOrMeta+c");
+
+    // Sent after the three above, so arriving first means they sent nothing.
+    await tabNamed(page, "Secure").click();
+    // The label plus some of the command, then some of the command alone.
+    await copy("secure", [".lab", 0], ["pre code", 1]);
+    await copy("secure", ["pre code", 0], ["pre code", 1]);
+
+    await expect.poll(ctaIds).toEqual(["install_tab", "install_secure", "install_secure"]);
   });
 });

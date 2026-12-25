@@ -87,8 +87,32 @@ export function GetStarted() {
 
   const selectTab = (next: Tab, focus = false) => {
     setTab(next);
-    captureCta(pathname, INSTALL_CTA[next], "get_started");
     if (focus) buttons.current[next]?.focus();
+  };
+
+  // Enter and Space on a button arrive here as clicks. Arrow, Home and End don't.
+  const onTabClick = (next: Tab) => {
+    if (next !== tab) captureCta(pathname, "install_tab", "get_started");
+    selectTab(next);
+  };
+
+  // Only the fact that something was copied is counted, never the text.
+  const onCopy = (source: Tab, block: HTMLElement) => {
+    const selection = window.getSelection();
+    const command = block.querySelector("pre");
+    if (!selection?.rangeCount || !command) return;
+    // Clip the selection to the command, so selecting only the block's label doesn't count.
+    const picked = selection.getRangeAt(0);
+    const inside = document.createRange();
+    inside.selectNodeContents(command);
+    if (picked.compareBoundaryPoints(Range.START_TO_START, inside) > 0) {
+      inside.setStart(picked.startContainer, picked.startOffset);
+    }
+    if (picked.compareBoundaryPoints(Range.END_TO_END, inside) < 0) {
+      inside.setEnd(picked.endContainer, picked.endOffset);
+    }
+    if (!inside.toString().trim()) return;
+    captureCta(pathname, INSTALL_CTA[source], "get_started");
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
@@ -106,7 +130,6 @@ export function GetStarted() {
     <Section
       id="get-started"
       headingId="gs-h"
-      eyebrow="Get running"
       title="Install Portwing"
       subtitle="Add Portwing to your compose file and point Drydock at it. Run one agent per host."
       variant="b"
@@ -125,7 +148,7 @@ export function GetStarted() {
             aria-selected={tab === id}
             aria-controls={`panel-${id}`}
             tabIndex={tab === id ? 0 : -1}
-            onClick={() => selectTab(id)}
+            onClick={() => onTabClick(id)}
           >
             <Ic name={icon} />
             {label}
@@ -134,7 +157,7 @@ export function GetStarted() {
       </div>
 
       <div id="panel-quick" role="tabpanel" aria-labelledby="tab-quick" hidden={tab !== "quick"}>
-        <div className="code">
+        <div className="code" onCopy={(event) => onCopy("quick", event.currentTarget)}>
           <div className="lab">
             <Ic name="terminal-window" />
             Quick start · docker run
@@ -168,7 +191,7 @@ export function GetStarted() {
       </div>
 
       <div id="panel-secure" role="tabpanel" aria-labelledby="tab-secure" hidden={tab !== "secure"}>
-        <div className="code">
+        <div className="code" onCopy={(event) => onCopy("secure", event.currentTarget)}>
           <div className="lab">
             <Ic name="terminal-window" />
             docker-compose.standard.yml
@@ -212,7 +235,7 @@ export function GetStarted() {
             .
           </span>
         </p>
-        <div className="code">
+        <div className="code" onCopy={(event) => onCopy("native", event.currentTarget)}>
           <div className="lab">
             <Ic name="package" />
             Native packages
