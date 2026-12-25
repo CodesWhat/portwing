@@ -12,9 +12,9 @@ Agent authentication|Single-use or reusable enrollment tokens exchanged for an a
 Transparent Docker API|No (Arcane-specific API)|Yes|self
 Docker socket hardening|Recommended wollomatic method/path proxy for the manager; raw-socket remote-agent examples|Recommended Sockguard method/path presets for the agent|tie
 Audit location|Agent/controller events; OTLP logs and traces|Structured agent request audit with cursor-based NDJSON export|tie
-Release verification|Cosign images/checksums, SPDX SBOMs and build provenance verified on v2.16.1; v3.x not re-verified (v3.2.1 assets include a Sigstore bundle)|Cosign + CycloneDX SBOM + SLSA Build L2 provenance|tie
+Release verification|Cosign images/checksums, SPDX SBOMs and build provenance verified on v2.16.1; v3.x not re-verified (v3.5.0 assets include a Sigstore bundle)|Cosign + CycloneDX SBOM + SLSA Build L2 provenance|tie
 Fleet UI, RBAC, GitOps, scans, and Swarm|Yes|Owned by Drydock; Swarm is an agent non-goal|competitor
-Prometheus agent scrape endpoint|Yes, opt-in exporter (v3.2.1 source inspection, not run); also OTLP|Yes|tie
+Prometheus agent scrape endpoint|Yes, opt-in exporter (v3.5.0 source inspection, not run); also OTLP|Yes|tie
 Documented read-only MCP endpoint|Not documented|Yes|self
 License|BSD-3-Clause|MIT|tie
 `,
@@ -35,7 +35,7 @@ bot|Read-Only MCP|Portwing exposes five read-only host and container inspection 
     bot: "cpu",
   },
   metadataTitle: "Arcane Agent vs Portwing: remote Docker agent comparison",
-  metadataDescription: `Compare Arcane Agent v3.2.1 and Portwing v${SITE_CONFIG.version} across edge transport, ML-DSA-87 mTLS and Ed25519 auth, Docker API compatibility, socket policy, auditing, and fleet scope.`,
+  metadataDescription: `Compare Arcane Agent v3.5.0 and Portwing v${SITE_CONFIG.version} across edge transport, ML-DSA-87 mTLS and Ed25519 auth, Docker API compatibility, socket policy, auditing, and fleet scope.`,
   metadataKeywords: [
     "arcane agent vs portwing",
     "arcane docker alternative",
@@ -46,12 +46,12 @@ bot|Read-Only MCP|Portwing exposes five read-only host and container inspection 
   ],
   openGraphDescription:
     "Arcane and Portwing both manage remote Docker hosts. Compare Arcane's outbound-only agents and mTLS with Portwing's signed requests, transparent API, Sockguard policy, audit export, and MCP.",
-  twitterDescription: `Arcane Agent v3.2.1 vs Portwing v${SITE_CONFIG.version}: transport, authentication, socket policy, audit, and product scope.`,
+  twitterDescription: `Arcane Agent v3.5.0 vs Portwing v${SITE_CONFIG.version}: transport, authentication, socket policy, audit, and product scope.`,
   competitorName: "Arcane",
   heroTitle: "Arcane vs Portwing",
   heroDescription: (
     <p>
-      Arcane v3.2.1 is a broad Docker management platform with outbound-only agents (v3.0.0 removed
+      Arcane v3.5.0 is a broad Docker management platform with outbound-only agents (v3.0.0 removed
       direct agents and polling), RBAC, GitOps, scanning, Swarm, and opt-in agent mTLS that uses
       ML-DSA-87 keys for new CAs and agents. Agents under an existing ECDSA P-384 CA keep their
       P-384 certificates until renewal, then move to an ML-DSA-87 key. Portwing v
@@ -60,12 +60,12 @@ bot|Read-Only MCP|Portwing exposes five read-only host and container inspection 
         replay-resistant signed requests, transparent Docker compatibility, Sockguard policy, and
         mediation-point audit
       </strong>
-      . Reviewed December 2, 2026.
+      . Reviewed December 25, 2026.
     </p>
   ),
   migrationTitle: "Evaluating Arcane Agent?",
   migrationDescription:
     "Choose the controller first. Arcane Agent belongs to Arcane's integrated UI and fleet model; Portwing belongs to Drydock and can also expose a generic REST or transparent Docker API. If moving to Portwing, use the matching Sockguard preset and Ed25519 keys, then validate every required Arcane workflow against Drydock rather than assuming controller-level parity.",
   jsonLdName: "Arcane Agent vs Portwing: remote Docker agent comparison",
-  jsonLdDescription: `Evidence-backed comparison of Arcane Agent v3.2.1 and Portwing v${SITE_CONFIG.version} for remote Docker access.`,
+  jsonLdDescription: `Evidence-backed comparison of Arcane Agent v3.5.0 and Portwing v${SITE_CONFIG.version} for remote Docker access.`,
 } satisfies ComparisonRouteRawConfig;

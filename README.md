@@ -77,7 +77,7 @@ Sockguard mounts the raw Docker socket and enforces an allowlist of Docker API o
 
 services:
   sockguard:
-    image: ghcr.io/codeswhat/sockguard:3.5.12
+    image: ghcr.io/codeswhat/sockguard:3.5.15
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -432,7 +432,7 @@ flowchart LR
 <tr><td>Transparent Docker API proxy</td><td align="center">✅</td><td align="center">✅</td><td align="center">❌</td><td align="center">❌</td><td align="center">✅</td></tr>
 <tr><td>Inbound (controller-to-agent) connection</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">❌ (removed in v3.0.0)</td><td align="center">✅</td></tr>
 <tr><td>Outbound edge connection</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
-<tr><td>Request-bound, replay-resistant HTTP signing</td><td align="center">✅ (Ed25519 path)</td><td align="center">❌ (fixed-message signatures)</td><td align="center">?</td><td align="center">?</td><td align="center">?</td></tr>
+<tr><td>Request-bound, replay-resistant HTTP signing</td><td align="center">✅ (Ed25519 path)</td><td align="center">❌ (fixed-message signatures)</td><td align="center">⚠️ (API clients, not the agent link)</td><td align="center">?</td><td align="center">?</td></tr>
 <tr><td>Optional mTLS for the agent link</td><td align="center">✅ Native Standard HTTPS only; not Edge</td><td align="center">⚠️</td><td align="center">?</td><td align="center">✅</td><td align="center">?</td></tr>
 <tr><td>Default-deny socket filter in the documented deployment</td><td align="center">✅ (with Sockguard)</td><td align="center">❌</td><td align="center">❌</td><td align="center">⚠️ (manager proxy)</td><td align="center">❌</td></tr>
 <tr><td>Agent-level structured audit log</td><td align="center">✅</td><td align="center">⚠️</td><td align="center">⚠️</td><td align="center">⚠️</td><td align="center">⚠️</td></tr>
@@ -472,7 +472,7 @@ flowchart LR
 
 > Watchtower's upstream project is archived. Diun and Watchtower can connect to remote Docker endpoints, but do not expose a general-purpose management proxy. Portwing provides that access and leaves update decisions to Drydock.
 >
-> The remote-agent table is compiled from the published [competitive landscape](https://portwing.codeswhat.com/docs/competitive-landscape), which lists its primary sources and records unknown competitor behavior as "not documented" rather than guessing it absent. Compared versions: Portainer 2.45.4, Komodo Periphery v2.3.4, Arcane Agent v3.2.1, Hawser v0.2.54, Diun v4.34.0 and Watchtower v1.7.1 (an actively maintained fork is at v1.25.0). Reviewed 2026-12-02. The canonical page records edition limits, source-inspection scope and artifact discovery limits. Portainer uses fixed-message signature headers; Arcane documents method/path filtering for its manager and OTLP export on agents. Tugtainer is an updater with its own remote agent, authenticated with an HMAC keyed with a shared secret. A GitHub release attestation is different from build provenance.
+> The remote-agent table is compiled from the published [competitive landscape](https://portwing.codeswhat.com/docs/competitive-landscape), which lists its primary sources and records unknown competitor behavior as "not documented" rather than guessing it absent. Compared versions: Portainer 2.45.6, Komodo Periphery v2.4.0, Arcane Agent v3.5.0, Hawser v0.2.54, Diun v4.34.0 and Watchtower v1.7.1 (an actively maintained fork is at v1.26.0). Reviewed 2026-12-25. The canonical page records edition limits, source-inspection scope and artifact discovery limits. Portainer uses fixed-message signature headers; Arcane documents method/path filtering for its manager and OTLP export on agents. Tugtainer is an updater with its own remote agent, authenticated with an HMAC keyed with a shared secret. A GitHub release attestation is different from build provenance.
 > Contributions welcome if any information is inaccurate.
 
 </details>

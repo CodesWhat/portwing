@@ -58,7 +58,7 @@ activity|Complementary, not competing|Diun and Portwing solve different problems
       not a remote Docker control agent: an adjacent product, not a direct general-purpose agent
       peer. Portwing is a <strong>remote access agent</strong>. It gives the Drydock controller
       authenticated access to a Docker host. These tools are complementary: run Diun for registry
-      monitoring and Portwing for remote Docker control from Drydock. Reviewed December 2, 2026.
+      monitoring and Portwing for remote Docker control from Drydock. Reviewed December 25, 2026.
     </p>
   ),
   migrationTitle: "Using Diun today?",
