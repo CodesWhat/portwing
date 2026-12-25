@@ -97,8 +97,21 @@ export function GetStarted() {
   };
 
   // Only the fact that something was copied is counted, never the text.
-  const onCopy = (source: Tab) => {
-    if (!window.getSelection()?.toString()) return;
+  const onCopy = (source: Tab, block: HTMLElement) => {
+    const selection = window.getSelection();
+    const command = block.querySelector("pre");
+    if (!selection?.rangeCount || !command) return;
+    // Clip the selection to the command, so selecting only the block's label doesn't count.
+    const picked = selection.getRangeAt(0);
+    const inside = document.createRange();
+    inside.selectNodeContents(command);
+    if (picked.compareBoundaryPoints(Range.START_TO_START, inside) > 0) {
+      inside.setStart(picked.startContainer, picked.startOffset);
+    }
+    if (picked.compareBoundaryPoints(Range.END_TO_END, inside) < 0) {
+      inside.setEnd(picked.endContainer, picked.endOffset);
+    }
+    if (!inside.toString().trim()) return;
     captureCta(pathname, INSTALL_CTA[source], "get_started");
   };
 
@@ -144,7 +157,7 @@ export function GetStarted() {
       </div>
 
       <div id="panel-quick" role="tabpanel" aria-labelledby="tab-quick" hidden={tab !== "quick"}>
-        <div className="code" onCopy={() => onCopy("quick")}>
+        <div className="code" onCopy={(event) => onCopy("quick", event.currentTarget)}>
           <div className="lab">
             <Ic name="terminal-window" />
             Quick start · docker run
@@ -178,7 +191,7 @@ export function GetStarted() {
       </div>
 
       <div id="panel-secure" role="tabpanel" aria-labelledby="tab-secure" hidden={tab !== "secure"}>
-        <div className="code" onCopy={() => onCopy("secure")}>
+        <div className="code" onCopy={(event) => onCopy("secure", event.currentTarget)}>
           <div className="lab">
             <Ic name="terminal-window" />
             docker-compose.standard.yml
@@ -222,7 +235,7 @@ export function GetStarted() {
             .
           </span>
         </p>
-        <div className="code" onCopy={() => onCopy("native")}>
+        <div className="code" onCopy={(event) => onCopy("native", event.currentTarget)}>
           <div className="lab">
             <Ic name="package" />
             Native packages

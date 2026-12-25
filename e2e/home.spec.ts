@@ -208,7 +208,17 @@ test.describe("install analytics", () => {
   const ctas = () => sent.filter(({ event }) => event === "cta activated");
   const ctaIds = () => ctas().map(({ properties }) => properties.cta_id);
 
-  test.use({ hasTouch: true });
+  // WebKit preconnects to the page's own origin outside request routing, which would open a
+  // connection to the real site. Anything not on loopback goes to a dead proxy instead.
+  test.use({ hasTouch: true, proxy: { server: "http://127.0.0.1:1", bypass: "127.0.0.1" } });
+
+  // That preconnect then fails, and only that exact report is expected.
+  test.afterEach(({ problems }) => {
+    const expected = `console error: Failed to preconnect to ${SITE}/. Error: `;
+    for (let i = problems.length - 1; i >= 0; i--) {
+      if (problems[i].startsWith(expected)) problems.splice(i, 1);
+    }
+  });
 
   test.beforeEach(async ({ page, context, baseURL }) => {
     sent = [];
@@ -336,5 +346,38 @@ test.describe("install analytics", () => {
     // Two outside, one synthetic with nothing selected, one per tab.
     expect(copies).toHaveLength(6);
     expect(copies).not.toContain(true);
+  });
+
+  test("a copy counts only with command text in the selection", async ({ page }) => {
+    // Selects from a point in one node to a point in another, then copies.
+    const copy = async (panel: string, from: [string, number], to: [string, number]) => {
+      await page.locator(`#panel-${panel} .code`).evaluate(
+        (block, [[start, startOffset], [end, endOffset]]) => {
+          const at = (selector: string) => block.querySelector(selector) as Node;
+          window.getSelection()?.setBaseAndExtent(at(start), startOffset, at(end), endOffset);
+        },
+        [from, to],
+      );
+      await page.keyboard.press("ControlOrMeta+c");
+    };
+
+    // The label alone, the label up to the edge of the command, and a line break inside it.
+    await copy("quick", [".lab", 0], [".lab", 2]);
+    await copy("quick", [".lab", 0], ["pre", 0]);
+    await page.locator("#panel-quick pre code").evaluate((code) => {
+      const lineBreak = [...code.childNodes].find((node) => node.textContent === "\n");
+      if (!lineBreak) throw new Error("no line break in the command");
+      window.getSelection()?.selectAllChildren(code);
+      window.getSelection()?.setBaseAndExtent(lineBreak, 0, lineBreak, 1);
+    });
+    await page.keyboard.press("ControlOrMeta+c");
+
+    // Sent after the three above, so arriving first means they sent nothing.
+    await tabNamed(page, "Secure").click();
+    // The label plus some of the command, then some of the command alone.
+    await copy("secure", [".lab", 0], ["pre code", 1]);
+    await copy("secure", ["pre code", 0], ["pre code", 1]);
+
+    await expect.poll(ctaIds).toEqual(["install_tab", "install_secure", "install_secure"]);
   });
 });
