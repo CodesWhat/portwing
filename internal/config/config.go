@@ -265,12 +265,7 @@ func Load() (*Config, error) {
 		}
 	}
 	if drydockURL != "" && token == "" && tokenHash != "" && authorizedKeysFile == "" {
-		return nil, fmt.Errorf("edge mode (DRYDOCK_URL) requires TOKEN or AUTHORIZED_KEYS, not TOKEN_HASH alone")
-	}
-	if drydockURL != "" && token == "" && tokenHash == "" && authorizedKeysFile == "" {
-		if privateKeyFile == "" {
-			return nil, fmt.Errorf("edge mode (DRYDOCK_URL) requires TOKEN, AUTHORIZED_KEYS, or PRIVATE_KEY_FILE (or ENROLL_CODE for first-start enrollment)")
-		}
+		return nil, fmt.Errorf("edge mode (DRYDOCK_URL) doesn't use TOKEN_HASH: remove it and set PRIVATE_KEY_FILE, or ENROLL_CODE for a first start")
 	}
 	// Drydock categorically rejects token-only agents (ed25519-required); a
 	// key must always be present in edge mode so startup fails fast with a

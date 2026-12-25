@@ -15,11 +15,10 @@ import (
 	"testing"
 )
 
-// The three refusals Load can give for an edge-mode credential set. They all
+// The two refusals Load can give for an edge-mode credential set. They all
 // mention PRIVATE_KEY_FILE, so a test has to match on the part that differs.
 const (
-	refusalTokenHashAlone  = "requires TOKEN or AUTHORIZED_KEYS, not TOKEN_HASH alone"
-	refusalNoCredentials   = "requires TOKEN, AUTHORIZED_KEYS, or PRIVATE_KEY_FILE"
+	refusalTokenHashAlone  = "doesn't use TOKEN_HASH"
 	refusalNeedsPrivateKey = "requires PRIVATE_KEY_FILE for Ed25519 authentication"
 )
 
@@ -45,19 +44,12 @@ func setEdgeCredentialEnv(t *testing.T, kv ...string) {
 
 // TestLoadEdgeModeCredentialRefusals pins which refusal each edge-mode
 // credential set gets, or that it gets none. It kills the
-// CONDITIONALS_NEGATION mutants on the two four-way guards in Load:
-//
-//   - config.go:133:31 and :133:78 (the TOKEN_HASH-alone guard). With either
-//     comparison negated the guard never fires for a hash-only agent that has
-//     a private key, and Load returns a config instead of refusing it.
-//   - config.go:136:31, :136:50 and :136:78 (the no-credentials guard). With
-//     any of them negated the guard stops firing for an agent with no
-//     credentials at all, which is then refused by the later private-key check
-//     with the wrong advice; negating the first or third also makes it fire
-//     for an agent that does have a TOKEN or AUTHORIZED_KEYS.
+// CONDITIONALS_NEGATION mutants on the TOKEN_HASH-alone guard in Load: with
+// either comparison negated the guard never fires for a hash-only agent that
+// has a private key, and Load returns a config instead of refusing it.
 //
 // The existing tests assert only that an error mentions PRIVATE_KEY_FILE,
-// which every one of these refusals does.
+// which both of these refusals do.
 func TestLoadEdgeModeCredentialRefusals(t *testing.T) {
 	const (
 		phc        = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$aGFzaGhhc2g"
@@ -85,7 +77,7 @@ func TestLoadEdgeModeCredentialRefusals(t *testing.T) {
 		},
 		{
 			name: "no credentials at all",
-			want: refusalNoCredentials,
+			want: refusalNeedsPrivateKey,
 		},
 		{
 			name: "token without a private key",
