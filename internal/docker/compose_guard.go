@@ -75,15 +75,17 @@ func refuseRead(reason string, cause error) error {
 
 // readFailed reports whether err is the system failing to give an answer
 // (permissions, descriptors, memory, a bad disk) instead of an answer about
-// what the stack holds: a name that isn't there or is too long, a directory
-// where a file belongs, or a path that loops or runs through a file.
+// what the stack holds, which every retry would get again: a name that isn't
+// there, is too long or holds a NUL, a directory, socket or FIFO where a file
+// belongs, or a path that loops or runs through a file.
 func readFailed(err error) bool {
 	var errno syscall.Errno
 	if !errors.As(err, &errno) {
 		return false
 	}
 	switch errno {
-	case syscall.ENOENT, syscall.ELOOP, syscall.ENOTDIR, syscall.EISDIR, syscall.ENAMETOOLONG:
+	case syscall.ENOENT, syscall.ELOOP, syscall.ENOTDIR, syscall.EISDIR, syscall.ENAMETOOLONG,
+		syscall.EINVAL, syscall.ENXIO, syscall.EOPNOTSUPP:
 		return false
 	}
 	return true
@@ -823,6 +825,9 @@ func (g *composeGuard) checkOpenedFiles() error {
 		if !seen[dir] {
 			seen[dir] = true
 			bases = append(bases, dir)
+			// compose-go drops the error from its lookup of an included
+			// project's default .env. Look again so a failed one is noted.
+			_, _ = g.stat(filepath.Join(dir, ".env"))
 		}
 	}
 	var outside, matched []bool

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -66,7 +67,10 @@ func lockPath(t *testing.T, path string) (unlock func()) {
 	return unlock
 }
 
-const readFailService = "services:\n  b:\n    image: b\n"
+const (
+	readFailService   = "services:\n  b:\n    image: b\n"
+	readFailIncluding = "name: app\ninclude:\n  - inc/other.yaml\nservices:\n  a:\n    image: new\n"
+)
 
 func TestRecoveryDoesNotRestoreWhenTheGuardCouldNotRead(t *testing.T) {
 	for name, tc := range map[string]readFailStack{
@@ -112,6 +116,13 @@ func TestRecoveryDoesNotRestoreWhenTheGuardCouldNotRead(t *testing.T) {
 			links:   map[string]string{"compose.override.yaml": "locked/o.yaml"},
 			locked:  "locked",
 		},
+		// compose-go drops this failed lookup and fails on the variable.
+		"included project's .env that can't be looked up": {
+			compose: readFailIncluding,
+			files:   map[string]string{"inc/other.yaml": "services:\n  b:\n    image: ${IMG:?set}\n", "locked/env": "IMG=b\n"},
+			links:   map[string]string{"inc/.env": "../locked/env"},
+			locked:  "locked",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			stacks, state := tc.build(t)
@@ -143,12 +154,71 @@ func TestRecoveryDoesNotRestoreWhenTheGuardCouldNotRead(t *testing.T) {
 	}
 }
 
-// A file that isn't there, or a path that ends at a file, is what the content
-// says, not a failed read: the refused revision is restored.
+// An included project's .env can name a file the guard refuses. While it can't
+// be looked up, the guard sees only the harmless default and must not accept it.
+func TestRecoveryDoesNotAcceptPastAnIncludedEnvFile(t *testing.T) {
+	stacks, state := readFailStack{
+		compose: readFailIncluding,
+		files: map[string]string{
+			"inc/other.yaml": "services:\n  b:\n    image: b\n    env_file: ${EF:-ok.env}\n",
+			"inc/ok.env":     "A=1\n",
+			"locked/env":     "EF=/etc/hosts\n",
+		},
+		links: map[string]string{"inc/.env": "../locked/env"},
+	}.build(t)
+	unlock := lockPath(t, filepath.Join(stacks, "app", "locked"))
+	useRealRecoveryGuard(t)
+	logs := captureWarnings(t)
+
+	recoverGuardStacks(stacks, state)
+
+	requireStackFile(t, stacks, "compose.yaml", readFailIncluding)
+	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
+	if len(opDirs(t, state)) != 1 || !strings.Contains(logs.String(), "could not decide") {
+		t.Fatalf("want the journal pending and a log that says why, op dirs %v:\n%s", opDirs(t, state), logs)
+	}
+
+	unlock()
+	logs.Reset()
+	recoverGuardStacks(stacks, state)
+
+	requireStackFile(t, stacks, "compose.yaml", guardOldCompose)
+	requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
+	requireRetired(t, state, logs, "revision is refused by the compose input guard")
+}
+
+// Looking for an included project's .env changes nothing when there is none, or
+// when it can be read.
+func TestIncludedEnvFileLookupLeavesThePlanAlone(t *testing.T) {
+	for name, extra := range map[string]map[string]string{
+		"no .env":         {"inc/other.yaml": readFailService},
+		"a readable .env": {"inc/other.yaml": "services:\n  b:\n    image: ${IMG:?set}\n", "inc/.env": "IMG=b\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cm, stack, _ := guardFixture(t, readFailIncluding, extra)
+
+			plan, err := cm.guardComposeInputs(t.Context(), guardReq(), cm.buildEnv(), func([]string) (string, error) {
+				return "app", nil
+			})
+
+			if err != nil || plan.unread != nil {
+				t.Fatalf("plan %+v, err %v, want a plan from reads that all succeeded", plan, err)
+			}
+			if want := []string{filepath.Join(stack, "compose.yaml")}; !slices.Equal(plan.files, want) || len(plan.envFiles) != 0 {
+				t.Fatalf("files %v, env files %v, want %v and none", plan.files, plan.envFiles, want)
+			}
+		})
+	}
+}
+
+// A file that isn't there, a path that ends at a file, or a name no file can
+// have is what the content says, not a failed read: the refused revision is
+// restored.
 func TestRecoveryStillRestoresWhenAReferenceDoesNotResolve(t *testing.T) {
 	for name, compose := range map[string]string{
 		"missing include":      "name: app\ninclude:\n  - inc/missing.yaml\nservices:\n  a:\n    image: new\n",
 		"include below a file": "name: app\ninclude:\n  - compose.yaml/x.yaml\nservices:\n  a:\n    image: new\n",
+		"NUL in an env_file":   "name: app\nservices:\n  a:\n    image: new\n    env_file: \"a\\0b\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, stacks, state := crashAppliedCompose(t, compose, false)
@@ -278,6 +348,9 @@ func TestReadFailed(t *testing.T) {
 		&os.PathError{Op: "open", Path: "x", Err: syscall.ENOTDIR}:           false,
 		&os.PathError{Op: "read", Path: "x", Err: syscall.EISDIR}:            false,
 		&os.PathError{Op: "open", Path: "x", Err: syscall.ENAMETOOLONG}:      false,
+		&os.PathError{Op: "stat", Path: "x", Err: syscall.EINVAL}:            false,
+		&os.PathError{Op: "open", Path: "x", Err: syscall.ENXIO}:             false,
+		&os.PathError{Op: "open", Path: "x", Err: syscall.EOPNOTSUPP}:        false,
 		&os.PathError{Op: "open", Path: "x", Err: syscall.EACCES}:            true,
 		&os.PathError{Op: "open", Path: "x", Err: syscall.EMFILE}:            true,
 		&os.PathError{Op: "read", Path: "x", Err: syscall.EIO}:               true,
