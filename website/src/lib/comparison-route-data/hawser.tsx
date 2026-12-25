@@ -59,7 +59,7 @@ bot|Read-Only MCP|Portwing exposes list_containers, inspect_container, container
         signed-key authentication, Sockguard containment, structured audit export, Prometheus, and
         read-only MCP
       </strong>
-      . Hawser integrates with Dockhand; Portwing integrates with Drydock. Reviewed December 2,
+      . Hawser integrates with Dockhand; Portwing integrates with Drydock. Reviewed December 25,
       2026.
     </p>
   ),
