@@ -51,6 +51,10 @@ fi
 coverage_file="${artifact_directory}/coverage.out"
 go test -race -shuffle=on -covermode=atomic -coverprofile="${coverage_file}" ${packages[@]+"${packages[@]}"}
 
+# Run every benchmark once, without timing it. The monthly benchmark run is the
+# only other place they run, and one broken benchmark stops its comparison.
+go test -run='^$' -bench=. -benchtime=1x ${packages[@]+"${packages[@]}"}
+
 # The 97.6% floor comes from the reported 98.61% main coverage minus one
 # point, rounded down to a tenth. The exact dev build measured 99.2% in run
 # 50938527390. Keep COVERAGE.md and ci-adapters.test.mjs in step with this value.
