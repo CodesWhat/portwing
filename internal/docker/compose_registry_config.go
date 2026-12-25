@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -42,6 +43,9 @@ func normalizeRegistryServer(server string) string {
 	if host, _, ok := strings.Cut(k, "/"); ok {
 		k = host
 	}
+	// Whitespace between the scheme and the host, or before the first slash,
+	// is edge whitespace once the scheme and path are gone.
+	k = strings.TrimSpace(k)
 	if dockerHubAliases[k] {
 		return "docker.io"
 	}
@@ -361,12 +365,41 @@ func mustMarshalDecoded(v any) []byte {
 
 // operatorDockerConfigDir returns the directory the Docker CLI reads its
 // config from in the agent's own environment.
+//
+// The result is always absolute, so the config the agent inspects is the one
+// Compose reads: a relative DOCKER_CONFIG is taken against the agent's working
+// directory (buildEnv passes the absolute value on, because a Compose started
+// in the stack directory would otherwise resolve it there), and with HOME unset
+// the account's home from the user database is used, as Docker does. It is ""
+// when neither can be found.
 func operatorDockerConfigDir() string {
 	if dir := os.Getenv("DOCKER_CONFIG"); dir != "" {
-		return dir
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return ""
+		}
+		return abs
 	}
-	if home, err := os.UserHomeDir(); err == nil {
+	if home := accountHomeDir(); home != "" {
 		return filepath.Join(home, ".docker")
+	}
+	return ""
+}
+
+// Seams for tests.
+var (
+	userHomeDir = os.UserHomeDir
+	currentUser = user.Current
+)
+
+// accountHomeDir returns $HOME, or the home directory the user database lists
+// for the agent's uid when HOME is unset.
+func accountHomeDir() string {
+	if home, err := userHomeDir(); err == nil && filepath.IsAbs(home) {
+		return home
+	}
+	if u, err := currentUser(); err == nil && filepath.IsAbs(u.HomeDir) {
+		return u.HomeDir
 	}
 	return ""
 }
@@ -388,11 +421,15 @@ func operatorDockerConfigDir() string {
 // key still names the one registry. The operator's own config is only read,
 // never written.
 //
-// The caller must call the returned cleanup on every exit path.
-func newRegistryConfigDir(operatorDir, rawServer string, hostSpellings ...string) (dir string, cleanup func(), err error) {
+// scratchRoot is the verified private scratch root the directory is created in
+// (see verifiedScratchRoot). The caller must call the returned cleanup on every
+// exit path.
+func newRegistryConfigDir(scratchRoot, operatorDir, rawServer string, hostSpellings ...string) (dir string, cleanup func(), err error) {
 	op := newOperatorConfig()
 	if operatorDir != "" {
-		raw, readErr := os.ReadFile(filepath.Join(operatorDir, "config.json")) // #nosec G304 -- operator-controlled Docker config path.
+		// The bounded, nonblocking reader: a FIFO at the path can't hang the
+		// read and a huge file can't exhaust memory.
+		raw, readErr := readDockerConfigFile(operatorDir)
 		if readErr == nil {
 			parsed, parseErr := parseOperatorConfig(raw)
 			if parseErr != nil {
@@ -448,8 +485,8 @@ func newRegistryConfigDir(operatorDir, rawServer string, hostSpellings ...string
 	op.credHelpers, op.auths = helpers, auths
 	body := op.marshal()
 
-	// MkdirTemp creates the directory 0700.
-	dir, err = os.MkdirTemp("", "portwing-docker-config-")
+	// MkdirTemp creates the directory 0700, inside the verified scratch root.
+	dir, err = os.MkdirTemp(scratchRoot, "portwing-docker-config-")
 	if err != nil {
 		return "", nil, fmt.Errorf("creating request docker config: %w", err)
 	}

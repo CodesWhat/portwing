@@ -19,11 +19,11 @@ Documented read-only MCP endpoint|Not documented|Yes|self
 License|GPL-3.0|MIT|tie
 `,
   highlightsTable: `
-keyround|Public-Key Authentication and Rotation|Komodo v2 added preferred public-key handshakes and deprecated legacy passkeys, which remain supported on configured inbound connections. Fresh installs create a daily Core rotation procedure for connected eligible servers. Portwing's configured Ed25519 HTTP path binds and verifies each request, with timestamp and nonce replay checks.
-network|Both Support Outbound Agents|Periphery can now dial Komodo Core over a bidirectional WebSocket. Portwing dials Drydock over its stable edge wire protocol. Outbound/NAT mode is parity, not a Portwing-only feature. Two open user reports concern outbound behavior. The current connector does not implement HTTP proxy environment handling (#1473). A v2.2.0 user reported reconnect stalls on unstable Tailscale links (#1518); the current release retains a two-second login-message timeout, but that stall has not been independently reproduced here.
-shieldcheck|Last-Mile Socket Policy|Portwing's hardened path places Sockguard between the agent and Docker with method-and-path rules. Komodo's documented Periphery container mounts the Docker socket directly.
-activity|Audit at Different Layers|Komodo records controller activity; Periphery also supports JSON logs and OTLP traces. Portwing emits structured records at the Docker mediation point and offers cursor-based NDJSON export. Drydock owns user-level audit context.
-terminal|Komodo Is the Broader Platform|Komodo includes host terminals, builds, automation, schedules, configuration, and Swarm. Those are real strengths, but most belong in Drydock rather than in a privileged Portwing agent.
+keyround|Public-key authentication and rotation|Komodo v2 added preferred public-key handshakes and deprecated legacy passkeys, which remain supported on configured inbound connections. Fresh installs create a daily Core rotation procedure for connected eligible servers. Portwing's configured Ed25519 HTTP path binds and verifies each request, with timestamp and nonce replay checks.
+network|Both support outbound agents|Periphery can now dial Komodo Core over a bidirectional WebSocket. Portwing dials Drydock over its stable edge wire protocol. Outbound/NAT mode is parity, not a Portwing-only feature. Two open user reports concern outbound behavior. The current connector does not implement HTTP proxy environment handling (#1473). A v2.2.0 user reported reconnect stalls on unstable Tailscale links (#1518); the current release retains a two-second login-message timeout, but that stall has not been independently reproduced here.
+shieldcheck|Last-mile socket policy|Portwing's hardened path places Sockguard between the agent and Docker with method-and-path rules. Komodo's documented Periphery container mounts the Docker socket directly.
+activity|Audit at different layers|Komodo records controller activity; Periphery also supports JSON logs and OTLP traces. Portwing emits structured records at the Docker mediation point and offers cursor-based NDJSON export. Drydock owns user-level audit context.
+terminal|Komodo is the broader platform|Komodo includes host terminals, builds, automation, schedules, configuration, and Swarm. Those are real strengths, but most belong in Drydock rather than in a privileged Portwing agent.
 bot|Transparent API and MCP|Portwing preserves Docker Engine formats and exposes five read-only MCP inspection tools. Komodo exposes a strong documented platform API, but not a transparent Docker proxy or documented MCP server.
 `,
   highlightIconMap: {
@@ -34,7 +34,7 @@ bot|Transparent API and MCP|Portwing preserves Docker Engine formats and exposes
     terminal: "terminal-window",
     bot: "cpu",
   },
-  metadataTitle: "Komodo Periphery vs Portwing — Remote Docker Agent Comparison",
+  metadataTitle: "Komodo Periphery vs Portwing: remote Docker agent comparison",
   metadataDescription: `Compare Komodo Periphery v2.3.4 and Portwing v${SITE_CONFIG.version} across outbound agents, public-key authentication, Docker API compatibility, socket policy, audit, metrics, and product scope.`,
   metadataKeywords: [
     "komodo periphery vs portwing",
@@ -65,6 +65,6 @@ bot|Transparent API and MCP|Portwing preserves Docker Engine formats and exposes
   migrationTitle: "Coming from Komodo Periphery?",
   migrationDescription:
     "Treat this as a controller migration, not an agent image swap. Inventory Komodo builds, procedures, host terminals, Swarm resources, secrets, and Git-backed stacks; map controller responsibilities to Drydock first. Then deploy Portwing with Ed25519 keys and the narrowest Sockguard preset that covers the required Docker operations.",
-  jsonLdName: "Komodo Periphery vs Portwing — Remote Docker Agent Comparison",
+  jsonLdName: "Komodo Periphery vs Portwing: remote Docker agent comparison",
   jsonLdDescription: `Evidence-backed comparison of Komodo Periphery v2.3.4 and Portwing v${SITE_CONFIG.version} for remote Docker access.`,
 } satisfies ComparisonRouteRawConfig;

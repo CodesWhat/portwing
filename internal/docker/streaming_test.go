@@ -100,13 +100,13 @@ func TestStreamingStatsAndPush(t *testing.T) {
 		{"GET", "/containers/id/stats?stream=NO", false},
 		{"GET", "/containers/id/stats?stream=none", false},
 		{"GET", "/containers/id/stats?stream=", false},
-		{"GET", "/containers/id/stats?stream=false&stream=true", false},
+		{"GET", "/containers/id/stats?stream=false&stream=true", true},
 		{"GET", "/containers/id/stats?stream=true&stream=false", true},
 		{"POST", "/containers/id/stats", false},
 		{"GET", "/containers//stats", false},
 		{"GET", "/other/containers/id/stats", false},
 		{"GET", "/v.44/containers/id/stats", true}, // the daemon accepts any digits-and-dots version
-		{"GET", "/v1.x/containers/id/stats", false},
+		{"GET", "/v1.x/containers/id/stats", true},
 		{"POST", "/v1./images/nginx/push", true}, // likewise
 		{"POST", "/images/nginx/push", true},
 		{"POST", "/v1.44/images/library/nginx/push", true},

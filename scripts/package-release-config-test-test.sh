@@ -350,12 +350,12 @@ if ! (cd "${fixture}" && bash scripts/package-release-config-test.sh >/dev/null)
 	exit 1
 fi
 
-sed 's/GRYPE_VERSION: "0.118.0"/GRYPE_VERSION: "0.118.1"/' \
+sed 's/GRYPE_VERSION: "0.122.1"/GRYPE_VERSION: "0.118.0"/' \
 	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
 mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
 expect_release_contract_failure \
-	"FAIL: release Grype version must match anchore/scan-action@v7.4.2's Grype v0.118.0" \
-	"the package release contract must reject a Grype version that disagrees with scan-action v7.4.2"
+	"FAIL: release Grype version must match anchore/scan-action@v7.4.3's Grype v0.122.1" \
+	"the package release contract must reject a Grype version that disagrees with scan-action v7.4.3"
 restore_release_workflows
 
 sed 's#https://github.com/anchore/grype/.github/workflows/release.yaml@refs/heads/main#https://github.com/anchore/grype/.github/workflows/release.yaml@refs/heads/release#' \
@@ -366,13 +366,21 @@ expect_release_contract_failure \
 	"the package release contract must reject a near-miss Grype signing identity"
 restore_release_workflows
 
+sed '/--bundle "[$][{]sums[}][.]sigstore[.]json"/d' \
+	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+expect_release_contract_failure \
+	"FAIL: release Grype checksums must be verified with their published Sigstore bundle" \
+	"the package release contract must require the Grype checksum bundle"
+restore_release_workflows
+
 # The three fixtures below cover the ways a substring check passes while the
 # value the tool actually reads is wrong: a stale comment carrying the expected
 # text, a duplicate key that YAML resolves to the later value, and an extra
 # scanner lane beside two correct ones.
 awk '
 	!changed && $1 == "GRYPE_VERSION:" {
-		print "  # was GRYPE_VERSION: \"0.118.0\""
+		print "  # was GRYPE_VERSION: \"0.122.1\""
 		print "  GRYPE_VERSION: \"0.110.0\""
 		changed = 1
 		next
@@ -382,7 +390,7 @@ awk '
 ' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
 mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
 expect_release_contract_failure \
-	"FAIL: release Grype version must match anchore/scan-action@v7.4.2's Grype v0.118.0" \
+	"FAIL: release Grype version must match anchore/scan-action@v7.4.3's Grype v0.122.1" \
 	"the package release contract must reject a stale comment standing in for the active Grype version"
 restore_release_workflows
 
@@ -398,7 +406,7 @@ awk '
 ' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
 mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
 expect_release_contract_failure \
-	"FAIL: release Grype version must match anchore/scan-action@v7.4.2's Grype v0.118.0" \
+	"FAIL: release Grype version must match anchore/scan-action@v7.4.3's Grype v0.122.1" \
 	"the package release contract must reject a duplicate GRYPE_VERSION assignment"
 restore_release_workflows
 
@@ -416,7 +424,7 @@ awk '
 ' "${fixture}/.github/workflows/security-grype.yml" >"${fixture}/.github/workflows/security-grype.yml.tmp"
 mv "${fixture}/.github/workflows/security-grype.yml.tmp" "${fixture}/.github/workflows/security-grype.yml"
 expect_release_contract_failure \
-	"FAIL: security-grype.yml must use anchore/scan-action v7.4.2 at the reviewed pin in all three scanner lanes" \
+	"FAIL: security-grype.yml must use anchore/scan-action v7.4.3 at the reviewed pin in all three scanner lanes" \
 	"the package release contract must reject an extra scan-action pinned outside the reviewed version"
 restore_grype_workflow
 

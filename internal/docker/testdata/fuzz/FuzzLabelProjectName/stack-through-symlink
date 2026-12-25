@@ -1,0 +1,11 @@
+go test fuzz v1
+string("@L/")
+string("proj")
+string("@S/../app")
+string("proj")
+string("@L")
+string("")
+string("")
+string("r")
+string("A=1")
+string("DOCKER_HOST=unix:///x.sock")

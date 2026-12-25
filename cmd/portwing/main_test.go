@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1110,5 +1111,51 @@ func TestVersionHonoursReleaseLinkerOverride(t *testing.T) {
 	}
 	if got, want := string(out), sentinel+"\n"; got != want {
 		t.Fatalf("version output = %q, want %q (the -X override did not take effect)", got, want)
+	}
+}
+
+type failedDrainer struct{}
+
+func (failedDrainer) DrainEvents(context.Context) error { return context.DeadlineExceeded }
+
+func TestDrainBeforeShutdownWarnsOnTimeout(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	defer slog.SetDefault(previous)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	drainBeforeShutdown(t.Context(), failedDrainer{})
+	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, context.DeadlineExceeded.Error()) {
+		t.Fatalf("missing drain timeout warning in %q", got)
+	}
+}
+
+type deadlineDrainer struct {
+	deadline time.Time
+	bounded  bool
+	err      error
+}
+
+func (d *deadlineDrainer) DrainEvents(ctx context.Context) error {
+	d.deadline, d.bounded = ctx.Deadline()
+	d.err = ctx.Err()
+	return nil
+}
+
+// The drain gets a live context with four seconds on it: one full three-second
+// inspect plus time to dispatch.
+func TestDrainBeforeShutdownGivesTheDrainFourSeconds(t *testing.T) {
+	t.Parallel()
+	d := &deadlineDrainer{}
+	before := time.Now()
+	drainBeforeShutdown(context.Background(), d)
+	after := time.Now()
+	if d.err != nil {
+		t.Fatalf("drain context was already done: %v", d.err)
+	}
+	if !d.bounded {
+		t.Fatal("drain context has no deadline")
+	}
+	if d.deadline.Before(before.Add(4*time.Second)) || d.deadline.After(after.Add(4*time.Second)) {
+		t.Fatalf("drain deadline is %v after the call, want 4s", d.deadline.Sub(before))
 	}
 }

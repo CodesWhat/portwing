@@ -3,10 +3,13 @@
 package audit
 
 import (
+	"encoding/binary"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	applog "github.com/codeswhat/portwing/internal/log"
 )
 
 // Record holds a single structured audit event captured in the ring buffer.
@@ -42,6 +45,10 @@ type Record struct {
 	// read-only metrics credential. It is never written to the sink or the
 	// export; it only decides ring admission.
 	Budgeted bool `json:"-"`
+	// Authenticated marks a denial of a caller that had authenticated without
+	// an Ed25519 key, so the empty KeyID doesn't make the ring take it for a
+	// pre-auth denial. Like Budgeted it only decides ring admission.
+	Authenticated bool `json:"-"`
 }
 
 const (
@@ -72,7 +79,7 @@ func isPreAuthDenial(r Record) bool {
 	case EventEnrollment:
 		return r.Outcome == OutcomeDenied
 	case EventAPIRequest:
-		return r.Outcome == OutcomeDenied && r.KeyID == ""
+		return r.Outcome == OutcomeDenied && r.KeyID == "" && !r.Authenticated
 	}
 	return false
 }
@@ -342,19 +349,276 @@ const (
 // can be told apart from one that was that long. It counts toward the limit.
 const truncationMarker = "[truncated]"
 
-// boundField returns value unchanged when it is within limit bytes. Otherwise
-// it returns a prefix cut on a UTF-8 boundary, so no multi-byte sequence is
-// split, followed by truncationMarker, for at most limit bytes in total. It
-// never copies a value that fits. limit must exceed len(truncationMarker).
+// boundField returns the value the ring stores and the sink writes for a
+// caller-supplied field: line breaks escaped the way applog.Sanitize writes
+// them (LF as \n, CR as \r), then capped at limit bytes with the escape bytes
+// counted. A value that fits is returned unchanged apart from the escaping.
+// Otherwise it is cut on a UTF-8 boundary and never inside an escape pair,
+// followed by truncationMarker, for at most limit bytes in total. The result
+// holds no raw LF or CR, so the sink's own Sanitize is a no-op on it and the
+// ring and the sink agree. A second pass over its own output changes nothing.
+// limit must exceed len(truncationMarker).
 func boundField(value string, limit int) string {
-	if len(value) <= limit {
-		return value
+	// Fields are mostly a few bytes to a few dozen, so the common sizes are
+	// checked a word at a time in straight-line code, here, so a clean field
+	// that fits costs this one call. Longer ones go to indexLineBreak.
+	if n := len(value); n <= limit {
+		switch {
+		case n < 8:
+			if scanLineBreak(value, 0, n) < 0 {
+				return value
+			}
+		case n <= 32:
+			// Up to four words, the last overlapping the one before it.
+			if !lowByte(value, 0) && !lowByte(value, n-8) && (n <= 16 || !lowByte(value, 8)) && (n <= 24 || !lowByte(value, 16)) {
+				return value
+			}
+			if scanLineBreak(value, 0, n) < 0 {
+				return value
+			}
+		default:
+			if indexLineBreak(value) < 0 {
+				return value
+			}
+		}
 	}
-	end := limit - len(truncationMarker)
-	for end > 0 && !utf8.RuneStart(value[end]) {
+	return boundFieldSlow(value, limit)
+}
+
+// boundFieldSlow is boundField for a value that is over the limit or holds a
+// line break. boundField itself stays small enough to inline, so the common
+// field that fits and is clean costs one call.
+func boundFieldSlow(value string, limit int) string {
+	if len(value) <= limit {
+		escaped := applog.Sanitize(value)
+		if len(escaped) <= limit {
+			return escaped
+		}
+	}
+	// The escaped value exceeds limit. Every consumed item counts toward the
+	// smaller budget, so the walk must stop before the end of the input.
+	budget := limit - len(truncationMarker)
+	var out strings.Builder
+	out.Grow(limit)
+	// The part of the value before the first line break and well short of the
+	// cut costs one byte per byte and can't be where the cut lands, so it goes
+	// in whole. Only the tail is walked rune by rune.
+	i := cleanPrefixLen(value, budget)
+	out.WriteString(value[:i])
+	// The walk fills a small stack buffer and hands it to out in one write, so
+	// a run of short items (an escaped line break every few bytes) doesn't pay
+	// a builder call per byte. base bytes are in out and n more in scratch.
+	var scratch [walkScratchLen]byte
+	n := 0
+	base := out.Len()
+	lastStart := base // out length before the most recent item that began on a rune start
+	clean := 0        // items in a row since the last line break
+	for i < len(value) {
+		// ASCII items while there is room for two bytes in both the buffer and
+		// the budget, which is the most any of them costs, so none of the
+		// checks the edge needs apply. The tight loop is what keeps a value
+		// with a line break every few bytes cheap.
+		// Each item costs at most two bytes, so this many fit with room to
+		// spare, and the loop has no edge checks. It stops at a non-ASCII byte.
+		fast := min(len(scratch), budget-base)
+		n0 := n
+		start := i
+		run := value[i:min(len(value), i+(fast-n)/2)]
+		for j := 0; j < len(run); j++ {
+			// One table entry holds the item's two output bytes in the low half
+			// and its cost in the next byte, zero for a non-ASCII byte. A plain
+			// byte's second output byte is overwritten by the next item or
+			// left past n. The mask drops the buffer's bounds check.
+			t := asciiItem[run[j]]
+			adv := int(t >> 16)
+			if adv == 0 {
+				break
+			}
+			binary.LittleEndian.PutUint16(scratch[n&(walkScratchLen-1):], uint16(t&0xffff))
+			n += adv
+			i++
+		}
+		if i > start {
+			if processed := i - start; n-n0 == processed {
+				clean += processed // no line break among them
+			} else {
+				// Only a long clean stretch is worth copying whole, so a mixed
+				// one just restarts the count.
+				clean = 0
+			}
+			// The last item began where it ended minus its cost.
+			if lineBreakLetter[value[i-1]] != 0 {
+				lastStart = base + n - 2
+			} else {
+				lastStart = base + n - 1
+			}
+		}
+		if clean >= cleanRunTrigger {
+			// A long stretch with no line break: copy it as a run, the way the
+			// prefix is, and go back to walking at the next line break or the
+			// edge of the budget.
+			out.Write(scratch[:n])
+			base += n
+			n = 0
+			if run := cleanPrefixLen(value[i:], budget-base); run > 0 {
+				out.WriteString(value[i : i+run])
+				i += run
+				base += run
+			}
+			clean = 0
+			continue
+		}
+		if n > len(scratch)-utf8.UTFMax {
+			out.Write(scratch[:n])
+			base += n
+			n = 0
+			continue
+		}
+		// The edge of the budget, or a non-ASCII item: one item the careful way.
+		r, size := utf8.DecodeRuneInString(value[i:])
+		cost := size
+		if r == '\n' || r == '\r' {
+			cost = 2
+		}
+		if base+n+cost > budget {
+			break
+		}
+		if utf8.RuneStart(value[i]) {
+			lastStart = base + n
+		}
+		switch r {
+		case '\n':
+			n += copy(scratch[n:], `\n`)
+			clean = 0
+		case '\r':
+			n += copy(scratch[n:], `\r`)
+			clean = 0
+		default:
+			n += copy(scratch[n:], value[i:i+size])
+			clean++
+		}
+		i += size
+	}
+	out.Write(scratch[:n])
+	// A cut that lands on a stray continuation byte backs up to the rune start
+	// before it, so a malformed tail never survives next to the marker.
+	if i < len(value) && !utf8.RuneStart(value[i]) {
+		return out.String()[:lastStart] + truncationMarker
+	}
+	out.WriteString(truncationMarker)
+	return out.String()
+}
+
+// lineBreakLetter maps LF to 'n' and CR to 'r', the letter after the backslash
+// of its escape, and every other byte to zero.
+var lineBreakLetter = [256]byte{'\n': 'n', '\r': 'r'}
+
+// asciiItem is the cut walk's table for an ASCII byte: the two bytes it writes
+// (the byte and a zero, or a backslash and the letter of its escape) in the low
+// 16 bits, little endian, and its cost in the byte above. A byte from 0x80 up
+// is zero, for the careful path.
+var asciiItem = func() (t [256]uint32) {
+	for c := 0; c < utf8.RuneSelf; c++ {
+		t[c] = uint32(c) | 1<<16
+	}
+	t['\n'] = uint32('\\') | uint32('n')<<8 | 2<<16
+	t['\r'] = uint32('\\') | uint32('r')<<8 | 2<<16
+	return t
+}()
+
+// walkScratchLen is the size of the stack buffer boundField's cut walk fills
+// before it writes to the builder. It is a power of two of at least
+// utf8.UTFMax bytes.
+const walkScratchLen = 512
+
+// cleanRunTrigger is how many line-break-free items the cut walk takes one at a
+// time before it looks for a long run to copy whole.
+const cleanRunTrigger = 32
+
+// indexLineBreak returns the index of the first LF or CR in s, or -1. Short
+// fields are checked eight bytes at a time with plain integer arithmetic, which
+// beats the call overhead of a vectorised search at the few-dozen-byte sizes
+// most fields have. Long ones go to the vectorised search.
+func indexLineBreak(s string) int {
+	if len(s) > swarMaxLen {
+		lf := strings.IndexByte(s, '\n')
+		if lf == 0 {
+			return 0
+		}
+		if lf > 0 {
+			s = s[:lf]
+		}
+		if cr := strings.IndexByte(s, '\r'); cr >= 0 {
+			return cr
+		}
+		return lf
+	}
+	n := len(s)
+	if n < 8 {
+		return scanLineBreak(s, 0, n)
+	}
+	if n <= 32 {
+		// Up to four words, the last overlapping the one before it, in
+		// straight-line code with no loop to carry.
+		if lowByte(s, 0) || lowByte(s, n-8) || (n > 16 && lowByte(s, 8)) || (n > 24 && lowByte(s, 16)) {
+			return scanLineBreak(s, 0, n)
+		}
+		return -1
+	}
+	for i := 0; i < n; i += 8 {
+		if i+8 > n {
+			i = n - 8
+		}
+		if lowByte(s, i) {
+			if j := scanLineBreak(s, i, i+8); j >= 0 {
+				return j
+			}
+		}
+	}
+	return -1
+}
+
+// lowByte reports whether any of the eight bytes of s from i is below 0x0E,
+// which is a superset of LF and CR. s must hold eight bytes from i.
+func lowByte(s string, i int) bool {
+	s = s[i : i+8]
+	x := uint64(s[0]) | uint64(s[1])<<8 | uint64(s[2])<<16 | uint64(s[3])<<24 |
+		uint64(s[4])<<32 | uint64(s[5])<<40 | uint64(s[6])<<48 | uint64(s[7])<<56
+	return (x-0x0e0e0e0e0e0e0e0e)&^x&0x8080808080808080 != 0
+}
+
+// scanLineBreak returns the index of the first LF or CR in s[from:to], or -1.
+func scanLineBreak(s string, from, to int) int {
+	for i := from; i < to; i++ {
+		if c := s[i]; c == '\n' || c == '\r' {
+			return i
+		}
+	}
+	return -1
+}
+
+// swarMaxLen is the length up to which indexLineBreak scans eight bytes at a
+// time.
+const swarMaxLen = 64
+
+// cleanPrefixLen returns how many leading bytes of value boundField can copy
+// without looking at them: no line break among them, every one of them at least
+// utf8.UTFMax short of the budget so the cut can't fall inside, and ending on a
+// rune start so no sequence is split. A rune start is always the first byte of
+// a decoded item, so the per-rune walk resumes exactly where it would have
+// been.
+func cleanPrefixLen(value string, budget int) int {
+	end := min(len(value), budget-utf8.UTFMax)
+	if end <= 0 {
+		return 0
+	}
+	if lb := indexLineBreak(value[:end]); lb >= 0 {
+		end = lb
+	}
+	for end > 0 && end < len(value) && !utf8.RuneStart(value[end]) {
 		end--
 	}
-	return value[:end] + truncationMarker
+	return end
 }
 
 // retainedDisplay owns its storage so even a short request-line substring cannot
@@ -448,11 +712,9 @@ func (rb *ring) recordsAfterLocked(after uint64, limit int) ([]Record, uint64, u
 		n = limit
 	}
 	out := make([]Record, 0, n)
-	for slot := start; slot >= 0; slot = rb.next[slot] {
+	// n bounds the walk, so a corrupt next link can't grow out without limit.
+	for slot := start; slot >= 0 && len(out) < n; slot = rb.next[slot] {
 		out = append(out, rb.buf[slot])
-		if limit > 0 && len(out) >= limit {
-			break
-		}
 	}
 	return out, oldestCursor, latestCursor
 }

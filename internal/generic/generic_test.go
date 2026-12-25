@@ -679,10 +679,11 @@ func TestFilterLabelsDropsRestartingAttribute(t *testing.T) {
 	t.Parallel()
 
 	got := filterLabels(map[string]string{
-		"name":            "my-container",
-		"exitCode":        "1",
-		"restarting":      "true",
-		"com.example.app": "backend",
+		"name":              "my-container",
+		"exitCode":          "1",
+		"containerExitCode": "1",
+		"restarting":        "true",
+		"com.example.app":   "backend",
 	})
 	if _, found := got["restarting"]; found {
 		t.Fatalf("restarting leaked into labels: %v", got)
@@ -748,6 +749,7 @@ func TestFilterLabelsSyntheticKeysLiteral(t *testing.T) {
 		"name",
 		"image",
 		"exitCode",
+		"containerExitCode",
 		"signal",
 		"restarting",
 		"execID",

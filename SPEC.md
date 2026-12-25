@@ -95,7 +95,7 @@ sequenceDiagram
 {
   "type": "hello",
   "data": {
-    "version": "1.9.0",
+    "version": "1.10.0",
     "protocol": "portwing/1.0",
     "agentId": "uuid",
     "agentName": "my-server",
@@ -150,8 +150,7 @@ controller that doesn't send `bodyStream: true` is unaffected; this is purely
 additive, gated by the agent's own hello advertisement rather than a version
 bump.
 
-The Drydock sender is implemented on its `dev/v1.8` branch and is not yet in a
-stable release. Drydock sends raw request bytes in 32 KiB chunks, waiting for each WebSocket
+The Drydock sender needs Drydock 1.8 or later. Drydock sends raw request bytes in 32 KiB chunks, waiting for each WebSocket
 write to complete before sending the next. Uploads have a 512 MiB per-body
 and per-connection aggregate sender limit, plus a 30 second inactivity timeout.
 For agents without this capability, Drydock keeps the inline JSON request path
@@ -841,8 +840,8 @@ in the runtime. The image runs as UID 65532.
 
 Docker CLI 29.10.2 comes from architecture-specific official static downloads
 pinned by SHA256. Compose is built from checksum-pinned upstream 5.8.1 source
-with containerd 2.4.2, x/net 0.65.0, klauspost/compress 1.20.5 and OpenTelemetry
-1.47.0 using Go 1.27.5. It identifies itself as `v5.8.1-portwing.2` and is
+with containerd 2.4.3, x/net 0.65.0, klauspost/compress 1.20.5 and OpenTelemetry
+1.48.0 using Go 1.27.5. It identifies itself as `v5.8.1-portwing.2` and is
 available directly and as a
 Docker CLI plugin. Health probes run `/usr/bin/portwing healthcheck` with HTTP
 or TLS, according to the agent configuration.

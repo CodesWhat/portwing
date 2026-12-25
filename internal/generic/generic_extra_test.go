@@ -328,7 +328,9 @@ func TestServeHTTPDataWriteError(t *testing.T) {
 
 	// n=0 means fail on the very first Write (the "data: ..." event line).
 	w := &failAfterNWriter{n: 0}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// No deadline on the request: only the failed write may end the handler
+	// before the wait below gives up.
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil).WithContext(ctx)
@@ -346,10 +348,59 @@ func TestServeHTTPDataWriteError(t *testing.T) {
 	select {
 	case <-done:
 		// ServeHTTP exited because the Write failed.
+		waitForClients(t, b, 0)
 	case <-time.After(5 * time.Second):
 		cancel()
 		<-done
 		t.Fatal("ServeHTTP did not exit after write error")
+	}
+}
+
+// signalWriter is a ResponseWriter+Flusher that hands each write to the test.
+type signalWriter struct {
+	header http.Header
+	writes chan string
+}
+
+func (s *signalWriter) Header() http.Header { return s.header }
+func (s *signalWriter) WriteHeader(int)     {}
+func (s *signalWriter) Flush()              {}
+
+func (s *signalWriter) Write(p []byte) (int, error) {
+	s.writes <- string(p)
+	return len(p), nil
+}
+
+// A delivered event leaves the stream open for the ones behind it.
+func TestServeHTTPKeepsStreamingAfterADeliveredEvent(t *testing.T) {
+	t.Parallel()
+
+	b := NewEventBroadcaster()
+	w := &signalWriter{header: make(http.Header), writes: make(chan string, 4)}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/events", nil).WithContext(ctx))
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	waitForClients(t, b, 1)
+	for _, id := range []string{"first", "second", "third"} {
+		b.Publish(docker.DockerEvent{Type: "container", Action: "start", Actor: docker.Actor{ID: id}})
+		select {
+		case got := <-w.writes:
+			if !strings.HasPrefix(got, "data: ") || !strings.Contains(got, `"containerId":"`+id+`"`) {
+				t.Fatalf("wrote %q, want the %s event", got, id)
+			}
+		case <-done:
+			t.Fatalf("stream ended before the %s event", id)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the %s event was never written", id)
+		}
 	}
 }
 

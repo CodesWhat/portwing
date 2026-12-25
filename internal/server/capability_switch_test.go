@@ -14,6 +14,7 @@ import (
 	"github.com/codeswhat/portwing/internal/adapter/drydock"
 	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/config"
+	"github.com/codeswhat/portwing/internal/docker"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
 
@@ -75,6 +76,10 @@ var execPaths = []struct {
 	{"attach websocket versioned", http.MethodGet, "/v1.47/containers/abc/attach/ws", map[string]string{"Upgrade": "websocket", "Connection": "Upgrade"}},
 	{"attach upgrade tcp", http.MethodPost, "/v1.47/containers/abc/attach", map[string]string{"Upgrade": "tcp", "Connection": "Upgrade"}},
 	{"odd version prefix", http.MethodPost, "/v01.47.0/exec/e1/start", nil},
+	{"podman dev version exec create", http.MethodPost, "/v5.0.0-dev/containers/x/exec", nil},
+	{"podman rc version exec start", http.MethodPost, "/v4.0.0-rc1/exec/e1/start", nil},
+	{"letter suffix version attach", http.MethodPost, "/v1a/containers/x/attach", nil},
+	{"hyphen version exec inspect", http.MethodGet, "/v5-x/exec/e1/json", nil},
 	{"encoded slash in name", http.MethodPost, "/containers/a%2Fexec", nil},
 	{"encoded action", http.MethodPost, "/v1.47/containers/abc/%65xec", nil},
 	{"start with query", http.MethodPost, "/exec/e1/start?x=1", nil},
@@ -254,5 +259,107 @@ func TestInfoOmitsDisabledCapabilities(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type hostInfoCompose struct{ composeExecutor }
+
+func (hostInfoCompose) HostInfo() docker.ComposeHost {
+	return docker.ComposeHost{Version: "5.8.1", ComposeGo: "v2.17.0"}
+}
+
+func TestInfoReportsComposeHostVersions(t *testing.T) {
+	t.Parallel()
+	s := newCapabilityServer(t, func(*config.Config) {})
+	s.compose = hostInfoCompose{s.compose}
+	rec := serve(s, http.MethodGet, "/_portwing/info", "", nil)
+	var body struct {
+		Compose docker.ComposeHost `json:"compose"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Compose.Version != "5.8.1" || body.Compose.ComposeGo != "v2.17.0" {
+		t.Fatalf("compose = %+v", body.Compose)
+	}
+
+	off := newCapabilityServer(t, func(c *config.Config) { c.DisableCompose = true })
+	off.compose = hostInfoCompose{off.compose}
+	rec = serve(off, http.MethodGet, "/_portwing/info", "", nil)
+	if strings.Contains(rec.Body.String(), `"compose":`) {
+		t.Fatalf("info reports compose versions with compose disabled: %s", rec.Body)
+	}
+}
+
+type sandboxInfoCompose struct{ composeExecutor }
+
+func (sandboxInfoCompose) HostInfo() docker.ComposeHost {
+	return docker.ComposeHost{
+		Version:   "5.8.1",
+		ComposeGo: "v2.17.0",
+		Sandbox:   &docker.ComposeSandboxInfo{Mode: "auto", Active: false, ABI: 3, Reason: "the compose binary can't be resolved"},
+	}
+}
+
+func TestInfoReportsComposeSandbox(t *testing.T) {
+	t.Parallel()
+	s := newCapabilityServer(t, func(*config.Config) {})
+	s.compose = sandboxInfoCompose{s.compose}
+	rec := serve(s, http.MethodGet, "/_portwing/info", "", nil)
+	var body struct {
+		Compose struct {
+			Version   string `json:"version"`
+			ComposeGo string `json:"composeGo"`
+			Sandbox   struct {
+				Mode   string `json:"mode"`
+				Active bool   `json:"active"`
+				ABI    int    `json:"abi"`
+				Reason string `json:"reason"`
+			} `json:"sandbox"`
+		} `json:"compose"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	sb := body.Compose.Sandbox
+	if body.Compose.Version != "5.8.1" || sb.Mode != "auto" || sb.Active || sb.ABI != 3 || sb.Reason != "the compose binary can't be resolved" {
+		t.Fatalf("compose = %+v", body.Compose)
+	}
+
+	off := newCapabilityServer(t, func(c *config.Config) { c.DisableCompose = true })
+	off.compose = sandboxInfoCompose{off.compose}
+	rec = serve(off, http.MethodGet, "/_portwing/info", "", nil)
+	if strings.Contains(rec.Body.String(), `"sandbox"`) {
+		t.Fatalf("info reports the sandbox with compose disabled: %s", rec.Body)
+	}
+}
+
+type partialSandboxCompose struct{ composeExecutor }
+
+func (partialSandboxCompose) HostInfo() docker.ComposeHost {
+	return docker.ComposeHost{Sandbox: &docker.ComposeSandboxInfo{Mode: "auto", Active: true, Partial: true, ABI: 2, Reason: "partial: Landlock ABI 2 confines reads and writes but not truncate"}}
+}
+
+func TestInfoReportsPartialComposeSandbox(t *testing.T) {
+	t.Parallel()
+	s := newCapabilityServer(t, func(*config.Config) {})
+	s.compose = partialSandboxCompose{s.compose}
+	rec := serve(s, http.MethodGet, "/_portwing/info", "", nil)
+	var body struct {
+		Compose struct {
+			Sandbox struct {
+				Active  bool   `json:"active"`
+				Partial bool   `json:"partial"`
+				ABI     int    `json:"abi"`
+				Reason  string `json:"reason"`
+			} `json:"sandbox"`
+		} `json:"compose"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	sb := body.Compose.Sandbox
+	if !sb.Active || !sb.Partial || sb.ABI != 2 || !strings.Contains(sb.Reason, "truncate") {
+		t.Fatalf("sandbox = %+v", sb)
 	}
 }

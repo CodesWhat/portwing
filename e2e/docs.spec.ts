@@ -81,6 +81,56 @@ test.describe("docs on desktop", () => {
   });
 });
 
+test("the current docs explain the Compose setup", async ({ page }) => {
+  await page.goto("/docs");
+  await expect(
+    page.getByText(/initial Compose setup gives Portwing a mounted Docker secret/),
+  ).toBeVisible();
+  await expect(page.getByText(/Sockguard mounts the raw Docker socket/)).toBeVisible();
+  await expect(page.getByText(/Portwing connects\s+to the filtered socket/)).toBeVisible();
+  await expect(page.getByText(/upgrade to Ed25519 key authentication/)).toBeVisible();
+});
+
+test("the native installation guide renders the verification instructions", async ({ page }) => {
+  const response = await page.goto("/docs/installation");
+  expect(response?.status()).toBe(200);
+  await expect(
+    page.getByRole("heading", { name: "Native installation", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Verify before installing" })).toBeVisible();
+});
+
+test("current docs keep their canonical URL and sidebar links", async ({ page }) => {
+  const response = await page.goto("/docs/getting-started");
+  expect(response?.status()).toBe(200);
+  await expect(page).toHaveTitle(/Getting started/);
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+    "href",
+    /\/docs\/getting-started$/,
+  );
+  await expect(page.locator('meta[name="description"]')).toHaveAttribute(
+    "content",
+    /Deploy Portwing/,
+  );
+  await expect(page.locator('#nd-sidebar a[href="/docs/configuration"]')).toBeVisible();
+});
+
+test("archived docs keep their versioned sidebar and canonical metadata", async ({ page }) => {
+  const response = await page.goto("/docs/v1.8/getting-started");
+  expect(response?.status()).toBe(200);
+  await expect(page).toHaveTitle(/Getting Started \(v1\.8\)/);
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+    "href",
+    /\/docs\/getting-started$/,
+  );
+  await expect(page.locator('meta[name="description"]')).toHaveAttribute(
+    "content",
+    /Deploy Portwing/,
+  );
+  await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex.*follow/);
+  await expect(page.locator('#nd-sidebar a[href="/docs/v1.8/configuration"]')).toBeVisible();
+});
+
 const currentVersion = JSON.parse(
   readFileSync(path.join(__dirname, "../docs/content/docs/current/meta.json"), "utf8"),
 ).title;
@@ -106,3 +156,59 @@ for (const version of archives) {
     await expect(page.getByText(`Archived documentation for ${version}`).first()).toBeVisible();
   });
 }
+
+const versionLinks = ["/docs", ...archives.map((version: string) => `/docs/${version}`)];
+
+for (const [label, base] of [
+  ["current", "/docs"],
+  [archives[0], `/docs/${archives[0]}`],
+]) {
+  test(`the ${label} sidebar and switcher stay in place across pages`, async ({ page }) => {
+    await page.goto(`${base}/getting-started`);
+    const sidebar = page.locator("#nd-sidebar");
+    const hrefs = await sidebar
+      .locator("a[href]")
+      .evaluateAll((links) => links.map((link) => link.getAttribute("href") ?? ""));
+    // The brand link above the tree goes to /docs on every version.
+    const pages = hrefs.filter((href) => href.startsWith("/docs") && href !== "/docs");
+    expect(pages).not.toHaveLength(0);
+    const own = new RegExp(`^${base}(/(?!v\\d)[^/]+)?$`);
+    for (const href of pages) expect(href).toMatch(own);
+
+    const trigger = sidebar.locator('button[aria-haspopup="dialog"]');
+    await expect(trigger).toHaveText(base === "/docs" ? currentVersion : label);
+    await trigger.click();
+    const entries = page.locator('[role="dialog"] a[href]');
+    await expect(entries).toHaveText([currentVersion, ...archives]);
+    expect(
+      await entries.evaluateAll((links) => links.map((link) => link.getAttribute("href"))),
+    ).toEqual(versionLinks);
+    await page.keyboard.press("Escape");
+
+    // A remounted sidebar would be a new element and would drop focus to <body>.
+    const element = await sidebar.elementHandle();
+    const next = sidebar.locator(`a[href="${base}/configuration"]`);
+    await next.focus();
+    await next.press("Enter");
+    await expect(page).toHaveURL(new RegExp(`${base}/configuration$`));
+    await expect(next).toBeFocused();
+    expect(await element?.evaluate((node) => node.isConnected)).toBe(true);
+  });
+}
+
+// Each page carries every version's tree for the sidebar, packed so that another
+// version costs a short list. A full page URL from elsewhere means it unpacked.
+test("a page's HTML holds no page URLs of other versions", async ({ request }) => {
+  for (const [path, own] of [
+    ["/docs", undefined],
+    ["/docs/installation", undefined],
+    [`/docs/${archives[0]}/installation`, archives[0]],
+  ]) {
+    const response = await request.get(path as string);
+    expect(response.status()).toBe(200);
+    const html = await response.text();
+    for (const version of archives.filter((version: string) => version !== own)) {
+      expect(html).not.toMatch(new RegExp(`/${version.replace(".", "\\.")}/[a-z]`));
+    }
+  }
+});

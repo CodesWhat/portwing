@@ -5,7 +5,7 @@ description: Prometheus metrics, health checks, and the info endpoint exposed by
 
 Portwing ships a zero-dependency Prometheus metrics endpoint plus explicit
 liveness and readiness routes in both standard and edge modes. No
-instrumentation library is embedded — the agent writes the exposition format
+instrumentation library is embedded. The agent writes the exposition format
 directly.
 
 ## Metrics endpoint
@@ -94,7 +94,7 @@ These metrics are always present and use the `portwing_` prefix.
 | `portwing_build_info` | gauge | Always `1`. Carries a `version` label with the agent version string. |
 | `portwing_uptime_seconds` | gauge | Seconds elapsed since the agent process started. |
 | `portwing_host_metrics_supported` | gauge | Whether the `/proc`-backed host fields (CPU, memory, network, uptime) could be read (`1`) or not (`0`, no procfs, such as a non-Linux host). When `0`, those series are omitted rather than written as zeros. |
-| `portwing_host_cpu_usage_percent` | gauge | Host CPU usage percentage (delta between consecutive `/proc/stat` samples). Returns `0` on the first scrape — a second sample is needed for a meaningful value. |
+| `portwing_host_cpu_usage_percent` | gauge | Host CPU usage percentage (delta between consecutive `/proc/stat` samples). Returns `0` on the first scrape. A second sample is needed for a meaningful value. |
 | `portwing_host_memory_total_bytes` | gauge | Total host memory in bytes (from `/proc/meminfo` `MemTotal`). |
 | `portwing_host_memory_used_bytes` | gauge | Used host memory in bytes (`MemTotal` minus available). |
 | `portwing_host_disk_metrics_available` | gauge | Whether host disk usage could be read from the Docker data root (`1`) or not (`0`). Disk reads `statfs` rather than `/proc`, but collection short-circuits when the `/proc` pass fails, so this is never `1` while `portwing_host_metrics_supported` is `0`. When `0`, the disk byte series below are omitted rather than written as zeros. |
@@ -208,7 +208,7 @@ increase(portwing_edge_dropped_events_total[15m]) > 0
 ```text
 # HELP portwing_build_info Portwing agent build metadata.
 # TYPE portwing_build_info gauge
-portwing_build_info{version="1.9.0"} 1
+portwing_build_info{version="1.10.0"} 1
 # HELP portwing_uptime_seconds Seconds since the agent started.
 # TYPE portwing_uptime_seconds gauge
 portwing_uptime_seconds 3842.7
@@ -262,7 +262,7 @@ curl http://your-host:3000/health
 Returns HTTP 200 with the full operational shape:
 
 ```json
-{"status":"ok","live":true,"ready":false,"mode":"standard","version":"1.9.0","uptimeSeconds":3842.7,"docker":"unknown","controller":"not_applicable"}
+{"status":"ok","live":true,"ready":false,"mode":"standard","version":"1.10.0","uptimeSeconds":3842.7,"docker":"unknown","controller":"not_applicable"}
 ```
 
 ### GET /ready
@@ -278,13 +278,13 @@ curl http://your-host:3000/ready
 Standard-mode ready response:
 
 ```json
-{"status":"healthy","live":true,"ready":true,"mode":"standard","version":"1.9.0","uptimeSeconds":3842.7,"docker":"connected","controller":"not_applicable"}
+{"status":"healthy","live":true,"ready":true,"mode":"standard","version":"1.10.0","uptimeSeconds":3842.7,"docker":"connected","controller":"not_applicable"}
 ```
 
 Edge-mode not-ready response:
 
 ```json
-{"status":"unhealthy","live":true,"ready":false,"mode":"edge","version":"1.9.0","uptimeSeconds":42.1,"docker":"connected","controller":"disconnected"}
+{"status":"unhealthy","live":true,"ready":false,"mode":"edge","version":"1.10.0","uptimeSeconds":42.1,"docker":"connected","controller":"disconnected"}
 ```
 
 `GET /_portwing/health` remains as a compatibility alias for `/ready`.
@@ -320,7 +320,7 @@ curl -H "@$AUTH_HEADER_FILE" \
 
 ## Related
 
-- [Audit Logging](/audit-logging) — structured audit events complement these time-series metrics for the security side of observability.
-- [API Reference](/api-reference) — full OpenAPI spec for all endpoints including metrics and health.
-- [Configuration](/configuration) — token configuration options referenced in the scrape config above.
-- [Deployment examples](https://github.com/CodesWhat/portwing/tree/main/examples) — pinned Prometheus and Fluent Bit topologies for Compose and Kubernetes.
+- [Audit logging](/audit-logging): structured audit events complement these time-series metrics for the security side of observability.
+- [API reference](/api-reference): full OpenAPI spec for all endpoints including metrics and health.
+- [Configuration](/configuration): token configuration options referenced in the scrape config above.
+- [Deployment examples](https://github.com/CodesWhat/portwing/tree/main/examples): pinned Prometheus and Fluent Bit topologies for Compose and Kubernetes.

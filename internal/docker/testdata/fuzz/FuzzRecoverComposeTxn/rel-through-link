@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"version\":2,\"stacksDir\":\"@STACKS@\",\"own\":\"app\",\"ownId\":{\"dev\":@DEV@,\"ino\":@INO@},\"state\":\"applying\",\"backed\":2,\"changes\":[{\"rel\":\"escape/sentinel.txt\",\"backup\":\"\",\"staged\":\"escape/.portwing-00000000000d\"},{\"rel\":\"escape/compose.yaml\",\"backup\":\"0001.bak\",\"mode\":416,\"restore\":\"escape/.portwing-r00000000000e\",\"staged\":\"escape/.portwing-00000000000e\"}],\"dirs\":[]}")

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Portwing Agent API
-  version: 1.9.0
+  version: 1.10.0
   description: |
     Portwing is a lightweight remote Docker agent for the Drydock container
     monitoring platform. This specification covers the **Standard Mode** HTTP API
@@ -58,7 +58,7 @@ info:
     Docker daemon (Unix socket). This includes every endpoint in the
     [Docker Engine API](https://docs.docker.com/engine/api/) — streaming
     endpoints (`/logs`, `/attach`, `/exec/*/start`, `/events`, `/build`,
-    `/images/create`, `/images/{name}/push`, `/containers/{id}/stats` (streaming is disabled when `stream` is empty, `0`, `no`, `false`, or `none`)), interactive exec hijacking
+    `/images/create`, `/images/{name}/push`, `/containers/{id}/stats` (streaming is disabled only when `stream` is present and every `stream` value, in any letter case of the key, is empty, `0`, `no`, `false`, or `none`; an empty value on a container named `libpod` still streams)), interactive exec hijacking
     (`Upgrade: tcp`), and binary responses. Paths are forwarded verbatim; the
     agent negotiates the API version on startup (fallback: `v1.44`).
 
@@ -201,7 +201,7 @@ components:
         version:
           type: string
           description: Portwing agent version.
-          example: "1.9.0"
+          example: "1.10.0"
         uptimeSeconds:
           type: number
           minimum: 0
@@ -222,7 +222,7 @@ components:
         version:
           type: string
           description: Portwing agent version
-          example: "1.9.0"
+          example: "1.10.0"
         dockerVersion:
           type: string
           description: Docker Engine version string
@@ -281,6 +281,51 @@ components:
           items:
             type: string
           example: ["compose", "exec", "metrics", "events", "dd:container-sync", "dd:container-event", "dd:logs", "dd:request-timeout"]
+        compose:
+          type: object
+          description: >
+            Host Compose state. Left out when DISABLE_COMPOSE is set.
+          properties:
+            version:
+              type: string
+              description: >
+                Compose version parsed from its own version output, without a
+                leading `v`. Left out when it can't be read.
+              example: "5.8.1"
+            composeGo:
+              type: string
+              description: >
+                compose-go version read from the Compose binary's Go build
+                info. Left out when it can't be read (a non-Go or stripped
+                binary, or an unresolvable path).
+              example: "v2.17.3"
+            sandbox:
+              type: object
+              description: The `COMPOSE_SANDBOX` state.
+              required: [mode, active]
+              properties:
+                mode:
+                  type: string
+                  enum: ["auto", "required", "off"]
+                active:
+                  type: boolean
+                  description: Whether Compose runs under the Landlock sandbox.
+                partial:
+                  type: boolean
+                  description: >
+                    True when the sandbox is active on Landlock ABI 1 or 2,
+                    which confines reads but can't confine truncate. Left out
+                    otherwise.
+                abi:
+                  type: integer
+                  description: >
+                    Landlock ABI version the kernel reports. Left out when the
+                    agent didn't get one.
+                reason:
+                  type: string
+                  description: >
+                    Why the sandbox isn't active or is only partial. Left out
+                    otherwise.
 
     ComposeRequest:
       type: object
@@ -385,6 +430,16 @@ components:
             with `base64:`, or an object carrying `content` and an optional
             `mode`. Paths are resolved and verified within the
             stacks directory (path-traversal protected).
+            The update is applied as one journaled transaction, so it is
+            bounded. It may change at most 2048 files (the uploads plus the
+            removal of `.env.drydock` when `clearEnvFile` is set) and create
+            at most 2048 directories, and its journal may not exceed 4 MiB.
+            The files it replaces or removes are backed up first, up to
+            64 MiB for any one file and 256 MiB in all; these count the files
+            already on disk, not the upload, so a small upload can be refused
+            for the size of what it replaces. A request over a limit is
+            refused before any file changes. An empty `files` object with no
+            `envVars` changes nothing.
           example:
             "docker-compose.yml": "version: '3'\nservices:\n  web:\n    image: nginx\n"
         registryAuth:
@@ -721,7 +776,7 @@ components:
       properties:
         agentVersion:
           type: string
-          example: "1.9.0"
+          example: "1.10.0"
         protocolName:
           type: string
           example: "portwing"
@@ -842,8 +897,11 @@ components:
           maxLength: 32
           description: >-
             Why an edge request or compose operation was cancelled, as the
-            controller gave it in a `dd:cancel` frame. Present only on
-            `cancelled` records that carry one.
+            controller gave it in a `dd:cancel` frame, on `cancelled` records
+            that carry one. On `denied` records, why the request was refused,
+            for example `capability_disabled`, `role_forbidden`,
+            `unsupported_api` or `rotation_forbidden`. A `compose_op` record can
+            also carry `label_mode`.
         count:
           type: integer
           minimum: 2
@@ -974,7 +1032,7 @@ paths:
                 live: true
                 ready: true
                 mode: standard
-                version: "1.9.0"
+                version: "1.10.0"
                 uptimeSeconds: 120
                 docker: connected
                 controller: not_applicable
@@ -989,7 +1047,7 @@ paths:
                 live: true
                 ready: false
                 mode: standard
-                version: "1.9.0"
+                version: "1.10.0"
                 uptimeSeconds: 120
                 docker: disconnected
                 controller: not_applicable
@@ -1258,6 +1316,22 @@ paths:
         - Env var keys validated against `^[a-zA-Z_][a-zA-Z0-9_]*$` and
           checked against the denylist.
         - Service names must not start with `-` (flag-injection prevention).
+        - No component of a stack file path or the stack directory
+          (`stackDir`, or `stackName` without one) may be longer than 255
+          bytes (`NAME_MAX`, counted in bytes).
+        - Each `files` key is judged by where it lands inside the stack
+          directory. A key that lands on the stack directory itself (empty,
+          `.` or `../<stack>`) is refused, as are two keys that resolve to
+          the same file and a key that resolves to `.env.drydock` when
+          `envVars` is set or `clearEnvFile` is true.
+        - A stack whose Compose model references a file outside its stack
+          directory is refused before Compose runs. Bind mount sources
+          aren't part of this check. `down`, `stop`, `start`,
+          `restart`, `ps` and `logs` can still run on it by project label
+          when the request carries no `files`, `envVars`, `clearEnvFile`,
+          `registryAuth` or `removeVolumes`.
+        - Compose runs under a Landlock sandbox when one is available
+          (`COMPOSE_SANDBOX`).
         - Registry auth passed via `--password-stdin` (never in argv).
       tags: [Compose]
       security:
@@ -1567,7 +1641,7 @@ paths:
 
         **Example stream:**
         ```
-        data: {"type":"dd:ack","data":{"version":"1.9.0","os":"linux","arch":"amd64","cpus":4,"memoryGb":0,"uptimeSeconds":3600,"lastSeen":"2024-07-23T10:00:00Z","containers":{"total":5,"running":4,"stopped":1},"images":3,"capabilities":["dd:container-sync","dd:container-event","dd:logs","dd:request-timeout"]}}
+        data: {"type":"dd:ack","data":{"version":"1.10.0","os":"linux","arch":"amd64","cpus":4,"memoryGb":0,"uptimeSeconds":3600,"lastSeen":"2024-07-23T10:00:00Z","containers":{"total":5,"running":4,"stopped":1},"images":3,"capabilities":["dd:container-sync","dd:container-event","dd:logs","dd:request-timeout"]}}
 
         data: {"type":"dd:watcher-snapshot","data":{"watcher":{...WatcherComponent...},"containers":[{...Container...}]}}
 
@@ -2205,11 +2279,12 @@ paths:
         https://docs.docker.com/engine/api/v1.44/.
 
         The agent negotiates the API version on startup (e.g., `v1.47`);
-        `v1.44` is the fallback. Clients may omit the version prefix — the
-        agent prepends it automatically.
+        `v1.44` is the fallback. Clients may leave out the version
+        prefix. In Edge mode the agent adds it. In Standard mode the path goes to
+        the daemon as sent, and the daemon uses its own version.
 
         Streaming endpoints (`/logs`, `/attach`, `/exec/*/start`, `/events`,
-        `/build`, `/images/create`, `/images/{name}/push`, `/containers/{id}/stats` (streaming is disabled when `stream` is empty, `0`, `no`, `false`, or `none`)) are detected by path and
+        `/build`, `/images/create`, `/images/{name}/push`, `/containers/{id}/stats` (streaming is disabled only when `stream` is present and every `stream` value, in any letter case of the key, is empty, `0`, `no`, `false`, or `none`; an empty value on a container named `libpod` still streams), and Podman's `/containers/{id}/top` when `stream` has any other value) are detected by path and
         forwarded with flush-on-read streaming. Interactive exec sessions
         using `Upgrade: tcp` or `Upgrade: websocket` are handled via HTTP
         hijacking. Bearer auth is required for all proxy paths.

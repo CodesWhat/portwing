@@ -265,6 +265,10 @@ func waitForHealthServer(t *testing.T, c *Client, urlPath string) string {
 			//nolint:noctx,bodyclose
 			resp, err := client.Get(url) //nolint:gosec
 			if err == nil {
+				// Drain so the keep-alive connection returns to the pool
+				// idle; an unread body leaves it half-open and a later
+				// Shutdown can wait on it.
+				_, _ = io.Copy(io.Discard, resp.Body)
 				resp.Body.Close()
 				return url
 			}

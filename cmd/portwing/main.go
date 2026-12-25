@@ -49,6 +49,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 
+	if len(args) >= 2 && args[1] == "compose-exec" {
+		return runComposeExec(args[2:], composeExecPolicyFile, composeExecStatusFD, stderr)
+	}
+
+	if len(args) >= 2 && args[1] == "compose-load" {
+		return runComposeLoad(args[2:], stdin, stdout, stderr, composeLoadEnv())
+	}
+
 	if len(args) >= 2 && args[1] == "hash-token" {
 		return runHashToken(stdin, stdout, stderr)
 	}
@@ -119,6 +127,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	defer signal.Stop(sigCh)
 	signalsReady()
 
+	stop := func() {
+		slog.Info("shutting down...")
+		if drainer, ok := a.(eventDrainer); ok {
+			drainBeforeShutdown(ctx, drainer)
+		}
+		cancel()
+	}
+
 	if cfg.IsEdgeMode() {
 		slog.Info("starting in edge mode", "url", applog.RedactURL(cfg.DrydockURL))
 		auditor, auditClose, err := audit.New(cfg.AuditLog, cfg.AuditBufferSize)
@@ -131,8 +147,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		go func() {
 			select {
 			case <-sigCh:
-				slog.Info("shutting down...")
-				cancel()
+				stop()
 			case <-ctx.Done():
 			}
 		}()
@@ -162,8 +177,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			// event stream instead of leaving them running.
 			select {
 			case <-sigCh:
-				slog.Info("shutting down...")
-				cancel()
+				stop()
 			case <-ctx.Done():
 			}
 			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -202,15 +216,15 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "https://portwing.codeswhat.com/docs/configuration for the full reference.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Commands:")
-	fmt.Fprintln(w, "  healthcheck  probe the local health endpoint")
-	fmt.Fprintln(w, "  hash-token   hash a token from stdin for use as TOKEN_HASH")
-	fmt.Fprintln(w, "  keygen       generate an Ed25519 keypair for AUTHORIZED_KEYS auth")
+	fmt.Fprintln(w, "  healthcheck     probe the local health endpoint")
+	fmt.Fprintln(w, "  hash-token      hash a token from stdin for use as TOKEN_HASH")
+	fmt.Fprintln(w, "  keygen          generate an Ed25519 keypair for AUTHORIZED_KEYS auth")
 	fmt.Fprintln(w, "  signature-lock  list or clear per-key v3 downgrade locks")
-	fmt.Fprintln(w, "  version      print the agent version")
+	fmt.Fprintln(w, "  version         print the agent version")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Flags:")
-	fmt.Fprintln(w, "  -h, --help      show this help message")
-	fmt.Fprintln(w, "  -V, --version   print the agent version")
+	fmt.Fprintln(w, "  -h, --help        show this help message")
+	fmt.Fprintln(w, "  -V, --version     print the agent version")
 }
 
 // logDisabledCapabilities logs one INFO line naming the capabilities
@@ -218,6 +232,17 @@ func printUsage(w io.Writer) {
 func logDisabledCapabilities(cfg *config.Config) {
 	if disabled := cfg.DisabledCapabilities(); len(disabled) > 0 {
 		slog.Info("capabilities disabled by configuration", "disabled", strings.Join(disabled, ","))
+	}
+}
+
+type eventDrainer interface{ DrainEvents(context.Context) error }
+
+func drainBeforeShutdown(ctx context.Context, drainer eventDrainer) {
+	// Allow one full three-second inspect plus time for dispatch.
+	drainCtx, finish := context.WithTimeout(ctx, 4*time.Second)
+	defer finish()
+	if err := drainer.DrainEvents(drainCtx); err != nil {
+		slog.Warn("container events still pending at shutdown", "error", err)
 	}
 }
 
@@ -297,9 +322,9 @@ func runKeygen(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	fmt.Fprintln(stderr, "# Private key (PKCS#8 PEM) — store securely; set as PRIVATE_KEY_FILE on the client:")
+	fmt.Fprintln(stderr, "# Private key (PKCS#8 PEM). Store it securely and set it as PRIVATE_KEY_FILE on the client:")
 	fmt.Fprint(stdout, string(privPEM))
-	fmt.Fprintln(stderr, "# authorized_keys line — add to AUTHORIZED_KEYS file on agent host:")
+	fmt.Fprintln(stderr, "# authorized_keys line. Add it to the AUTHORIZED_KEYS file on the agent host:")
 	fmt.Fprintln(stdout, authKeyLine)
 	return 0
 }

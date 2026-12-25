@@ -1,0 +1,6 @@
+go test fuzz v1
+[]byte("no PEM block\r\n")
+[]byte("portwing-auth-fuzz-pemkey-seed01")
+string("CERTIFICATE")
+[]byte("# parser fixture\r\n")
+uint8(7)

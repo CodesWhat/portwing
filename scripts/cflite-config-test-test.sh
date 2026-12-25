@@ -20,6 +20,7 @@ dockerfile_fixture="${test_root}/Dockerfile"
 build_fixture="${test_root}/build.sh"
 nightly_fixture="${test_root}/nightly.yml"
 monthly_fixture="${test_root}/monthly.yml"
+source_fixture="${test_root}/src"
 
 reset_fixtures() {
 	mkdir -p "${test_root}/.github/actions/cflite-build" "${test_root}/.github/actions/cflite-run"
@@ -32,6 +33,13 @@ reset_fixtures() {
 	cp .clusterfuzzlite/build.sh "${build_fixture}"
 	cp .github/workflows/quality-fuzz-nightly.yml "${nightly_fixture}"
 	cp .github/workflows/quality-fuzz-monthly.yml "${monthly_fixture}"
+
+	local pkg fuzzer file
+	while read -r _ pkg fuzzer; do
+		file="$(grep -l "^func ${fuzzer}(" "${pkg}"/*_test.go | head -n 1)"
+		mkdir -p "${source_fixture}/${pkg}"
+		cp "${file}" "${source_fixture}/${pkg}/"
+	done < <(grep -E '^build_fuzzer [^ ]+ Fuzz' .clusterfuzzlite/build.sh)
 }
 
 # BSD and GNU sed disagree about `\n` in a replacement, and this suite has to
@@ -64,7 +72,7 @@ insert_before() {
 run_contract() {
 	(cd "${test_root}" && bash scripts/cflite-config-test.sh \
 		pr.yml batch.yml prune.yml Dockerfile build.sh \
-		nightly.yml monthly.yml 2>&1)
+		nightly.yml monthly.yml src 2>&1)
 }
 
 assert_passes() {
@@ -111,10 +119,10 @@ assert_passes "the real ClusterFuzzLite configuration must pass its own contract
 # --- immutable runtime and action references ---------------------------------
 
 reset_fixtures
-sed -E -i.bak 's|(clusterfuzzlite-run-fuzzers:v1)@sha256:[0-9a-f]{64}|\1|' "${test_root}/.github/actions/cflite-run/action.yml"
+sed -E -i.bak 's|(clusterfuzzlite-run-fuzzers:ubuntu-24-04)@sha256:[0-9a-f]{64}|\1|' "${test_root}/.github/actions/cflite-run/action.yml"
 assert_rejected \
 	"unpinned ClusterFuzzLite runtime image" \
-	"contract must reject a mutable runtime hidden behind a v1 label"
+	"contract must reject a mutable runtime hidden behind the Ubuntu label"
 
 reset_fixtures
 sed -E -i.bak 's|(uses: step-security/harden-runner@[0-9a-f]{40})[[:space:]]+#.*|\1|' "${batch_fixture}"
@@ -127,6 +135,25 @@ sed -E -i.bak 's|@sha256:[0-9a-f]{64}|@sha256:deadbeef|' "${test_root}/.github/a
 assert_rejected \
 	"unpinned ClusterFuzzLite runtime image" \
 	"contract must reject a malformed runtime digest"
+
+reset_fixtures
+sed -i.bak 's/ubuntu-24-04/ubuntu-20-04/g' "${test_root}/.github/actions/cflite-run/action.yml"
+assert_rejected \
+	"unpinned ClusterFuzzLite runtime image" \
+	"contract must reject a digest-pinned runtime on a different Ubuntu base"
+
+reset_fixtures
+sed -E -i.bak 's#(uses: CodesWhat/portwing/\.github/actions/cflite-run@)[0-9a-f]{40}#\10123456789abcdef0123456789abcdef01234567#' "${prune_fixture}"
+assert_rejected \
+	"must share one pinned SHA" \
+	"contract must reject a lane pinned to a different valid runtime SHA"
+
+reset_fixtures
+insert_before "${pr_fixture}" "      - name: Build fuzzers" \
+	"      - uses: CodesWhat/portwing/.github/actions/cflite-build@0123456789abcdef0123456789abcdef01234567  # extra runtime"
+assert_rejected \
+	"expected 6 pinned cflite-build/cflite-run references across the lanes, found 7" \
+	"contract must reject an extra runtime action written as an unnamed step"
 
 reset_fixtures
 sed -i.bak 's|uses: CodesWhat/portwing/.github/actions/cflite-build|uses: CodesWhat/portwing/.github/actions/cflite-run|' "${pr_fixture}"
@@ -189,15 +216,15 @@ assert_rejected \
 	"contract must reject a changed code-change budget"
 
 reset_fixtures
-sed -i.bak 's|FUZZ_SECONDS: "600"|FUZZ_SECONDS: "300"|' "${batch_fixture}"
+sed -i.bak 's|FUZZ_SECONDS: "480"|FUZZ_SECONDS: "300"|' "${batch_fixture}"
 assert_rejected \
 	"must set FUZZ_SECONDS:" \
-	"contract must reject a batch budget that is no longer 600s"
+	"contract must reject a batch budget that is no longer 480s"
 
 # The old hour-long budget is not merely "some other value"; it is the exact
 # value that was measured to exceed the runner's CPU ceiling and kill the job.
 reset_fixtures
-sed -i.bak 's|FUZZ_SECONDS: "600"|FUZZ_SECONDS: "3600"|' "${batch_fixture}"
+sed -i.bak 's|FUZZ_SECONDS: "480"|FUZZ_SECONDS: "3600"|' "${batch_fixture}"
 assert_rejected \
 	"exceeds the measured runner ceiling" \
 	"contract must reject a batch budget reverted to the old 3600s"
@@ -371,7 +398,7 @@ assert_rejected \
 	"contract must reject linking without the Go startup barrier"
 
 reset_fixtures
-sed -i.bak 's|^FROM gcr.io/oss-fuzz-base/base-builder-go:v1@sha256:[0-9a-f]*$|FROM gcr.io/oss-fuzz-base/base-builder-go:v1|' "${dockerfile_fixture}"
+sed -i.bak 's|^FROM gcr.io/oss-fuzz-base/base-builder-go:ubuntu-24-04@sha256:[0-9a-f]*$|FROM gcr.io/oss-fuzz-base/base-builder-go:ubuntu-24-04|' "${dockerfile_fixture}"
 assert_rejected \
 	"builder image must be pinned by digest" \
 	"contract must reject an unpinned builder image"
@@ -391,5 +418,43 @@ sed -i.bak '/go get "${shim_module}\/testing@${shim_version}"/d' "${build_fixtur
 assert_rejected \
 	"must add the go-118-fuzz-build testing shim" \
 	"contract must reject a build script missing the go-118-fuzz-build shim"
+
+# --- what the shim can build -------------------------------------------------
+
+reset_fixtures
+mkdir -p "${source_fixture}/cmd/scratch"
+printf 'package main\n\nfunc FuzzScratch(f *testing.F) {}\n' >"${source_fixture}/cmd/scratch/scratch_test.go"
+printf 'build_fuzzer cmd/scratch FuzzScratch\n' >>"${build_fixture}"
+assert_rejected \
+	"FuzzScratch is in package main" \
+	"contract must reject a target in package main"
+
+reset_fixtures
+printf '\nfunc scratch(t *testing.T) { _ = t.Context() }\n' >>"${source_fixture}/internal/mcp/$(basename "$(grep -l '^func FuzzMCPHandler(' internal/mcp/*_test.go)")"
+assert_rejected \
+	"FuzzMCPHandler calls Context()" \
+	"contract must reject a target file that calls Context()"
+
+reset_fixtures
+printf '\nfunc scratch(first, tt *testing.T) { _ = tt.Context() }\n' >>"${source_fixture}/internal/mcp/$(basename "$(grep -l '^func FuzzMCPHandler(' internal/mcp/*_test.go)")"
+assert_rejected \
+	"FuzzMCPHandler calls Context()" \
+	"contract must reject Context() on a *testing.T of any name"
+
+reset_fixtures
+printf '\nfunc scratch(fz *testing.F) { _ = fz.Context() }\n' >>"${source_fixture}/internal/mcp/$(basename "$(grep -l '^func FuzzMCPHandler(' internal/mcp/*_test.go)")"
+assert_rejected \
+	"FuzzMCPHandler calls Context()" \
+	"contract must reject Context() on a *testing.F of any name"
+
+reset_fixtures
+printf '\nfunc scratch(t *testing.T, r *http.Request) { _ = r.Context() }\n' >>"${source_fixture}/internal/mcp/$(basename "$(grep -l '^func FuzzMCPHandler(' internal/mcp/*_test.go)")"
+assert_passes "contract must accept Context() on a request"
+
+reset_fixtures
+printf 'build_fuzzer internal/mcp FuzzNotThere\n' >>"${build_fixture}"
+assert_rejected \
+	"declares FuzzNotThere" \
+	"contract must reject a target no test file declares"
 
 echo "ClusterFuzzLite contract self-tests passed."

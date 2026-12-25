@@ -117,9 +117,23 @@ const (
 // because DISABLE_EXEC or DISABLE_COMPOSE switched that capability off.
 const ReasonCapabilityDisabled = "capability_disabled"
 
+// ReasonUnsupportedAPI is the reason on a record for a request refused because
+// it addresses an API the proxy doesn't serve, such as Podman's native libpod
+// routes.
+const ReasonUnsupportedAPI = "unsupported_api"
+
 // ReasonRoleForbidden is the reason on a record for a request refused because
 // the Ed25519 key that signed it has a role that doesn't allow the route.
 const ReasonRoleForbidden = "role_forbidden"
+
+// ReasonRotationForbidden is the reason on a record for a key rotation request
+// refused because the caller may not perform it: it did not sign with an
+// Ed25519 key, or that key can't do this operation.
+const ReasonRotationForbidden = "rotation_forbidden"
+
+// ReasonLabelMode is the reason on a record for a compose operation that ran by
+// project label only because the input guard refused the stack's files.
+const ReasonLabelMode = "label_mode"
 
 // Option adjusts an audit record before it is written.
 type Option func(*options)
@@ -129,6 +143,7 @@ type options struct {
 	role          string
 	stackDir      string
 	budgeted      bool
+	authenticated bool
 }
 
 // resolveOptions applies opts to a fresh options value and bounds its
@@ -144,10 +159,20 @@ func resolveOptions(opts []Option) options {
 	for _, f := range opts {
 		f(&o)
 	}
-	o.keyID = boundField(o.keyID, maxIDBytes)
-	o.role = boundField(o.role, maxRoleBytes)
-	o.reason = boundField(o.reason, maxTextBytes)
-	o.stackDir = boundField(o.stackDir, maxTextBytes)
+	// Most records set one or two of these, and an empty field has nothing to
+	// bound, so it skips the call.
+	if o.keyID != "" {
+		o.keyID = boundField(o.keyID, maxIDBytes)
+	}
+	if o.role != "" {
+		o.role = boundField(o.role, maxRoleBytes)
+	}
+	if o.reason != "" {
+		o.reason = boundField(o.reason, maxTextBytes)
+	}
+	if o.stackDir != "" {
+		o.stackDir = boundField(o.stackDir, maxTextBytes)
+	}
 	return o
 }
 
@@ -182,6 +207,12 @@ func stackDirAttr(dir string, attrs []slog.Attr) []slog.Attr {
 // even though it is not a denial, for a request that authenticated only with
 // the read-only metrics credential. The sink and the counters are unchanged.
 func WithBudgeted() Option { return func(o *options) { o.budgeted = true } }
+
+// WithAuthenticated marks an api_request record whose caller authenticated, so
+// the ring keeps a denial of a shared-credential caller like any other control
+// record instead of folding and budgeting it. WithBudgeted still wins. The sink
+// and the export are unchanged.
+func WithAuthenticated() Option { return func(o *options) { o.authenticated = true } }
 
 // budgetedOf reports whether WithBudgeted was set.
 func budgetedOf(opts []Option) bool { return resolveOptions(opts).budgeted }
@@ -344,21 +375,18 @@ func (l *Logger) Stats() Stats {
 func (l *Logger) APIRequest(actor, method, path, outcome string, status int, durationMs float64, opts ...Option) {
 	o := resolveOptions(opts)
 	keyID, role, reason, budgeted := o.keyID, o.role, o.reason, o.budgeted
+	authenticated := o.authenticated
 	if l.log == nil && l.ring == nil {
 		return
 	}
 	actor, method, path = boundField(actor, maxActorBytes), boundField(method, maxMethodBytes), boundField(path, maxTextBytes)
 	if l.log != nil {
-		sinkActor, sinkMethod, sinkPath := actor, method, path
-		if budgeted || (outcome == OutcomeDenied && keyID == "") {
-			sinkActor, sinkMethod, sinkPath = boundPreAuthSink(actor, method, path)
-		}
 		l.log.LogAttrs(context.Background(), slog.LevelInfo, "", keyAttr(
 			keyID, roleAttr(role, reasonAttr(reason, []slog.Attr{
 				slog.String("event", EventAPIRequest),
-				slog.String("actor", applog.Sanitize(sinkActor)),
-				slog.String("method", applog.Sanitize(sinkMethod)),
-				slog.String("path", applog.Sanitize(sinkPath)),
+				slog.String("actor", applog.Sanitize(actor)),
+				slog.String("method", applog.Sanitize(method)),
+				slog.String("path", applog.Sanitize(path)),
 				slog.String("outcome", outcome),
 				slog.Int("status", status),
 				slog.Float64("duration_ms", durationMs),
@@ -378,16 +406,10 @@ func (l *Logger) APIRequest(actor, method, path, outcome string, status int, dur
 			Role:       role,
 			Reason:     reason,
 			Budgeted:   budgeted,
+
+			Authenticated: authenticated,
 		})
 	}
-}
-
-// boundPreAuthSink applies the ring's retention limits to the fields of a
-// pre-auth denial before they reach the sink, so an unauthenticated caller
-// can't make each sink line as long as its request line. The limits match
-// ring.push, and the cut happens before sanitizing so the work stays bounded.
-func boundPreAuthSink(actor, method, path string) (string, string, string) {
-	return retainedDisplay(actor, 256), retainedDisplay(method, 64), retainedDisplay(path, 4096)
 }
 
 // AuthFailure records a failed authentication attempt.
@@ -397,7 +419,6 @@ func (l *Logger) AuthFailure(actor, method, path string) {
 	}
 	actor, method, path = boundField(actor, maxActorBytes), boundField(method, maxMethodBytes), boundField(path, maxTextBytes)
 	if l.log != nil {
-		actor, method, path := boundPreAuthSink(actor, method, path)
 		l.log.Info("",
 			slog.String("event", EventAuthFailure),
 			slog.String("actor", applog.Sanitize(actor)),
@@ -425,7 +446,6 @@ func (l *Logger) RateLimited(actor, method, path string) {
 	}
 	actor, method, path = boundField(actor, maxActorBytes), boundField(method, maxMethodBytes), boundField(path, maxTextBytes)
 	if l.log != nil {
-		actor, method, path := boundPreAuthSink(actor, method, path)
 		l.log.Info("",
 			slog.String("event", EventRateLimited),
 			slog.String("actor", applog.Sanitize(actor)),

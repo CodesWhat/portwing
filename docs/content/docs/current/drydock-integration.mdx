@@ -1,6 +1,6 @@
 ---
-title: Drydock Integration
-description: How Portwing serves as a Drydock agent — the Drydock-native container model, REST/SSE endpoints, the adapter that maps Drydock expectations onto Docker, and how a Drydock controller registers and communicates with the agent.
+title: Drydock integration
+description: "How Portwing serves as a Drydock agent: the Drydock-native container model, REST/SSE endpoints, the adapter that maps Drydock expectations onto Docker, and how a Drydock controller registers and communicates with the agent."
 ---
 
 <Callout type="info">
@@ -28,7 +28,7 @@ Edge Mode is implemented on both sides. Drydock's cross-repo `quality-portwing-f
 
 ---
 
-## Standard Mode: Handshake Sequence
+## Standard mode: handshake sequence
 
 This describes the Drydock controller flow (`app/agent/AgentClient.ts`). Which Drydock releases pair with which Portwing release is in [`COMPATIBILITY.md`](https://github.com/CodesWhat/portwing/blob/main/COMPATIBILITY.md); this page isn't a verification record for any specific build.
 
@@ -38,11 +38,11 @@ When a Drydock controller connects to a Portwing agent in Standard Mode, the fol
 2. Portwing immediately emits `dd:ack` on the stream. The controller's `handleAckEvent()` triggers `handshake()`.
 3. The controller calls `GET /api/containers`, then `GET /api/watchers`, then `GET /api/triggers` in sequence.
 4. The SSE stream remains open. Portwing pushes `dd:container-added`, `dd:container-updated`, and `dd:container-removed` events as container state changes, plus a raw `dd:container-event` for each Docker `die`, `oom`, `stop`, `start` and `restart`.
-5. After every poll cycle, Portwing also emits `dd:watcher-snapshot` so the controller can prune any stale entries. A reconnecting controller receives the current snapshot immediately after `dd:ack` — no waiting for the next poll interval.
+5. After every poll cycle, Portwing also emits `dd:watcher-snapshot` so the controller can prune any stale entries. A reconnecting controller receives the current snapshot immediately after `dd:ack`, no waiting for the next poll interval.
 
 ---
 
-## Endpoints Portwing Serves (Standard Mode)
+## Endpoints Portwing serves (Standard mode)
 
 All authenticated `/api/*` endpoints accept an `Authorization: Bearer`, `X-Dd-Agent-Secret`, or `X-Portwing-Token` header, or a valid Ed25519 request signature in the five `X-Portwing-*` headers. `POST /api/portwing/enroll` is the bootstrap exception when `ENROLLMENT_TOKEN` is configured: it is rate-limited but authenticates with the one-use enrollment token in its request body. The `/health` endpoint is unauthenticated.
 
@@ -55,12 +55,12 @@ All authenticated `/api/*` endpoints accept an `Authorization: Bearer`, `X-Dd-Ag
 | `AgentClient.getWatcher()` | `GET /api/watchers/{type}/{name}` | GET | Single watcher descriptor |
 | `AgentClient.getContainerLogs()` | `GET /api/containers/{id}/logs` | GET | Plain text or `{"logs":"..."}` |
 | `AgentClient.deleteContainer()` | `DELETE /api/containers/{id}` | DELETE | 204 on success |
-| `AgentClient.watch()` | `POST /api/watchers/{type}/{name}` | POST | 501 — legacy route; controller runs the watcher through the Docker proxy |
-| `AgentClient.watchContainer()` | `POST /api/watchers/{type}/{name}/container/{id}` | POST | 501 — same controller-owned path |
-| `AgentClient.runRemoteTrigger()` | `POST /api/triggers/{type}/{name}` | POST | 501 — Portwing advertises no remote trigger |
-| `AgentClient.runRemoteTriggerBatch()` | `POST /api/triggers/{type}/{name}/batch` | POST | 501 — same compatibility behavior |
+| `AgentClient.watch()` | `POST /api/watchers/{type}/{name}` | POST | 501: legacy route; controller runs the watcher through the Docker proxy |
+| `AgentClient.watchContainer()` | `POST /api/watchers/{type}/{name}/container/{id}` | POST | 501: same controller-owned path |
+| `AgentClient.runRemoteTrigger()` | `POST /api/triggers/{type}/{name}` | POST | 501: Portwing advertises no remote trigger |
+| `AgentClient.runRemoteTriggerBatch()` | `POST /api/triggers/{type}/{name}/batch` | POST | 501: same compatibility behavior |
 | `AgentClient.getLogEntries()` | `GET /api/log/entries` | GET | Returns `[]` (no in-memory buffer) |
-| Drydock health probe | `GET /health` | GET | `{"status":"ok"}` — no auth |
+| Drydock health probe | `GET /health` | GET | `{"status":"ok"}`, no auth |
 
 <Callout type="info">
 The 501 responses on `POST /api/watchers/*` and `POST /api/triggers/*` are intentional compatibility behavior. A compatible Drydock controller runs its native Docker watcher and update trigger through Portwing's authenticated transparent Docker API proxy instead of delegating execution to these legacy endpoints. Portwing supplies the proxy transport, container inventory, and lifecycle events.
@@ -68,7 +68,7 @@ The 501 responses on `POST /api/watchers/*` and `POST /api/triggers/*` are inten
 
 ---
 
-## SSE Event Shapes
+## SSE event shapes
 
 Drydock parses SSE frames as `data: <json>\n\n`. Each frame is a JSON object with `type` and `data` fields (`AgentClient.ts:659`).
 
@@ -111,7 +111,7 @@ Sent on every new SSE connection. Drydock reads `version`, `os`, `arch`, `cpus`,
 `capabilities` repeats the `/_portwing/info` list so the controller doesn't need an extra authenticated call to discover optional features such as `dd:request-timeout`.
 
 <Callout type="info">
-`memoryGb` is read from `/proc/meminfo` (the binary stays cgo-free) and rounded to one decimal GiB; non-Linux hosts report `0`, which Drydock accepts. `pollInterval` is the agent's `DD_POLL_INTERVAL` rendered as a Go duration string — the field is informational and displayed as-is. Portwing 0.5.x and earlier sent `memoryGb: 0` and omitted `logLevel`/`pollInterval`.
+`memoryGb` is read from `/proc/meminfo` (the binary stays cgo-free) and rounded to one decimal GiB; non-Linux hosts report `0`, which Drydock accepts. `pollInterval` is the agent's `DD_POLL_INTERVAL` rendered as a Go duration string. The field is informational and displayed as-is. Portwing 0.5.x and earlier sent `memoryGb: 0` and omitted `logLevel`/`pollInterval`.
 
 `pollInterval` takes several display-only forms: a Go duration string (`"5m0s"`, Standard Mode `dd:ack`), a cron expression (Drydock's own legacy Node.js agent), and a bare integer string (`"300"`) on Drydock's REST `AgentInfo` surface. Treat those values as opaque display text. Edge Mode's `welcome` frame instead sends `pollInterval` as a JSON number (e.g. `300`). Portwing validates that value as an interval in seconds and uses it to control polling.
 </Callout>
@@ -143,7 +143,7 @@ One raw Docker container lifecycle event per message, for controller-side state 
 | Field | Notes |
 |---|---|
 | `action` | Docker's own name: `die`, `oom`, `stop`, `start` or `restart`. Everything else, including `kill`, is not forwarded. |
-| `exitCode` | Only on `die`, from the event's `exitCode` attribute. Omitted when absent. |
+| `exitCode` | Only on `die`. The container's exit code from `docker inspect`, because Docker copies container labels into the event attributes after `exitCode` and a label of that name would win. The event's `exitCode` attribute is used instead when the container is already gone (as with `--rm`), the inspect fails or takes longer than 3 seconds, the container is running again, or the inspected run started after the event. Docker stream backfills use the event attribute. A controller reconnect replays the stored code, including any earlier inspect result. Omitted when neither source has a code. |
 | `oomKilled` | `true`, only on `oom`. |
 | `actorAttributes` | Only on `die`, and only when the daemon sends a `restarting` attribute (Docker Engine API 1.57 and later). Holds `{"restarting": "true"}` or `{"restarting": "false"}`, the daemon's own string, unchanged. Omitted on older daemons; Portwing never fills it in. |
 | `time` | Unix milliseconds. |
@@ -151,7 +151,9 @@ One raw Docker container lifecycle event per message, for controller-side state 
 | `dedupeKey` | `<containerId>:<timeNano>:<action>`. Drop an event whose key you already hold. |
 | `replayed` | `true` only on a catch-up event. Omitted on a live one. |
 
-A user stop emits `kill`, `die`, `stop`. Portwing forwards the `die` and the following `stop` as separate messages and never drops a `stop` after a `die`.
+A user stop emits `kill`, `die`, `stop`. Portwing forwards the `die` and the following `stop` as separate messages and never drops a `stop` after a `die`. A `die` is sent once its inspect has finished, and events behind it wait their turn, so order is still the daemon's. At 1024 queued events the agent waits for room. This can delay reading and counting events for other containers in both modes. If the caller cancels while waiting, its event can take the queue past 1024.
+
+On SIGINT or SIGTERM, Portwing stops accepting events and gives queued events up to four seconds to finish inspection and attempt delivery before closing the transport. Events still pending at shutdown do not survive a restart.
 
 #### Event replay
 
@@ -164,7 +166,7 @@ A replayed event can overlap one the controller already has, so dedupe on `dedup
 
 ### `dd:watcher-snapshot`
 
-Sent after every container poll cycle and immediately after `dd:ack` to each newly connected SSE client. Drydock uses this event to prune stale containers — containers absent from the snapshot are removed from the controller's store.
+Sent after every container poll cycle and immediately after `dd:ack` to each newly connected SSE client. Drydock uses this event to prune stale containers. Containers absent from the snapshot are removed from the controller's store.
 
 ```json
 {
@@ -178,7 +180,7 @@ Sent after every container poll cycle and immediately after `dd:ack` to each new
 
 ---
 
-## Container Object Shape
+## Container object shape
 
 Portwing's `GET /api/containers` and all container events return objects in this shape. Drydock passes them directly to `storeContainer.insertContainer()` / `storeContainer.updateContainer()`.
 
@@ -205,7 +207,7 @@ Portwing's `GET /api/containers` and all container events return objects in this
 
 ---
 
-## Drydock Container Labels
+## Drydock container labels
 
 Portwing reads `dd.*` labels from Docker containers to populate the Container object and configure watcher behaviour.
 
@@ -222,7 +224,7 @@ Portwing reads `dd.*` labels from Docker containers to populate the Container ob
 
 ---
 
-## Watcher Component Descriptor Shape
+## Watcher component descriptor shape
 
 `GET /api/watchers` returns an array; `GET /api/watchers/{type}/{name}` returns a single descriptor.
 
@@ -244,7 +246,7 @@ Drydock reads `type`, `name`, `configuration`, and `metadata` from each descript
 
 ---
 
-## Watcher Delegation Model
+## Watcher delegation model
 
 The watcher descriptor declares `transport: "docker-api"`,
 `execution: "controller"`, and `events: "portwing"`. Together these fields
@@ -288,9 +290,9 @@ trigger POST endpoints continue to return 501 for older clients.
 
 ---
 
-## Edge Mode: WebSocket Handshake
+## Edge mode: WebSocket handshake
 
-When `DRYDOCK_URL` is set, Portwing dials outbound to `DRYDOCK_URL/api/portwing/ws` and sends `portwing/1.0` as the protocol identifier inside its `hello` message — an application-level field, not a negotiated `Sec-WebSocket-Protocol` sub-protocol header.
+When `DRYDOCK_URL` is set, Portwing dials outbound to `DRYDOCK_URL/api/portwing/ws` and sends `portwing/1.0` as the protocol identifier inside its `hello` message, an application-level field, not a negotiated `Sec-WebSocket-Protocol` sub-protocol header.
 
 <Callout type="info">
 The sequence below is the production handshake, implemented on the agent side in `internal/edge/client.go` and `internal/protocol/messages.go` and on the controller side in Drydock `v1.6.0-rc.11+`'s `/api/portwing/ws` endpoint. The controller requires an Ed25519-signed hello.
@@ -312,13 +314,13 @@ Handshake sequence:
    `metrics` payload. The ordering lets Drydock establish controller-owned
    update state before it ingests Portwing's raw inventory.
 
-### `hello` Message
+### `hello` message
 
 ```json
 {
   "type": "hello",
   "data": {
-    "version": "1.9.0",
+    "version": "1.10.0",
     "protocol": "portwing/1.0",
     "agentId": "uuid",
     "agentName": "my-server",
@@ -341,9 +343,9 @@ Handshake sequence:
 }
 ```
 
-All Edge Mode JSON application messages are wrapped in an `Envelope` (`{"type": ..., "data": ...}`, `internal/protocol/messages.go`) — the fields above live under `data`, not at the top level. (WebSocket ping/pong/close control frames are not wrapped.)
+All Edge Mode JSON application messages are wrapped in an `Envelope` (`{"type": ..., "data": ...}`, `internal/protocol/messages.go`). The fields above live under `data`, not at the top level. (WebSocket ping/pong/close control frames are not wrapped.)
 
-When `PRIVATE_KEY_FILE` is set, the hello carries the `pubKeyId`, `timestamp`, `nonce`, and `signature` fields shown above, and Drydock verifies the signature against the agent's registered public key. The `tokenHash` field (SHA-256 of the shared token) is only a fallback for non-edge endpoints — the Drydock `/api/portwing/ws` endpoint rejects token-hash hellos with `ed25519-required`.
+When `PRIVATE_KEY_FILE` is set, the hello carries the `pubKeyId`, `timestamp`, `nonce`, and `signature` fields shown above, and Drydock verifies the signature against the agent's registered public key. The `tokenHash` field (SHA-256 of the shared token) is only a fallback for non-edge endpoints. The Drydock `/api/portwing/ws` endpoint rejects token-hash hellos with `ed25519-required`.
 
 ### First-start enrollment
 
@@ -381,8 +383,7 @@ memory, under per-request, aggregate, and concurrency bounds, before
 dispatching the request to Docker. A controller that doesn't recognize the
 token simply never sets `bodyStream`, so it costs nothing to advertise.
 
-The Drydock sender is implemented on its `dev/v1.8` branch and is not yet in a
-stable release. Drydock sends raw request bytes in 32 KiB chunks, waiting for each WebSocket
+The Drydock sender needs Drydock 1.8 or later. Drydock sends raw request bytes in 32 KiB chunks, waiting for each WebSocket
 write to complete before sending the next. Uploads have a 512 MiB per-body
 and per-connection aggregate sender limit, plus a 30 second inactivity timeout.
 For agents without this capability, Drydock keeps the inline JSON request path
@@ -435,7 +436,7 @@ effect was undone: a cancelled `stop`, `pull` or `compose up` may have completed
 or half-completed, so re-inspect. An older agent ignores `dd:cancel`, and an
 older controller never sends it, so neither side changes behavior.
 
-### Edge Mode Message Types
+### Edge mode message types
 
 **Core protocol:**
 
@@ -450,7 +451,7 @@ older controller never sends it, so neither side changes behavior.
 | `metrics` | Agent → Controller | Host metrics payload |
 | `container_event` | Agent → Controller | Docker lifecycle event; used instead of a duplicate controller event stream |
 | `ping` / `pong` | Either | Keepalive (30s default) |
-| `error` | Either | Error with optional `code`; `cancelled` is the terminal frame for a request cancelled with `dd:cancel` before any response header |
+| `error` | Either | Error with optional `code`; `cancelled` is the terminal frame for a request cancelled with `dd:cancel` before any response header. The agent sends `capability_disabled` for a route turned off by `DISABLE_EXEC` or `DISABLE_COMPOSE`, and `unsupported_api` for a `/libpod` (Podman native API) request |
 | `dd:cancel` | Controller → Agent | Abandon one in-flight request by `requestId`; only sent to an agent whose hello carries the `dd:cancel` capability |
 
 On a response stream (an image pull, a build, a `logs?follow`, a container
@@ -488,8 +489,8 @@ The controller should send `exec_input` after `exec_ready`. The agent also accep
 `exec_output` always carries plain command output, whatever `exec_start` asked
 for. `tty: true` (the default when the field is absent) attaches a PTY and
 Docker's stream is already raw. `tty: false` gets Docker's stream multiplexing
-instead — 8-byte frame headers of `[stream type, 0, 0, 0, big-endian length]`
-around each chunk — and the agent strips those before sending, merging stdout
+instead: 8-byte frame headers of `[stream type, 0, 0, 0, big-endian length]`
+around each chunk, and the agent strips those before sending, merging stdout
 and stderr in arrival order because `exec_output` has no stream field. A
 controller must not demultiplex the payload itself. If a non-TTY stream loses
 frame sync the agent ends the session with an `exec_end` whose `reason` names
@@ -500,8 +501,8 @@ the agent's failStart path sends `exec_end` immediately instead of
 `exec_ready`, unless the controller's own `exec_end` or a tunnel drop already
 ended the session, in which case it sends nothing back. The `reason` field
 of the agent's `exec_end` carries the underlying Docker/sockguard
-error body — e.g. `not allowed by portwing preset` or `exec denied:
-privileged exec is not allowed` — rather than a bare status code. Drydock's
+error body, e.g. `not allowed by portwing preset` or `exec denied:
+privileged exec is not allowed`, rather than a bare status code. Drydock's
 edge agent adapter does not yet surface that reason to the user; today it
 receives the frame but discards `reason` before it reaches Drydock's own
 exec error display. A start that failed because the agent's own bring-up
@@ -566,9 +567,9 @@ unrecognized code are retried with backoff.
 
 ---
 
-## Environment Variable Reference
+## Environment variable reference
 
-### Portwing Side (agent)
+### Portwing side (agent)
 
 | Variable | Purpose | Drydock counterpart |
 |---|---|---|
@@ -603,7 +604,7 @@ connection's override is cleared on reconnect.
 
 For the full variable reference including Docker socket, metrics, and reconnect settings, see [Configuration](/configuration).
 
-### Drydock Controller Side
+### Drydock controller side
 
 These are set in Drydock's agent component configuration, not environment variables on the Portwing host.
 
@@ -611,21 +612,21 @@ These are set in Drydock's agent component configuration, not environment variab
 |---|---|
 | `host` | Portwing hostname or IP |
 | `port` | Portwing port (default `3000`) |
-| `secret` | Shared secret — sent as `X-Dd-Agent-Secret` |
+| `secret` | Shared secret: sent as `X-Dd-Agent-Secret` |
 | `cafile` | CA certificate for TLS verification |
 | `certfile` / `keyfile` | mTLS certificate pair |
 | `DD_AGENT_ALLOW_INSECURE_SECRET=true` | Allow the shared secret over plain HTTP |
 
 ---
 
-## Deploying for Standard Mode
+## Deploying for Standard mode
 
 ### Docker Compose (agent host)
 
 ```yaml
 services:
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.9.0
+    image: ghcr.io/codeswhat/portwing:1.10.0
     environment:
       TOKEN: "${DD_AGENT_SECRET}"
       PORT: "3000"
@@ -646,7 +647,7 @@ services:
     restart: unless-stopped
 ```
 
-### Drydock Agent Component Configuration (controller)
+### Drydock agent component configuration (controller)
 
 ```yaml
 agent:
@@ -665,7 +666,7 @@ Never pair `TOKEN` with plain HTTP on a port published to all interfaces. If the
 
 ---
 
-## Controller-Managed Upgrades
+## Controller-managed upgrades
 
 Portwing has no self-updater, host package manager or privileged helper, and
 this release adds none. A controller upgrades a Portwing container the same way
@@ -756,13 +757,13 @@ line. If you need automated recovery past step 4, raise it as a feature request.
 
 ---
 
-## Compatibility Matrix
+## Compatibility matrix
 
 <Callout type="info">
-For the N-way version matrix (portwing version × Drydock version × sockguard preset × wire compat constant), see [`COMPATIBILITY.md`](https://github.com/CodesWhat/portwing/blob/main/COMPATIBILITY.md) at the repo root — that file is the canonical source for "does version X of one tool work with version Y of another." The table below is feature-level detail: which individual endpoints/messages Portwing implements.
+For the N-way version matrix (portwing version × Drydock version × sockguard preset × wire compat constant), see [`COMPATIBILITY.md`](https://github.com/CodesWhat/portwing/blob/main/COMPATIBILITY.md) at the repo root. That file is the canonical source for "does version X of one tool work with version Y of another." The table below is feature-level detail: which individual endpoints/messages Portwing implements.
 </Callout>
 
-The `AgentClient.ts` line references below point into Drydock's source and drift between releases. Drydock `v1.6.0-rc.11+` is the minimum for the full watcher/update feature path; the supported wire pairings (1.7.x, 1.6.x, and 1.5.x with `DD_EXPERIMENTAL_PORTWING=true`) are in the compatibility matrix.
+The `AgentClient.ts` line references below point into Drydock's source and drift between releases. Drydock `v1.6.0-rc.11+` is the minimum for the full watcher/update feature path; the supported wire pairings (1.8.x, 1.7.x, 1.6.x, and 1.5.x with `DD_EXPERIMENTAL_PORTWING=true`) are in the compatibility matrix.
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -792,9 +793,9 @@ The `AgentClient.ts` line references below point into Drydock's source and drift
 
 ---
 
-## Related Pages
+## Related pages
 
-- [Connection Modes](/connection-modes) — Standard vs Edge Mode detection and configuration
-- [Authentication](/authentication) — Shared secret, token hash, and Ed25519 key auth
-- [Configuration](/configuration) — Full environment variable reference
-- [Drydock repository](https://github.com/CodesWhat/drydock) — Controller source
+- [Connection modes](/connection-modes): Standard vs Edge Mode detection and configuration
+- [Authentication](/authentication): Shared secret, token hash, and Ed25519 key auth
+- [Configuration](/configuration): Full environment variable reference
+- [Drydock repository](https://github.com/CodesWhat/drydock): Controller source

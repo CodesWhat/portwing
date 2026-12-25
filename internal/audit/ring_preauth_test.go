@@ -437,6 +437,8 @@ func TestIsPreAuthDenial(t *testing.T) {
 		{"origin guard refusal", Record{Event: EventAPIRequest, Outcome: OutcomeDenied, Status: 403}, true},
 		{"authenticated denial", Record{Event: EventAPIRequest, Outcome: OutcomeDenied, KeyID: "k"}, false},
 		{"allowed request", Record{Event: EventAPIRequest, Outcome: OutcomeAllowed}, false},
+		{"shared-credential denial", Record{Event: EventAPIRequest, Outcome: OutcomeDenied, Status: 403, Authenticated: true}, false},
+		{"budgeted wins over authenticated", Record{Event: EventAPIRequest, Outcome: OutcomeDenied, Authenticated: true, Budgeted: true}, true},
 		{"metrics-only scrape", Record{Event: EventAPIRequest, Outcome: OutcomeAllowed, Status: 200, Budgeted: true}, true},
 		{"denied enrollment", Record{Event: EventEnrollment, Outcome: OutcomeDenied}, true},
 		{"successful enrollment", Record{Event: EventEnrollment, Outcome: OutcomeAllowed, KeyID: "k"}, false},
@@ -460,6 +462,37 @@ func TestBudgetedIsNotExported(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(string(b)), "budget") {
 		t.Fatalf("record JSON exposes the budget flag: %s", b)
+	}
+}
+
+// WithAuthenticated decides ring admission only: the record keeps its place in
+// a ring with no pre-auth budget, and neither the export nor the sink shows it.
+func TestAuthenticatedDenialIsKeptAndNotExported(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "audit.log")
+	l, cleanup, err := New(path, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	l.APIRequest("192.0.2.1", "GET", "/libpod/info", OutcomeDenied, 403, 1, WithAuthenticated())
+
+	records := l.Records(0)
+	if len(records) != 1 || !records[0].Authenticated {
+		t.Fatalf("records = %+v, want the one authenticated denial", records)
+	}
+	exported, err := json.Marshal(records[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{string(exported), string(sink)} {
+		if strings.Contains(strings.ToLower(out), "authenticated") {
+			t.Errorf("output exposes the authenticated mark: %s", out)
+		}
 	}
 }
 

@@ -19,7 +19,7 @@ require_text() {
 
 # grep -Fq matches anywhere in the file, comments included, which is a false
 # pass waiting to happen for a pinned release value: a stale
-# `# was GRYPE_VERSION: "0.118.0"` line satisfies it while the active
+# `# was GRYPE_VERSION: "0.122.1"` line satisfies it while the active
 # assignment says something else, and so does a second assignment that YAML
 # would actually be the one to use. Match active lines only and require exactly
 # one, so a stale comment and a duplicate key both fail here.
@@ -291,6 +291,7 @@ require_verify_before_install() {
 # install line, and the identity must name the current release tag.
 require_verify_first() {
 	local file="$1"
+	local signer_version="${2:-${release_version}}"
 	local first_verify
 	local first_install
 
@@ -300,7 +301,7 @@ require_verify_first() {
 		echo "FAIL: native package examples must verify the publisher before installing (${file} must run cosign verify-blob before apt install ./portwing_)" >&2
 		failures=$((failures + 1))
 	fi
-	require_text "${file}" "release.yml@refs/tags/v${release_version}" "native package examples must pin the signer to the current release tag"
+	require_text "${file}" "release.yml@refs/tags/v${signer_version}" "native package examples must pin the signer to the current release tag"
 }
 
 validate_current_release_example_values() {
@@ -557,7 +558,7 @@ for dockerfile in Dockerfile Dockerfile.armv7 Dockerfile.release; do
 		echo "FAIL: ${dockerfile} must use the shell-free Portwing healthcheck" >&2
 		failures=$((failures + 1))
 	fi
-	if ! grep -Fq 'github.com/containerd/containerd/v2@v2.4.2' "${dockerfile}"; then
+	if ! grep -Fq 'github.com/containerd/containerd/v2@v2.4.3' "${dockerfile}"; then
 		echo "FAIL: ${dockerfile} Compose must build with patched containerd" >&2
 		failures=$((failures + 1))
 	fi
@@ -667,7 +668,9 @@ if [ -n "${stale_readme_examples}" ]; then
 	failures=$((failures + 1))
 fi
 require_text "website/src/lib/site-config.ts" "version: \"${release_version}\"" "website metadata must identify the current release"
-require_text "website/src/components/get-started.tsx" "portwing_${release_version}_linux_amd64.deb" "website package examples must use the current release"
+# The website builds its package names from SITE_CONFIG.version, which the check above pins.
+# shellcheck disable=SC2016 # The template placeholder is matched literally.
+require_text "website/src/components/get-started.tsx" 'portwing_${SITE_CONFIG.version}_linux_amd64.deb' "website package examples must use the current release"
 require_text "docs/content/docs/current/installation.mdx" "VERSION=${release_version}" "installation examples must use the current release"
 require_text "docs/content/docs/current/verification.mdx" "TAG=${release_version}" "verification examples must use the current release"
 # The docs version switcher labels the live tree with the minor it documents.
@@ -881,9 +884,9 @@ require_text ".github/workflows/release.yml" "fedora:42@sha256:" "the rpm smoke 
 require_text ".github/workflows/release.yml" 'release.yml@refs/tags/${GITHUB_REF_NAME}' "release verification must bind the signer identity to the exact release tag"
 reject_text ".github/workflows/release.yml" "certificate-identity-regexp" "release verification must not accept an unanchored signer identity"
 
-expected_scan_action_ref="anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439"
+expected_scan_action_ref="anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6"
 scan_action_count="$(awk -v expected="${expected_scan_action_ref}" \
-	'$1 == "uses:" && $2 == expected && $3 == "#" && $4 == "v7.4.2" { count++ } END { print count + 0 }' \
+	'$1 == "uses:" && $2 == expected && $3 == "#" && $4 == "v7.4.3" { count++ } END { print count + 0 }' \
 	.github/workflows/security-grype.yml)"
 # Counting only the lines that match would still pass with a fourth scanner lane
 # pinned to an older scan-action sitting beside the three correct ones, which is
@@ -900,17 +903,24 @@ scan_action_total="$(awk \
 	'$1 == "uses:" && $2 ~ /^anchore\/scan-action@/ { count++ } END { print count + 0 }' \
 	.github/workflows/security-grype.yml)"
 if [ "${scan_action_count}" -ne 4 ] || [ "${scan_action_total}" -ne 4 ]; then
-	echo "FAIL: security-grype.yml must use anchore/scan-action v7.4.2 at the reviewed pin in all three scanner lanes" >&2
+	echo "FAIL: security-grype.yml must use anchore/scan-action v7.4.3 at the reviewed pin in all three scanner lanes" >&2
 	failures=$((failures + 1))
 fi
 require_exactly_one_active ".github/workflows/release.yml" \
 	'^[[:space:]]*GRYPE_VERSION:' \
-	'GRYPE_VERSION: "0.118.0"' \
-	"release Grype version must match anchore/scan-action@v7.4.2's Grype v0.118.0"
+	'GRYPE_VERSION: "0.122.1"' \
+	"release Grype version must match anchore/scan-action@v7.4.3's Grype v0.122.1"
 require_exactly_one_active ".github/workflows/release.yml" \
 	'--certificate-identity[= ]"?https://github\.com/anchore/grype/' \
 	'--certificate-identity "https://github.com/anchore/grype/.github/workflows/release.yaml@refs/heads/main"' \
 	"release Grype checksum verification must use the exact Anchore Grype release workflow identity"
+
+# Match the shell variable as source text. The workflow expands it at runtime.
+# shellcheck disable=SC2016
+require_exactly_one_active ".github/workflows/release.yml" \
+	'--bundle[[:space:]]+"[$][{]sums[}][.]sigstore[.]json"' \
+	'--bundle "${sums}.sigstore.json"' \
+	"release Grype checksums must be verified with their published Sigstore bundle"
 
 # Publishing holds contents, packages, identity, and attestation write access.
 # Keep all provenance checks in a separate read-only job, then make the
@@ -1946,7 +1956,8 @@ require_text "RELEASING.md" "verify-native-packages" "maintainer release docs mu
 reject_text "website/src/components/get-started.tsx" "codeswhat/tap/portwing" "the website must not advertise the Homebrew cask"
 require_text "website/src/components/get-started.tsx" "apt install ./portwing_" "the website must advertise the deb package"
 require_verify_first "README.md"
-require_verify_first "website/src/components/get-started.tsx"
+# shellcheck disable=SC2016 # The template placeholder is matched literally.
+require_verify_first "website/src/components/get-started.tsx" '${SITE_CONFIG.version}'
 
 require_text "scripts/ci/go-release-check.sh" "bash scripts/package-release-config-test.sh" "CI release adapter must enforce the package release contract"
 require_text "scripts/ci/go-release-check.sh" "bash scripts/install-config-permissions-test.sh" "CI release adapter must enforce installer config permissions"

@@ -33,6 +33,14 @@ func loadEnrollCode() (string, error) {
 		}
 		code = c
 	}
+	return validateEnrollCode(code)
+}
+
+// validateEnrollCode trims surrounding whitespace from a configured code and
+// checks it against the PAR-ENROLL format. A blank code is "not configured" and
+// returns "" with no error; a code that fails the format returns "" and an
+// error that never contains the code.
+func validateEnrollCode(code string) (string, error) {
 	code = strings.TrimSpace(code)
 	if code == "" {
 		return "", nil

@@ -42,6 +42,19 @@ expect_fail() {
 	fi
 }
 
+# For cases that trip several checks: the named one has to be among them.
+expect_fail_with() {
+	local out
+	if out="$(cd "${fixture}" && bash scripts/fuzz-tier-config-test.sh 2>&1)"; then
+		echo "FAIL: $2" >&2
+		exit 1
+	fi
+	if ! grep -Fq "$1" <<<"${out}"; then
+		echo "FAIL: $2 (no '$1' in the output)" >&2
+		exit 1
+	fi
+}
+
 seed_fixture
 expect_pass "valid fuzz tier fixture must pass"
 
@@ -145,10 +158,54 @@ expect_fail "caching the git-tracked seed corpus must not satisfy the contract"
 # --- Monthly fuzz chunking (PW-7.34 part B) ---------------------------------
 
 seed_fixture
-sed 's|        chunk: \[1, 2, 3, 4, 5, 6\]|        chunk: [1, 2, 3, 4, 5]|' \
-	"${monthly}" >"${monthly}.tmp"
+sed 's|^        chunk: \[4, 5, 6\]$|        chunk: [4, 5]|' "${monthly}" >"${monthly}.tmp"
 mv "${monthly}.tmp" "${monthly}"
-expect_fail "a monthly chunk matrix with fewer than 6 legs must not satisfy the contract"
+expect_fail_with "must matrix chunk: [4, 5, 6]" "a monthly chunk matrix missing a chunk must not satisfy the contract"
+
+seed_fixture
+sed 's|^        chunk: \[4, 5, 6\]$|        chunk: [3, 5, 6]|' "${monthly}" >"${monthly}.tmp"
+mv "${monthly}.tmp" "${monthly}"
+expect_fail_with "must matrix chunk: [4, 5, 6]" "overlapping chunks between the two leg jobs must not satisfy the contract"
+
+seed_fixture
+# 55 fuzzers x 6 chunks, the single-matrix shape GitHub refuses.
+sed 's|^        chunk: \[1, 2, 3\]$|        chunk: [1, 2, 3, 4, 5, 6]|' "${monthly}" >"${monthly}.tmp"
+mv "${monthly}.tmp" "${monthly}"
+expect_fail_with "matrix is 330 jobs, over the 256" "a matrix over 256 jobs must not satisfy the contract"
+
+seed_fixture
+sed 's|^    needs: \[monthly-fuzz, monthly-fuzz-b\]$|    needs: monthly-fuzz|' "${monthly}" >"${monthly}.tmp"
+mv "${monthly}.tmp" "${monthly}"
+expect_fail_with "must need both leg jobs" "a merge-corpus job needing only one leg job must not satisfy the contract"
+
+seed_fixture
+# The second leg job's own ceiling drifting from the first's.
+awk '
+	$0 == "  monthly-fuzz-b:" { second = 1 }
+	second && $0 == "    timeout-minutes: 15" { print "    timeout-minutes: 30"; second = 0; next }
+	{ print }
+' "${monthly}" >"${monthly}.tmp"
+mv "${monthly}.tmp" "${monthly}"
+expect_fail_with "must differ only in their chunk list" "a second leg job that drifts from the first must not satisfy the contract"
+
+seed_fixture
+# The same drift inside a step.
+awk '
+	$0 == "  monthly-fuzz-b:" { second = 1 }
+	second && $0 == "          FUZZ_PARALLEL: 3" { print "          FUZZ_PARALLEL: 4"; second = 0; next }
+	{ print }
+' "${monthly}" >"${monthly}.tmp"
+mv "${monthly}.tmp" "${monthly}"
+expect_fail_with "must differ only in their chunk list" "a drifting step in the second leg job must not satisfy the contract"
+
+seed_fixture
+awk '
+	$0 == "  monthly-fuzz-b:" { second = 1 }
+	second && $0 == "    steps:" { print "    steps: *leg-steps"; second = 0; next }
+	{ print }
+' "${monthly}" >"${monthly}.tmp"
+mv "${monthly}.tmp" "${monthly}"
+expect_fail_with "must not use YAML anchors or aliases" "aliased leg steps must not satisfy the contract"
 
 seed_fixture
 sed 's|default: "10m"|default: "15m"|' "${monthly}" >"${monthly}.tmp"
@@ -217,7 +274,7 @@ seed_fixture
 # discipline quality-history-config-test.sh guards for the recording jobs,
 # extended here to the job that now owns the cache save.
 awk '
-	$0 == "    needs: monthly-fuzz" {
+	$0 == "    needs: [monthly-fuzz, monthly-fuzz-b]" {
 		print
 		print "    permissions:"
 		print "      contents: write"

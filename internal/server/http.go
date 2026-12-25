@@ -3,7 +3,6 @@
 package server
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -32,6 +31,7 @@ import (
 	"github.com/codeswhat/portwing/internal/docker"
 	"github.com/codeswhat/portwing/internal/mcp"
 	"github.com/codeswhat/portwing/internal/metrics"
+	"github.com/codeswhat/portwing/internal/ops"
 	"github.com/codeswhat/portwing/internal/pool"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
@@ -228,10 +228,9 @@ type Server struct {
 	// them on SIGHUP. Nil unless native TLS is configured.
 	tlsReload *tlsReloader
 
-	// containerMetricsOnce guards containerCollector, the one collector every
-	// scrape shares so overlapping scrapes cost Docker a single stats pool.
-	containerMetricsOnce sync.Once
-	containerCollector   *metrics.ContainerCollector
+	// containerMetrics is the one collector every scrape shares so overlapping
+	// scrapes cost Docker a single stats pool.
+	containerMetrics ops.ContainerMetrics
 
 	shutdownOnce   sync.Once
 	auditCloseOnce sync.Once
@@ -400,7 +399,7 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		cfg:          cfg,
 		dockerClient: dockerClient,
 		adapter:      a,
-		compose:      docker.NewComposeManagerWithLister(cfg.StacksDir, dockerClient.GetAPIVersion(), cfg.DockerSocket, dockerClient),
+		compose:      docker.NewComposeManagerWithLister(cfg.StacksDir, dockerClient.GetAPIVersion(), cfg.DockerSocket, dockerClient).WithVersionCheck(cfg.ComposeVersionCheck).WithSandbox(cfg.ComposeSandbox).WithSSHAgent(cfg.ComposeSSHAgent).WithTxnDir(docker.TxnStateDir(cfg.StateDir, cfg.StateDirExplicit)),
 		collector:    metrics.NewDaemonCollector(dockerClient, cfg.SkipDFCollection),
 		metrics:      metrics.NewRegistry(),
 		rateLimiter:  NewRateLimiter(),
@@ -502,17 +501,9 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		s.enroller.OnDenied = s.metrics.IncAuthFailure
 	}
 
-	sources, err := config.ParseSourceAllowlist(cfg.AllowedCIDRs)
+	allowlists, err := ops.ParseAllowlists(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("parsing ALLOWED_CIDRS: %w", err)
-	}
-	allowedOrigins, err := config.ParseOriginAllowlist(cfg.AllowedOrigins)
-	if err != nil {
-		return nil, fmt.Errorf("parsing ALLOWED_ORIGINS: %w", err)
-	}
-	allowedHosts, err := config.ParseHostAllowlist(cfg.AllowedHosts)
-	if err != nil {
-		return nil, fmt.Errorf("parsing ALLOWED_HOSTS: %w", err)
+		return nil, err
 	}
 
 	mux := http.NewServeMux()
@@ -523,11 +514,11 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 	// the MCP endpoint. Only panic recovery sits outside it. The Host check
 	// applies only while authentication is off: with auth on, a rebinding page
 	// cannot present the credential, so auth is the control.
-	guard := audit.OriginGuard{
-		Sources:   sources,
-		Allow:     allowedOrigins,
+	guard := ops.OriginGuard{
+		Sources:   allowlists.Sources,
+		Allow:     allowlists.Origins,
 		CheckHost: authDisabled(s.verifier, s.ed25519),
-		Hosts:     allowedHosts,
+		Hosts:     allowlists.Hosts,
 		Auditor:   s.auditor,
 		Requests:  s.metrics,
 		Actor:     s.rateLimiter.clientIP,
@@ -745,6 +736,9 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"capabilities":  capabilities,
 		"v3":            s.cfg.SignatureV3Unavailable == "",
 	}
+	if hr, ok := s.compose.(interface{ HostInfo() docker.ComposeHost }); ok && !s.cfg.DisableCompose {
+		info["compose"] = hr.HostInfo()
+	}
 	if s.cfg.SignatureV3Unavailable != "" {
 		info["v3Reason"] = s.cfg.SignatureV3Unavailable
 	}
@@ -764,6 +758,7 @@ func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request) {
 
 	if s.cfg != nil && s.cfg.DisableCompose {
 		s.auditor.ComposeOp(actor, "", "", audit.OutcomeDenied, auditKeyID(r), audit.WithReason(audit.ReasonCapabilityDisabled))
+		markDenied(w, audit.ReasonCapabilityDisabled)
 		writeCapabilityDisabled(w, protocol.CapCompose)
 		return
 	}
@@ -788,7 +783,11 @@ func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request) {
 	} else if !resp.Success {
 		outcome = audit.OutcomeError
 	}
-	s.auditor.ComposeOp(actor, req.Operation, req.StackName, outcome, auditKeyID(r), audit.WithStackDir(req.EffectiveStackDir()))
+	opts := []audit.Option{auditKeyID(r), audit.WithStackDir(req.EffectiveStackDir())}
+	if resp.LabelMode {
+		opts = append(opts, audit.WithReason(audit.ReasonLabelMode))
+	}
+	s.auditor.ComposeOp(actor, req.Operation, req.StackName, outcome, opts...)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
@@ -797,6 +796,16 @@ func (s *Server) handleCompose(w http.ResponseWriter, r *http.Request) {
 // handleDockerProxy is the transparent Docker API proxy. It forwards requests
 // to the local Docker daemon, handling both regular and streaming responses.
 func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
+	// Portwing serves the Docker-compatible API only. Podman's native libpod
+	// routes (exec, attach, events, logs) would bypass the exec and stream
+	// gates below, which recognise Docker-shaped paths, so they are refused
+	// before any of them runs. A readonly key never gets this far: its
+	// allowlist in authMiddleware has no libpod route.
+	if docker.IsLibpodRoute(r.URL.Path) {
+		s.refuseLibpod(w, r)
+		return
+	}
+
 	// DISABLE_EXEC refuses every exec and attach route before the hijack,
 	// slot and forwarding logic below sees it. The path is the decoded
 	// URL.Path with the daemon's optional version prefix handled, the same
@@ -863,7 +872,7 @@ func (s *Server) handleDockerProxy(w http.ResponseWriter, r *http.Request) {
 
 	// A readonly key never sees Config.Env. The document is rewritten below, so
 	// the daemon is asked for an uncompressed body to rewrite.
-	redact := isReadonly(r) && bearsEnv(r.Method, docker.StripAPIVersion(r.URL.Path))
+	redact := isReadonly(r) && bearsEnv(r.Method, r.URL.Path)
 	if redact {
 		proxyReq.Header.Del("Accept-Encoding")
 	}
@@ -1139,22 +1148,12 @@ func (s *Server) handleDockerHijack(w http.ResponseWriter, r *http.Request) {
 	}
 	proxyReq.Header.Set("Upgrade", upgrade)
 
-	// Bound the handshake the way docker.Client.StartExec does: a daemon that
-	// accepts the connection and never answers would otherwise pin the exec slot
-	// and both connections until the controller gives up.
-	if err := dockerConn.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
-		failHijack(w, clientConn)
-		return
-	}
-
-	if err := proxyReq.Write(dockerConn); err != nil {
-		failHijack(w, clientConn)
-		return
-	}
-
-	// Read Docker response.
-	dockerBuf := bufio.NewReader(dockerConn)
-	resp, err := http.ReadResponse(dockerBuf, proxyReq)
+	// Bound the handshake with the same primitive docker.Client.StartExec uses:
+	// a daemon that accepts the connection and never answers would otherwise
+	// pin the exec slot and both connections until the controller gives up.
+	resp, dockerBuf, err := docker.UpgradeHandshake(dockerConn, time.Now().Add(handshakeTimeout), func(w io.Writer) error {
+		return proxyReq.Write(w)
+	}, proxyReq)
 	if err != nil {
 		failHijack(w, clientConn)
 		return
@@ -1280,17 +1279,33 @@ func noteHijackStatus(w http.ResponseWriter, code int) {
 }
 
 // refuseExec answers 403 for a request DISABLE_EXEC turned away and audits it
-// with the capability_disabled reason: an exec start as an exec_start record,
-// any other exec or attach route as a denied api_request.
+// with the capability_disabled reason: the request's api_request record says
+// denied, and an exec start also gets an exec_start record.
 func (s *Server) refuseExec(w http.ResponseWriter, r *http.Request) {
 	actor := s.rateLimiter.clientIP(r)
+	marked := markDenied(w, audit.ReasonCapabilityDisabled)
 	if isExecStartPath(r.URL.Path) {
 		execID := strings.TrimSuffix(strings.TrimPrefix(docker.StripAPIVersion(r.URL.Path), "/exec/"), "/start")
 		s.auditor.ExecStart(actor, r.URL.Path, execID, audit.OutcomeDenied, auditKeyID(r), audit.WithReason(audit.ReasonCapabilityDisabled))
-	} else {
+	} else if !marked {
 		s.auditor.APIRequest(actor, r.Method, r.URL.Path, audit.OutcomeDenied, http.StatusForbidden, 0, auditKeyID(r), audit.WithReason(audit.ReasonCapabilityDisabled))
 	}
 	writeCapabilityDisabled(w, protocol.CapExec)
+}
+
+// refuseLibpod answers 403 for a request to Podman's native libpod API and
+// audits it as a denied api_request with the unsupported_api reason.
+func (s *Server) refuseLibpod(w http.ResponseWriter, r *http.Request) {
+	if !markDenied(w, audit.ReasonUnsupportedAPI) {
+		actor := s.rateLimiter.clientIP(r)
+		s.auditor.APIRequest(actor, r.Method, r.URL.Path, audit.OutcomeDenied, http.StatusForbidden, 0, auditKeyID(r), audit.WithReason(audit.ReasonUnsupportedAPI))
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"message": "the libpod API is not served; only the Docker-compatible API is available",
+		"code":    protocol.ErrorCodeUnsupportedAPI,
+	})
 }
 
 // writeCapabilityDisabled writes the 403 JSON body for a switched-off capability.
@@ -1329,16 +1344,11 @@ func (s *Server) acquireExecSlot(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func isDockerHijackPath(path string) bool {
-	return isExecStartPath(path) || isContainerAttachPath(path)
+	return docker.IsHijackRoute(path)
 }
 
 func isExecStartPath(path string) bool {
 	return isDockerResourceAction(path, "exec", "start")
-}
-
-func isContainerAttachPath(path string) bool {
-	return isDockerResourceAction(path, "containers", "attach") ||
-		isDockerResourceAction(path, "containers", "attach/ws")
 }
 
 // isDockerResourceAction reports whether path, as the daemon would route it,

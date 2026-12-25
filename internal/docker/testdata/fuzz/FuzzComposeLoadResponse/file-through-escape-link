@@ -1,0 +1,3 @@
+go test fuzz v1
+[]byte("{\"plan\":{\"projectDir\":\"@STACK@\",\"projectName\":\"\",\"files\":[\"@STACK@/escape/compose.yaml\"],\"envFiles\":[]}}")
+bool(false)

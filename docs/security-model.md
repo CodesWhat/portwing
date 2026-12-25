@@ -1,4 +1,4 @@
-# Portwing Security Model
+# Portwing security model
 
 This document is the citable specification for Portwing's security controls.
 Each control is named and described precisely so downstream tools, auditors,
@@ -9,12 +9,12 @@ The controls below are numbered to serve as a stable citation surface
 documentation site's security model page presents an expanded, independently
 numbered set that additionally covers the Sockguard socket filter, the hardened
 container runtime (read-only rootfs, dropped capabilities, `no-new-privileges`),
-structured audit logging with external immutable export, and signed/verifiable releases — the two numbering
+structured audit logging with external immutable export, and signed/verifiable releases. The two numbering
 schemes are kept independent so these code-level control numbers don't shift.
 
 ## Controls
 
-### 1. Proxy-First Architecture
+### 1. Proxy-first architecture
 
 Every byte that would reach the Docker socket passes through Portwing's HTTP
 server, which applies authentication before forwarding. There is no path by
@@ -35,7 +35,7 @@ unauthenticated development requires `ALLOW_UNAUTHENTICATED=true`; a
 non-loopback bind additionally requires the independent
 `ALLOW_UNAUTHENTICATED_REMOTE=true` acknowledgement.
 
-### 2. Timing-Safe Token Comparison
+### 2. Timing-safe token comparison
 
 Raw token validation stores only a fixed-size SHA-256 digest in the verifier.
 Each presented value is hashed and compared with
@@ -46,7 +46,7 @@ length and the long-lived verifier does not retain the raw configured token.
 Applies to all accepted credential headers: `Authorization: Bearer`,
 `X-Portwing-Token`, and `X-Dd-Agent-Secret`.
 
-### 3. Argon2id Token-at-Rest (TOKEN_HASH)
+### 3. Argon2id token-at-rest (TOKEN_HASH)
 
 Portwing supports storing the token as an Argon2id hash rather than in
 plaintext. Three mechanisms are available (evaluated in order):
@@ -88,7 +88,7 @@ key has an independent path.
 After the first successful verification, the verifier caches only a fixed-size
 SHA-256 digest and uses the timing-safe fast path.
 
-### 4. Compose Path-Traversal Guard
+### 4. Compose path-traversal guard
 
 All file paths in `ComposeRequest` are first checked lexically to remain within
 `STACKS_DIR`. Uploaded Compose files and `.env.drydock` are then written
@@ -106,7 +106,31 @@ A caller supplying `../../etc/passwd`, a symlinked directory, or a symlinked
 destination receives a validation error; uploaded data is never written
 outside the stacks directory.
 
-### 5. Compose Env Denylist
+Three more controls cover what Compose does with those files:
+
+- **Input guard.** The agent loads the project with compose-go and refuses a
+  stack whose model references a file outside its stack directory, before
+  Compose runs. Bind mount sources aren't part of this check; Sockguard's
+  policy covers them. `down`, `stop`, `start`, `restart`, `ps` and `logs` can still
+  run on a refused stack by project label, without reading its files. A refusal
+  about the agent's executable, the sandbox or the stack directory itself is
+  final.
+- **Sandbox.** On Linux 5.13 or later with Landlock enabled, Compose runs under
+  a filesystem sandbox when one can be set up. `COMPOSE_SANDBOX=auto`, the
+  default, otherwise runs it without one and logs a warning, and `required`
+  refuses.
+- **Update journal.** An update that fails before Compose starts has its
+  previous files put back. After a crash partway through writing the files, the
+  next start restores them, unless another writer changed the stack since or
+  there's no usable `STATE_DIR`. If every new file was already in place, they're
+  kept.
+
+The [security model page](https://portwing.codeswhat.com/docs/security-model#compose-sandbox)
+covers the guard and the sandbox in detail, and
+[Configuration](https://portwing.codeswhat.com/docs/configuration) covers the
+journal.
+
+### 5. Compose env denylist
 
 Environment variables passed in `ComposeRequest.EnvVars` are validated on two
 axes before being written to `.env.drydock`:
@@ -145,7 +169,7 @@ the same registry can't replace each other's identity, and the login is never
 written to the operator's config. Requests without `registryAuth` use the
 operator's config as before.
 
-### 6. Compose Flag-Injection Filter
+### 6. Compose flag-injection filter
 
 Service names in `ComposeRequest.Services` are validated to not start with
 `-`. Docker Compose passes service names as positional arguments; a name like
@@ -158,7 +182,7 @@ if strings.HasPrefix(svc, "-") {
 }
 ```
 
-### 7. Rate Limiting
+### 7. Rate limiting
 
 Failed authentication attempts are tracked per remote IP in a fixed
 one-minute window that opens at the first failure and resets 60 seconds later:
@@ -221,7 +245,7 @@ one-minute window that opens at the first failure and resets 60 seconds later:
   at most two active enrollment handlers per client and 32 across the agent.
   Excess requests receive HTTP 429 before their bodies are read.
 
-### 8. TLS 1.2+ AEAD-Only
+### 8. TLS 1.2+ AEAD-only
 
 `TLS_CERT` and `TLS_KEY` must either both be configured or both be empty;
 partial TLS configuration is a startup error. When configured, Portwing
@@ -248,7 +272,7 @@ credentials while retaining its exact server-leaf pin. Certificate headers from
 reverse proxies are not an authentication source. See the current configuration
 reference for deployment and published-availability details.
 
-### 9. Resource Caps
+### 9. Resource caps
 
 | Resource | Limit | Purpose |
 |----------|-------|---------|
@@ -269,7 +293,7 @@ reference for deployment and published-availability details.
 | Concurrent stream sessions | 100 (role=readonly keys together: at most half, which keeps slots free for full-role streams only at a limit of 2 or more) | Prevent unbounded goroutine growth |
 | Rate-limiter IP table | 10,000 entries | Prevent rate-limiter map exhaustion |
 
-### 10. Panic Recovery
+### 10. Panic recovery
 
 The outermost HTTP handler is wrapped with `RecoveryMiddleware`, which uses
 `defer/recover` to catch any panics in downstream handlers. On recovery it
@@ -277,7 +301,7 @@ logs the full stack trace at ERROR level and returns HTTP 500. This prevents
 a single malformed request from crashing the agent process and taking the
 Docker proxy offline.
 
-### 11. Ed25519 Per-Client Key Authentication
+### 11. Ed25519 per-client key authentication
 
 When `AUTHORIZED_KEYS` is configured, Portwing authenticates requests using
 per-client Ed25519 keypairs instead of (or alongside) the shared token. Full
@@ -374,8 +398,8 @@ group-readable file for mounts that can't be tightened; it never excuses a
 world-readable or writable one. `TOKEN_HASH_FILE` isn't checked because a hash
 isn't a credential.
 
-**Edge-mode signed hello:** Edge (WebSocket) mode requires `PRIVATE_KEY_FILE` —
-configuration load fails fast when `DRYDOCK_URL` is set without it, because the
+**Edge-mode signed hello:** Edge (WebSocket) mode requires `PRIVATE_KEY_FILE`.
+Configuration load fails fast when `DRYDOCK_URL` is set without it, because the
 Drydock `/api/portwing/ws` endpoint is Ed25519-only and rejects token-hash
 hellos. The agent signs the WebSocket hello with its Ed25519 private key,
 embedding `pubKeyId`/`timestamp`/`nonce`/`signature` fields, which the
@@ -407,9 +431,9 @@ and has no opt-in setting.
 See `docs/design/ed25519-auth.md` for full threat analysis, key rotation
 procedures, and migration path from token auth.
 
-### 12. Non-Root Runtime Identity
+### 12. Non-root runtime identity
 
-The published image runs as the dedicated `portwing` user (UID 65532) — the
+The published image runs as the dedicated `portwing` user (UID 65532), the
 final stage sets `USER 65532:65532`, and `/data/stacks` plus the user's home
 directory are pre-owned by that UID so read-only-rootfs deployments work
 without a writable layer. `DOCKER_CONFIG` points at the `/tmp` tmpfs so
@@ -423,15 +447,15 @@ must be readable by UID 65532 (`chown 65532:65532` + `chmod 0400` on the host
 file). `user: "0:0"` restores the old root-in-container behavior where an
 environment requires it.
 
-Root-vs-non-root is not the load-bearing boundary for a Docker-socket agent —
-any process that reaches the socket can pivot to the host through the daemon —
+Root-vs-non-root is not the load-bearing boundary for a Docker-socket agent:
+any process that reaches the socket can pivot to the host through the daemon,
 but the non-root default removes root-owned files on shared volumes, blocks
 accidental privileged access through other mounts, and satisfies
 `runAsNonRoot` admission policies without overrides.
 
 ---
 
-## CVE Mapping
+## CVE mapping
 
 The table below maps classes of publicly known vulnerabilities to the Portwing
 controls that structurally prevent them. "Structurally prevents" means the
@@ -443,22 +467,22 @@ CVE identifiers that could not be independently verified have been omitted.
 
 | CVE / Advisory | Vulnerability Class | Portwing Control | Architectural Reason |
 |----------------|---------------------|-----------------|----------------------|
-| **CVE-2024-41110** ([GHSA-v23v-6jw2-98fq](https://github.com/moby/moby/security/advisories/GHSA-v23v-6jw2-98fq)) | Docker AuthZ plugin bypass via zero-length `Content-Length` body. A crafted request with `Content-Length: 0` causes the daemon to forward the request to the AuthZ plugin without a body; plugins that default-deny on missing body are bypassed. CVSS 9.9. | Control 1 — Proxy-First Architecture | Portwing does not use Docker's AuthZ plugin mechanism at all. Authentication is implemented at the Portwing HTTP layer (controls 1 + 2), before the request is ever forwarded to the Docker socket. There is no AuthZ plugin to bypass. |
-| **Docker AuthZ plugin bypass via oversized body** | Class of bypass where oversized (>1 MB) request bodies are silently dropped before the AuthZ plugin sees them while the daemon still executes the original request — an incomplete fix for the zero-length-body class above. | Control 1 — Proxy-First Architecture | Same reason as CVE-2024-41110: Portwing authenticates at the HTTP layer, not via Docker AuthZ plugins. The body-stripping behaviour in Docker's plugin dispatch path is irrelevant because Portwing's auth decision is made and enforced before the request reaches that path. |
-| **Token-attaching proxy forwards before authenticating** | Class where a proxy/agent middleware attaches its auth token and forwards a request to a remote Docker agent *before* verifying the original caller is authenticated, letting unauthenticated callers reach remote agents. | Control 1 — Proxy-First Architecture | Portwing's auth middleware is applied to every route including the catch-all proxy *before* any forwarding occurs (see `registerRoutes` in `internal/server/http.go`). The middleware cannot be bypassed by ordering — auth wraps the handler, not the other way around. |
-| **Privileged API paths missing from a per-path authorization map** | Class where management endpoints (e.g. Docker plugin install/enable under `/plugins/*`) are absent from a proxy's authorization handler map, letting unauthorized users reach them. | Control 1 — Proxy-First Architecture | Portwing's catch-all handler applies auth uniformly to *all* paths, including `/plugins/*`. There is no per-path allow-list to misconfigure; omitting a path from the allow-list is not possible because the default is to authenticate everything. |
-| **Security settings not enforced on an alternate API surface** | Class where endpoint security settings (privileged mode, host PID, device mapping, …) are enforced on one API path but not on an alternate surface such as Swarm service create/update. | Control 1 — Proxy-First Architecture | Portwing does not implement its own container security policy; it relies on the Docker daemon's own access controls and the operator's token-based access model. All Docker API paths are proxied with the same auth enforcement — there are no Swarm-specific code paths with weakened controls. |
-| **Partial-enforcement bind-mount bypass** | Class where a "disable bind mounts for non-administrators" control checks only `HostConfig.Binds` and not `HostConfig.Mounts`, so the restriction is bypassable via the unchecked field. | Control 1 — Proxy-First Architecture | Portwing does not implement container creation policies; it proxies Docker API requests to authenticated callers. Access control is binary (token present and valid = full Docker API access). Portwing is therefore not a policy enforcement layer and does not reproduce this class of partial-enforcement flaw. |
-| **GHSA-7vx4-hf96-mqq6** (Dockge console injection, High, published 2025-03-31 — [GitHub Advisory](https://github.com/louislam/dockge/security/advisories)) | Terminal/console output injection in Dockge's web UI, likely via unsanitised container log or exec output rendered in the browser. | Not applicable (different attack surface) | Portwing does not have a web UI or a browser-rendered console. Log and exec output are streamed as raw bytes to authenticated API callers. Browser-side rendering is the responsibility of Drydock, not Portwing. |
-| **CVE-2025-64419 / CVE-2025-66209–66213** ([Coolify, Aikido](https://www.aikido.dev/blog/ai-pentesting-coolify-cves)) | Coolify: command injection via docker-compose.yaml content and other inputs allowing root RCE on the host. CVSS up to 10.0. | Controls 4, 5, 6 — Compose Guards | Portwing validates all compose inputs before execution: path traversal protection (control 4), env var key/denylist validation (control 5), service name flag-injection filter (control 6). Compose file content written via `files` map is stored as-is and executed by the Docker Compose binary — operators should treat this with the same trust level as direct compose file access. |
+| **CVE-2024-41110** ([GHSA-v23v-6jw2-98fq](https://github.com/moby/moby/security/advisories/GHSA-v23v-6jw2-98fq)) | Docker AuthZ plugin bypass via zero-length `Content-Length` body. A crafted request with `Content-Length: 0` causes the daemon to forward the request to the AuthZ plugin without a body; plugins that default-deny on missing body are bypassed. CVSS 9.9. | Control 1: Proxy-First Architecture | Portwing does not use Docker's AuthZ plugin mechanism at all. Authentication is implemented at the Portwing HTTP layer (controls 1 + 2), before the request is ever forwarded to the Docker socket. There is no AuthZ plugin to bypass. |
+| **Docker AuthZ plugin bypass via oversized body** | Class of bypass where oversized (>1 MB) request bodies are silently dropped before the AuthZ plugin sees them while the daemon still executes the original request, an incomplete fix for the zero-length-body class above. | Control 1: Proxy-First Architecture | Same reason as CVE-2024-41110: Portwing authenticates at the HTTP layer, not via Docker AuthZ plugins. The body-stripping behaviour in Docker's plugin dispatch path is irrelevant because Portwing's auth decision is made and enforced before the request reaches that path. |
+| **Token-attaching proxy forwards before authenticating** | Class where a proxy/agent middleware attaches its auth token and forwards a request to a remote Docker agent *before* verifying the original caller is authenticated, letting unauthenticated callers reach remote agents. | Control 1: Proxy-First Architecture | Portwing's auth middleware is applied to every route including the catch-all proxy *before* any forwarding occurs (see `registerRoutes` in `internal/server/http.go`). The middleware cannot be bypassed by ordering. Auth wraps the handler, not the other way around. |
+| **Privileged API paths missing from a per-path authorization map** | Class where management endpoints (e.g. Docker plugin install/enable under `/plugins/*`) are absent from a proxy's authorization handler map, letting unauthorized users reach them. | Control 1: Proxy-First Architecture | Portwing's catch-all handler applies auth uniformly to *all* paths, including `/plugins/*`. There is no per-path allow-list to misconfigure; omitting a path from the allow-list is not possible because the default is to authenticate everything. |
+| **Security settings not enforced on an alternate API surface** | Class where endpoint security settings (privileged mode, host PID, device mapping, …) are enforced on one API path but not on an alternate surface such as Swarm service create/update. | Control 1: Proxy-First Architecture | Portwing does not implement its own container security policy; it relies on the Docker daemon's own access controls and the operator's token-based access model. All Docker API paths are proxied with the same auth enforcement. There are no Swarm-specific code paths with weakened controls. |
+| **Partial-enforcement bind-mount bypass** | Class where a "disable bind mounts for non-administrators" control checks only `HostConfig.Binds` and not `HostConfig.Mounts`, so the restriction is bypassable via the unchecked field. | Control 1: Proxy-First Architecture | Portwing does not implement container creation policies; it proxies Docker API requests to authenticated callers. Access control is binary (token present and valid = full Docker API access). Portwing is therefore not a policy enforcement layer and does not reproduce this class of partial-enforcement flaw. |
+| **GHSA-7vx4-hf96-mqq6** (Dockge console injection, High, published 2025-03-31, [GitHub Advisory](https://github.com/louislam/dockge/security/advisories)) | Terminal/console output injection in Dockge's web UI, likely via unsanitised container log or exec output rendered in the browser. | Not applicable (different attack surface) | Portwing does not have a web UI or a browser-rendered console. Log and exec output are streamed as raw bytes to authenticated API callers. Browser-side rendering is the responsibility of Drydock, not Portwing. |
+| **CVE-2025-64419 / CVE-2025-66209–66213** ([Coolify, Aikido](https://www.aikido.dev/blog/ai-pentesting-coolify-cves)) | Coolify: command injection via docker-compose.yaml content and other inputs allowing root RCE on the host. CVSS up to 10.0. | Controls 4, 5, 6: Compose Guards | Portwing validates all compose inputs before execution: path traversal protection (control 4), env var key/denylist validation (control 5), service name flag-injection filter (control 6). Compose file content written via `files` map is stored as-is and executed by the Docker Compose binary. Operators should treat this with the same trust level as direct compose file access. |
 
-### Notes on Cited CVEs
+### Notes on cited CVEs
 
 - **Coolify CVEs beyond the batch above:** The Coolify disclosure referenced
   multiple additional CVEs; only the representative root-RCE class is cited here
   as it is the directly analogous attack surface.
 
-### Scope Caveat
+### Scope caveat
 
 Portwing is a privileged agent: an authenticated caller has full Docker API
 access. The controls above prevent *unauthenticated or improperly authorized*
@@ -466,18 +490,18 @@ access and certain classes of *injection* attacks against the Compose path.
 They do not limit what an authenticated caller can do with the Docker API.
 Operators should treat the Portwing token as a root-equivalent credential.
 
-### Container Env Vars Are Not Redacted on `/api/containers`
+### Container env vars are not redacted on `/api/containers`
 
 `GET /api/containers` and the container inventory synced to Drydock over the
 edge WebSocket (`dd:container_sync` / `dd:container_added` / `_updated`)
 include each container's environment variables as plaintext key/value pairs
 (`RuntimeDetails.Env` in `internal/adapter/containers.go`). This is a
-deliberate design decision — Portwing does not redact or filter env values on
+deliberate design decision. Portwing does not redact or filter env values on
 this surface; that responsibility belongs to Drydock (or another downstream
 consumer) if redaction before display or storage is required. This is
 distinct from the MCP `inspect_container` tool, which reports only an env-var
 *count* and never the values (see the [README](../README.md#mcp--ai-assistant-integration)).
 Any authenticated caller of `/api/containers`, and any system that receives
-the edge sync, sees full env var values — this is most relevant to
+the edge sync, sees full env var values. This is most relevant to
 standalone or no-Sockguard deployments where the caller/consumer trust
 boundary is wider than "operator only."

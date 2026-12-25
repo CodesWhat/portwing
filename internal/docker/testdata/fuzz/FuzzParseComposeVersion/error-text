@@ -1,0 +1,2 @@
+go test fuzz v1
+string("docker: unknown command: docker compose\n\nRun 'docker --help'")

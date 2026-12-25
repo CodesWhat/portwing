@@ -9,7 +9,7 @@ import { HighlightedYaml } from "@/components/code-highlight";
 import { Ic } from "@/components/icons";
 import { Section } from "@/components/section";
 import { TrackedLink } from "@/components/tracked-link";
-import { SITE_CONFIG } from "@/lib/site-config";
+import { GITHUB_RELEASES_URL, SITE_CONFIG } from "@/lib/site-config";
 
 type Tab = "quick" | "secure" | "native";
 
@@ -18,6 +18,9 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: "secure", label: "Secure", icon: "shield-check" },
   { id: "native", label: "Native", icon: "package" },
 ];
+
+const nativeDownloadUrl = `${GITHUB_RELEASES_URL}/download/v${SITE_CONFIG.version}`;
+const nativePackageName = `portwing_${SITE_CONFIG.version}_linux_amd64`;
 
 const INSTALL_CTA: Record<Tab, CtaId> = {
   quick: "install_quick",
@@ -104,8 +107,8 @@ export function GetStarted() {
       id="get-started"
       headingId="gs-h"
       eyebrow="Get running"
-      title="Get started in minutes"
-      subtitle="Add Portwing to your compose file and point Drydock at it — one agent per host."
+      title="Install Portwing"
+      subtitle="Add Portwing to your compose file and point Drydock at it. Run one agent per host."
       variant="b"
       split
     >
@@ -156,12 +159,11 @@ export function GetStarted() {
             </code>
           </pre>
         </div>
-        <p className="note t-warning">
-          <span className="chip">
-            <Ic name="warning" />
-            Heads up
+        <p className="note">
+          <span>
+            TOKEN is visible in <code>docker inspect</code>. Use this to try Portwing locally, not
+            in production.
           </span>
-          TOKEN is visible in docker inspect — fine for a local try, not for production.
         </p>
       </div>
 
@@ -177,12 +179,8 @@ export function GetStarted() {
             </code>
           </pre>
         </div>
-        <p className="note t-success">
-          <span className="chip">
-            <Ic name="shield-check" />
-            Secret
-          </span>
-          Token delivered as a Docker secret — never in env vars or inspect output.{" "}
+        <p className="note">
+          Token delivered as a Docker secret, never in env vars or inspect output.{" "}
           <TrackedLink
             href="/docs/getting-started"
             ctaId="docs_getting_started"
@@ -194,6 +192,26 @@ export function GetStarted() {
       </div>
 
       <div id="panel-native" role="tabpanel" aria-labelledby="tab-native" hidden={tab !== "native"}>
+        <p className="note">
+          <span>
+            For Debian and Ubuntu on amd64, download the{" "}
+            <a href={`${nativeDownloadUrl}/${nativePackageName}.deb`}>.deb package</a> and{" "}
+            <a href={`${nativeDownloadUrl}/${nativePackageName}.deb.bundle`}>
+              .deb signature bundle
+            </a>
+            .
+          </span>
+        </p>
+        <p className="note">
+          <span>
+            For Fedora and RHEL on amd64, download the{" "}
+            <a href={`${nativeDownloadUrl}/${nativePackageName}.rpm`}>.rpm package</a> and{" "}
+            <a href={`${nativeDownloadUrl}/${nativePackageName}.rpm.bundle`}>
+              .rpm signature bundle
+            </a>
+            .
+          </span>
+        </p>
         <div className="code">
           <div className="lab">
             <Ic name="package" />
@@ -208,28 +226,25 @@ export function GetStarted() {
               <span className="y-c"># Debian / Ubuntu: verify the publisher, then install</span>
               {`
 cosign verify-blob \\
-  --certificate-identity=https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.9.0 \\
+  --certificate-identity=https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${SITE_CONFIG.version} \\
   --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\
-  --bundle=portwing_1.9.0_linux_amd64.deb.bundle portwing_1.9.0_linux_amd64.deb \\
-  && sudo apt install ./portwing_1.9.0_linux_amd64.deb
+  --bundle=portwing_${SITE_CONFIG.version}_linux_amd64.deb.bundle portwing_${SITE_CONFIG.version}_linux_amd64.deb \\
+  && sudo apt install ./portwing_${SITE_CONFIG.version}_linux_amd64.deb
 
 `}
               <span className="y-c"># Fedora / RHEL: same check, then install</span>
               {`
 cosign verify-blob \\
-  --certificate-identity=https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v1.9.0 \\
+  --certificate-identity=https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/v${SITE_CONFIG.version} \\
   --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\
-  --bundle=portwing_1.9.0_linux_amd64.rpm.bundle portwing_1.9.0_linux_amd64.rpm \\
-  && sudo rpm --install ./portwing_1.9.0_linux_amd64.rpm`}
+  --bundle=portwing_${SITE_CONFIG.version}_linux_amd64.rpm.bundle portwing_${SITE_CONFIG.version}_linux_amd64.rpm \\
+  && sudo rpm --install ./portwing_${SITE_CONFIG.version}_linux_amd64.rpm`}
             </code>
           </pre>
         </div>
-        <p className="note t-success">
-          <span className="chip">
-            <Ic name="shield-check" />
-            Verified
-          </span>
-          Stable packages are checksummed, keyless-signed, and install-tested.{" "}
+        <p className="note">
+          Stable packages are checksummed, keyless-signed and install-tested. Run the cosign check
+          above before you install.{" "}
           <TrackedLink href="/docs/installation" ctaId="docs_installation" placement="get_started">
             Install and verify →
           </TrackedLink>

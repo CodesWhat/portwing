@@ -48,12 +48,12 @@ func TestIsStreamingRequestVersionPrefixes(t *testing.T) {
 		{"push empty image name is not the route", http.MethodPost, "/v1.47/images//push", false},
 		{"push trailing slash is not the route", http.MethodPost, "/v1.47/images/nginx/push/", false},
 
-		// Suffix-matched families do not depend on the prefix at all, so an odd
+		// Routes matched by resource and action; an odd but daemon-accepted
 		// prefix cannot move them out of streaming.
 		{"logs under odd prefix still streams", http.MethodGet, "/v1.47.0/containers/abc/logs", true},
 		{"build under odd prefix still streams", http.MethodPost, "/v1.47.0/build", true},
 		{"exec start under odd prefix still streams", http.MethodPost, "/v1.47.0/exec/abc/start", true},
-		{"events under uppercase V still streams", http.MethodGet, "/V1.47/events", true},
+		{"events under uppercase V is not a version; daemon 404s it", http.MethodGet, "/V1.47/events", false},
 		{"archive GET under odd prefix still streams", http.MethodGet, "/v1.47.0/containers/abc/archive", true},
 		{"archive PUT under odd prefix does not stream", http.MethodPut, "/v1.47.0/containers/abc/archive", false},
 	}
@@ -84,7 +84,7 @@ func TestStreamingRouteFamilyVersionPrefixes(t *testing.T) {
 		{"prefix with empty minor is stripped like the daemon", "/v1./containers/abc/stats", true, false},
 		{"three-part prefix is stripped like the daemon", "/v1.47.0/containers/abc/stats", true, false},
 		{"dots-only prefix is stripped like the daemon", "/v./containers/abc/stats", true, false},
-		{"prefix with non-digit minor is not stripped", "/v1.x/containers/abc/stats", false, false},
+		{"prefix with letter minor is stripped like Podman", "/v1.x/containers/abc/stats", true, false},
 		{"prefix with no rest is not stripped", "/v1.47", false, false},
 		{"uppercase V is not stripped", "/V1.47/containers/abc/stats", false, false},
 		{"prefix then slash then stats is not stripped", "/v1.47//containers/abc/stats", false, false},
@@ -119,13 +119,26 @@ func TestStripAPIVersion(t *testing.T) {
 		{"/v1../containers/json", "/containers/json"},
 		{"/v0/containers/json", "/containers/json"},
 		{"/v9.9/", "/"},
+		// Podman's router also accepts a digit then letters, digits, dots and hyphens.
+		{"/v5.0.0-dev/containers/json", "/containers/json"},
+		{"/v4.0.0-rc1/libpod/exec/e/start", "/libpod/exec/e/start"},
+		{"/v1a/libpod/events", "/libpod/events"},
+		{"/v5-x/libpod/info", "/libpod/info"},
+		{"/v1.x/containers/json", "/containers/json"},
+		{"/v1.47x/containers/json", "/containers/json"},
 		// Not a daemon version prefix, so returned unchanged.
 		{"/containers/json", "/containers/json"},
 		{"/V1.47/containers/json", "/V1.47/containers/json"},
 		{"/v/containers/json", "/v/containers/json"},
-		{"/v1.x/containers/json", "/v1.x/containers/json"},
+		{"/v/x", "/v/x"},
+		{"/vfoo/x", "/vfoo/x"},
+		{"/v-1/containers/json", "/v-1/containers/json"},
+		{"/v1_0/containers/json", "/v1_0/containers/json"},
+		{"/v1/x", "/x"},
+		{"/v1.44/x", "/x"},
+		{"/x", "/x"},
+		{"/v1a/b/x", "/b/x"},
 		{"/v1.47", "/v1.47"},
-		{"/v1.47x/containers/json", "/v1.47x/containers/json"},
 		{"/v:/containers/json", "/v:/containers/json"},
 		{"/v1.47//containers/json", "//containers/json"},
 		{"v1.47/containers/json", "v1.47/containers/json"},

@@ -1,4 +1,4 @@
-# Drydock Integration Reference
+# Drydock integration reference
 
 > Describes the Drydock controller flow (`app/agent/AgentClient.ts`, `app/agent/api/`, and `app/agent/EdgeAgentAdapter.ts`). Supported pairings are in [`COMPATIBILITY.md`](../COMPATIBILITY.md); this page isn't a verification record for any specific build.
 
@@ -8,21 +8,21 @@ Drydock supports two agent connectivity patterns. Portwing implements both.
 
 ```mermaid
 flowchart TB
-    subgraph std ["Standard mode — inbound HTTP (implemented)"]
+    subgraph std ["Standard mode: inbound HTTP (implemented)"]
         direction LR
         SC["Drydock controller<br/>AgentClient.ts (polls /api/*)"]
         SL["Portwing<br/>HTTP server /api/*"]
         SC -- "HTTP / SSE · X-Dd-Agent-Secret" --> SL
     end
 
-    subgraph edge ["Edge mode — outbound WebSocket (Drydock v1.6.0-rc.11+)"]
+    subgraph edge ["Edge mode: outbound WebSocket (Drydock v1.6.0-rc.11+)"]
         direction LR
         EL["Portwing<br/>edge/client (outbound)"]
-        EC["Drydock controller<br/>WebSocket srv /api/portwing/ws<br/>(v1.6.0-rc.11+ — Ed25519)"]
+        EC["Drydock controller<br/>WebSocket srv /api/portwing/ws<br/>(v1.6.0-rc.11+, Ed25519)"]
         EL -- "WSS · hello → welcome" --> EC
     end
 
-    subgraph legacy ["Legacy SSE agent — original Drydock Node.js"]
+    subgraph legacy ["Legacy SSE agent: original Drydock Node.js"]
         direction LR
         LC["Drydock controller<br/>AgentClient.ts"]
         LL["original Node.js agent<br/>express /api/* · dd:ack on connect"]
@@ -34,7 +34,7 @@ Portwing Standard Mode replaces the Legacy SSE Agent. Edge Mode has Portwing dia
 
 ---
 
-## Standard Mode: Drydock v1.6.0-rc.11+ Handshake Sequence
+## Standard mode: Drydock v1.6.0-rc.11+ handshake sequence
 
 Source: `app/agent/AgentClient.ts:506–579`
 
@@ -60,16 +60,16 @@ sequenceDiagram
 
 Source citation:
 
-- `AgentClient.ts:506` — `handshake()` deduplication guard
-- `AgentClient.ts:519` — `GET /api/containers`
-- `AgentClient.ts:547` — `GET /api/watchers`
-- `AgentClient.ts:559` — `GET /api/triggers`
-- `AgentClient.ts:717` — `startSse()` → `GET /api/events`
-- `AgentClient.ts:654` — `parseSseLine()` parses `data: {...}\n\n`
+- `AgentClient.ts:506`: `handshake()` deduplication guard
+- `AgentClient.ts:519`: `GET /api/containers`
+- `AgentClient.ts:547`: `GET /api/watchers`
+- `AgentClient.ts:559`: `GET /api/triggers`
+- `AgentClient.ts:717`: `startSse()` → `GET /api/events`
+- `AgentClient.ts:654`: `parseSseLine()` parses `data: {...}\n\n`
 
 ---
 
-## Edge Mode: Portwing WebSocket Handshake
+## Edge mode: Portwing WebSocket handshake
 
 Source: `internal/edge/client.go`, `internal/protocol/messages.go`
 
@@ -93,7 +93,7 @@ The edge-mode hello is Ed25519-signed (`pubKeyId`/`timestamp`/`nonce`/`signature
 
 ---
 
-## Endpoints Portwing Serves (Standard Mode)
+## Endpoints Portwing serves (Standard mode)
 
 All authenticated `/api/*` endpoints accept an `Authorization: Bearer`,
 `X-Dd-Agent-Secret`, or `X-Portwing-Token` header, or a valid Ed25519 request
@@ -120,7 +120,7 @@ body. The `/health` endpoint is unauthenticated.
 
 ---
 
-## SSE Event Shapes
+## SSE event shapes
 
 Drydock parses SSE frames as `data: <json>\n\n`. Each frame is a JSON object
 with `type` and `data` fields (`AgentClient.ts:659`).
@@ -151,7 +151,7 @@ Portwing sends:
 }
 ```
 
-Note: `memoryGb` is read from `/proc/meminfo` (no cgo) and rounded to one decimal GiB; non-Linux hosts report 0, which Drydock accepts. `pollInterval` is the agent's `DD_POLL_INTERVAL` as a Go duration string (Drydock's own agent sends a cron expression here — the field is informational, displayed as-is). Portwing 0.5.x and earlier sent `memoryGb: 0` and omitted `logLevel`/`pollInterval`.
+Note: `memoryGb` is read from `/proc/meminfo` (no cgo) and rounded to one decimal GiB; non-Linux hosts report 0, which Drydock accepts. `pollInterval` is the agent's `DD_POLL_INTERVAL` as a Go duration string (Drydock's own agent sends a cron expression here. The field is informational, displayed as-is). Portwing 0.5.x and earlier sent `memoryGb: 0` and omitted `logLevel`/`pollInterval`.
 
 `pollInterval` takes several display-only forms: a Go duration string (`"5m0s"`, Standard Mode `dd:ack`), a cron expression (Drydock's own legacy Node.js agent), and a bare integer string (`"300"`) on Drydock's REST `AgentInfo` surface. Treat those values as opaque display text. Edge Mode's `welcome` frame instead sends `pollInterval` as a JSON number (e.g. `300`). Portwing validates that value as an interval in seconds and uses it to control polling.
 
@@ -172,7 +172,7 @@ Drydock reads only `.data.id` (`AgentClient.ts:782`). Portwing also sends `name`
 
 ---
 
-## Container Object Shape
+## Container object shape
 
 Drydock's `AgentClient._doHandshake()` passes containers from `GET /api/containers`
 directly to `storeContainer.insertContainer()` / `storeContainer.updateContainer()`.
@@ -201,7 +201,7 @@ Drydock expects these fields:
 
 ---
 
-## Watcher Component Descriptor Shape
+## Watcher component descriptor shape
 
 `GET /api/watchers` returns an array. `GET /api/watchers/{type}/{name}` returns one.
 
@@ -224,9 +224,9 @@ Portwing returns:
 ```
 
 `id` and `agent` fields (present in Drydock's own `mapComponentToItem`) are not
-required by the AgentClient — it never reads them from the remote agent response.
+required by the AgentClient. It never reads them from the remote agent response.
 
-### Watcher and Update Execution Model
+### Watcher and update execution model
 
 The watcher configuration makes ownership explicit:
 
@@ -258,9 +258,9 @@ compatibility.
 
 ---
 
-## Environment Variable Mapping
+## Environment variable mapping
 
-### Drydock Controller Side (configures the connection to Portwing)
+### Drydock controller side (configures the connection to Portwing)
 
 | Drydock env var / config | Description |
 |---|---|
@@ -273,7 +273,7 @@ compatibility.
 
 Source: `app/agent/components/Agent.ts:4–11`, `AgentClient.ts:247–258`
 
-### Portwing Side (agent binary)
+### Portwing side (agent binary)
 
 | Portwing env var | Purpose | Drydock counterpart |
 |---|---|---|
@@ -302,9 +302,9 @@ Source: `app/agent/components/Agent.ts:4–11`, `AgentClient.ts:247–258`
 
 ---
 
-## Compatibility Matrix
+## Compatibility matrix
 
-> For the N-way version matrix (portwing version × Drydock version × sockguard preset × wire compat constant), see [`COMPATIBILITY.md`](../COMPATIBILITY.md) at the repo root — that file is the canonical source for "does version X of one tool work with version Y of another." The table below is feature-level detail: which individual endpoints/messages Portwing implements.
+> For the N-way version matrix (portwing version × Drydock version × sockguard preset × wire compat constant), see [`COMPATIBILITY.md`](../COMPATIBILITY.md) at the repo root. That file is the canonical source for "does version X of one tool work with version Y of another." The table below is feature-level detail: which individual endpoints/messages Portwing implements.
 
 | Feature | Status | Evidence |
 |---|---|---|
@@ -339,7 +339,7 @@ Source: `app/agent/components/Agent.ts:4–11`, `AgentClient.ts:247–258`
 
 ---
 
-## Gaps Requiring Drydock-side Changes
+## Gaps requiring Drydock-side changes
 
 None. GAP-1 below was originally identified as requiring a Drydock-side
 tolerance change; it has since been resolved Portwing-side.
@@ -384,14 +384,14 @@ which relies on `dd:watcher-snapshot` to later prune stale entries.
 
 **How it was fixed:** `SSEBroadcaster.BroadcastWatcherSnapshot` marshals the
 watcher descriptor plus the full cached inventory (`ContainerManager.GetContainers`,
-already rebuilt by the poll cycle that triggered the broadcast) — no extra
+already rebuilt by the poll cycle that triggered the broadcast), no extra
 cycle tracking was needed. The snapshot is also written to each new SSE client
 right after the `dd:ack` event so a reconnecting controller gets the
 authoritative list without waiting up to one poll interval.
 
 ---
 
-## Pre-built Docker Compose for Standard Mode
+## Pre-built Docker Compose for Standard mode
 
 ```yaml
 services:

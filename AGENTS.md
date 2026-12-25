@@ -8,12 +8,13 @@ Portwing is a security-first remote Docker agent written in Go. It exposes a tra
 
 ## Repository structure
 
-- `cmd/portwing/` — entrypoint; subcommands: serve (default), `keygen`, `hash-token`, `version`
+- `cmd/portwing/` — entrypoint; subcommands: serve (default), `keygen`, `hash-token`, `version`, `healthcheck`, `signature-lock`, plus the hidden `compose-exec` (Compose sandbox launcher) and `compose-load` (confined Compose project loader)
 - `internal/config/` — env-var configuration (no flags, no config files)
 - `internal/server/` — standard-mode HTTP server, auth middleware, rate limiting, audit log, metrics
 - `internal/auth/` — Ed25519 per-request auth: key registry (`authorized_keys` format), nonce LRU, request verification, keygen, enrollment
 - `internal/edge/` — edge-mode WebSocket client (outbound tunnel)
 - `internal/docker/` — Docker socket client (proxy, hijack, streaming)
+- `internal/sandbox/` — Landlock policy and launcher support for the Compose sandbox
 - `internal/adapter/` — adapter interface + `drydock/` and shared types; `internal/generic/` — generic REST adapter
 - `internal/mcp/` — Model Context Protocol server (JSON-RPC over HTTP)
 - `internal/protocol/` — wire types shared between standard and edge modes; `version.go` holds `AgentVersion`
@@ -27,9 +28,9 @@ Portwing is a security-first remote Docker agent written in Go. It exposes a tra
 go build ./cmd/portwing              # build
 go test -race ./...                 # all tests (race detector is mandatory)
 golangci-lint run                   # lint (config: .golangci.yml, v2 schema)
-go test -tags integration ./internal/integration/   # needs a real dockerd
+go test -tags integration ./internal/integration/   # needs a real dockerd; TestComposeSandbox is skipped unless PORTWING_SANDBOX_INTEGRATION=1
 
-# Fuzzers: local 5s and CI 60s smoke run all 34. Nightly 5m and monthly
+# Fuzzers: local 5s and CI 60s smoke run all 57. Nightly 5m and monthly
 # 6x10m exploration exclude ParseImageRef/ParseLabels; those replay nightly.
 go test -run='^$' -fuzz='^FuzzParsePHC$' -fuzztime=5s ./internal/server/
 go test -run='^$' -fuzz='^FuzzParseTrustedProxies$' -fuzztime=5s ./internal/server/
@@ -57,6 +58,8 @@ go test -run='^$' -fuzz='^FuzzSourceAllowlistAdmits$' -fuzztime=5s ./internal/co
 go test -run='^$' -fuzz='^FuzzGenericFilterLabels$' -fuzztime=5s ./internal/generic/
 go test -run='^$' -fuzz='^FuzzGenericContainerLogsQuery$' -fuzztime=5s ./internal/generic/
 go test -run='^$' -fuzz='^FuzzIsExecRoute$' -fuzztime=5s ./internal/docker/
+go test -run='^$' -fuzz='^FuzzIsLibpodRoute$' -fuzztime=5s ./internal/docker/
+go test -run='^$' -fuzz='^FuzzStripAPIVersion$' -fuzztime=5s ./internal/docker/
 go test -run='^$' -fuzz='^FuzzReadonlyAllowed$' -fuzztime=5s ./internal/server/
 go test -run='^$' -fuzz='^FuzzExecDemuxer$' -fuzztime=5s ./internal/edge/
 go test -run='^$' -fuzz='^FuzzParseHostAllowlist$' -fuzztime=5s ./internal/config/
@@ -65,6 +68,27 @@ go test -run='^$' -fuzz='^FuzzLoadReplayMarks$' -fuzztime=5s ./internal/auth/
 go test -run='^$' -fuzz='^FuzzLoadRotationState$' -fuzztime=5s ./internal/auth/
 go test -run='^$' -fuzz='^FuzzServerKeyRotation$' -fuzztime=5s ./internal/server/
 go test -run='^$' -fuzz='^FuzzEdgeKeyRotationRequest$' -fuzztime=5s ./internal/edge/
+go test -run='^$' -fuzz='^FuzzIsResourceRoute$' -fuzztime=5s ./internal/docker/
+go test -run='^$' -fuzz='^FuzzDecodeContainerLogTail$' -fuzztime=5s ./internal/mcp/
+go test -run='^$' -fuzz='^FuzzParseRoute$' -fuzztime=5s ./internal/docker/
+go test -run='^$' -fuzz='^FuzzDecodeComposeExecPolicy$' -fuzztime=5s ./internal/sandbox/
+go test -run='^$' -fuzz='^FuzzComposeLoadRequest$' -fuzztime=5s ./internal/docker/
+go test -run='^$' -fuzz='^FuzzComposeLoadResponse$' -fuzztime=5s ./internal/docker/
+go test -run='^$' -fuzz='^FuzzRecoverComposeTxn$' -fuzztime=5s ./internal/docker/
+go test -run='^$' -fuzz='^FuzzReadComposeOwner$' -fuzztime=5s ./internal/docker/
+go test -run='^$' -fuzz='^FuzzParseProcStartTime$' -fuzztime=5s ./internal/docker/
+go test -run='^$' -fuzz='^FuzzParseProcGroupState$' -fuzztime=5s ./internal/docker/
+go test -run='^$' -fuzz='^FuzzParseComposeVersion$' -fuzztime=5s ./internal/docker/
+go test -run='^$' -fuzz='^FuzzLabelProjectName$' -fuzztime=5s ./internal/docker/
+go test -run='^$' -fuzz='^FuzzProxyConnectExchange$' -fuzztime=5s ./internal/edge/
+go test -run='^$' -fuzz='^FuzzEventStreamDecode$' -fuzztime=5s ./internal/docker/
+go test -run='^$' -fuzz='^FuzzRegistryServer$' -fuzztime=5s ./internal/docker/
+go test -run='^$' -fuzz='^FuzzLoadOrCreateAgentID$' -fuzztime=5s ./internal/auth/
+go test -run='^$' -fuzz='^FuzzServeExportQuery$' -fuzztime=5s ./internal/audit/
+go test -run='^$' -fuzz='^FuzzValidateEnrollCode$' -fuzztime=5s ./internal/config/
+go test -run='^$' -fuzz='^FuzzParsePrivateKeyPEM$' -fuzztime=5s ./internal/auth/
+go test -run='^$' -fuzz='^FuzzParseProcStat$' -fuzztime=5s ./internal/docker/
+go test -run='^$' -fuzz='^FuzzFoldStackKey$' -fuzztime=5s ./internal/docker/
 
 # Live drydock-compat smoke (agent must be running):
 PORTWING_TOKEN=<token> ./scripts/drydock-compat-check.sh http://localhost:3000
@@ -72,7 +96,7 @@ PORTWING_TOKEN=<token> ./scripts/drydock-compat-check.sh http://localhost:3000
 
 ## Hard invariants — do not break these
 
-1. **Dependency policy: six direct modules, period.** `gorilla/websocket` (edge tunnel), `google/uuid`, `golang.org/x/crypto` (argon2 only), `golang.org/x/sys` (Linux Compose process groups, terminal echo for `hash-token`), `go.yaml.in/yaml/v4` (Compose project parsing), and `github.com/compose-spec/compose-go/v2` (test-only, dotenv round-trip in `internal/docker/compose_envfile_test.go`). Everything else is stdlib. Do not add a dependency without explicit maintainer approval; all crypto is stdlib (`crypto/ed25519`, `crypto/subtle`, `x/crypto/argon2`). `scripts/go-direct-deps-test.sh` pins the list and the argon2-only `x/crypto` import.
+1. **Dependency policy: seven direct modules, period.** `gorilla/websocket` (edge tunnel), `google/uuid`, `golang.org/x/crypto` (argon2 only), `golang.org/x/sys` (Linux Compose process groups, the Compose launcher in `cmd/portwing/compose_exec.go`, the sandbox in `internal/sandbox/` and `internal/docker/compose_sandbox.go`, pinning in `internal/docker/compose_pin_*.go`, the update journal in `compose_txn*.go`, terminal echo for `hash-token`), `go.yaml.in/yaml/v4` (Compose project parsing), `github.com/compose-spec/compose-go/v2` (the Compose input guard in `internal/docker/compose_guard.go` and the constants label mode takes in `compose_label.go`; also tests, including the dotenv round-trip in `internal/docker/compose_envfile_test.go`), and `golang.org/x/text` (NFC normalization and Unicode case folding for stack locks). Everything else is stdlib. Do not add a dependency without explicit maintainer approval; all crypto is stdlib (`crypto/ed25519`, `crypto/subtle`, `x/crypto/argon2`). `scripts/go-direct-deps-test.sh` pins the list and the argon2-only `x/crypto` import.
 2. **`statusRecorder` must forward `Flush`, `Hijack`, and `Unwrap`** (`internal/server/middleware.go`). SSE streaming and Docker exec/attach hijacking break silently otherwise. Regression test: `TestAuthMiddlewarePreservesStreamingInterfaces`.
 3. **Admission before verification, lockout on failure.** Standard auth admits bounded work before verifying, and failed verifications count toward the per-source lockout. A locked-out source can still authenticate with a valid signature or a cheap valid credential; a cold Argon2 derivation is refused while locked out and re-checked after admission (see `TestAuthMiddlewareLockedOutSourceValidCredentialsSucceed`, `TestAuthMiddlewareLockedOutSourceSkipsColdDerivation`, `TestAuthMiddlewareRechecksLockoutAfterPreAuthAdmission`). Enrollment checks lockout and admission before reading the body, and `rateLimitOnly` records 401s toward the lockout.
 4. **Nonce replay protection: `NonceLRU.Add` is the atomic authority.** Never gate acceptance on `Seen()` alone — that's a TOCTOU race. `Seen()` is only a cheap reject that runs after the signature verifies and before `Add`; it never decides acceptance.
@@ -93,7 +117,7 @@ PORTWING_TOKEN=<token> ./scripts/drydock-compat-check.sh http://localhost:3000
 
 ## CI map
 
-`ci-verify.yml` calls the organization Go and Node workflows by a full commit SHA; fixed commands live in `scripts/ci/`, while Portwing keeps its fuzz inventory, CodeQL category, and dependency review locally. It runs lint, test -race, the coverage floor, fuzz smoke, web builds, workflow security, and release-config checks on every applicable push/PR. `quality-fuzz-nightly.yml` (Tier 2, 5m per fuzzer, daily) and `quality-fuzz-monthly.yml` (Tier 3, 1h per fuzzer, monthly, split into 6 parallel 10-minute legs per fuzzer plus a per-fuzzer merge job — no single leg saturates CPU long enough to hit the hosted-runner shutdown signal that kills a sustained job past ~14-19m), which share one `actions/cache` key namespace for the generated `$GOCACHE/fuzz/` corpus (the committed seed corpus under `testdata/fuzz/` is never cached and stays authoritative on every run) so the monthly lane restores what the nightly saved instead of missing its own entry to the 7-day eviction — two of the thirty-four targets, `FuzzParseImageRef` and `FuzzParseLabels`, are saturated (millions of executions, zero new interesting inputs) and run seed-replay only (`go test -run`, no `-fuzz` minutes) every night via `scripts/ci/fuzz-replay.sh`, with no leg in the monthly matrix at all; `scripts/fuzz-tier-config-test.sh`'s `replay_tier_fuzzers` pins that split · `quality-fuzz-monthly-rerun.yml` (re-runs the monthly fuzz only when its runner was torn down, never on a fuzz finding) · `quality-fuzz-cflite-pr.yml`, `quality-fuzz-cflite-batch.yml` and `quality-fuzz-cflite-prune.yml` (Tier 4, ClusterFuzzLite: the same thirty-four targets rebuilt against libFuzzer and AddressSanitizer through OSS-Fuzz's base-builder-go, 300s on a PR that touches Go, an hour every Saturday, a corpus prune on Wednesday, with the corpus persisted on this repo's `clusterfuzzlite-corpus` orphan branch; build integration in `.clusterfuzzlite/`, shape gated by `scripts/cflite-config-test.sh`) · `quality-integration.yml` (real dockerd) · `quality-integration-engines.yml` (weekly, the same suite against a pinned Docker Engine matrix) · `quality-mutation-monthly.yml` (Gremlins) · `quality-bench-monthly.yml` (benchstat hot-path regression gate, monthly) · `quality-soak-weekly.yml` (RSS-growth soak, Sundays) · `quality-lane-notify.yml` (one `workflow_run` listener over every scheduled quality lane: opens or comments on a `quality-lane`-labelled tracking issue when a lane fails, closes it when the lane goes green) · `security-grype.yml` (Grype, gosec) · `security-scorecard.yml` (OpenSSF) · `security-zap-baseline.yml` (passive DAST baseline for the static sites, weekly) · `release-cut.yml` → `release.yml` (GoReleaser + cosign + provenance, plus a per-platform Grype scan of the actual published image; see RELEASING.md) · `main-is-released.yml` (daily cron watching that main's HEAD is a tagged release; deliberately not a required check). `greptile.json` pins Greptile to `skipReview: AUTOMATIC` so it never reviews on its own; `greptile.yml` summons it as an on-demand second opinion when a PR gets the `second-opinion` label, alongside CodeRabbit's automatic review.
+`ci-verify.yml` calls the organization Go and Node workflows by a full commit SHA; fixed commands live in `scripts/ci/`, while Portwing keeps its fuzz inventory, CodeQL category, and dependency review locally. It runs lint, test -race, the coverage floor, fuzz smoke, web builds, workflow security, and release-config checks on every applicable push/PR. `quality-fuzz-nightly.yml` (Tier 2, 5m per fuzzer, daily) and `quality-fuzz-monthly.yml` (Tier 3, 1h per fuzzer, monthly, split into 6 parallel 10-minute legs per fuzzer plus a per-fuzzer merge job, with the legs in two matrix jobs, chunks 1-3 and 4-6, because one matrix is capped at 256 jobs — no single leg saturates CPU long enough to hit the hosted-runner shutdown signal that kills a sustained job past ~14-19m), which share one `actions/cache` key namespace for the generated `$GOCACHE/fuzz/` corpus (the committed seed corpus under `testdata/fuzz/` is never cached and stays authoritative on every run) so the monthly lane restores what the nightly saved instead of missing its own entry to the 7-day eviction — two of the fifty-seven targets, `FuzzParseImageRef` and `FuzzParseLabels`, are saturated (millions of executions, zero new interesting inputs) and run seed-replay only (`go test -run`, no `-fuzz` minutes) every night via `scripts/ci/fuzz-replay.sh`, with no leg in the monthly matrix at all; `scripts/fuzz-tier-config-test.sh`'s `replay_tier_fuzzers` pins that split · `quality-fuzz-monthly-rerun.yml` (re-runs the monthly fuzz only when its runner was torn down, never on a fuzz finding) · `quality-fuzz-cflite-pr.yml`, `quality-fuzz-cflite-batch.yml` and `quality-fuzz-cflite-prune.yml` (Tier 4, ClusterFuzzLite: the same fifty-seven targets rebuilt against libFuzzer and AddressSanitizer through OSS-Fuzz's base-builder-go, 300s on a PR that touches Go, 480s every Saturday, a corpus prune on Wednesday, with the corpus persisted on this repo's `clusterfuzzlite-corpus` orphan branch; build integration in `.clusterfuzzlite/`, shape gated by `scripts/cflite-config-test.sh`) · `quality-integration.yml` (real dockerd, plus a `sandbox` job that proves the Compose sandbox on a Landlock kernel and a rootful Podman job) · `quality-integration-engines.yml` (weekly, the same suite against a pinned Docker Engine matrix) · `quality-mutation-monthly.yml` (Gremlins) · `quality-bench-monthly.yml` (benchstat hot-path regression gate, monthly) · `quality-soak-weekly.yml` (RSS-growth soak, Sundays) · `quality-lane-notify.yml` (one `workflow_run` listener over every scheduled quality lane: opens or comments on a `quality-lane`-labelled tracking issue when a lane fails, closes it when the lane goes green) · `security-grype.yml` (Grype, gosec) · `security-scorecard.yml` (OpenSSF) · `security-zap-baseline.yml` (passive DAST baseline for the static sites, weekly) · `release-cut.yml` → `release.yml` (GoReleaser + cosign + provenance, plus a per-platform Grype scan of the actual published image; see RELEASING.md) · `main-is-released.yml` (daily cron watching that main's HEAD is a tagged release; deliberately not a required check). `greptile.json` pins Greptile to `skipReview: AUTOMATIC` so it never reviews on its own; `greptile.yml` summons it as an on-demand second opinion when a PR gets the `second-opinion` label, alongside CodeRabbit's automatic review.
 
 ### Quality lane history
 

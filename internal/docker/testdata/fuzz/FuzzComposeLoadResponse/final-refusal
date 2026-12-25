@@ -1,0 +1,3 @@
+go test fuzz v1
+[]byte("{\"refusal\":\"refusing compose input: the stack directory is not valid\",\"final\":true}")
+bool(false)

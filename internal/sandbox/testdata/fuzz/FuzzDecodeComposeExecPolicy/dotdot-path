@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"read\":[\"/etc/../..\"],\"unix_sockets\":[\"/run//docker.sock\"]}")

@@ -1,0 +1,5 @@
+go test fuzz v1
+string("https:// ghcr.io")
+string("")
+string("{\"auths\":{\"ghcr.io\":{\"auth\":\"Z2g=\"}}}")
+string("docker.io")

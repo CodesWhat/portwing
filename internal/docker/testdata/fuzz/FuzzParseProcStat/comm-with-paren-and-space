@@ -1,0 +1,7 @@
+go test fuzz v1
+[]byte("42 (a) Z 1) (b c) R 9 55 55 0\n")
+[]byte("a) Z 1) (b c")
+uint8(3)
+int32(9)
+int(55)
+[]byte(" 0 0")

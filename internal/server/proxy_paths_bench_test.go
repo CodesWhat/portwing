@@ -122,6 +122,7 @@ func BenchmarkProxyInspectRole(b *testing.B) {
 // BenchmarkProxyStreamCopy pushes a 4 MiB streaming response (logs) through the
 // proxy's flush-per-read loop.
 func BenchmarkProxyStreamCopy(b *testing.B) {
+	silenceSlog(b)
 	chunk := bytes.Repeat([]byte("log line of typical length for a container\n"), 100)
 	const chunks = 1000
 	s, _ := newStreamRouteServer(b, func(w http.ResponseWriter, _ *http.Request) {

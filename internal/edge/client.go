@@ -22,7 +22,6 @@ import (
 	"net/url"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +36,7 @@ import (
 	"github.com/codeswhat/portwing/internal/docker"
 	applog "github.com/codeswhat/portwing/internal/log"
 	"github.com/codeswhat/portwing/internal/metrics"
+	"github.com/codeswhat/portwing/internal/ops"
 	"github.com/codeswhat/portwing/internal/pool"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
@@ -126,11 +126,8 @@ var maxPendingRequestBodies = maxStreams
 var maxStreamedRequestBodyBytes int64 = 1024 * 1024 * 1024 // 1 GB
 
 // requestBodyStreamIdleTimeout bounds how long a pending BodyStream
-// reassembly waits for the next stream frame (or stream_end) before it is
-// abandoned. Reset on every chunk received, so it only fires against a
-// controller that stalls mid-upload, not a slow-but-steady one. A var, not a
-// const, so tests can shrink it instead of running the idle-timeout path at
-// the real 30s.
+// reassembly waits for more decoded bytes or stream_end. Tests can shorten
+// the timeout to exercise expiration without waiting the full 30 seconds.
 var requestBodyStreamIdleTimeout = 30 * time.Second
 
 // reconnectWait is the timer the reconnect-retry loop waits on between
@@ -139,49 +136,10 @@ var requestBodyStreamIdleTimeout = 30 * time.Second
 // from how many reconnects fit in a wall-clock window.
 var reconnectWait = time.After
 
-type outboundQueueState struct {
-	mu     sync.Mutex
-	bytes  int64
-	closed bool
-	// wake is closed (and cleared) whenever the sendPump finishes a frame or
-	// the queue closes, so blocked bulk producers re-check capacity without
-	// polling. Created lazily by the first waiter.
-	wake chan struct{}
-	// progress counts pump releases and closes. enqueueWait compares it on a
-	// timer expiry so progress made while the producer goroutine was descheduled
-	// still counts, instead of racing the wake channel against the timer.
-	progress uint64
-}
-
 // composeExecutor runs compose requests; *docker.ComposeManager in production.
 type composeExecutor interface {
 	Execute(ctx context.Context, req docker.ComposeRequest) (*docker.ComposeResponse, error)
 }
-
-type outboundTarget struct {
-	conn  *websocket.Conn
-	ch    chan protocol.Envelope
-	state *outboundQueueState
-	// keyID is the signing key id of the session that owns this target,
-	// captured with it so audit records for a request that outlives a
-	// reconnect keep the dispatching session's key.
-	keyID string
-}
-
-func (t outboundTarget) auditKeyID() audit.Option {
-	return audit.WithKeyID(t.keyID)
-}
-
-type outboundEnqueueResult uint8
-
-const (
-	outboundEnqueued outboundEnqueueResult = iota
-	outboundQueueClosed
-	outboundByteLimitExceeded
-	outboundFrameLimitExceeded
-	outboundStalled
-	outboundCanceled
-)
 
 // dockerAPI is the subset of *docker.Client the edge Client depends on. It is
 // defined on the consumer side so the tunnel's exec sessions and the request
@@ -314,11 +272,10 @@ type Client struct {
 	inflightMu sync.Mutex
 	inflight   map[string]*inflightRequest
 
-	// containerMetricsOnce guards containerCollector, the one collector every
-	// scrape of the health server's /metrics shares so overlapping scrapes
-	// cost Docker a single stats pool.
-	containerMetricsOnce sync.Once
-	containerCollector   *metrics.ContainerCollector
+	// containerMetrics is the one collector every scrape of the health
+	// server's /metrics shares so overlapping scrapes cost Docker a single
+	// stats pool.
+	containerMetrics ops.ContainerMetrics
 
 	// welcomePollInterval is the poll interval (seconds) received from the
 	// controller's welcome frame. Zero means the controller did not supply one,
@@ -393,35 +350,6 @@ type Client struct {
 	healthListenAddr atomic.Pointer[net.Addr]
 }
 
-// pendingRequestBody accumulates the stream/stream_end frames that follow a
-// request.bodyStream=true request until it can be dispatched to
-// handleRequestTo with a fully reassembled Body.
-type pendingRequestBody struct {
-	req    protocol.RequestMessage
-	target outboundTarget
-	// buf is the reassembly buffer. Its len is the bytes received and its cap
-	// is what the aggregate budget charges, because cap is the memory actually
-	// held. It is grown only by growPendingBodyLocked, which prices the growth
-	// against the budget before it allocates.
-	buf []byte
-	// declared is the Content-Length the request announced, or 0 when it gave
-	// none. It sizes the first allocation so a declared upload is assembled in
-	// one backing array instead of being doubled up to size.
-	declared int64
-	timer    *time.Timer
-	// gen counts how many times the idle timer has been armed for this
-	// entry. time.Timer.Reset does not cancel an AfterFunc whose deadline
-	// already elapsed, so a timeout callback can still be in flight when a
-	// chunk re-arms the timer; each callback carries the gen it was armed
-	// with and no-ops when it no longer matches. Guarded by pendingBodiesMu.
-	//
-	// It separates armings of this entry and nothing more. Every entry
-	// starts at 0, so it cannot separate this entry from a later one
-	// registered under the same RequestID; that is the entry-pointer half of
-	// failPendingBody's match.
-	gen uint64
-}
-
 // NewClient creates a new edge-mode Client.
 func NewClient(cfg *config.Config, dockerClient *docker.Client, a adapter.EdgeAdapter, auditor *audit.Logger) *Client {
 	if cfg.TLSSkipVerify {
@@ -434,7 +362,7 @@ func NewClient(cfg *config.Config, dockerClient *docker.Client, a adapter.EdgeAd
 		dockerClient:    dockerClient,
 		rawDockerClient: dockerClient,
 		adapter:         a,
-		compose:         docker.NewComposeManagerWithLister(cfg.StacksDir, dockerClient.GetAPIVersion(), cfg.DockerSocket, dockerClient),
+		compose:         docker.NewComposeManagerWithLister(cfg.StacksDir, dockerClient.GetAPIVersion(), cfg.DockerSocket, dockerClient).WithVersionCheck(cfg.ComposeVersionCheck).WithSandbox(cfg.ComposeSandbox).WithSSHAgent(cfg.ComposeSSHAgent).WithTxnDir(docker.TxnStateDir(cfg.StateDir, cfg.StateDirExplicit)),
 		collector:       metrics.NewDaemonCollector(dockerClient, cfg.SkipDFCollection),
 		metrics:         registry,
 		auditor:         auditor,
@@ -1270,6 +1198,10 @@ func (c *Client) readPump(ctx context.Context) error {
 				slog.Warn("invalid request message", "error", err)
 				continue
 			}
+			if isLibpodRequestPath(req.Path) {
+				c.refuseUnsupportedRequest(req, c.currentOutboundTarget())
+				continue
+			}
 			// A request for a switched-off capability is refused before it
 			// takes a handler slot or registers a streamed body, so a
 			// refused upload reserves nothing. Its later stream frames find
@@ -1421,299 +1353,6 @@ func (c *Client) readPump(ctx context.Context) error {
 	}
 }
 
-// registerPendingBody records a request.bodyStream=true request and starts
-// its idle timeout, deferring dispatch until finishPendingBody sees the
-// matching stream_end. A duplicate RequestID (a second bodyStream=true
-// request arriving before the first finished), or a request that would push
-// the agent past maxPendingRequestBodies concurrent reassemblies, is
-// rejected with a TypeError instead of silently clobbering the in-flight
-// reassembly or growing the map without bound.
-func (c *Client) registerPendingBody(req protocol.RequestMessage, target outboundTarget) {
-	if req.RequestID == "" {
-		slog.Warn("streamed request body missing requestId, rejecting")
-		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
-			Message: "streamed request body requires requestId",
-		})
-		return
-	}
-
-	c.pendingBodiesMu.Lock()
-	if c.pendingBodies == nil {
-		c.pendingBodies = make(map[string]*pendingRequestBody)
-	}
-	if _, exists := c.pendingBodies[req.RequestID]; exists {
-		c.pendingBodiesMu.Unlock()
-		slog.Warn("duplicate requestId for streamed request body, rejecting", "request_id", c.logControllerText(req.RequestID))
-		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
-			Message:   "duplicate requestId for streamed request body",
-			RequestID: req.RequestID,
-		})
-		return
-	}
-	if len(c.pendingBodies) >= maxPendingRequestBodies {
-		c.pendingBodiesMu.Unlock()
-		slog.Warn("concurrent streamed request body limit reached, rejecting", "max", maxPendingRequestBodies, "request_id", c.logControllerText(req.RequestID))
-		c.auditRefusedRawExecStart(req.Method, req.Path, target.auditKeyID())
-		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
-			Message:   "agent busy: too many concurrent streamed request bodies",
-			RequestID: req.RequestID,
-		})
-		return
-	}
-	pb := &pendingRequestBody{req: req, target: target, declared: declaredBodySize(req.Headers)}
-	// The callback names the entry it was armed for, not just the RequestID
-	// it is filed under: the ID is freed and re-registered while a callback
-	// for it may already be running (the teardown drain then the controller's
-	// retry, or stream_end then a second request under the same ID), and the
-	// successor starts at gen 0 exactly like this one. gen 0 is this first
-	// timer's arming generation; appendPendingBody bumps it on every re-arm
-	// so a callback that already fired can tell it lost the race and must not
-	// fail a live upload.
-	pb.timer = time.AfterFunc(requestBodyStreamIdleTimeout, func() {
-		c.failPendingBody(req.RequestID, pb, 0)
-	})
-	c.pendingBodies[req.RequestID] = pb
-	c.pendingBodiesMu.Unlock()
-}
-
-// cancelPendingBody abandons an upload without ever dispatching a partial body.
-// Older agents ignore the cancellation frame and expire the upload normally.
-// It reports whether a pending upload was registered under requestID.
-func (c *Client) cancelPendingBody(requestID string) bool {
-	c.pendingBodiesMu.Lock()
-	pb := c.pendingBodies[requestID]
-	delete(c.pendingBodies, requestID)
-	c.pendingBodiesMu.Unlock()
-	if pb == nil {
-		return false
-	}
-	pb.timer.Stop()
-	return true
-}
-
-// appendPendingBody decodes and appends one stream chunk to the pending body
-// registered under requestID. It reports false when requestID has no
-// registered pending body (an adapter-owned stream, or a chunk that lost its
-// race with an already-finished/failed/timed-out one), leaving env.Data
-// untouched so the caller can fall through to adapter.HandleMessage. It
-// reports true for everything else, including a decode failure or a
-// per-request/aggregate size overflow — all of those fail the request
-// (TypeError) and clean up, but the chunk was still consumed as belonging to
-// this path.
-func (c *Client) appendPendingBody(requestID, encodedChunk string) bool {
-	c.pendingBodiesMu.Lock()
-	pb, ok := c.pendingBodies[requestID]
-	if !ok {
-		c.pendingBodiesMu.Unlock()
-		return false
-	}
-
-	decoded, err := base64.StdEncoding.DecodeString(encodedChunk)
-	if err != nil {
-		delete(c.pendingBodies, requestID)
-		timer, target := pb.timer, pb.target
-		c.pendingBodiesMu.Unlock()
-		timer.Stop()
-		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
-			Message:   "invalid base64 in streamed request body chunk",
-			RequestID: requestID,
-		})
-		return true
-	}
-
-	// Two ceilings: this body on its own, and every streamed body the agent
-	// is holding added together. The aggregate one is what bounds agent
-	// memory, since the per-request cap multiplies by however many requests
-	// are open, and it counts dispatched bodies too — those bytes are still
-	// resident for the whole Docker round trip. The aggregate is charged by
-	// backing capacity, so growth is priced and admitted before it allocates.
-	overflow := c.growPendingBodyLocked(pb, len(decoded))
-	if overflow != "" {
-		delete(c.pendingBodies, requestID)
-		timer, target := pb.timer, pb.target
-		c.pendingBodiesMu.Unlock()
-		timer.Stop()
-		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
-			Message:   overflow,
-			RequestID: requestID,
-		})
-		return true
-	}
-
-	pb.buf = append(pb.buf, decoded...)
-	// Re-arm on forward progress, so a slow-but-steady multi-chunk upload
-	// isn't held to the same deadline as a stalled one. Reset alone is not
-	// enough: it cannot recall an AfterFunc whose deadline already elapsed,
-	// so a callback queued while this chunk held the lock would still find
-	// the entry and fail an upload that was making progress. Bump gen and
-	// arm a fresh timer, which leaves any in-flight callback stale.
-	pb.gen++
-	gen := pb.gen
-	pb.timer.Stop()
-	pb.timer = time.AfterFunc(requestBodyStreamIdleTimeout, func() {
-		c.failPendingBody(requestID, pb, gen)
-	})
-	c.pendingBodiesMu.Unlock()
-	return true
-}
-
-// streamedBodyBytesLocked sums every streamed request body the agent is
-// currently holding: the reassembly buffers still filling in pendingBodies,
-// plus the reassembled bodies dispatchingBodies is holding open across their
-// Docker round trip. The caller must hold pendingBodiesMu, which is also what
-// makes the sum safe to read: every removal path deletes its entry before
-// releasing the lock, so an entry visible here is one nobody else is writing
-// to.
-//
-// Summing two maps instead of maintaining one int64 counter is deliberate,
-// and the reason survived adding the dispatch stage. pendingBodies has four
-// removal sites (stream_end, a base64 decode failure, either size cap, and
-// the idle timeout) and every one of them already deletes its entry, so no
-// bookkeeping can drift there however many more get added. Only the dispatch
-// stage needs an explicit reservation, and it has exactly one insert
-// (finishPendingBody, under this lock) and one release (the sole defer in
-// dispatchStreamedBody). Don't "simplify" this back into a counter: that puts
-// a decrement on all five paths, and delete is idempotent where a subtraction
-// is not, so a double release here is a no-op instead of silent negative
-// drift. O(len(pendingBodies) + len(dispatchingBodies)); the first is capped
-// by maxPendingRequestBodies and the second by the streamed requests in
-// flight to Docker (streamSem) plus the short-lived rejections readPump has
-// just spawned.
-func (c *Client) streamedBodyBytesLocked() int64 {
-	var total int64
-	for _, pb := range c.pendingBodies {
-		total += int64(cap(pb.buf))
-	}
-	for _, n := range c.dispatchingBodies {
-		total += n
-	}
-	return total
-}
-
-// declaredBodySize returns the Content-Length a streamed request announced in
-// its headers, or 0 when it gave none or an unusable one. It is only a sizing
-// hint: the real limits are enforced on the bytes that arrive.
-func declaredBodySize(headers map[string]string) int64 {
-	for k, v := range headers {
-		if !strings.EqualFold(k, "Content-Length") {
-			continue
-		}
-		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-		if err != nil {
-			return 0
-		}
-		// A negative length is unusable and reads as none, the same as zero.
-		return max(n, 0)
-	}
-	return 0
-}
-
-// nextBodyCap picks the backing capacity for a buffer that has to hold need
-// bytes and currently has oldCap. A declared size sets the first allocation
-// outright, so an upload that tells the truth is assembled in one array with
-// no regrowth. Otherwise small buffers double and large ones grow by a
-// quarter: append's doubling would leave up to half of a large buffer unused
-// while the budget charged for all of it.
-func nextBodyCap(oldCap, need int, declared int64) int {
-	// Plain ifs, not a switch: Go's coverage profile has no block for a case
-	// expression, so the mutation tool reads those as uncovered.
-	if oldCap == 0 && declared > 0 && declared <= maxRequestBodyStream {
-		return max(need, int(declared))
-	}
-	if oldCap < 1<<20 {
-		return max(need, 2*oldCap, 4096)
-	}
-	return max(need, oldCap+oldCap/4)
-}
-
-// growPendingBodyLocked makes room in pb.buf for extra more bytes and returns
-// the rejection message when the upload may not grow, leaving pb.buf as it
-// was. The caller must hold pendingBodiesMu.
-//
-// The budget is charged for what is allocated. Growing copies, so the old and
-// the new array are both resident until the copy finishes: the check prices
-// that peak (everything already charged, which includes the old array, plus
-// the new one) and drops to an exact fit when the preferred headroom does not
-// fit, rather than allocating past the limit. A buffer that already has room takes the bytes
-// with no allocation.
-func (c *Client) growPendingBodyLocked(pb *pendingRequestBody, extra int) string {
-	need := int64(len(pb.buf)) + int64(extra)
-	if need > maxRequestBodyStream {
-		return fmt.Sprintf("streamed request body exceeds %d byte limit", maxRequestBodyStream)
-	}
-	if need <= int64(cap(pb.buf)) {
-		return ""
-	}
-	newCap := int64(nextBodyCap(cap(pb.buf), int(need), pb.declared))
-	newCap = min(newCap, maxRequestBodyStream)
-	allowed := maxStreamedRequestBodyBytes - c.streamedBodyBytesLocked()
-	if allowed < need {
-		return fmt.Sprintf("streamed request bodies exceed the %d byte aggregate in-memory limit", maxStreamedRequestBodyBytes)
-	}
-	if newCap > allowed {
-		// The preferred headroom does not fit beside what is already held.
-		// Take exactly what the bytes need instead of the whole remainder, so
-		// one upload under pressure cannot starve the rest of the budget.
-		newCap = need
-	}
-	grown := make([]byte, len(pb.buf), newCap)
-	copy(grown, pb.buf)
-	pb.buf = grown
-	return ""
-}
-
-// finishPendingBody removes and returns the reassembled request for
-// requestID, ready for handleRequestTo, when stream_end names a registered
-// pending body. It reports false for an unregistered requestID, so the
-// caller can fall through to adapter.HandleMessage unchanged.
-//
-// The returned reservation is the dispatchingBodies key holding this body's
-// bytes against maxStreamedRequestBodyBytes for as long as the caller keeps
-// req.Body alive. Only dispatchStreamedBody may release it; a caller that
-// takes a reservation and drops it on the floor leaks that many bytes of
-// budget for the life of the process.
-func (c *Client) finishPendingBody(requestID string) (protocol.RequestMessage, outboundTarget, uint64, bool) {
-	c.pendingBodiesMu.Lock()
-	pb, ok := c.pendingBodies[requestID]
-	if !ok {
-		c.pendingBodiesMu.Unlock()
-		return protocol.RequestMessage{}, outboundTarget{}, 0, false
-	}
-	delete(c.pendingBodies, requestID)
-	// Move the reservation from the reassembly stage to the dispatch stage
-	// under the same lock as the delete above, so the aggregate sum never
-	// dips between the two and no concurrent chunk can be admitted into a
-	// gap. The charge is the buffer's capacity, the memory it really holds,
-	// and the body below is that same array rather than a copy, so the
-	// reservation stays accurate for as long as the request is in flight.
-	if c.dispatchingBodies == nil {
-		c.dispatchingBodies = make(map[uint64]int64)
-	}
-	c.nextDispatchSeq++
-	reservation := c.nextDispatchSeq
-	c.dispatchingBodies[reservation] = int64(cap(pb.buf))
-	timer := pb.timer
-	c.pendingBodiesMu.Unlock()
-	timer.Stop()
-
-	req := pb.req
-	// Hand the assembled array over instead of copying it: pb is discarded
-	// here and nothing else writes to pb.buf once it has left pendingBodies.
-	req.Body = json.RawMessage(pb.buf)
-	req.BodyStream = false
-	return req, pb.target, reservation, true
-}
-
-// releaseDispatchingBody drops the reservation finishPendingBody made for one
-// dispatched body, once the bytes are no longer held. Deleting a map key is
-// idempotent, so a double release is a no-op rather than the negative drift a
-// counter decrement would leave behind.
-func (c *Client) releaseDispatchingBody(reservation uint64) {
-	c.pendingBodiesMu.Lock()
-	delete(c.dispatchingBodies, reservation)
-	c.pendingBodiesMu.Unlock()
-}
-
 // dispatchStreamedBody runs the whole post-reassembly path for one streamed
 // request body and owns the maxStreamedRequestBodyBytes reservation
 // finishPendingBody handed over. The release is a single defer on this
@@ -1762,51 +1401,6 @@ func (c *Client) dispatchRegisteredBody(ctx context.Context, tr *trackedRequest,
 	}
 }
 
-// failPendingBody is the idle-timeout callback for a pending body: it
-// removes the entry and reports the timeout to the controller as a
-// TypeError, but only when the entry filed under requestID is still the one
-// this callback was armed for (want), at the generation it was armed with
-// (gen).
-//
-// Both halves of that match are needed, and they cover different races.
-//
-// The entry pointer is what stops a fired callback from killing a successor.
-// time.Timer.Stop does not wait for a callback that has already started, so
-// one can be parked on this mutex while its entry is removed and the same
-// RequestID is registered again: failAllPendingBodies then the controller's
-// retry on the new connection is the reachable case, and finishPendingBody or
-// appendPendingBody's cleanup paths followed by a re-use of the ID is the
-// same shape within one connection. The successor is a fresh entry at gen 0,
-// so requestID and gen alone match it and this callback would delete a live
-// upload and time it out on the wire. Comparing the entry instead cannot
-// match a successor: a successor is always a different allocation, and the
-// closure holds want alive, so its address is not recycled underneath the
-// comparison.
-//
-// The generation covers what identity cannot: the same entry re-arming its
-// timer on every chunk. Reset cannot recall an AfterFunc whose deadline
-// already elapsed, so a callback queued before the chunk landed still points
-// at the live entry and must drop its firing.
-//
-// (The size-cap and decode-failure paths clean up inline in
-// appendPendingBody.)
-func (c *Client) failPendingBody(requestID string, want *pendingRequestBody, gen uint64) {
-	c.pendingBodiesMu.Lock()
-	pb, ok := c.pendingBodies[requestID]
-	if !ok || pb != want || pb.gen != gen {
-		c.pendingBodiesMu.Unlock()
-		return
-	}
-	delete(c.pendingBodies, requestID)
-	timer, target := pb.timer, pb.target
-	c.pendingBodiesMu.Unlock()
-	timer.Stop()
-	_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
-		Message:   fmt.Sprintf("streamed request body timed out after %s waiting for stream_end", requestBodyStreamIdleTimeout),
-		RequestID: requestID,
-	})
-}
-
 // composeRequestPrefix is the path standard mode's handleCompose (see
 // internal/server/http.go) serves on, and the one edge mode must detect and
 // route to c.compose instead of forwarding to dockerd — dockerd has no such
@@ -1819,7 +1413,21 @@ func (c *Client) handleRequest(ctx context.Context, req protocol.RequestMessage)
 	c.handleRequestTo(ctx, req, c.currentOutboundTarget())
 }
 
+// handleRequestTo records the Docker API outcome before enqueueing the reply.
+// Raw exec admission is a separate event.
 func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessage, target outboundTarget) {
+	recordAPI := func(outcome string, status int, durationMs float64, reason string) {
+		opts := []audit.Option{target.auditKeyID()}
+		if reason != "" {
+			opts = append(opts, audit.WithReason(reason))
+		}
+		c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), outcome, status, durationMs, opts...)
+	}
+
+	if isLibpodRequestPath(req.Path) {
+		c.refuseUnsupportedRequest(req, target)
+		return
+	}
 	if c.handleKeyRotationRequest(ctx, req, target) {
 		return
 	}
@@ -1836,7 +1444,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 	// A path with no leading slash would be glued to the API version prefix
 	// and routed by the daemon differently than it was classified here.
 	if err := docker.ValidateAPIPath(req.Path); err != nil {
-		c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeError, 0, 0, target.auditKeyID())
+		recordAPI(audit.OutcomeError, 0, 0, "")
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   err.Error(),
 			RequestID: req.RequestID,
@@ -1890,10 +1498,10 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 
 	if err != nil {
 		if reason, ok := cancelledByController(ctx); ok {
-			c.auditCancelledAPI(req, 0, msEdge(start), target, reason)
+			recordAPI(audit.OutcomeCancelled, 0, msEdge(start), reason)
 			return
 		}
-		c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeError, 0, msEdge(start), target.auditKeyID())
+		recordAPI(audit.OutcomeError, 0, msEdge(start), "")
 		// Best-effort error reply; connection loss will surface on the read pump.
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, dockerErrorMessage(req.RequestID, err))
 		return
@@ -1935,7 +1543,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 			// terminal stream_end is sent by serveRegistered after release.
 			if reason, ok := cancelledByController(ctx); ok {
 				pool.PutStreamBuffer(buf)
-				c.auditCancelledAPI(req, resp.StatusCode, msEdge(start), target, reason)
+				recordAPI(audit.OutcomeCancelled, resp.StatusCode, msEdge(start), reason)
 				return
 			}
 			n, readErr := resp.Body.Read(buf)
@@ -1943,14 +1551,14 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 				if sendErr := c.sendStreamChunkTo(ctx, target, req.RequestID, "", buf[:n]); sendErr != nil {
 					pool.PutStreamBuffer(buf)
 					if reason, ok := cancelledByController(ctx); ok {
-						c.auditCancelledAPI(req, resp.StatusCode, msEdge(start), target, reason)
+						recordAPI(audit.OutcomeCancelled, resp.StatusCode, msEdge(start), reason)
 						return
 					}
 					slog.Warn("abandoning docker response stream: send failed",
 						"requestId", requestLogID(ctx, req.RequestID),
 						"path", applog.Sanitize(auditPath(req.Path)),
 						"error", applog.Sanitize(sendErr.Error()))
-					c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeError, resp.StatusCode, msEdge(start), target.auditKeyID())
+					recordAPI(audit.OutcomeError, resp.StatusCode, msEdge(start), "")
 					return
 				}
 			}
@@ -1958,7 +1566,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 				if !errors.Is(readErr, io.EOF) {
 					if reason, ok := cancelledByController(ctx); ok {
 						pool.PutStreamBuffer(buf)
-						c.auditCancelledAPI(req, resp.StatusCode, msEdge(start), target, reason)
+						recordAPI(audit.OutcomeCancelled, resp.StatusCode, msEdge(start), reason)
 						return
 					}
 					streamErr = readErr
@@ -1986,7 +1594,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 				"error", applog.Sanitize(streamErr.Error()))
 		}
 
-		c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), outcome, resp.StatusCode, msEdge(start), target.auditKeyID())
+		recordAPI(outcome, resp.StatusCode, msEdge(start), "")
 		_ = c.sendTypedMessageTo(target, protocol.TypeStreamEnd, protocol.StreamEndMessage{
 			RequestID: req.RequestID,
 			Reason:    reason,
@@ -1998,10 +1606,10 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody+1))
 		if err != nil {
 			if reason, ok := cancelledByController(ctx); ok {
-				c.auditCancelledAPI(req, resp.StatusCode, msEdge(start), target, reason)
+				recordAPI(audit.OutcomeCancelled, resp.StatusCode, msEdge(start), reason)
 				return
 			}
-			c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeError, resp.StatusCode, msEdge(start), target.auditKeyID())
+			recordAPI(audit.OutcomeError, resp.StatusCode, msEdge(start), "")
 			msg := dockerErrorMessage(req.RequestID, err)
 			if msg.Code == "" {
 				msg.Message = fmt.Sprintf("reading Docker response: %v", err)
@@ -2010,7 +1618,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 			return
 		}
 		if int64(len(body)) > maxResponseBody {
-			c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeError, resp.StatusCode, msEdge(start), target.auditKeyID())
+			recordAPI(audit.OutcomeError, resp.StatusCode, msEdge(start), "")
 			_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 				Message:   fmt.Sprintf("response exceeds %d bytes; use a streaming request", int64(maxResponseBody)),
 				Code:      protocol.ErrorCodeResponseTooLarge,
@@ -2018,7 +1626,7 @@ func (c *Client) handleRequestTo(ctx context.Context, req protocol.RequestMessag
 			})
 			return
 		}
-		c.auditor.APIRequest(c.redactedControllerURL(), req.Method, auditPath(req.Path), audit.OutcomeAllowed, resp.StatusCode, msEdge(start), target.auditKeyID())
+		recordAPI(audit.OutcomeAllowed, resp.StatusCode, msEdge(start), "")
 
 		respMsg := protocol.ResponseMessage{
 			RequestID:   req.RequestID,
@@ -2089,11 +1697,23 @@ func (c *Client) handleComposeRequest(ctx context.Context, req protocol.RequestM
 	c.handleComposeRequestTo(ctx, req, c.currentOutboundTarget())
 }
 
+// handleComposeRequestTo records the Compose outcome before enqueueing the reply.
 func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.RequestMessage, target outboundTarget) {
+	recordCompose := func(outcome, operation, stack, stackDir, reason string) {
+		opts := []audit.Option{target.auditKeyID()}
+		if reason != "" {
+			opts = append(opts, audit.WithReason(reason))
+		}
+		if stackDir != "" {
+			opts = append(opts, audit.WithStackDir(stackDir))
+		}
+		c.auditor.ComposeOp(c.redactedControllerURL(), operation, stack, outcome, opts...)
+	}
+
 	var composeReq docker.ComposeRequest
 	if err := json.Unmarshal(req.Body, &composeReq); err != nil {
 		// No operation or stack to name: the body could not be decoded.
-		c.auditor.ComposeOp(c.redactedControllerURL(), "", "", audit.OutcomeError, target.auditKeyID())
+		recordCompose(audit.OutcomeError, "", "", "", "")
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   fmt.Sprintf("invalid compose request: %v", err),
 			RequestID: req.RequestID,
@@ -2109,11 +1729,15 @@ func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.Reques
 	// counts as cancelled.
 	if reason, ok := controllerCancelReason(ctx); ok && (err != nil || resp == nil || resp.Cancelled || !resp.Success) {
 		cancelledByController(ctx)
-		c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, audit.OutcomeCancelled, target.auditKeyID(), audit.WithReason(reason), audit.WithStackDir(composeReq.EffectiveStackDir()))
+		// A run by project label is recorded as one, as standard mode does.
+		if resp != nil && resp.LabelMode {
+			reason = audit.ReasonLabelMode
+		}
+		recordCompose(audit.OutcomeCancelled, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), reason)
 		return
 	}
 	if err != nil {
-		c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, audit.OutcomeError, target.auditKeyID(), audit.WithStackDir(composeReq.EffectiveStackDir()))
+		recordCompose(audit.OutcomeError, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), "")
 		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message:   err.Error(),
 			RequestID: req.RequestID,
@@ -2127,7 +1751,12 @@ func (c *Client) handleComposeRequestTo(ctx context.Context, req protocol.Reques
 	} else if !resp.Success {
 		outcome = audit.OutcomeError
 	}
-	c.auditor.ComposeOp(c.redactedControllerURL(), composeReq.Operation, composeReq.StackName, outcome, target.auditKeyID(), audit.WithStackDir(composeReq.EffectiveStackDir()))
+	// Record label mode the same way as standard mode's handleCompose.
+	reason := ""
+	if resp.LabelMode {
+		reason = audit.ReasonLabelMode
+	}
+	recordCompose(outcome, composeReq.Operation, composeReq.StackName, composeReq.EffectiveStackDir(), reason)
 
 	// ComposeResponse is a plain struct of strings and bools, so Marshal
 	// cannot fail.
@@ -2446,12 +2075,6 @@ func (c *Client) sendBulkMessageTo(ctx context.Context, target outboundTarget, e
 	}
 }
 
-func (s *outboundQueueState) isClosed() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.closed
-}
-
 // sendLossyTypedMessageTo enqueues a best-effort message on target without
 // blocking. A queue at or above the bulk high-water marks (the control-frame
 // reserve), byte-limited or closed drops the message; it never
@@ -2484,171 +2107,6 @@ func (c *Client) sendLossyTypedMessageTo(target outboundTarget, msgType string, 
 	}
 	slog.Debug("dropping best-effort message", "type", msgType, "reason", reason)
 	return adapter.ErrMessageDropped
-}
-
-func (s *outboundQueueState) enqueue(ch chan protocol.Envelope, env protocol.Envelope) outboundEnqueueResult {
-	size := outboundEnvelopeBytes(env)
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return outboundQueueClosed
-	}
-	if size > maxOutboundQueuedBytes-s.bytes {
-		return outboundByteLimitExceeded
-	}
-
-	s.bytes += size
-	select {
-	case ch <- env:
-		return outboundEnqueued
-	default:
-		s.bytes -= size
-		return outboundFrameLimitExceeded
-	}
-}
-
-// enqueueBelowBulkMark is the non-blocking enqueue for lossy messages. It only
-// queues env while both the frame and byte bulk high-water marks leave room, so
-// best-effort traffic never consumes the headroom reserved for control frames.
-// The check and the send happen under one lock hold.
-func (s *outboundQueueState) enqueueBelowBulkMark(ch chan protocol.Envelope, env protocol.Envelope) outboundEnqueueResult {
-	size := outboundEnvelopeBytes(env)
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return outboundQueueClosed
-	}
-	if size > bulkQueuedBytesLimit-s.bytes {
-		return outboundByteLimitExceeded
-	}
-	if len(ch) >= bulkFrameLimit(ch) {
-		return outboundFrameLimitExceeded
-	}
-
-	s.bytes += size
-	select {
-	case ch <- env:
-		return outboundEnqueued
-	default:
-		s.bytes -= size
-		return outboundFrameLimitExceeded
-	}
-}
-
-// bulkFrameLimit is the queue depth at which bulk producers block: 75% of the
-// channel capacity (192 of 256). The remaining frames are headroom that only
-// control frames use, so pings, pongs, responses and stream_end are never
-// starved behind a saturated bulk stream.
-func bulkFrameLimit(ch chan protocol.Envelope) int {
-	return cap(ch) - cap(ch)/4
-}
-
-// enqueueWait is enqueue for bulk frames. It queues env once both the frame
-// and byte high-water marks leave room, and otherwise waits for the sendPump to
-// release a frame. It returns outboundCanceled when ctx ends, outboundStalled
-// when stall passes without any release (a consumer making progress keeps
-// restarting the window), and outboundByteLimitExceeded for a frame that can
-// never fit under the bulk byte limit.
-func (s *outboundQueueState) enqueueWait(ctx context.Context, ch chan protocol.Envelope, env protocol.Envelope, stall time.Duration) outboundEnqueueResult {
-	size := outboundEnvelopeBytes(env)
-	if size > bulkQueuedBytesLimit {
-		return outboundByteLimitExceeded
-	}
-	frameLimit := bulkFrameLimit(ch)
-
-	timer := time.NewTimer(stall)
-	defer timer.Stop()
-	s.mu.Lock()
-	seen := s.progress
-	s.mu.Unlock()
-	for {
-		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			return outboundQueueClosed
-		}
-		if len(ch) < frameLimit && size <= bulkQueuedBytesLimit-s.bytes {
-			s.bytes += size
-			select {
-			case ch <- env:
-				s.mu.Unlock()
-				return outboundEnqueued
-			default:
-				s.bytes -= size
-			}
-		}
-		if s.wake == nil {
-			s.wake = make(chan struct{})
-		}
-		wake := s.wake
-		s.mu.Unlock()
-
-		select {
-		case <-wake:
-			// The pump made progress; restart the stall window.
-			// Reset discards a fire nobody received (timer channels are
-			// synchronous since Go 1.23), so no drain is needed first.
-			timer.Reset(stall)
-			s.mu.Lock()
-			seen = s.progress
-			s.mu.Unlock()
-		case <-ctx.Done():
-			return outboundCanceled
-		case <-timer.C:
-			// wake and the timer can both be ready when this goroutine was
-			// descheduled, and select picks one at random. Only evict when the
-			// pump really made no progress since the window started.
-			s.mu.Lock()
-			moved := s.progress != seen
-			seen = s.progress
-			s.mu.Unlock()
-			if !moved {
-				return outboundStalled
-			}
-			timer.Reset(stall)
-		}
-	}
-}
-
-// signalLocked wakes every bulk producer waiting in enqueueWait. s.mu must be
-// held.
-func (s *outboundQueueState) signalLocked() {
-	s.progress++
-	if s.wake != nil {
-		close(s.wake)
-		s.wake = nil
-	}
-}
-
-func (s *outboundQueueState) release(env protocol.Envelope) {
-	s.mu.Lock()
-	// Tests and the handshake may inject unreserved envelopes directly, which
-	// would take the count below zero. The production queue path always
-	// reserves through enqueue.
-	s.bytes = max(s.bytes-outboundEnvelopeBytes(env), 0)
-	s.signalLocked()
-	s.mu.Unlock()
-}
-
-func (s *outboundQueueState) closeAndDiscard(ch chan protocol.Envelope) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closed = true
-	s.signalLocked()
-	for {
-		select {
-		case env := <-ch:
-			s.bytes = max(s.bytes-outboundEnvelopeBytes(env), 0)
-		default:
-			return
-		}
-	}
-}
-
-func outboundEnvelopeBytes(env protocol.Envelope) int64 {
-	return int64(len(env.Type) + len(env.Data))
 }
 
 // sendPump is the sole writer to the WebSocket once a connection is up.
@@ -2741,53 +2199,6 @@ func (c *Client) closeAllExecSessions() {
 	})
 }
 
-// failAllPendingBodies drops every streamed request body still reassembling
-// and releases its RequestID. It is closeAllExecSessions' sibling on the same
-// teardown path: both own per-connection state that the next connection must
-// not inherit.
-//
-// Without it a dropped tunnel leaves the entries registered with their idle
-// timers running, so the controller's retry of the same RequestID after
-// reconnect is answered with a duplicate-requestId rejection until
-// requestBodyStreamIdleTimeout expires — up to 30 seconds of a request that
-// can never succeed, on a connection that is otherwise healthy.
-//
-// Nothing goes on the wire. sendPump has already returned by the time teardown
-// runs, so its queue reports closed and every send would take the eviction
-// branch instead: a spurious "evicting controller connection" warning and a
-// second Close on the conn that connect is about to close anyway, per pending
-// body. closeAllExecSessions is silent for the same reason.
-//
-// Swapping the map out under the lock before touching any timer is what makes
-// this safe against a timeout callback racing it: failPendingBody looks the
-// entry up under the same lock, finds nothing, and returns without sending.
-// Stopping an already-fired timer is a no-op, so the two cannot double-fail
-// one request.
-//
-// The swap is not enough on its own once the controller reconnects, because
-// by then the table is not empty: the retry has registered a fresh entry
-// under the same RequestID, at the same gen 0 the drained one was armed at.
-// What keeps a callback parked since the old connection from deleting it is
-// that failPendingBody matches on the entry it was armed for, not on the
-// RequestID.
-func (c *Client) failAllPendingBodies() {
-	c.pendingBodiesMu.Lock()
-	dropped := c.pendingBodies
-	c.pendingBodies = nil
-	c.pendingBodiesMu.Unlock()
-
-	if len(dropped) == 0 {
-		return
-	}
-	for requestID, pb := range dropped {
-		pb.timer.Stop()
-		slog.Debug("dropping streamed request body: controller connection lost",
-			"request_id", c.logControllerText(requestID))
-	}
-	slog.Warn("controller connection lost with streamed request bodies in flight",
-		"count", len(dropped))
-}
-
 // msEdge returns elapsed milliseconds since start as a float64.
 func msEdge(start time.Time) float64 {
 	return float64(time.Since(start).Nanoseconds()) / 1e6
@@ -2820,17 +2231,15 @@ func closeWebSocket(conn *websocket.Conn, context string) {
 	}
 }
 
-// containerMetrics returns the collector every /metrics scrape shares, built
+// containerCollector returns the collector every /metrics scrape shares, built
 // on first use because tests inject their Docker client after NewClient. It
 // stays nil for a client that cannot serve container stats, which leaves those
 // series out exactly as the failed type assertion did before.
-func (c *Client) containerMetrics() *metrics.ContainerCollector {
-	c.containerMetricsOnce.Do(func() {
-		if dockerMetrics, ok := c.dockerClient.(metrics.DockerMetricsClient); ok {
-			c.containerCollector = metrics.NewContainerCollector(dockerMetrics)
-		}
+func (c *Client) containerCollector() *metrics.ContainerCollector {
+	return c.containerMetrics.Get(func() metrics.DockerMetricsClient {
+		dockerMetrics, _ := c.dockerClient.(metrics.DockerMetricsClient)
+		return dockerMetrics
 	})
-	return c.containerCollector
 }
 
 // startHealthServer starts the local liveness, readiness, and operational
@@ -2896,7 +2305,7 @@ func (c *Client) startHealthServer() {
 		if hostCol, ok := c.collector.(*metrics.Collector); ok {
 			metrics.WriteHostPrometheus(&b, hostCol)
 		}
-		metrics.WriteContainerPrometheus(r.Context(), &b, c.containerMetrics(), metrics.EscapeLabelValue)
+		metrics.WriteContainerPrometheus(r.Context(), &b, c.containerCollector(), metrics.EscapeLabelValue)
 		c.metrics.WritePrometheus(&b, metrics.EscapeLabelValue)
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		_, _ = io.WriteString(w, b.String())
@@ -3028,18 +2437,9 @@ func (d *deadlineResponseWriter) Unwrap() http.ResponseWriter { return d.Respons
 // No Auditor is set: nothing else writes the audit ring from this listener, and
 // a page can fire rejected GETs fast enough to evict real records from it. The
 // rejection is still counted in the request metrics and logged, sampled.
-func (c *Client) originGuard() audit.OriginGuard {
-	allow, err := config.ParseOriginAllowlist(c.cfg.AllowedOrigins)
-	if err != nil {
-		slog.Error("invalid ALLOWED_ORIGINS, allowing no origins", "error", err)
-		allow = &config.OriginAllowlist{}
-	}
-	hosts, err := config.ParseHostAllowlist(c.cfg.AllowedHosts)
-	if err != nil {
-		slog.Error("invalid ALLOWED_HOSTS, allowing only built-in hosts", "error", err)
-		hosts = &config.HostAllowlist{}
-	}
-	guard := audit.OriginGuard{Allow: allow, CheckHost: true, Hosts: hosts}
+func (c *Client) originGuard() ops.OriginGuard {
+	allowlists := ops.ParseListenerAllowlists(c.cfg)
+	guard := ops.OriginGuard{Allow: allowlists.Origins, CheckHost: true, Hosts: allowlists.Hosts}
 	// A nil *Registry stored in the interface would not compare equal to nil.
 	if c.metrics != nil {
 		guard.Requests = c.metrics

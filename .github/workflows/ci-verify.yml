@@ -78,7 +78,7 @@ jobs:
       # without -deps, so on a cold runner it needs the module proxy and the
       # checksum database as well as the toolchain-download hosts.
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           disable-sudo: true
@@ -301,7 +301,7 @@ jobs:
       # this copy to that file. Other pushes fuzz nothing. None of these is a
       # required context.
       fuzzers-json: >-
-        ${{ (needs.changes.result == 'success' && needs.changes.outputs.fuzzers_json) || ((github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '[{"name":"FuzzParsePHC","pkg":"./internal/server/"},{"name":"FuzzParseTrustedProxies","pkg":"./internal/server/"},{"name":"FuzzParseImageRef","pkg":"./internal/adapter/"},{"name":"FuzzParseLabels","pkg":"./internal/adapter/drydock/"},{"name":"FuzzMCPHandler","pkg":"./internal/mcp/"},{"name":"FuzzEnvelope","pkg":"./internal/protocol/"},{"name":"FuzzVerifyRequest","pkg":"./internal/auth/"},{"name":"FuzzDecodeContainerLogStream","pkg":"./internal/docker/"},{"name":"FuzzComposeRequestValidate","pkg":"./internal/docker/"},{"name":"FuzzParseKeyLine","pkg":"./internal/auth/"},{"name":"FuzzEdgeRequestPath","pkg":"./internal/edge/"},{"name":"FuzzEdgeInboundFrames","pkg":"./internal/edge/"},{"name":"FuzzPrecheckSignatureHeaders","pkg":"./internal/auth/"},{"name":"FuzzDrydockPayloads","pkg":"./internal/adapter/drydock/"},{"name":"FuzzComposeStackInputs","pkg":"./internal/docker/"},{"name":"FuzzParseTimeoutHeader","pkg":"./internal/docker/"},{"name":"FuzzParseForwardedHop","pkg":"./internal/server/"},{"name":"FuzzParseCursor","pkg":"./internal/audit/"},{"name":"FuzzParseAllowlists","pkg":"./internal/config/"},{"name":"FuzzParseOperatorConfig","pkg":"./internal/docker/"},{"name":"FuzzEnrollerServeHTTP","pkg":"./internal/auth/"},{"name":"FuzzParseSourceAllowlist","pkg":"./internal/config/"},{"name":"FuzzSourceAllowlistAdmits","pkg":"./internal/config/"},{"name":"FuzzGenericFilterLabels","pkg":"./internal/generic/"},{"name":"FuzzGenericContainerLogsQuery","pkg":"./internal/generic/"},{"name":"FuzzIsExecRoute","pkg":"./internal/docker/"},{"name":"FuzzReadonlyAllowed","pkg":"./internal/server/"},{"name":"FuzzExecDemuxer","pkg":"./internal/edge/"},{"name":"FuzzParseHostAllowlist","pkg":"./internal/config/"},{"name":"FuzzParseOriginAllowlist","pkg":"./internal/config/"},{"name":"FuzzLoadReplayMarks","pkg":"./internal/auth/"},{"name":"FuzzLoadRotationState","pkg":"./internal/auth/"},{"name":"FuzzServerKeyRotation","pkg":"./internal/server/"},{"name":"FuzzEdgeKeyRotationRequest","pkg":"./internal/edge/"}]' || '[]') }}
+        ${{ (needs.changes.result == 'success' && needs.changes.outputs.fuzzers_json) || ((github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '[{"name":"FuzzParsePHC","pkg":"./internal/server/"},{"name":"FuzzParseTrustedProxies","pkg":"./internal/server/"},{"name":"FuzzParseImageRef","pkg":"./internal/adapter/"},{"name":"FuzzParseLabels","pkg":"./internal/adapter/drydock/"},{"name":"FuzzMCPHandler","pkg":"./internal/mcp/"},{"name":"FuzzEnvelope","pkg":"./internal/protocol/"},{"name":"FuzzVerifyRequest","pkg":"./internal/auth/"},{"name":"FuzzDecodeContainerLogStream","pkg":"./internal/docker/"},{"name":"FuzzComposeRequestValidate","pkg":"./internal/docker/"},{"name":"FuzzParseKeyLine","pkg":"./internal/auth/"},{"name":"FuzzEdgeRequestPath","pkg":"./internal/edge/"},{"name":"FuzzEdgeInboundFrames","pkg":"./internal/edge/"},{"name":"FuzzPrecheckSignatureHeaders","pkg":"./internal/auth/"},{"name":"FuzzDrydockPayloads","pkg":"./internal/adapter/drydock/"},{"name":"FuzzComposeStackInputs","pkg":"./internal/docker/"},{"name":"FuzzParseTimeoutHeader","pkg":"./internal/docker/"},{"name":"FuzzParseForwardedHop","pkg":"./internal/server/"},{"name":"FuzzParseCursor","pkg":"./internal/audit/"},{"name":"FuzzParseAllowlists","pkg":"./internal/config/"},{"name":"FuzzParseOperatorConfig","pkg":"./internal/docker/"},{"name":"FuzzEnrollerServeHTTP","pkg":"./internal/auth/"},{"name":"FuzzParseSourceAllowlist","pkg":"./internal/config/"},{"name":"FuzzSourceAllowlistAdmits","pkg":"./internal/config/"},{"name":"FuzzGenericFilterLabels","pkg":"./internal/generic/"},{"name":"FuzzGenericContainerLogsQuery","pkg":"./internal/generic/"},{"name":"FuzzIsExecRoute","pkg":"./internal/docker/"},{"name":"FuzzIsLibpodRoute","pkg":"./internal/docker/"},{"name":"FuzzStripAPIVersion","pkg":"./internal/docker/"},{"name":"FuzzReadonlyAllowed","pkg":"./internal/server/"},{"name":"FuzzExecDemuxer","pkg":"./internal/edge/"},{"name":"FuzzParseHostAllowlist","pkg":"./internal/config/"},{"name":"FuzzParseOriginAllowlist","pkg":"./internal/config/"},{"name":"FuzzLoadReplayMarks","pkg":"./internal/auth/"},{"name":"FuzzLoadRotationState","pkg":"./internal/auth/"},{"name":"FuzzServerKeyRotation","pkg":"./internal/server/"},{"name":"FuzzEdgeKeyRotationRequest","pkg":"./internal/edge/"},{"name":"FuzzIsResourceRoute","pkg":"./internal/docker/"},{"name":"FuzzParseRoute","pkg":"./internal/docker/"},{"name":"FuzzDecodeComposeExecPolicy","pkg":"./internal/sandbox/"},{"name":"FuzzComposeLoadRequest","pkg":"./internal/docker/"},{"name":"FuzzComposeLoadResponse","pkg":"./internal/docker/"},{"name":"FuzzRecoverComposeTxn","pkg":"./internal/docker/"},{"name":"FuzzReadComposeOwner","pkg":"./internal/docker/"},{"name":"FuzzParseProcStartTime","pkg":"./internal/docker/"},{"name":"FuzzParseComposeVersion","pkg":"./internal/docker/"},{"name":"FuzzLabelProjectName","pkg":"./internal/docker/"},{"name":"FuzzParseProcGroupState","pkg":"./internal/docker/"},{"name":"FuzzDecodeContainerLogTail","pkg":"./internal/mcp/"},{"name":"FuzzProxyConnectExchange","pkg":"./internal/edge/"},{"name":"FuzzEventStreamDecode","pkg":"./internal/docker/"},{"name":"FuzzRegistryServer","pkg":"./internal/docker/"},{"name":"FuzzLoadOrCreateAgentID","pkg":"./internal/auth/"},{"name":"FuzzServeExportQuery","pkg":"./internal/audit/"},{"name":"FuzzValidateEnrollCode","pkg":"./internal/config/"},{"name":"FuzzParsePrivateKeyPEM","pkg":"./internal/auth/"},{"name":"FuzzParseProcStat","pkg":"./internal/docker/"},{"name":"FuzzFoldStackKey","pkg":"./internal/docker/"}]' || '[]') }}
       run-govulncheck: true
       run-qlty: ${{ github.event_name != 'schedule' }}
       run-goreleaser: ${{ github.event_name != 'schedule' }}
@@ -409,7 +409,7 @@ jobs:
       go-version-file: go.mod
       go-cache-dependency-path: go.sum
       fuzzers-json: >-
-        ${{ (needs.changes.result == 'success' && needs.changes.outputs.fuzzers_json) || ((github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '[{"name":"FuzzParsePHC","pkg":"./internal/server/"},{"name":"FuzzParseTrustedProxies","pkg":"./internal/server/"},{"name":"FuzzParseImageRef","pkg":"./internal/adapter/"},{"name":"FuzzParseLabels","pkg":"./internal/adapter/drydock/"},{"name":"FuzzMCPHandler","pkg":"./internal/mcp/"},{"name":"FuzzEnvelope","pkg":"./internal/protocol/"},{"name":"FuzzVerifyRequest","pkg":"./internal/auth/"},{"name":"FuzzDecodeContainerLogStream","pkg":"./internal/docker/"},{"name":"FuzzComposeRequestValidate","pkg":"./internal/docker/"},{"name":"FuzzParseKeyLine","pkg":"./internal/auth/"},{"name":"FuzzEdgeRequestPath","pkg":"./internal/edge/"},{"name":"FuzzEdgeInboundFrames","pkg":"./internal/edge/"},{"name":"FuzzPrecheckSignatureHeaders","pkg":"./internal/auth/"},{"name":"FuzzDrydockPayloads","pkg":"./internal/adapter/drydock/"},{"name":"FuzzComposeStackInputs","pkg":"./internal/docker/"},{"name":"FuzzParseTimeoutHeader","pkg":"./internal/docker/"},{"name":"FuzzParseForwardedHop","pkg":"./internal/server/"},{"name":"FuzzParseCursor","pkg":"./internal/audit/"},{"name":"FuzzParseAllowlists","pkg":"./internal/config/"},{"name":"FuzzParseOperatorConfig","pkg":"./internal/docker/"},{"name":"FuzzEnrollerServeHTTP","pkg":"./internal/auth/"},{"name":"FuzzParseSourceAllowlist","pkg":"./internal/config/"},{"name":"FuzzSourceAllowlistAdmits","pkg":"./internal/config/"},{"name":"FuzzGenericFilterLabels","pkg":"./internal/generic/"},{"name":"FuzzGenericContainerLogsQuery","pkg":"./internal/generic/"},{"name":"FuzzIsExecRoute","pkg":"./internal/docker/"},{"name":"FuzzReadonlyAllowed","pkg":"./internal/server/"},{"name":"FuzzExecDemuxer","pkg":"./internal/edge/"},{"name":"FuzzParseHostAllowlist","pkg":"./internal/config/"},{"name":"FuzzParseOriginAllowlist","pkg":"./internal/config/"},{"name":"FuzzLoadReplayMarks","pkg":"./internal/auth/"},{"name":"FuzzLoadRotationState","pkg":"./internal/auth/"},{"name":"FuzzServerKeyRotation","pkg":"./internal/server/"},{"name":"FuzzEdgeKeyRotationRequest","pkg":"./internal/edge/"}]' || '[]') }}
+        ${{ (needs.changes.result == 'success' && needs.changes.outputs.fuzzers_json) || ((github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '[{"name":"FuzzParsePHC","pkg":"./internal/server/"},{"name":"FuzzParseTrustedProxies","pkg":"./internal/server/"},{"name":"FuzzParseImageRef","pkg":"./internal/adapter/"},{"name":"FuzzParseLabels","pkg":"./internal/adapter/drydock/"},{"name":"FuzzMCPHandler","pkg":"./internal/mcp/"},{"name":"FuzzEnvelope","pkg":"./internal/protocol/"},{"name":"FuzzVerifyRequest","pkg":"./internal/auth/"},{"name":"FuzzDecodeContainerLogStream","pkg":"./internal/docker/"},{"name":"FuzzComposeRequestValidate","pkg":"./internal/docker/"},{"name":"FuzzParseKeyLine","pkg":"./internal/auth/"},{"name":"FuzzEdgeRequestPath","pkg":"./internal/edge/"},{"name":"FuzzEdgeInboundFrames","pkg":"./internal/edge/"},{"name":"FuzzPrecheckSignatureHeaders","pkg":"./internal/auth/"},{"name":"FuzzDrydockPayloads","pkg":"./internal/adapter/drydock/"},{"name":"FuzzComposeStackInputs","pkg":"./internal/docker/"},{"name":"FuzzParseTimeoutHeader","pkg":"./internal/docker/"},{"name":"FuzzParseForwardedHop","pkg":"./internal/server/"},{"name":"FuzzParseCursor","pkg":"./internal/audit/"},{"name":"FuzzParseAllowlists","pkg":"./internal/config/"},{"name":"FuzzParseOperatorConfig","pkg":"./internal/docker/"},{"name":"FuzzEnrollerServeHTTP","pkg":"./internal/auth/"},{"name":"FuzzParseSourceAllowlist","pkg":"./internal/config/"},{"name":"FuzzSourceAllowlistAdmits","pkg":"./internal/config/"},{"name":"FuzzGenericFilterLabels","pkg":"./internal/generic/"},{"name":"FuzzGenericContainerLogsQuery","pkg":"./internal/generic/"},{"name":"FuzzIsExecRoute","pkg":"./internal/docker/"},{"name":"FuzzIsLibpodRoute","pkg":"./internal/docker/"},{"name":"FuzzStripAPIVersion","pkg":"./internal/docker/"},{"name":"FuzzReadonlyAllowed","pkg":"./internal/server/"},{"name":"FuzzExecDemuxer","pkg":"./internal/edge/"},{"name":"FuzzParseHostAllowlist","pkg":"./internal/config/"},{"name":"FuzzParseOriginAllowlist","pkg":"./internal/config/"},{"name":"FuzzLoadReplayMarks","pkg":"./internal/auth/"},{"name":"FuzzLoadRotationState","pkg":"./internal/auth/"},{"name":"FuzzServerKeyRotation","pkg":"./internal/server/"},{"name":"FuzzEdgeKeyRotationRequest","pkg":"./internal/edge/"},{"name":"FuzzIsResourceRoute","pkg":"./internal/docker/"},{"name":"FuzzParseRoute","pkg":"./internal/docker/"},{"name":"FuzzDecodeComposeExecPolicy","pkg":"./internal/sandbox/"},{"name":"FuzzComposeLoadRequest","pkg":"./internal/docker/"},{"name":"FuzzComposeLoadResponse","pkg":"./internal/docker/"},{"name":"FuzzRecoverComposeTxn","pkg":"./internal/docker/"},{"name":"FuzzReadComposeOwner","pkg":"./internal/docker/"},{"name":"FuzzParseProcStartTime","pkg":"./internal/docker/"},{"name":"FuzzParseComposeVersion","pkg":"./internal/docker/"},{"name":"FuzzLabelProjectName","pkg":"./internal/docker/"},{"name":"FuzzParseProcGroupState","pkg":"./internal/docker/"},{"name":"FuzzDecodeContainerLogTail","pkg":"./internal/mcp/"},{"name":"FuzzProxyConnectExchange","pkg":"./internal/edge/"},{"name":"FuzzEventStreamDecode","pkg":"./internal/docker/"},{"name":"FuzzRegistryServer","pkg":"./internal/docker/"},{"name":"FuzzLoadOrCreateAgentID","pkg":"./internal/auth/"},{"name":"FuzzServeExportQuery","pkg":"./internal/audit/"},{"name":"FuzzValidateEnrollCode","pkg":"./internal/config/"},{"name":"FuzzParsePrivateKeyPEM","pkg":"./internal/auth/"},{"name":"FuzzParseProcStat","pkg":"./internal/docker/"},{"name":"FuzzFoldStackKey","pkg":"./internal/docker/"}]' || '[]') }}
 
   node-ci:
     name: "Node CI"
@@ -468,7 +468,7 @@ jobs:
       # because Harden Runner hardens the VM it is started on and its steps would otherwise
       # run inside the container, outside what it can enforce.
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           # mcr.microsoft.com and its data host: the image pull. registry.npmjs.org: npm ci inside
@@ -540,7 +540,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -641,7 +641,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -676,7 +676,7 @@ jobs:
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de  # v7.3.0
         with:
           # Kept equal to the version release.yml runs.
-          version: "v2.20.3"
+          version: "v2.20.5"
           args: release --snapshot --clean --skip=docker,sbom,sign,publish
 
   # Runs scripts/install-package.sh on clean Ubuntu and Fedora containers
@@ -700,7 +700,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -736,13 +736,13 @@ jobs:
           cache: false
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
 
       - name: Build snapshot packages
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de  # v7.3.0
         with:
           # Kept equal to the version release.yml runs.
-          version: "v2.20.3"
+          version: "v2.20.5"
           args: release --snapshot --clean --skip=docker,sbom,sign,publish
 
       - name: Install on Ubuntu
@@ -776,7 +776,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -846,7 +846,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -955,7 +955,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -973,7 +973,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea  # v4.39.4
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
         with:
           # One non-matrix job on purpose. A matrix appends the leg value to
           # the check-run name even with a single entry (drydock requires
@@ -997,7 +997,7 @@ jobs:
         run: go build ./...
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea  # v4.39.4
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
         with:
           category: .github/workflows/ci.yml:codeql
 
@@ -1015,7 +1015,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -1075,7 +1075,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >

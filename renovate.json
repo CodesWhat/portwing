@@ -67,6 +67,15 @@
       ]
     },
     {
+      "description": "The ClusterFuzzLite builder and both runtime images must share one base OS: a builder newer than the runner fails the bad-build check with GLIBC_2.xx not found (2026-12-16). Bump all three digests in one PR.",
+      "matchPackageNames": [
+        "gcr.io/oss-fuzz-base/base-builder-go",
+        "gcr.io/oss-fuzz-base/clusterfuzzlite-build-fuzzers",
+        "gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers"
+      ],
+      "groupName": "clusterfuzzlite images"
+    },
+    {
       "description": "Stable-by-design libraries (reviewed 2026-08-17). These are feature-complete, not unmaintained: release inactivity is the intended steady state, so suppress abandonment reporting rather than tracking them as decaying dependencies.",
       "matchPackageNames": [
         "github.com/google/uuid",

@@ -21,7 +21,9 @@ export function FAQ() {
               <span className="pm" aria-hidden="true" />
             </summary>
             <div className="a">
-              <p>{item.answer}</p>
+              {item.answer.split("\n\n").map((paragraph) => (
+                <p key={paragraph}>{paragraph}</p>
+              ))}
             </div>
           </details>
         ))}

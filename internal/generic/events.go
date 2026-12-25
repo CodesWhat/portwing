@@ -191,6 +191,7 @@ var syntheticKeys = map[string]bool{
 	"name":                              true,
 	"image":                             true,
 	"exitCode":                          true,
+	"containerExitCode":                 true,
 	"signal":                            true,
 	"restarting":                        true,
 	"execID":                            true,

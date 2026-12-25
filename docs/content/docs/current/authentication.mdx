@@ -3,11 +3,11 @@ title: Authentication
 description: Configure token-based or Ed25519 per-client key authentication for the Portwing agent.
 ---
 
-Portwing supports four authentication mechanisms, ordered below from weakest to strongest. One shared-secret option and Ed25519 keys can coexist during migration — the middleware checks for an `X-Portwing-Signature` header first and falls back to token verification when that header is absent. Plaintext token configuration (`TOKEN` or `TOKEN_FILE`) and hash-at-rest configuration (`TOKEN_HASH` or `TOKEN_HASH_FILE`) are mutually exclusive.
+Portwing supports four authentication mechanisms, ordered below from weakest to strongest. One shared-secret option and Ed25519 keys can coexist during migration. The middleware checks for an `X-Portwing-Signature` header first and falls back to token verification when that header is absent. Plaintext token configuration (`TOKEN` or `TOKEN_FILE`) and hash-at-rest configuration (`TOKEN_HASH` or `TOKEN_HASH_FILE`) are mutually exclusive.
 
 Requests authenticate via `Authorization: Bearer`, `X-Portwing-Token`, or `X-Dd-Agent-Secret` for token-based auth, and via a set of `X-Portwing-*` headers for Ed25519.
 
-See [Configuration](/configuration) for a complete environment variable reference, and [Connection Modes](/connection-modes) for how auth applies in edge (WebSocket) mode.
+See [Configuration](/configuration) for a complete environment variable reference, and [Connection modes](/connection-modes) for how auth applies in edge (WebSocket) mode.
 
 <Callout type="warn">
 Standard mode refuses to start without at least one configured credential.
@@ -32,7 +32,7 @@ docker run -d --name portwing \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -e TOKEN="$TOKEN" \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.9.0
+  ghcr.io/codeswhat/portwing:1.10.0
 ```
 
 <Callout type="warn">
@@ -56,7 +56,7 @@ docker run -d --name portwing \
   -v /run/secrets/portwing-token:/run/secrets/portwing-token:ro \
   -e TOKEN_FILE=/run/secrets/portwing-token \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.9.0
+  ghcr.io/codeswhat/portwing:1.10.0
 ```
 
 This is appropriate for Docker secrets, Kubernetes secret volumes, or any orchestrator that can inject files but not env vars safely.
@@ -67,7 +67,7 @@ This is appropriate for Docker secrets, Kubernetes secret volumes, or any orches
 
 `TOKEN_HASH` stores an Argon2id hash of the token so the plaintext never appears in environment variable dumps or config files. At runtime the agent performs a constant-time Argon2id comparison against the presented token. Cold verification is capped at two concurrent derivations across the agent; excess cold requests receive HTTP 429 before allocating Argon2 memory. After the first successful verification, a fixed-size SHA-256 success digest keeps normal request cost flat.
 
-**Generate the hash with `portwing hash-token`.** The token is read from stdin — it is never passed as a command-line argument to avoid exposure in shell history and process listings.
+**Generate the hash with `portwing hash-token`.** The token is read from stdin. It is never passed as a command-line argument to avoid exposure in shell history and process listings.
 
 ```bash
 # Generate a token and hash it
@@ -81,7 +81,7 @@ docker run -d --name portwing \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -e TOKEN_HASH="$HASH" \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.9.0
+  ghcr.io/codeswhat/portwing:1.10.0
 ```
 
 To keep the hash out of the environment entirely, write it to a file and use `TOKEN_HASH_FILE`:
@@ -97,7 +97,7 @@ docker run -d --name portwing \
 ```
 
 <Callout type="info">
-`TOKEN_HASH` is the recommended *token-based* option — among the three shared-secret mechanisms above, it's the one to reach for, since the plaintext token exists only on the caller side and the agent stores and compares only the Argon2id hash. [Ed25519 per-client keys](#4-ed25519-per-client-keys) below remain the recommended mechanism overall for production, since they avoid a shared secret entirely; use `TOKEN_HASH` when a caller can't do per-request signing.
+`TOKEN_HASH` is the recommended *token-based* option: among the three shared-secret mechanisms above, it's the one to reach for, since the plaintext token exists only on the caller side and the agent stores and compares only the Argon2id hash. [Ed25519 per-client keys](#4-ed25519-per-client-keys) below remain the recommended mechanism overall for production, since they avoid a shared secret entirely; use `TOKEN_HASH` when a caller can't do per-request signing.
 </Callout>
 
 ---
@@ -263,7 +263,7 @@ docker run -d --name portwing \
   -v portwing-state:/data/credentials \
   -e AUTHORIZED_KEYS=/etc/portwing/authorized_keys \
   -p 127.0.0.1:3000:3000 \
-  ghcr.io/codeswhat/portwing:1.9.0
+  ghcr.io/codeswhat/portwing:1.10.0
 ```
 
 The `portwing-state` volume keeps the agent ID and the signature version locks across restarts. The image pre-creates a writable `/data/credentials`, so without the volume version 3 is still enabled for the life of the container, but the agent ID and the downgrade locks are lost when the container is replaced. Mount the volume so they survive. See [Signature version 3](#signature-version-3-audience-bound).
@@ -588,7 +588,7 @@ Comment out or remove the key line from the authorized-keys file, then send `SIG
 
 ### Edge mode (WebSocket)
 
-In edge mode the agent initiates an outbound WebSocket connection to the platform. Authentication happens in a signed hello message before the `welcome` response is sent. `PRIVATE_KEY_FILE` is **required** for edge mode — the Drydock controller endpoint accepts only Ed25519-signed hellos and rejects token-hash authentication (`ed25519-required`). Set it to the agent's Ed25519 private key, and register the matching public key with Drydock:
+In edge mode the agent initiates an outbound WebSocket connection to the platform. Authentication happens in a signed hello message before the `welcome` response is sent. `PRIVATE_KEY_FILE` is **required** for edge mode. The Drydock controller endpoint accepts only Ed25519-signed hellos and rejects token-hash authentication (`ed25519-required`). Set it to the agent's Ed25519 private key, and register the matching public key with Drydock:
 
 ```yaml
 # docker-compose.yml (edge mode)
@@ -597,9 +597,9 @@ environment:
   PRIVATE_KEY_FILE: /run/secrets/portwing-private-key
 ```
 
-The hello carries `pubKeyId`, `timestamp`, `nonce`, and `signature` fields. The controller verifies the signature against its own copy of the agent's registered public key before sending `welcome`; if verification fails the connection is closed. Individual messages after the hello are not signed separately — they are implicitly authorized by the authenticated TLS+WebSocket session.
+The hello carries `pubKeyId`, `timestamp`, `nonce`, and `signature` fields. The controller verifies the signature against its own copy of the agent's registered public key before sending `welcome`; if verification fails the connection is closed. Individual messages after the hello are not signed separately. They are implicitly authorized by the authenticated TLS+WebSocket session.
 
-See [Connection Modes](/connection-modes) for a full description of edge mode.
+See [Connection modes](/connection-modes) for a full description of edge mode.
 
 <Callout type="info">
 Drydock `v1.6.0-rc.11+` is the supported feature peer for Portwing v0.9.0 and implements its complete controller-owned watcher/update contract. Older controllers may remain wire-compatible without those feature semantics. A missing or disabled endpoint returns 404, which the agent treats as fatal rather than retrying forever.

@@ -37,7 +37,7 @@ go vet ./...                    # Vet
 
 ### Running integration tests
 
-Integration tests require a running Docker daemon:
+Integration tests require a running Docker daemon. `TestComposeSandbox` is skipped unless you set `PORTWING_SANDBOX_INTEGRATION=1`. It needs a Linux kernel with Landlock (5.13 or later) plus Docker Compose, Buildx and a daemon on the containerd image store, and fails without them. You can leave it to the `Compose sandbox (Landlock kernel)` CI job:
 
 ```bash
 go test -tags=integration -race -timeout=10m ./internal/integration/
@@ -83,6 +83,8 @@ go test -run=^$ -fuzz=^FuzzSourceAllowlistAdmits$ -fuzztime=5s ./internal/config
 go test -run=^$ -fuzz=^FuzzGenericFilterLabels$ -fuzztime=5s ./internal/generic/
 go test -run=^$ -fuzz=^FuzzGenericContainerLogsQuery$ -fuzztime=5s ./internal/generic/
 go test -run=^$ -fuzz=^FuzzIsExecRoute$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzIsLibpodRoute$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzStripAPIVersion$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzReadonlyAllowed$ -fuzztime=5s ./internal/server/
 go test -run=^$ -fuzz=^FuzzExecDemuxer$ -fuzztime=5s ./internal/edge/
 go test -run=^$ -fuzz=^FuzzParseHostAllowlist$ -fuzztime=5s ./internal/config/
@@ -91,6 +93,27 @@ go test -run=^$ -fuzz=^FuzzLoadReplayMarks$ -fuzztime=5s ./internal/auth/
 go test -run=^$ -fuzz=^FuzzLoadRotationState$ -fuzztime=5s ./internal/auth/
 go test -run=^$ -fuzz=^FuzzServerKeyRotation$ -fuzztime=5s ./internal/server/
 go test -run=^$ -fuzz=^FuzzEdgeKeyRotationRequest$ -fuzztime=5s ./internal/edge/
+go test -run=^$ -fuzz=^FuzzIsResourceRoute$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzDecodeContainerLogTail$ -fuzztime=5s ./internal/mcp/
+go test -run=^$ -fuzz=^FuzzProxyConnectExchange$ -fuzztime=5s ./internal/edge/
+go test -run=^$ -fuzz=^FuzzEventStreamDecode$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzRegistryServer$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzLoadOrCreateAgentID$ -fuzztime=5s ./internal/auth/
+go test -run=^$ -fuzz=^FuzzServeExportQuery$ -fuzztime=5s ./internal/audit/
+go test -run=^$ -fuzz=^FuzzValidateEnrollCode$ -fuzztime=5s ./internal/config/
+go test -run=^$ -fuzz=^FuzzParsePrivateKeyPEM$ -fuzztime=5s ./internal/auth/
+go test -run=^$ -fuzz=^FuzzParseProcStat$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzFoldStackKey$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzParseRoute$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzDecodeComposeExecPolicy$ -fuzztime=5s ./internal/sandbox/
+go test -run=^$ -fuzz=^FuzzComposeLoadRequest$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzComposeLoadResponse$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzRecoverComposeTxn$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzReadComposeOwner$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzParseProcStartTime$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzParseProcGroupState$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzParseComposeVersion$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzLabelProjectName$ -fuzztime=5s ./internal/docker/
 ```
 
 Every target ships a committed seed corpus under
@@ -115,6 +138,13 @@ corpus. The command above runs a real 5-second `-fuzz` smoke for them locally.
 
 ```bash
 go test -run='^$' -bench=. -benchmem -count=5 -timeout=20m ./...
+```
+
+The slow Compose variants (real disk syncs, large stacks, many interrupted
+updates) only run when you ask for them, and take over an hour:
+
+```bash
+PORTWING_BENCH_FULL=1 go test -run='^$' -bench=. -benchmem -count=5 -timeout=3h ./internal/docker
 ```
 
 Methodology, hardware/Go version baseline, and what the monthly benchmark

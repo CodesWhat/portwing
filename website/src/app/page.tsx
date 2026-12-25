@@ -32,7 +32,7 @@ export const metadata: Metadata = {
 
 type Badge = { href: string; src: string; alt: string };
 
-// The README's badges, live. Each link goes where the README links it.
+// Live project badges. Each link goes to the page that reports the value.
 const BADGES: Badge[] = [
   {
     href: `${GITHUB_URL}/blob/main/LICENSE`,
@@ -152,10 +152,12 @@ export default function Home() {
                   <span>Remote Docker</span> <span className="mut">Agent</span>
                 </h1>
                 <p className="lede">
-                  We built Portwing to give Drydock a secure foothold on every host. Pair it with
-                  sockguard and it never touches the raw Docker socket. Ed25519 auth proves every
-                  request, and a structured audit log records everything it touches for export to
-                  immutable storage, so you control your fleet without exposing it.
+                  Portwing runs next to the Docker socket on each remote host. Drydock connects to
+                  it over HTTP or HTTPS, and a host behind NAT can dial out to Drydock instead. It
+                  also runs standalone with a REST and SSE API. Standard mode can require
+                  Ed25519-signed requests. The audit log records authenticated API calls, auth
+                  failures and exec starts. Add Sockguard if you want an allowlist in front of the
+                  Docker API.
                 </p>
                 <CtaButtons />
               </div>
@@ -175,10 +177,6 @@ export default function Home() {
                 <li>
                   <b>{features.length}</b>
                   <span className="micro">capabilities</span>
-                </li>
-                <li>
-                  <b>~10 MB</b>
-                  <span className="micro">binary</span>
                 </li>
                 <li>
                   <b>3</b>
@@ -206,7 +204,11 @@ export default function Home() {
                   </li>
                 ))}
               </ul>
-              <a className="starcard" href={STAR_CHART_PAGE}>
+              <a
+                className="starcard"
+                href={STAR_CHART_PAGE}
+                aria-label={`Star history for ${REPO_SLUG}`}
+              >
                 <img
                   className="sl"
                   src={STAR_CHART_URL}
@@ -234,8 +236,8 @@ export default function Home() {
           id="features"
           headingId="features-h"
           eyebrow="What it does"
-          title={`${features.length} reasons your Docker hosts are safer`}
-          subtitle="Security isn't a checkbox — it's every layer. Here's what we built."
+          title="What Portwing does"
+          subtitle="Auth, socket policy, audit logging and release signing."
           split
         >
           <FeaturePalette />
@@ -247,7 +249,7 @@ export default function Home() {
           id="demo"
           headingId="demo-h"
           eyebrow="In the real CLI"
-          title="See it in action!"
+          title="Watch a signed request, then four rejected ones"
           subtitle="Recorded from the real CLI: generate a key, boot the agent, sign a request, and watch it reject four kinds of tampering in the audit log."
           strikeEyebrow
           split

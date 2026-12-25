@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -64,14 +63,17 @@ func RequestDeadline(method, path string, hintMs int64, haveHint bool, def time.
 	if def <= 0 || method != http.MethodPost {
 		return def, false
 	}
-	pathOnly, query, _ := strings.Cut(path, "?")
-	pathOnly = decodePath(pathOnly)
-	if IsResourceRoute(pathOnly, "containers", "wait") {
+	return ParseRoute(path).autoDeadline(def)
+}
+
+// autoDeadline is the stop, restart and wait rule of RequestDeadline, applied
+// to a parsed route of a POST with a bounded default.
+func (r Route) autoDeadline(def time.Duration) (time.Duration, bool) {
+	if r.Is("containers", "wait") {
 		return MaxRequestTimeout, true
 	}
-	if IsResourceRoute(pathOnly, "containers", "stop") || IsResourceRoute(pathOnly, "containers", "restart") {
-		values, _ := url.ParseQuery(query)
-		t, err := strconv.ParseInt(strings.TrimSpace(values.Get("t")), 10, 64)
+	if r.Is("containers", "stop") || r.Is("containers", "restart") {
+		t, err := strconv.ParseInt(strings.TrimSpace(r.values().Get("t")), 10, 64)
 		if err != nil {
 			return def, false
 		}

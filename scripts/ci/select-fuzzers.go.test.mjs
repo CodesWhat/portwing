@@ -253,6 +253,7 @@ describe("select-fuzzers against the real module", () => {
       "FuzzEdgeInboundFrames",
       "FuzzExecDemuxer",
       "FuzzEdgeKeyRotationRequest",
+      "FuzzProxyConnectExchange",
     ]);
   });
 

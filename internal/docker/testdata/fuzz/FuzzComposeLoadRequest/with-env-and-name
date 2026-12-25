@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"stacksDir\":\"/srv/stacks\",\"stackDir\":\"team/app\",\"envFile\":\"/srv/stacks/team/app/.env.drydock\",\"projectName\":\"app\"}")

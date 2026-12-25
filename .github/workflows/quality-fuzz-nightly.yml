@@ -10,7 +10,7 @@ run-name: >-
 # 5 minutes (lighter than sockguard's 15m — Portwing's corpus is young).
 # Matrix-parallelized so wall time stays near 5 minutes regardless of count.
 #
-# Two of the thirty-four targets — FuzzParseImageRef and FuzzParseLabels — are a
+# Two of the fifty-seven targets — FuzzParseImageRef and FuzzParseLabels — are a
 # third, seed-replay-only tier (PW-7.37): both logged 5.5M/6.8M executions
 # with zero new interesting inputs, and their path derivation was verified
 # correct, so this is real saturation rather than a bug. Fuzzing them further
@@ -25,8 +25,8 @@ run-name: >-
 # membership list is scripts/fuzz-tier-config-test.sh's `replay_tier_fuzzers`;
 # they also get no leg in quality-fuzz-monthly.yml's matrix, for the same
 # reason. `targets_expected`/`strategy.job-total` below is unaffected — the
-# matrix itself still carries all thirty-four, so the quality-history union's
-# targets_total is 27, the size of the matrix.
+# matrix itself still carries all fifty-seven, so the quality-history union's
+# targets_total is 57, the size of the matrix.
 
 on:
   workflow_dispatch:
@@ -98,6 +98,8 @@ jobs:
           - { name: FuzzGenericFilterLabels, pkg: ./internal/generic/ }
           - { name: FuzzGenericContainerLogsQuery, pkg: ./internal/generic/ }
           - { name: FuzzIsExecRoute, pkg: ./internal/docker/ }
+          - { name: FuzzIsLibpodRoute, pkg: ./internal/docker/ }
+          - { name: FuzzStripAPIVersion, pkg: ./internal/docker/ }
           - { name: FuzzReadonlyAllowed, pkg: ./internal/server/ }
           - { name: FuzzExecDemuxer, pkg: ./internal/edge/ }
           - { name: FuzzParseHostAllowlist, pkg: ./internal/config/ }
@@ -106,10 +108,31 @@ jobs:
           - { name: FuzzLoadRotationState, pkg: ./internal/auth/ }
           - { name: FuzzServerKeyRotation, pkg: ./internal/server/ }
           - { name: FuzzEdgeKeyRotationRequest, pkg: ./internal/edge/ }
+          - { name: FuzzIsResourceRoute, pkg: ./internal/docker/ }
+          - { name: FuzzParseRoute, pkg: ./internal/docker/ }
+          - { name: FuzzDecodeComposeExecPolicy, pkg: ./internal/sandbox/ }
+          - { name: FuzzComposeLoadRequest, pkg: ./internal/docker/ }
+          - { name: FuzzComposeLoadResponse, pkg: ./internal/docker/ }
+          - { name: FuzzRecoverComposeTxn, pkg: ./internal/docker/ }
+          - { name: FuzzReadComposeOwner, pkg: ./internal/docker/ }
+          - { name: FuzzParseProcStartTime, pkg: ./internal/docker/ }
+          - { name: FuzzParseComposeVersion, pkg: ./internal/docker/ }
+          - { name: FuzzLabelProjectName, pkg: ./internal/docker/ }
+          - { name: FuzzParseProcGroupState, pkg: ./internal/docker/ }
+          - { name: FuzzDecodeContainerLogTail, pkg: ./internal/mcp/ }
+          - { name: FuzzProxyConnectExchange, pkg: ./internal/edge/ }
+          - { name: FuzzEventStreamDecode, pkg: ./internal/docker/ }
+          - { name: FuzzRegistryServer, pkg: ./internal/docker/ }
+          - { name: FuzzLoadOrCreateAgentID, pkg: ./internal/auth/ }
+          - { name: FuzzServeExportQuery, pkg: ./internal/audit/ }
+          - { name: FuzzValidateEnrollCode, pkg: ./internal/config/ }
+          - { name: FuzzParsePrivateKeyPEM, pkg: ./internal/auth/ }
+          - { name: FuzzParseProcStat, pkg: ./internal/docker/ }
+          - { name: FuzzFoldStackKey, pkg: ./internal/docker/ }
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           # The last three are the Actions cache service: the v2 API host plus
@@ -581,7 +604,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           # Same set quality-mutation-monthly.yml's history job uses: github.com

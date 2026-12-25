@@ -5,7 +5,7 @@ run-name: >-
     format('ClusterFuzzLite — batch, manual by {0}', github.actor)
   }}
 
-# The batch half of tier 4: 60 seconds per fuzz target a week (600s total)
+# The batch half of tier 4: 8 seconds per fuzz target a week (480s total)
 # against the whole project, writing everything it finds back to the corpus
 # branch. The pull-request half is quality-fuzz-cflite-pr.yml, which carries
 # the full rationale for the tier, for the corpus-persistence design, and for
@@ -79,10 +79,11 @@ jobs:
     # shutdown signal" once it sustains high CPU for roughly 14-19 minutes;
     # low-CPU jobs survive for hours. Measured repeatedly against this job on
     # 2026-09-03/04: a 25-minute sustained-CPU probe survived 10/10, but two
-    # runs at the old hour-long budget both died mid-run. 600s total (30s
-    # per fuzzer across the thirty-four targets) keeps the image pull, the toolchain
-    # download, thirty-four libFuzzer builds, the fuzzing itself and the corpus push
-    # comfortably under that ceiling.
+    # runs at the old hour-long budget both died mid-run. 480s total (8s
+    # per fuzzer across the fifty-seven targets) keeps the image pull, the toolchain
+    # download, fifty-seven libFuzzer builds, the fuzzing itself and the corpus push
+    # under that ceiling. It was 600s until nine more targets added about two
+    # minutes of building; the nightly lane is where targets get real time.
     timeout-minutes: 20
 
     permissions:
@@ -95,7 +96,7 @@ jobs:
 
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c  # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -113,7 +114,7 @@ jobs:
 
       - name: Build fuzzers
         id: build
-        uses: CodesWhat/portwing/.github/actions/cflite-build@44ff5baf85bc2b2635937e9aecd48dc1bafab590  # pinned runtime metadata
+        uses: CodesWhat/portwing/.github/actions/cflite-build@5921b524aa62c913d8df6f789cbda304e37a50ef  # pinned runtime metadata
         env:
           LANGUAGE: go
           SANITIZER: address
@@ -132,13 +133,13 @@ jobs:
 
       - name: Run fuzzers
         id: run
-        uses: CodesWhat/portwing/.github/actions/cflite-run@44ff5baf85bc2b2635937e9aecd48dc1bafab590  # pinned runtime metadata
+        uses: CodesWhat/portwing/.github/actions/cflite-run@5921b524aa62c913d8df6f789cbda304e37a50ef  # pinned runtime metadata
         env:
           LANGUAGE: go
           GITHUB_TOKEN: ${{ github.token }}
-          # 600s total, split across the thirty-four targets by run_fuzzers.py (30s
+          # 480s total, split across the fifty-seven targets by run_fuzzers.py (8s
           # each). See the job's timeout-minutes comment above for why.
-          FUZZ_SECONDS: "600"
+          FUZZ_SECONDS: "480"
           MODE: batch
           SANITIZER: address
           GIT_STORE_REPO: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git

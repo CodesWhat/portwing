@@ -20,6 +20,11 @@ func BenchmarkIsStreamingRequest(b *testing.B) {
 		{"list", http.MethodGet, "/v1.47/containers/json?all=1"},
 		{"inspect", http.MethodGet, "/v1.47/containers/0123456789ab/json"},
 		{"encoded", http.MethodGet, "/v1.47/images/library%2Fnginx/get"},
+		{"top", http.MethodGet, "/v1.47/containers/0123456789ab/top"},
+		{"top stream", http.MethodGet, "/v1.47/containers/0123456789ab/top?stream=true"},
+		{"stats once", http.MethodGet, "/v1.47/containers/0123456789ab/stats?stream=false&one-shot=true"},
+		{"stats upper", http.MethodGet, "/v1.47/containers/0123456789ab/stats?stream=FALSE"},
+		{"stats follow", http.MethodGet, "/v1.47/containers/0123456789ab/stats?stream=true"},
 	}
 	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {
