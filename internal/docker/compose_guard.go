@@ -75,11 +75,18 @@ func refuseRead(reason string, cause error) error {
 
 // readFailed reports whether err is the system failing to give an answer
 // (permissions, descriptors, memory, a bad disk) instead of an answer about
-// what the stack holds: a name that isn't there, or a path that loops or runs
-// through a file.
+// what the stack holds: a name that isn't there or is too long, a directory
+// where a file belongs, or a path that loops or runs through a file.
 func readFailed(err error) bool {
 	var errno syscall.Errno
-	return errors.As(err, &errno) && errno != syscall.ENOENT && errno != syscall.ELOOP && errno != syscall.ENOTDIR
+	if !errors.As(err, &errno) {
+		return false
+	}
+	switch errno {
+	case syscall.ENOENT, syscall.ELOOP, syscall.ENOTDIR, syscall.EISDIR, syscall.ENAMETOOLONG:
+		return false
+	}
+	return true
 }
 
 // markUnread records cause, a read that failed, on what the guard concluded

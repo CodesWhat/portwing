@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Two fuzz targets now cover the Compose transaction's on-disk names. One feeds arbitrary bytes, and a journal that is a symlink, a directory, a FIFO or missing, to `retainedStack`, and checks it agrees with a plain reading of a regular journal, reads exactly up to the size limit and returns only a valid path inside the stacks directory. The other checks `parseDisplaced` against a regular-expression reference, round-trips `displacedName`, and checks `asideInRange` against the slot and index of the number. `FuzzComposeRequestValidate` now also checks that no accepted file key lands in the reserved `.portwing-` namespace. Both new targets run in every fuzz tier and in ClusterFuzzLite.
+- A fuzz target now covers the names Portwing gives a file it moves aside while undoing an update.
+- A fuzz target now covers reading the stack name from a kept Compose update's journal, including a journal that is a symlink, a directory, a FIFO or missing. It runs in every fuzz tier and in ClusterFuzzLite.
 
 ### Changed
 
@@ -17,15 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Pruning the retained compose transactions now works per stack. Past 16 directories or 512 MiB the oldest used to go whatever stack it belonged to, so repeated failed or rolled-back updates on one stack could remove another stack's only retained backups. The stack is read from the journal in each retained directory (a read bounded by the journal size limit), and a stack's own older directories now go before any other stack's newest. A directory with no readable stack goes first (one whose journal fails its checksum counts as a stack of its own, since which stack it holds isn't known), and only when every stack is down to one directory does the oldest of those go, so both bounds still hold. The directory just retained is never removed.
+- A compose request now refuses two file keys that differ only in case or Unicode normalization (`a.txt` and `A.txt`), and a file named like another key's directory (`dir` and `DIR/y`). On APFS and NTFS those are the same path, so the later write silently replaced the earlier one. The check applies on case-sensitive volumes too. Two files in one directory (`dir/x` and `DIR/y`) still pass, and files keep the spelling you send.
+- A compose request now refuses a file key with a path segment that starts with `.portwing-`, in any case. The agent uses those names for its own temporary files while it updates a stack, so an upload could collide with one. `.portwing` and `a.portwing-x` are still accepted.
+- When Portwing prunes the backups it kept from interrupted Compose updates, one stack can no longer push out another stack's only copy. Past 16 directories or 512 MiB, the oldest used to go whichever stack it belonged to. Now a stack's own older directories go first, and a stack's newest goes only when every stack is down to one. The same name in two stacks directories is two stacks, and a directory whose stack can't be worked out counts as its own. Both limits still hold, and the one just kept is never removed.
 - Recovery of an interrupted compose update keeps the new files only when the compose input guard accepts them, and restores the previous ones when it refuses. When it can't tell (a file it can't read, a load that failed or ran past 30 seconds, or no sandbox while `COMPOSE_SANDBOX=required`), it changes nothing, holds the stack and tries again at the next start or operation.
 - Recovery leaves a stack alone, and names the files, when what is on disk is a mix the interrupted update couldn't have left. A rollback that stopped part-way, this version's or v1.10.0's, is finished.
 - A compose rollback that can't record that it has started now restores the files at once instead of waiting for a restart.
 - A file saved while an update is being undone is no longer overwritten or deleted. It's moved to `STATE_DIR/compose-txn-retained`, out of reach of the stack's build context, and a warning names it. One the agent isn't allowed to open stays beside the restored file, and the stack keeps working.
 - With no state directory, backups that have to be kept stay in the temporary directory and the log gives the path.
-- A compose request now refuses file keys that differ only in case or Unicode normalization (`a.txt` and `A.txt`, a Kelvin sign and `k`, a composed and a decomposed `é`), and a file named like another key's directory (`dir` and `DIR/y`). On APFS and NTFS those are one path and the later write silently replaced the earlier one. The check uses the same fold as the stack lock, so it also refuses them on a case-sensitive volume, where they would be two files; two files in one directory (`dir/x` and `DIR/y`) still pass. The writer keeps the spelling you send.
-- A compose request now refuses a file key with a path segment that starts with `.portwing-`, as a file or a directory, folded for case the way the duplicate-key check is, with `success: false`. The update transaction makes its asides (`.portwing-displaced-<operation>-<n>`) and its staging and restore temp files (`.portwing-<hex>`, `.portwing-r<hex>`) beside the file they protect, none of them derived from the target's name, so a caller key in that namespace could land on one. Only the random suffix kept them apart. `.portwing`, `a.portwing-x` and `portwing-displaced-x` are still accepted.
 - Site analytics no longer count choosing an install tab as an install click. Clicking a tab sends `install_tab`, and `install_quick`, `install_secure` and `install_native` are sent only when text is copied from that tab's command block. Moving between tabs with the arrow, Home and End keys sends nothing.
+- A long Compose launch error is no longer cut in the middle of a multi-byte character.
 
 ## [v1.10.0] - 2026-12-25
 

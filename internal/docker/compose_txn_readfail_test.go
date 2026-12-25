@@ -276,6 +276,8 @@ func TestReadFailed(t *testing.T) {
 		&os.PathError{Op: "open", Path: "x", Err: syscall.ENOENT}:            false,
 		&os.PathError{Op: "open", Path: "x", Err: syscall.ELOOP}:             false,
 		&os.PathError{Op: "open", Path: "x", Err: syscall.ENOTDIR}:           false,
+		&os.PathError{Op: "read", Path: "x", Err: syscall.EISDIR}:            false,
+		&os.PathError{Op: "open", Path: "x", Err: syscall.ENAMETOOLONG}:      false,
 		&os.PathError{Op: "open", Path: "x", Err: syscall.EACCES}:            true,
 		&os.PathError{Op: "open", Path: "x", Err: syscall.EMFILE}:            true,
 		&os.PathError{Op: "read", Path: "x", Err: syscall.EIO}:               true,
