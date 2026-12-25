@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A compose request now refuses two file keys that differ only in case or Unicode normalization (`a.txt` and `A.txt`), and a file named like another key's directory (`dir` and `DIR/y`). On APFS and NTFS those are the same path, so the later write silently replaced the earlier one. The check applies on case-sensitive volumes too. Two files in one directory (`dir/x` and `DIR/y`) still pass, and files keep the spelling you send.
+- A compose request now refuses a file key with a path segment that starts with `.portwing-`, in any case. The agent uses those names for its own temporary files while it updates a stack, so an upload could collide with one. `.portwing` and `a.portwing-x` are still accepted.
 - Site analytics no longer count choosing an install tab as an install click. Clicking a tab sends `install_tab`, and `install_quick`, `install_secure` and `install_native` are sent only when text is copied from that tab's command block. Moving between tabs with the arrow, Home and End keys sends nothing.
 
 ## [v1.10.0] - 2026-12-25
