@@ -468,6 +468,22 @@ fi
 cp scripts/ci/go-release-check.sh "${fixture}/scripts/ci/"
 cp scripts/ci/verify-compose-containerd.sh "${fixture}/scripts/ci/"
 
+# One GoReleaser version everywhere: drift in any of the three files fails, and
+# so does an action step left to float.
+for mutation in \
+	'.github/workflows/release.yml|s/version: "v2\.[0-9.]*"/version: "v2.0.0"/' \
+	'.github/workflows/ci-verify.yml|s/version: "v2\.[0-9.]*"/version: "v2.0.0"/' \
+	'.github/workflows/ci-verify.yml|/version: "v2\.[0-9.]*"/d' \
+	'scripts/ci/go-release-check.sh|s|goreleaser/v2@v[0-9.]*|goreleaser/v2@v2.0.0|'; do
+	target="${mutation%%|*}"
+	sed "${mutation#*|}" "${fixture}/${target}" >"${fixture}/${target}.tmp"
+	mv "${fixture}/${target}.tmp" "${fixture}/${target}"
+	expect_release_contract_failure \
+		"FAIL: GoReleaser versions must match" \
+		"the package release contract must reject GoReleaser version drift: ${mutation}"
+	git -C "${fixture}" checkout -q -- "${target}"
+done
+
 sed 's/workflow-file: ci-verify.yml/workflow-file: other.yml/' \
 	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
 mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"

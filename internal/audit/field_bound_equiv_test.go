@@ -99,10 +99,11 @@ func TestBoundFieldMatchesPerRuneWalk(t *testing.T) {
 	}
 }
 
-// TestBoundFieldCutWalkMatchesPerRuneWalk drives the cut walk's run copying:
-// long clean runs broken by CR, LF, U+2028, U+2029, malformed UTF-8 and
-// multi-byte runes, over values several times the limit and a cut that lands
-// at every kind of item.
+// TestBoundFieldCutWalkMatchesPerRuneWalk checks the cut walk against the
+// per-rune reference on long clean runs broken by CR, LF, U+2028, U+2029,
+// malformed UTF-8 and multi-byte runes, over values several times the limit
+// with cuts that land on different kinds of item. It also checks that bounding
+// the result again changes nothing.
 func TestBoundFieldCutWalkMatchesPerRuneWalk(t *testing.T) {
 	t.Parallel()
 	pieces := []string{"\n", "\r", "\r\n", "\u2028", "\u2029", "é", "€", "😀", "\x80", "\xbf", "\xe2", "\xe2\x82", "\xf0\x9f\x98", "\xff", "\x00", "\t"}
@@ -129,7 +130,7 @@ func TestBoundFieldCutWalkMatchesPerRuneWalk(t *testing.T) {
 			t.Fatalf("limit %d value %q: second pass changed the result", limit, v)
 		}
 	}
-	// Alternating and long escapes, the shapes the run copy and the walk meet.
+	// Alternating and long escapes, for the walk's ASCII loop and buffer flushes.
 	for _, unit := range []string{"a\n", "\n", "\r\n", "ab\r", "é\n"} {
 		for _, reps := range []int{1, 20, 50, 4096} {
 			v := strings.Repeat(unit, reps)

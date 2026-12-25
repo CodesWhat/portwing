@@ -2000,6 +2000,29 @@ require_verify_first "README.md"
 # shellcheck disable=SC2016 # The template placeholder is matched literally.
 require_verify_first "website/src/components/get-started.tsx" '${SITE_CONFIG.version}'
 
+# CI's config check and snapshot builds must run the GoReleaser that
+# release.yml releases with, so every one of them names the same version.
+goreleaser_action_versions() {
+	active_lines "$1" | awk '
+		/uses:[[:space:]]*goreleaser\/goreleaser-action@/ { if (step) print "unpinned"; step = 1; next }
+		step && /^[[:space:]]*-[[:space:]]/ { print "unpinned"; step = 0 }
+		step && $1 == "version:" { gsub(/["\047]/, "", $2); print $2; step = 0 }
+		END { if (step) print "unpinned" }
+	'
+}
+release_goreleaser_versions="$(goreleaser_action_versions ".github/workflows/release.yml")"
+ci_goreleaser_versions="$(goreleaser_action_versions ".github/workflows/ci-verify.yml")"
+check_goreleaser_versions="$(
+	active_lines "scripts/ci/go-release-check.sh" |
+		sed -n 's|.*goreleaser/goreleaser/v2@\([^[:space:]]*\).*|\1|p'
+)"
+all_goreleaser_versions="$(printf '%s\n' "${release_goreleaser_versions}" "${ci_goreleaser_versions}" "${check_goreleaser_versions}" | sort -u)"
+if [ -z "${release_goreleaser_versions}" ] || [ -z "${ci_goreleaser_versions}" ] || [ -z "${check_goreleaser_versions}" ] ||
+	! [[ ${all_goreleaser_versions} =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+	echo "FAIL: GoReleaser versions must match in release.yml, ci-verify.yml and go-release-check.sh (found: ${all_goreleaser_versions//$'\n'/ })" >&2
+	failures=$((failures + 1))
+fi
+
 require_text "scripts/ci/go-release-check.sh" "bash scripts/package-release-config-test.sh" "CI release adapter must enforce the package release contract"
 require_text "scripts/ci/go-release-check.sh" "bash scripts/install-config-permissions-test.sh" "CI release adapter must enforce installer config permissions"
 require_text "scripts/ci/go-release-check.sh" "bash scripts/standard-mode-bind-config-test.sh" "CI release adapter must enforce safe standard-mode publication"
