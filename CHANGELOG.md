@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- The Standard HTTPS listener now offers the `X25519MLKEM768` hybrid post-quantum key exchange, alongside X25519 and P-256. It protects recorded traffic's key exchange, needs TLS 1.3 and a client that supports it, and certificates and signatures are still classical.
+- The Standard HTTPS listener now offers the `X25519MLKEM768` hybrid post-quantum key exchange, alongside X25519 and P-256. It helps protect recorded traffic from being decrypted later by a quantum computer. It needs TLS 1.3 and a client that supports it, and it doesn't change the certificate or request signature algorithms.
 
 ### Changed
 

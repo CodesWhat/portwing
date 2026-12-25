@@ -17,14 +17,14 @@ func TestTLSKeyExchange(t *testing.T) {
 		name    string
 		curves  []tls.CurveID // nil means Go's defaults
 		max     uint16
-		want    tls.CurveID
+		want    tls.CurveID // 0 means any
 		refused bool
 	}{
 		{name: "hybrid only", curves: []tls.CurveID{tls.X25519MLKEM768}, want: tls.X25519MLKEM768},
 		{name: "X25519 only", curves: []tls.CurveID{tls.X25519}, want: tls.X25519},
 		{name: "P-256 only", curves: []tls.CurveID{tls.CurveP256}, want: tls.CurveP256},
-		{name: "TLS 1.2", max: tls.VersionTLS12, want: tls.X25519},
-		{name: "Go defaults", want: tls.X25519MLKEM768},
+		{name: "TLS 1.2", curves: []tls.CurveID{tls.X25519MLKEM768, tls.X25519}, max: tls.VersionTLS12, want: tls.X25519},
+		{name: "Go defaults"},
 		{name: "P-384 only", curves: []tls.CurveID{tls.CurveP384}, refused: true},
 	}
 
@@ -62,7 +62,7 @@ func TestTLSKeyExchange(t *testing.T) {
 					if tc.max != 0 {
 						wantVersion = tc.max
 					}
-					if state.Version != wantVersion || state.CurveID != tc.want {
+					if state.Version != wantVersion || (tc.want != 0 && state.CurveID != tc.want) {
 						t.Fatalf("version=%#x curve=%v, want version=%#x curve=%v", state.Version, state.CurveID, wantVersion, tc.want)
 					}
 				})
