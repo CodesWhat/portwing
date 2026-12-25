@@ -288,6 +288,10 @@ type ComposeManager struct {
 	// adoptionLogged records project directories already announced as adopted
 	// so the info log fires once per stack, not per operation.
 	adoptionLogged sync.Map
+	// recoveryLoads holds the stacks (by their own name, a *recoveryLoad) whose recovery guard
+	// load is still running after the guard gave up on it at its deadline, an
+	// in-process load that can't be interrupted. See guardInterrupted.
+	recoveryLoads sync.Map
 
 	// composeVersion is the host Compose version parsed from the output of the
 	// detection run. versionCheck is COMPOSE_VERSION_CHECK ("" means warn).

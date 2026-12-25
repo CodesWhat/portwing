@@ -104,6 +104,13 @@ type stackTxn struct {
 	// be corrected before the first rename.
 	effective  map[string]uint32
 	modesDirty bool
+	// appliedDir is the directory of the change applied last, set once one was.
+	// A change in another directory first syncs it (see orderApply).
+	appliedDir string
+	hasApplied bool
+	// parentsSynced are the parents of the created directories already synced
+	// at a switch, so each is synced once.
+	parentsSynced map[string]bool
 }
 
 // dirID is a directory's identity.
@@ -251,6 +258,10 @@ type txnJournal struct {
 	Backed  int           `json:"backed"`
 	Changes []stackChange `json:"changes"`
 	Dirs    []string      `json:"dirs"`
+	// Ordered says whoever wrote this changes and restores the files in an
+	// order that leaves the start of Changes applied after a crash. v1.10.0
+	// didn't write it: its rollback carried on past a failed restore.
+	Ordered bool `json:"ordered,omitempty"`
 }
 
 var errTxnChecksum = errors.New("the journal's checksum doesn't match or is missing")
@@ -848,6 +859,7 @@ func (t *stackTxn) journal(state string) *txnJournal {
 		Backed:     t.backed,
 		Changes:    t.changes,
 		Dirs:       t.dirs,
+		Ordered:    true,
 	}
 	if j.Changes == nil {
 		j.Changes = []stackChange{}
@@ -1401,12 +1413,67 @@ func (t *stackTxn) recordEffectiveModes() error {
 	return nil
 }
 
+// orderApply makes the order the changes are applied in durable across a power
+// loss. Directory entries of different directories reach the disk in no
+// promised order, so a later rename could persist while an earlier one in
+// another directory is lost, a hole that no workload write explains and that
+// recovery would read as someone else's edit. Before a change in a directory
+// other than the last applied change's, that directory is synced: one sync per
+// switch, and the run of changes in the last directory is synced by prepare.
+// Nothing is synced for a transaction with no recovery (no operation
+// directory).
+func (t *stackTxn) orderApply(rel string) error {
+	dir := filepath.Dir(rel)
+	prev, had := t.appliedDir, t.hasApplied
+	if had && prev != dir && t.pin != nil && t.opDir != "" && !t.marked {
+		if err := syncPinnedDir(t.pin, prev); err != nil {
+			return fmt.Errorf("syncing the stack: %w", err)
+		}
+		if err := t.syncCreatedParents(prev, dir); err != nil {
+			return fmt.Errorf("syncing the stack: %w", err)
+		}
+	}
+	t.appliedDir, t.hasApplied = dir, true
+	return nil
+}
+
+// syncCreatedParents syncs the parent of every directory the transaction
+// created, once, deepest first, up to the stack's own directory. The directory
+// a change was applied in is synced at a switch, but a directory the update
+// made has its own entry in its parent, which that sync doesn't cover: a power
+// loss could keep a later change and lose the directory, and the earlier change
+// in it. synced is the directory the switch just synced. A parent that is the
+// directory of the change about to be applied waits: it is synced when the
+// update moves on from it, and entries of one directory reach the disk in the
+// order they were made.
+func (t *stackTxn) syncCreatedParents(synced, next string) error {
+	for i := len(t.dirs) - 1; i >= 0; i-- {
+		parent := filepath.Dir(t.dirs[i])
+		if t.parentsSynced[parent] || parent == next {
+			continue
+		}
+		if parent != synced {
+			if err := syncPinnedDir(t.pin, parent); err != nil {
+				return err
+			}
+		}
+		if t.parentsSynced == nil {
+			t.parentsSynced = map[string]bool{}
+		}
+		t.parentsSynced[parent] = true
+	}
+	return nil
+}
+
 // replace moves the staged file onto the change's target in one rename.
 func (t *stackTxn) replace(c stackChange) error {
 	if t.modesDirty {
 		if err := t.recordEffectiveModes(); err != nil {
 			return err
 		}
+	}
+	if err := t.orderApply(c.Rel); err != nil {
+		return err
 	}
 	if err := t.stack.Rename(c.Staged, c.Rel); err != nil {
 		return err
@@ -1417,6 +1484,9 @@ func (t *stackTxn) replace(c stackChange) error {
 
 // unlink removes the change's file once its backup is journaled.
 func (t *stackTxn) unlink(c stackChange) error {
+	if err := t.orderApply(c.Rel); err != nil {
+		return err
+	}
 	if err := t.stack.Remove(c.Rel); err != nil {
 		return err
 	}
@@ -1549,21 +1619,22 @@ func (t *stackTxn) commit() error {
 // interrupted removal, and the sync would cost one fsync per transaction (and
 // one per leftover directory at startup) for nothing recovery relies on.
 //
-// A directory that holds copies a v1.11 undo kept (see opDirHasKeptCopies) is
-// never removed, whoever asks: they can be the only copy of a file a workload
-// saved, and the journal and backups are the evidence of which file they belong
-// to. Such a directory is retained instead, the way recovery retains one it
-// could not settle, so no caller can lose a kept copy.
+// A directory that holds kept copies (see keepAside) is never removed, whoever
+// asks: they can be the only copy of a file a workload saved, and the journal
+// and backups are the evidence of which file they belong to. Such a directory is
+// retained instead, as recovery retains one it could not settle, so no caller
+// can lose a kept copy. The retained directory is the transaction directory's
+// sibling, the one every other path retains into.
 //
 // It reports whether the directory was retained rather than removed. A caller
-// that logs a removal does so only when retained is false: retaining has logged
-// its own warning. An error means the directory is still where it was.
+// that logs a removal does so only when retained is false: retaining has
+// logged its own warning.
 func retireOpDir(opDir string) (retained bool, err error) {
 	return (*ComposeManager)(nil).retireOp(opDir)
 }
 
 // retireOp is retireOpDir with kept-copy retention under cm's scan lock
-// budget (see retainOp). A nil cm retains without a budget.
+// budget (see retainOpTo). A nil cm retains without a budget.
 func (cm *ComposeManager) retireOp(opDir string) (retained bool, err error) {
 	has, err := opDirHasKeptCopies(opDir)
 	if err != nil {
@@ -1586,6 +1657,10 @@ func (cm *ComposeManager) retireOp(opDir string) (retained bool, err error) {
 // still where it was.
 func (cm *ComposeManager) retainKeptOpDir(opDir string) error {
 	op := filepath.Base(opDir)
+	if cm != nil && cm.txnDir == "" {
+		leftInPlace(opDir)
+		return nil
+	}
 	retained := filepath.Join(filepath.Dir(filepath.Dir(opDir)), txnRetainedDirName)
 	stack, stacksDir := "", ""
 	if file, err := txnReadJournal(opDir); err == nil {
@@ -1626,17 +1701,43 @@ func (t *stackTxn) rollback() {
 	// stack whose files are all still applied from being read as a completed
 	// update. When it can't be written the files and backups stay, and recovery
 	// decides from whatever the journal says.
+	unmarked := false
 	if err := t.writeJournal(txnRollingBack); err != nil {
-		slog.Error("could not record a compose transaction's rollback, its files and backups stay for recovery", "dir", applog.Sanitize(t.opDir), "error", boundLog(err.Error(), logSampleBytes))
-		t.cm.markTxnPending(t.own, t.opDir)
-		t.finish()
-		return
+		if t.marked || t.uncertain {
+			// A committed marker may be on disk and could not be taken back, so
+			// a restore that stopped part-way would be read as a finished update.
+			slog.Error("could not record a compose transaction's rollback, its files and backups stay for recovery", "dir", applog.Sanitize(t.opDir), "error", boundLog(err.Error(), logSampleBytes))
+			t.cm.markTxnPending(t.own, t.opDir)
+			t.finish()
+			return
+		}
+		// The journal still reads applying (or rolling_back, if the rename went
+		// through), and no commit decision is on disk, so restoring now is
+		// safe. Under an applying journal recovery only finishes a mix whose
+		// applied files are the start of the update's order, so this restore
+		// stops at its first failure, which keeps it that way. One that
+		// completes is retired below. Every file goes through the displacer,
+		// so a save made meanwhile is kept.
+		unmarked = true
+		slog.Warn("could not record a compose transaction's rollback, restoring its files anyway", "dir", applog.Sanitize(t.opDir), "error", boundLog(err.Error(), logSampleBytes))
 	}
 	t.marked, t.uncertain = false, false
-	ok := undoTxn(t.pin, t.opDir, t.journal(txnRollingBack), false)
+	ok, out := undoTxnKeep(t.pin, t.opDir, t.journal(txnRollingBack), false, nil, t.base != "", unmarked)
 	if ok {
 		txnStep("restored", t.opDir)
-		if _, err := t.cm.retireOp(t.opDir); err != nil {
+		if out.keep {
+			// A displaced copy was kept beside an absent name: it can be the
+			// only copy of the file the update replaced, and the backups are
+			// the other evidence of it. The operation directory is retained
+			// the way recovery retains one, not retired.
+			retained, err := t.cm.retainKept(t.opDir)
+			if err != nil {
+				slog.Error("a rolled back compose transaction kept a displaced file but its directory could not be moved aside, the journal stays pending", "dir", applog.Sanitize(t.opDir), "error", boundLog(err.Error(), logSampleBytes))
+				ok = false
+			} else {
+				slog.Warn("a compose transaction was rolled back and a displaced file was kept, its journal and backups are retained", "dir", applog.Sanitize(t.opDir), "retained", applog.Sanitize(retained))
+			}
+		} else if _, err := t.cm.retireOp(t.opDir); err != nil {
 			slog.Error("could not remove a rolled back compose transaction's directory", "dir", applog.Sanitize(t.opDir), "error", boundLog(err.Error(), logSampleBytes))
 			ok = false
 		}
@@ -1681,59 +1782,129 @@ func (t *stackTxn) finish() {
 // Portwing operations. A save by an external writer after inspection can still
 // be overwritten by the restore. A live rollback undoes every change.
 func undoTxn(pin *os.File, opDir string, j *txnJournal, verify bool) bool {
-	ok, _ := undoTxnKeep(pin, opDir, j, verify)
+	ok, _ := undoTxnKeep(pin, opDir, j, verify, nil, false, false)
 	return ok
 }
 
-// undoTxnKeep is undoTxn that also reports keep: the recovery restored nothing
-// because it could not tell the stack's files from someone else's work (a file
-// in neither state) or could not check them (a journal without hashes). The
-// backups may then be the only copy of an operator's file, so the caller keeps
-// the operation directory instead of deleting it.
-func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool) (ok, keep bool) {
+// undoOutcome is what an undo did with the stack, for the caller to decide
+// whether the operation directory stays and to say what happened.
+type undoOutcome struct {
+	// keep holds the operation directory back: its journal and backups stay.
+	keep bool
+	// unchecked says nothing was restored because the stack's files couldn't be
+	// told from someone else's work (a file in neither state) or couldn't be
+	// checked (a journal without hashes).
+	unchecked bool
+	// restored says at least one file was put back or removed.
+	restored bool
+}
+
+// undoTxnKeep is undoTxn that also reports what it did. keep is set when the
+// undo is unchecked, so the backups may be the only copy of an operator's file,
+// or when a displaced copy was kept. The caller then keeps the operation
+// directory instead of deleting it.
+//
+// gate is set for the recovery of an applying journal. It is asked once, when
+// the stack is at the applied revision and the recovery would keep it, and
+// returns nil to keep the files, a *composeInputError to restore them instead,
+// and any other error to leave the journal pending.
+func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool, gate func() error, retainable, stopOnFailure bool) (ok bool, out undoOutcome) {
 	ok = true
 	gone := func(err error) bool { return err == nil || errors.Is(err, fs.ErrNotExist) }
 	if pin != nil {
 		var plan recoveryPlan
+		d := newDisplacer(pin, opDir, j)
+		d.retainable = retainable
 		if verify {
-			// A crash of a v1.11 agent between moving a file aside and linking
-			// its replacement in leaves the file absent: put it back first, so
-			// the stack is classified as it was.
-			if !putBackStranded(pin, opDir, j) {
-				return false, false
+			// A crash between a move aside and the restore leaves the file
+			// absent with its entry beside it: put it back, so the stack is
+			// classified as it was.
+			if !d.restoreStranded() {
+				return false, undoOutcome{}
 			}
 			var err error
 			if plan, err = planRecovery(pin, opDir, j); err != nil {
 				slog.Error("reading a compose stack file before restoring it failed, the journal stays pending", "stack", boundLog(j.Own, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
-				return false, false
+				return false, undoOutcome{}
 			}
-			keep = plan.unverified || len(plan.changed) > 0
+			d.known = plan.known
+			out.unchecked = plan.unverified || len(plan.changed) > 0
+			out.keep = out.unchecked
 			if len(plan.changed) > 0 {
 				warnChangedSince(j.Own, plan.changed)
-			} else if plan.forward {
+			} else if plan.forward && gate != nil {
+				if err := gate(); err != nil {
+					var refused *composeInputError
+					if !errors.As(err, &refused) {
+						slog.Error("the compose input guard could not check an interrupted update's files, the journal stays pending", "stack", boundLog(j.Own, logNameBytes), "error", boundLog(err.Error(), logNameBytes))
+						return false, undoOutcome{}
+					}
+					slog.Warn("compose stack files restored: the interrupted update's revision is refused by the compose input guard", "stack", boundLog(j.Own, logNameBytes), "reason", boundLog(refused.Error(), logNameBytes))
+					plan.undo, plan.forward = plan.forwardUndo, false
+				}
+			}
+			if plan.forward {
 				slog.Warn("compose stack files are at the interrupted update's revision, kept as they are; the containers may need a redeploy", "stack", boundLog(j.Own, logNameBytes))
 			}
+			// The first file of an applying journal is about to be restored. The
+			// journal says rolling_back first, durably, so a recovery that is
+			// cut off part-way (or that fails one file and goes on, leaving a
+			// hole) is read as the restore it was and not as an update that
+			// someone else has since rewritten. When it can't be written nothing
+			// is restored and the journal stays pending.
+			if j.State == txnApplying && slices.Contains(plan.undo, true) {
+				if err := persistRollingBack(opDir, j); err != nil {
+					slog.Error("the journal of an interrupted update could not be marked rolling back, nothing is restored and the journal stays pending", "stack", boundLog(j.Own, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
+					return false, undoOutcome{}
+				}
+				j.State = txnRollingBack
+			}
 		}
-		for i := j.Backed - 1; i >= 0; i-- {
+		// The restores are applied in reverse order, and each directory's
+		// entries are synced before the restore of a file in another one, for
+		// the reason the update's renames are (see orderApply).
+		restoredDir := ""
+		for i := j.Backed - 1; i >= 0 && (ok || !stopOnFailure); i-- {
 			c := j.Changes[i]
 			if verify && !plan.undo[i] {
 				continue
 			}
-			if c.Backup == "" {
-				if err := unlinkPinned(pin, c.Rel); !gone(err) {
-					slog.Error("removing a compose stack file failed", "file", boundLog(c.Rel, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
+			if dir := filepath.Dir(c.Rel); out.restored && restoredDir != dir {
+				if err := syncPinnedDir(pin, restoredDir); err != nil {
+					slog.Error("syncing a compose stack directory between restores failed", "dir", boundLog(restoredDir, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 					ok = false
+					if stopOnFailure {
+						break
+					}
+				}
+			}
+			restoredDir, out.restored = filepath.Dir(c.Rel), true
+			if c.Backup == "" {
+				if err := d.remove(i, c); !gone(err) {
+					slog.Error("removing a compose stack file failed", "file", boundLog(c.Rel, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
+					ok, d.failed[i] = false, true
 				}
 				continue
 			}
-			if err := restoreBackup(pin, opDir, c); err != nil {
+			if err := restoreBackupVia(pin, opDir, c, d, i); err != nil {
 				slog.Error("restoring a compose stack file failed", "file", boundLog(c.Rel, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
-				ok = false
+				ok, d.failed[i] = false, true
 			}
 		}
-		for _, c := range j.Changes {
+		// What the restore moved aside is compared now, before the temp files
+		// and the directories the transaction made are removed: a copy that
+		// holds nothing new goes, and one that does stays beside its file.
+		if !d.settle(verify) {
+			ok = false
+		}
+		// A displaced copy that is the only copy of a file keeps the operation
+		// directory beside it: the backups are the other evidence of the file.
+		out.keep = out.keep || d.kept
+		for i, c := range j.Changes {
 			for _, tmp := range []string{c.Staged, c.Restore} {
-				if tmp == "" {
+				// The restore temp file of a change whose restore failed stays: it
+				// says the restored file was never put in place.
+				if tmp == "" || (tmp == c.Restore && d.failed[i]) {
 					continue
 				}
 				if err := unlinkPinned(pin, tmp); !gone(err) {
@@ -1751,15 +1922,15 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool) (ok, ke
 		}
 	}
 	if !ok {
-		return false, false
+		return false, undoOutcome{}
 	}
 	// Leave a stack directory that rollback emptied. Unlinking it by name
 	// could remove a different directory installed by another writer.
 	if err := syncAffected(j.StacksDir, pin, j, true); err != nil {
 		slog.Error("syncing a rolled back compose stack failed", "error", boundLog(err.Error(), logSampleBytes))
-		return false, false
+		return false, undoOutcome{}
 	}
-	return true, keep
+	return true, out
 }
 
 // unarmedChanged is for a journal that counts no backups. It lists the files
@@ -1838,22 +2009,37 @@ func (cm *ComposeManager) unarmedUnpinned(root *os.Root, opDir string, j *txnJou
 //     created or replaced one holding the applied content): the file phase
 //     completed, either in the original process or by another writer
 //     deploying the same revision. Nothing is restored, the files stay at the
-//     new revision.
+//     new revision, provided the compose input guard accepts the stack. Execute
+//     runs the guard after the files are applied, so an applying journal can
+//     hold a revision the guard refused; recovery restores that one as rule 3
+//     does, and leaves the journal pending when the guard can't decide.
 //  3. Otherwise, a mix of original and applied files: a crash between renames.
-//     Every file at its applied state is restored.
+//     Every file at its applied state is restored, when the journal's own
+//     sequence explains the mix. An update applies its changes in journal
+//     order, so a crash leaves the applied changes as a prefix of that order.
+//     In an applying journal (no restore has ever run) a mix whose applied
+//     changes are not a prefix cannot have come from the crash: someone wrote
+//     the stack since, and it is treated as rule 1, naming the files that
+//     break the order. A change whose applied state is the file's original
+//     (same content and mode) says nothing about the order and is skipped.
 //
 // A journal with no hashes can't be verified, so nothing is touched. A journal
-// in the rolling_back state (a live rollback that didn't finish) skips rule 2:
-// it restores every applied file unless rule 1 applies.
+// in the rolling_back state (a rollback or recovery that began restoring) skips
+// rule 2 and the prefix check, since a restore that failed on one file and went
+// on can leave a hole: it restores every applied file unless rule 1 applies.
 type recoveryPlan struct {
 	// undo[i] is set for the changes to restore (rule 3).
 	undo    []bool
 	changed []string
-	// forward is set when rule 2 applies.
-	forward bool
+	// forward is set when rule 2 applies. forwardUndo is then what rule 3 would
+	// restore, for a recovery that decides against keeping the files.
+	forward     bool
+	forwardUndo []bool
 	// unverified is set for a journal that records no hashes, which restores
 	// nothing because it can't be checked.
 	unverified bool
+	// known are the states each classified file can be in, by its path.
+	known map[string]changeStates
 }
 
 // fileState is what a file holds: absent, or the hex SHA-256 of its content and
@@ -1872,16 +2058,16 @@ func (s fileState) sameContent(cur fileState) bool {
 	return s.present == cur.present && s.sum == cur.sum
 }
 
-// position is where cur sits in the chain of states, the original first and
-// what each change wrote after it, or -1 when it is none of them. Content
-// decides. The permission bits only decide between states that have the same
-// content, a change that rewrote a file's bytes with other permissions: a live
-// mode equal to one state's recorded mode is that state, and one equal to none
-// of them is a file someone else changed. A state whose mode the journal doesn't
-// record, or a file with no mode, is decided by content alone, and then the
-// latest of the states with that content wins. Where only one state has the
-// file's content its mode is not looked at: a filesystem that doesn't keep a
-// chmod, or a restore that can't reproduce the original's mode, is not a change.
+// position is where cur sits in states, a file's original first and then what
+// the change wrote, or -1 when it is none of them. Content decides. The
+// permission bits only decide between states that have the same content, a
+// change that rewrote a file's bytes with other permissions: a live mode equal
+// to one state's recorded mode is that state, and one equal to none of them is
+// a file someone else changed. A state whose mode the journal doesn't record,
+// or a file with no mode, is decided by content alone, and then the latest of
+// the states with that content wins. Where only one state has the file's
+// content its mode is not looked at: a filesystem that doesn't keep a chmod,
+// or a restore that can't reproduce the original's mode, is not a change.
 func position(states []fileState, cur fileState) int {
 	var same []int
 	for k, st := range states {
@@ -1912,88 +2098,91 @@ func position(states []fileState, cur fileState) int {
 	return same[len(same)-1]
 }
 
-// planRecovery classifies the first Backed changes. A file the transaction
-// changed more than once is a chain of states: the original, then what each
-// change wrote, and its position in the chain says how far the update got. An
-// error means a file couldn't be read and the recovery has to be retried.
+// planRecovery classifies the first Backed changes, each one file in its
+// original state, its applied state or neither. An error means a file couldn't
+// be read and the recovery has to be retried.
 func planRecovery(pin *os.File, opDir string, j *txnJournal) (recoveryPlan, error) {
-	p := recoveryPlan{undo: make([]bool, j.Backed)}
-	chains := map[string][]int{}
-	var order []string
-	for i, c := range j.Changes[:j.Backed] {
+	p := recoveryPlan{undo: make([]bool, j.Backed), known: map[string]changeStates{}}
+	for _, c := range j.Changes[:j.Backed] {
 		if !c.Hashed {
 			slog.Warn("compose stack files left as they are: the interrupted update's journal records no hash of what it wrote, so it can't be checked", "stack", boundLog(j.Own, logNameBytes))
 			p.unverified = true
 			return p, nil
 		}
-		if _, ok := chains[c.Rel]; !ok {
-			order = append(order, c.Rel)
-		}
-		chains[c.Rel] = append(chains[c.Rel], i)
 	}
 	allApplied := true
-	for _, rel := range order {
-		chain := chains[rel]
-		first := j.Changes[chain[0]]
-		states := make([]fileState, 0, len(chain)+1)
-		// sizes[k] is the length of states[k], nil when the journal doesn't say.
-		sizes := make([]*int64, 0, len(chain)+1)
-		if first.Backup == "" {
-			states = append(states, fileState{})
-			sizes = append(sizes, nil)
-		} else {
-			h, err := hashBackup(opDir, first.Backup, first.BackupSize)
-			if err != nil {
-				return p, err
-			}
-			states = append(states, fileState{present: true, sum: h, mode: first.Mode, modeKnown: true})
-			sizes = append(sizes, first.BackupSize)
-		}
-		for _, i := range chain {
-			c := j.Changes[i]
-			st := fileState{present: c.Staged != "", sum: c.Applied}
-			if st.present && c.AppliedMode != nil {
-				st.mode, st.modeKnown = *c.AppliedMode, true
-			}
-			states = append(states, st)
-			sizes = append(sizes, c.AppliedSize)
-		}
-		// A file whose length is none of the lengths of the states it can be in
-		// is someone else's, and isn't read.
-		plausible := func(size int64) bool {
-			for k, st := range states {
-				if st.present && (sizes[k] == nil || *sizes[k] == size) {
-					return true
-				}
-			}
-			return false
-		}
-		cur, err := inspectPinnedFile(pin, rel, plausible)
+	// applied[i] says whether change i is applied, and ordered[i] whether the
+	// file's state tells that (it doesn't when the change leaves the file as it
+	// was).
+	applied := make([]bool, j.Backed)
+	ordered := make([]bool, j.Backed)
+	for i, c := range j.Changes[:j.Backed] {
+		cs, err := buildChangeStates(opDir, j, i)
 		if err != nil {
 			return p, err
 		}
-		pos := position(states, cur)
-		if pos < 0 {
-			p.changed = append(p.changed, rel)
-		} else if pos > 0 {
-			// Undoing the first pos changes of the chain leads back to the original.
-			for _, i := range chain[:pos] {
-				p.undo[i] = true
-			}
+		p.known[c.Rel] = cs
+		cur, err := inspectPinnedFile(pin, c.Rel, cs.plausible)
+		if err != nil {
+			return p, err
 		}
-		if pos != len(chain) {
+		// 0 is the original, 1 applied, and -1 neither.
+		pos := position(cs.states, cur)
+		if pos < 0 {
+			p.changed = append(p.changed, c.Rel)
+		} else {
+			p.undo[i] = pos > 0
+			applied[i] = pos > 0
+			ordered[i] = !sameFileState(cs.states[0], cs.states[1])
+		}
+		if pos != 1 {
 			allApplied = false
 		}
+	}
+	// A journal that isn't ordered is v1.10.0's, and is decided as v1.10.0
+	// decided it: its rollback went on past a failed restore.
+	if len(p.changed) == 0 && !allApplied && j.State != txnRollingBack && j.Ordered {
+		p.changed = outOfOrder(j, applied, ordered)
 	}
 	if len(p.changed) > 0 {
 		p.undo = make([]bool, j.Backed)
 	} else if allApplied && j.State != txnRollingBack {
 		// A rollback in progress means to restore, so only an update that
 		// may have completed rolls forward.
+		p.forwardUndo = p.undo
 		p.undo = make([]bool, j.Backed)
 		p.forward = true
 	}
 	return p, nil
+}
+
+// sameFileState reports whether two states of a file can't be told apart: the
+// same content, and the same permission bits unless one of them isn't known.
+func sameFileState(a, b fileState) bool {
+	if !a.sameContent(b) {
+		return false
+	}
+	return !a.present || !a.modeKnown || !b.modeKnown || a.mode == b.mode
+}
+
+// outOfOrder lists the files that break the order of an applying journal: those
+// of a change that is not applied, though a later change is. A journal's changes
+// are applied in order, so the applied ones are a prefix unless the stack was
+// written since. Changes that don't show whether they are applied are skipped.
+func outOfOrder(j *txnJournal, applied, ordered []bool) []string {
+	last := -1
+	for i := range j.Backed {
+		if ordered[i] && applied[i] {
+			last = i
+		}
+	}
+	var files []string
+	for i := range last {
+		if ordered[i] && !applied[i] {
+			files = append(files, j.Changes[i].Rel)
+		}
+	}
+	return files
 }
 
 // warnChangedSince logs that a stack was changed since the interrupted update:
@@ -2065,29 +2254,42 @@ func hashPinnedFile(pin *os.File, rel string) (sum string, present bool, err err
 // being read, so a large file someone else wrote costs a stat, not a hash. A
 // nil plausible hashes every file.
 func inspectPinnedFile(pin *os.File, rel string, plausible func(size int64) bool) (fileState, error) {
+	cur, _, err := inspectPinnedFileID(pin, rel, plausible)
+	return cur, err
+}
+
+// inspectPinnedFileID is inspectPinnedFile that also returns the identity of
+// the file it read, from its descriptor, so a caller that goes on to remove it
+// can check the name still refers to the same inode (unlinkInspected). The
+// identity is only set when a file was opened.
+func inspectPinnedFileID(pin *os.File, rel string, plausible func(size int64) bool) (fileState, fileID, error) {
 	other := fileState{present: true, sum: "other"}
 	f, err := txnOpenPinned(pin, rel)
 	if err != nil {
 		sum, present, err := classifyOpenError(err)
-		return fileState{present: present, sum: sum}, err
+		return fileState{present: present, sum: sum}, fileID{}, err
 	}
 	defer func() { _ = f.Close() }()
 	info, err := txnFstat(f)
 	if err != nil {
-		return fileState{}, err
+		return fileState{}, fileID{}, err
+	}
+	id, err := fileIDOfFd(int(f.Fd())) // #nosec G115 -- a descriptor fits an int.
+	if err != nil {
+		return fileState{}, fileID{}, err
 	}
 	if size := info.Size(); size > txnMaxBackupFile || (plausible != nil && !plausible(size)) {
-		return other, nil
+		return other, id, nil
 	}
 	h := sha256.New()
 	n, err := copyToHash(h, io.LimitReader(txnHashRead(f), txnMaxBackupFile+1))
 	if err != nil {
-		return fileState{}, err
+		return fileState{}, fileID{}, err
 	}
 	if n > txnMaxBackupFile {
-		return other, nil
+		return other, id, nil
 	}
-	return fileState{present: true, sum: hex.EncodeToString(h.Sum(nil)), mode: uint32(info.Mode().Perm()), modeKnown: true}, nil
+	return fileState{present: true, sum: hex.EncodeToString(h.Sum(nil)), mode: uint32(info.Mode().Perm()), modeKnown: true}, id, nil
 }
 
 // hashBufs holds the copy buffers of the recovery hashes. A hash has no
@@ -2152,6 +2354,13 @@ func hashBackup(opDir, name string, size *int64) (string, error) {
 // that no longer exists is made again. The copy is streamed, the file keeps its
 // owner and mode, and it is synced before the rename.
 func restoreBackup(pin *os.File, opDir string, c stackChange) error {
+	return restoreBackupVia(pin, opDir, c, nil, 0)
+}
+
+// restoreBackupVia is restoreBackup for change i of a journal. With a displacer
+// the entry the file is restored over is moved aside and settled afterwards,
+// and without one it is replaced by the rename.
+func restoreBackupVia(pin *os.File, opDir string, c stackChange, d *displacer, i int) error {
 	src, err := os.Open(filepath.Join(opDir, c.Backup)) // #nosec G304 -- a backup the journal names, checked to be a plain name.
 	if err != nil {
 		return err
@@ -2217,6 +2426,15 @@ func restoreBackup(pin *os.File, opDir string, c stackChange) error {
 	if err := f.Close(); err != nil {
 		_ = unix.Unlinkat(rdir.fd, rname, 0)
 		return err
+	}
+	if d != nil {
+		if err := d.place(rdir, rname, tdir, filepath.Dir(c.Rel), filepath.Base(c.Rel), i); err != nil {
+			if !errors.Is(err, errDisplacedStranded) {
+				_ = unix.Unlinkat(rdir.fd, rname, 0)
+			}
+			return err
+		}
+		return nil
 	}
 	if err := unix.Renameat(rdir.fd, rname, tdir.fd, filepath.Base(c.Rel)); err != nil {
 		_ = unix.Unlinkat(rdir.fd, rname, 0)
@@ -2573,10 +2791,14 @@ func (cm *ComposeManager) scanTxns() bool {
 		slog.Error("compose transaction directory is not scanned", "dir", applog.Sanitize(cm.txnDir), "error", boundLog(err.Error(), logSampleBytes))
 		return errors.Is(err, errTxnDirOverlap)
 	}
-	if err := checkRetainedOverlap(cm.retainedDir(), cm.stacksDir); err != nil {
-		slog.Error("retained compose transactions are not reconciled", "dir", applog.Sanitize(cm.retainedDir()), "error", boundLog(err.Error(), logSampleBytes))
+	retained, err := cm.retainedDir()
+	if err == nil {
+		err = checkRetainedOverlap(retained, cm.stacksDir)
+	}
+	if err != nil {
+		slog.Error("retained compose transactions are not reconciled", "dir", applog.Sanitize(retained), "error", boundLog(err.Error(), logSampleBytes))
 	} else {
-		cm.reconcileRetained()
+		cm.reconcileRetained(retained)
 	}
 	d, err := os.Open(cm.txnDir) // #nosec G304 -- the configured transaction directory.
 	if err != nil {
@@ -2827,6 +3049,21 @@ func persistApplying(opDir string, j *txnJournal) error {
 	return nil
 }
 
+// persistRollingBack writes the journal as rolling_back, durably (see
+// persistApplying).
+func persistRollingBack(opDir string, j *txnJournal) error {
+	rolling := *j
+	rolling.State = txnRollingBack
+	data, err := json.Marshal(&rolling)
+	if err != nil {
+		return err
+	}
+	if _, err := writeFileDurably(filepath.Join(opDir, txnJournalName), sealJournal(data), 0o600); err != nil {
+		return fmt.Errorf("making the rolling_back journal durable: %w", err)
+	}
+	return nil
+}
+
 // rollbackInterrupted undoes an applying journal and removes its directory. It
 // works through the stack directory the journal recorded, found without
 // following a link and checked against the recorded device and inode; one that
@@ -2884,7 +3121,9 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 			lost, unread = cm.unarmedUnpinned(root, opDir, j)
 		}
 	}
-	undone, keep := true, true
+	// The first two cases leave the stack as it is without being able to check
+	// it.
+	undone, out := true, undoOutcome{keep: true, unchecked: true}
 	switch {
 	case unread != nil:
 		// There is nothing to undo, so a read that fails every time must not
@@ -2900,35 +3139,31 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 			slog.Error("compose transaction can't be rolled back yet, left for the next attempt", "op", op, "error", boundLog(err.Error(), logSampleBytes))
 			return false
 		}
-		undone, keep = undoTxnKeep(pin, opDir, j, true)
+		var gate func() error
+		if j.State == txnApplying && pin != nil {
+			gate = func() error { return recoveryGuard(cm, j.Own, pin) }
+		}
+		undone, out = undoTxnKeep(pin, opDir, j, true, gate, cm.txnDir != "", false)
 	}
 	if !undone {
 		slog.Error("compose transaction was only partly rolled back, left for the next attempt", "op", op)
 		return false
 	}
-	// A newer agent's undo may have kept the copy of a file a workload saved
-	// while it ran, in the operation directory. Retiring the directory would
-	// delete it.
-	kept, err := opDirHasKeptCopies(opDir)
-	if err != nil {
-		slog.Error("compose transaction was rolled back but its directory could not be checked for kept copies, the journal stays pending", "op", op, "error", boundLog(err.Error(), logSampleBytes))
-		return false
-	}
-	if keep || kept {
-		err := checkRetainedOverlap(cm.retainedDir(), cm.stacksDir)
-		var retained string
-		if err == nil {
-			retained, err = cm.retainOp(opDir)
+	if out.keep {
+		outcome := "restored nothing, its journal and backups are kept"
+		switch {
+		case out.unchecked:
+		case out.restored:
+			outcome = "rolled back, a displaced file was kept and so are its journal and backups"
+		default:
+			outcome = "needed no file restored, a displaced file was kept and so are its journal and backups"
 		}
+		retained, err := cm.retainKept(opDir)
 		if err != nil {
-			slog.Error("compose transaction restored nothing but its directory could not be moved aside, the journal stays pending", "op", op, "error", boundLog(err.Error(), logSampleBytes))
+			slog.Error("compose transaction was recovered but its directory could not be moved aside, the journal stays pending", "op", op, "restored", out.restored, "error", boundLog(err.Error(), logSampleBytes))
 			return false
 		}
-		if !keep {
-			slog.Warn("compose transaction was interrupted and rolled back, its journal, backups and the copies a newer agent kept of saved files are retained", "op", op, "retained", applog.Sanitize(retained), "changes", len(j.Changes))
-			return true
-		}
-		slog.Warn("compose transaction was interrupted and restored nothing, its journal and backups are kept", "op", op, "retained", applog.Sanitize(retained), "changes", len(j.Changes))
+		slog.Warn("compose transaction was interrupted and "+outcome, "op", op, "retained", applog.Sanitize(retained), "changes", len(j.Changes))
 		return true
 	}
 	retained, err := cm.retireOp(opDir)
@@ -2954,13 +3189,33 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 // the manager's txnMu.
 type retainBudget struct{ spent bool }
 
-// retainOp is retainOpDir under the scan's lock budget.
-func (cm *ComposeManager) retainOp(opDir string) (string, error) {
-	return cm.retainOpTo(opDir, cm.retainedDir())
+// retainKept moves an operation directory whose journal and backups must stay
+// into the retained directory, after checking it can't overlap the stacks, and
+// returns where it is. With no state directory it stays where it is.
+func (cm *ComposeManager) retainKept(opDir string) (string, error) {
+	retained, err := cm.retainedDir()
+	if errors.Is(err, errNoStateDir) {
+		leftInPlace(opDir)
+		return opDir, nil
+	}
+	if err == nil {
+		err = checkRetainedOverlap(retained, cm.stacksDir)
+	}
+	if err != nil {
+		return "", err
+	}
+	return cm.retainOpTo(opDir, retained)
 }
 
-// retainOpTo is retainOp into the retained directory given. A nil cm has no
-// scan, so no budget.
+// leftInPlace says where the journal and backups are when there is no state
+// directory to retain them in. Nothing scans for them again, so the stack is
+// not held.
+func leftInPlace(opDir string) {
+	slog.Warn("there is no state directory to retain a compose transaction in, its journal and backups stay where they are: copy out what you need, then delete the directory", "dir", applog.Sanitize(opDir))
+}
+
+// retainOpTo is retainOpDir into the retained directory given, under the scan's
+// lock budget. A nil cm has no scan, so no budget.
 func (cm *ComposeManager) retainOpTo(opDir, retained string) (string, error) {
 	if cm == nil {
 		return retainOpDir(opDir, retained)
@@ -2983,9 +3238,16 @@ func (cm *ComposeManager) retainOpTo(opDir, retained string) (string, error) {
 
 // retainedDir is where recovery keeps the operation directories it could not
 // settle safely, beside the transaction directory in the state directory.
-func (cm *ComposeManager) retainedDir() string {
-	return filepath.Join(filepath.Dir(cm.txnDir), txnRetainedDirName)
+// Without a state directory there is none: a relative path would put backups in
+// the working directory.
+func (cm *ComposeManager) retainedDir() (string, error) {
+	if cm.txnDir == "" {
+		return "", errNoStateDir
+	}
+	return filepath.Join(filepath.Dir(cm.txnDir), txnRetainedDirName), nil
 }
+
+var errNoStateDir = errors.New("there is no state directory")
 
 // hasArmedBackup reports whether any change of an armed journal has a backup:
 // the copy of a file that existed before the transaction, which a stack

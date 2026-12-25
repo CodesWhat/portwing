@@ -106,7 +106,7 @@ func (r *loadRig) guard(t *testing.T, ctx context.Context) (*composePlan, error)
 
 // planJSON is a loader response with the stack's own compose file.
 func (r *loadRig) planJSON(name string, files, envFiles []string) string {
-	resp := ComposeLoadResponse{Plan: &ComposeLoadPlan{ProjectDir: r.stack, ProjectName: name, Files: files, EnvFiles: envFiles}}
+	resp := ComposeLoadResponse{Undecided: new(bool), Plan: &ComposeLoadPlan{ProjectDir: r.stack, ProjectName: name, Files: files, EnvFiles: envFiles}}
 	b, _ := json.Marshal(resp)
 	return "printf '%s' '" + string(b) + "'"
 }

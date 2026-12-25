@@ -80,8 +80,8 @@ jobs:
     # low-CPU jobs survive for hours. Measured repeatedly against this job on
     # 2026-09-03/04: a 25-minute sustained-CPU probe survived 10/10, but two
     # runs at the old hour-long budget both died mid-run. 480s total (8s
-    # per fuzzer across the fifty-eight targets) keeps the image pull, the toolchain
-    # download, fifty-eight libFuzzer builds, the fuzzing itself and the corpus push
+    # per fuzzer across the fifty-nine targets) keeps the image pull, the toolchain
+    # download, fifty-nine libFuzzer builds, the fuzzing itself and the corpus push
     # under that ceiling. It was 600s until nine more targets added about two
     # minutes of building; the nightly lane is where targets get real time.
     timeout-minutes: 20
@@ -137,7 +137,7 @@ jobs:
         env:
           LANGUAGE: go
           GITHUB_TOKEN: ${{ github.token }}
-          # 480s total, split across the fifty-eight targets by run_fuzzers.py (8s
+          # 480s total, split across the fifty-nine targets by run_fuzzers.py (8s
           # each). See the job's timeout-minutes comment above for why.
           FUZZ_SECONDS: "480"
           MODE: batch

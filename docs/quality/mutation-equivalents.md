@@ -331,10 +331,11 @@ The five survivors: `compose_txn.go` `hashPinnedFile` (`+1` on the read limit,
 `>` against `>=`), `hashBackup` (`+1` on the read limit) and `persistApplying`
 (`State != txnRollingBack`) are killed by `compose_txn_boundary_mutation_test.go`.
 
-| Location | Mutant | Why |
-| --- | --- | --- |
-| compose_txn.go `planRecovery`, `make([]fileState, 0, len(chain)+1)` | ARITHMETIC_BASE | Capacity hint. A chain always has at least one change, so `len(chain)-1` is never negative, and the slice grows by `append` either way |
-| compose_txn.go `planRecovery`, `else if pos > 0` | CONDITIONALS_BOUNDARY | `pos > 0` against `>= 0`. At `pos == 0` the loop over `chain[:0]` has nothing to mark, so the plan is the same |
+This section also recorded two equivalents in the code that grouped several
+changes of one file: the capacity hints on the per-chain slices and
+`planRecovery`'s `pos > 0`. The journal's `validate()` refuses a file listed
+twice, so that code is gone. `pos > 0` in `planRecovery` now marks one change
+and both of its boundary mutants are killed.
 
 ## Run 49376094857 (rehearsal/v110-1213 at 61d3977b)
 
@@ -344,18 +345,19 @@ names) are killed by `TestCompatDisplacedNumberReadsOnlyPlainDigits` in
 `compose_txn_compat_mut_test.go`: `len(digits) > 9` against `>= 9` and the two
 digit-range bounds. The `n > cur` negation at 168 is killed by
 `TestRecoveryPutsBackTheNewestOfSeveralEntriesOfOneChange`. The rest only moved
-to new lines, or are the rows below.
+to new lines, or are the rows below. `compose_txn_compat.go` has since been
+replaced by the displaced-entry code (`compose_txn_displaced*.go`): the digit
+test is `TestParseDisplacedReadsOnlyPlainDigits` in
+`compose_txn_displaced_mut_test.go`, and the `n > cur` row is recorded for
+`restoreStranded` below.
 
 | Location | Mutant | Why |
 | --- | --- | --- |
-| compose_txn_compat.go `putBackStranded`, `n > cur` | CONDITIONALS_BOUNDARY | `>` against `>=` choosing the newest displaced name of one change. Two names only have the same `n` when one is zero-padded (`7` and `07`), and no agent writes that: a v1.11 name is `strconv.Itoa` of the number. Which of the two is picked is also the directory listing order in both versions, so no test can pin it |
 | apipath.go `StripAPIVersion`, `n <= 0` (rehearsal only; this branch tests `n == 0`) | CONDITIONALS_BOUNDARY | `n <= 0` against `< 0`. At `n == 0` the segment is `""`, `isVersionSegment("")` is false, and the path is returned unchanged, the same as the early return |
 | compose_txn_retain.go `lockRetainedFile` sleep, `20 * time.Millisecond` | ARITHMETIC_BASE | `/` makes it `Sleep(0)`. The poll spins instead of waiting 20 ms and the lock result is the same, with no clock seam to see the interval |
 | compose_txn_retain.go `slices.SortFunc` in the retained-operation sort, `a.seq < b.seq` | CONDITIONALS_BOUNDARY | `<` against `<=`. It sits inside `if a.seq != b.seq`, so equality can't reach it |
 | compose_txn.go `boundLog`, `cut > 0` | CONDITIONALS_BOUNDARY | `> 0` against `>= 0`. `StripControl` replaces invalid UTF-8 with U+FFFD first, so `value[0]` is always a rune start and the loop stops at `cut == 0` either way |
 | compose_label.go `labelScrubEnv` map, `len(labelScrubEnv)+1` (rehearsal only; this branch has no compose_label.go) | ARITHMETIC_BASE | Map capacity hint. A negative map hint is treated as zero |
-| compose_txn.go:1680, 1682 `make(..., len(chain)+1)` | ARITHMETIC_BASE | The `planRecovery` capacity hints recorded above, moved from 1673 and 1675 |
-| compose_txn.go:1720 `pos > 0` | CONDITIONALS_BOUNDARY | The `planRecovery` row recorded above, moved from 1713 |
 
 Re-keyed rows that still held, same expression as recorded: `compose.go:1024` (map hint, was 988), `compose.go:1247` (was 1211),
 `compose_guard.go:747` (was 738), `compose_registry_config.go:154` (was 151) and
@@ -403,10 +405,27 @@ already recorded for the rehearsal.
 
 | Location | Mutant | Why |
 | --- | --- | --- |
-| compose.go:617 `isCherokee`, `r >= 0x13A0` | CONDITIONALS_BOUNDARY | `>=` against `>`. U+13A0 is the first Cherokee code point and `unicode.ToUpper(0x13A0)` is `0x13A0`, so the mutant sends it down the copy branch and writes the same bytes. The bound is only a cheap pre-filter in front of `unicode.Is` |
+| compose.go:626 `isCherokee`, `r >= 0x13A0` | CONDITIONALS_BOUNDARY | `>=` against `>`. U+13A0 is the first Cherokee code point and `unicode.ToUpper(0x13A0)` is `0x13A0`, so the mutant sends it down the copy branch and writes the same bytes. The bound is only a cheap pre-filter in front of `unicode.Is` |
 | compose_txn_retain.go:41 `txnRetainedLockWait = 10 * time.Second` | ARITHMETIC_BASE | Var initializer inside a `var` block, no coverage block (NC). The tests set the variable through `setDuration`, so none depends on the initial value |
 
-## Run 49758112759 (v1.11 bc17a81f), sandbox owner
+## docker-compose-runtime, run 49758112759 (feat/txn-prevalidation-state at bc17a81f)
+
+The leg measured 97.14% efficacy against its 97.81 floor: 475 killed, 14 lived,
+15 not covered, 0 timed out (mutator coverage 97.02%). Nine of the 14 are on the
+code of the 12-16 security fixes (f49822e4, 7aefd808, bfa935b8, f433a1d8);
+the other five are in `compose_sandbox_owner_linux.go`, which 765d6208 changed
+the same day. Five are killed by `compose_txn_runtime_survivors_test.go`, each
+confirmed by applying the mutant by hand and watching the test fail:
+
+- `compose_txn_displaced_keep.go:158`, `keptBytes+size > txnMaxKeptBytes`:
+  `TestSettleKeepsACopyThatExactlyFillsTheByteBudget`.
+- `compose_txn_displaced_keep.go:217`, `count++` in `loadKept`:
+  `TestSettleCountsTheCopiesAnEarlierPassKept`.
+- `compose_txn_retain.go:304` and `:305`, the `txnMaxJournal+1` read limit and
+  the `>` against it in `retainedStack`:
+  `TestRetainedStackReadsAJournalOfExactlyTheLimit`.
+- `compose_txn_retain.go:354`, `surplus < 0` in `nextPrune`:
+  `TestNextPruneTakesTheFirstOfSeveralStacksWithASurplus`.
 
 Four survivors sat in `compose_sandbox_owner_linux.go` (`i < 0` at 48,
 `len(fields) < 3` at 52, the two digit bounds at 74), on `parseProcGroupState`
@@ -414,6 +433,11 @@ and `groupHasLiveMember`. None is an equivalent. The `)` and field-count bounds
 are pinned by `TestParseProcGroupStateAcceptsALeadingParenthesis`, and both digit
 bounds by `TestGroupHasLiveMemberInReadsBothEndsOfTheDigitRange`, a fixture proc
 tree with an entry named `0` or `9999999`. Those tests are Linux-only.
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| compose_txn_displaced.go:431 `restoreStranded`, `n > cur` | CONDITIONALS_BOUNDARY | `>` against `>=` choosing the newest aside of one change. Two names only share an `n` when one is zero-padded (`7` and `07`), and the undo writes `strconv.Itoa`, so no agent makes the pair and which one a tie picks is the directory listing order |
+| compose_txn_retain.go:358 `nextPrune`, `surplus >= 0` | CONDITIONALS_BOUNDARY | `>=` against `>`. `surplus` is only 0 when index 0 was the first candidate seen, and then `oldest` is also 0, so falling through to `oldest` returns the same index |
 
 ## Run 51432469952 (a3572c0a)
 

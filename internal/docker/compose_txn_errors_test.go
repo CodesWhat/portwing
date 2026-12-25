@@ -185,7 +185,7 @@ func TestRecoveryKeepsTheJournalWhenKeptCopiesCannotBeListed(t *testing.T) {
 	before := txnTreeSnapshot(t, stacks)
 	crashMidApply(t, stacks, state)
 	opDir, _ := readTxnJournal(t, state)
-	unreadable := filepath.Join(opDir, compatKeptDir)
+	unreadable := filepath.Join(opDir, txnDisplacedKeepDir)
 	writeTestFile(t, unreadable, "keep", 0o600)
 
 	journalManager(stacks, state)
@@ -221,7 +221,7 @@ func TestRetireOpDirKeepsCopiesWhenRetainedDirectoryOverlapsStacks(t *testing.T)
 	if _, err := retireOpDir(opDir); !errors.Is(err, errTxnDirOverlap) {
 		t.Fatalf("retireOpDir = %v", err)
 	}
-	if got := readText(t, filepath.Join(opDir, compatKeptDir, "0")); got != "copy" {
+	if got := readText(t, filepath.Join(opDir, txnDisplacedKeepDir, "0")); got != "copy" {
 		t.Fatalf("kept copy = %q", got)
 	}
 }

@@ -4,13 +4,13 @@ package docker
 
 import "testing"
 
-// compatDisplacedNumber reads the number out of a displaced name, and only out
+// parseDisplaced reads the number out of a displaced name, and only out
 // of a name made of this operation's prefix and plain decimal digits. The cases
 // sit on both sides of each edge: the longest and shortest digit runs, and the
 // characters just outside '0' and '9'.
-func TestCompatDisplacedNumberReadsOnlyPlainDigits(t *testing.T) {
+func TestParseDisplacedReadsOnlyPlainDigits(t *testing.T) {
 	const opID = "0123456789abcdef"
-	prefix := compatDisplacedPrefix + opID + "-"
+	prefix := displacedPrefix + opID + "-"
 	cases := []struct {
 		name   string
 		digits string
@@ -32,16 +32,16 @@ func TestCompatDisplacedNumberReadsOnlyPlainDigits(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			n, ok := compatDisplacedNumber(opID, prefix+tc.digits)
+			n, ok := parseDisplaced(opID, prefix+tc.digits)
 			if n != tc.want || ok != tc.ok {
-				t.Fatalf("compatDisplacedNumber(%q) = %d, %v, want %d, %v", prefix+tc.digits, n, ok, tc.want, tc.ok)
+				t.Fatalf("parseDisplaced(%q) = %d, %v, want %d, %v", prefix+tc.digits, n, ok, tc.want, tc.ok)
 			}
 		})
 	}
-	if _, ok := compatDisplacedNumber(opID, compatDisplacedPrefix+"fedcba9876543210-1"); ok {
+	if _, ok := parseDisplaced(opID, displacedPrefix+"fedcba9876543210-1"); ok {
 		t.Fatal("a name of another operation was read as this one's")
 	}
-	if _, ok := compatDisplacedNumber(opID, "compose.yaml"); ok {
+	if _, ok := parseDisplaced(opID, "compose.yaml"); ok {
 		t.Fatal("a name without the displaced prefix was read")
 	}
 }

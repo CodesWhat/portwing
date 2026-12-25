@@ -14,7 +14,11 @@ const workflow = fs.readFileSync(
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const EXCLUDE_SCRIPT = path.join(ROOT, "scripts/ci/mutation-exclude-files.sh");
-const DOCKER_LEGS = ["docker", "docker-compose", "docker-compose-runtime"];
+const DOCKER_LEGS = ["docker", "docker-compose", "docker-compose-txn", "docker-compose-runtime"];
+
+// No leg mutates these: they are built only with the integration tag, so the
+// tests Gremlins runs can't reach them.
+const INTEGRATION_ONLY = ["compose_integration_hooks.go"];
 
 // The production files of internal/docker, by basename.
 function dockerProductionFiles() {
@@ -162,7 +166,7 @@ test("advisory CLI and banner measurements use the same corrected scope", () => 
   assert.ok(!server.args.includes("--exclude-files"));
 });
 
-test("each docker leg mutates its own files, and every production file lands in exactly one leg", () => {
+test("each docker leg mutates its own files, and every production file is accounted for", () => {
   const files = dockerProductionFiles();
   assert.ok(files.includes("compose.go") && files.includes("client.go"));
   const owners = new Map(files.map((file) => [file, []]));
@@ -176,16 +180,23 @@ test("each docker leg mutates its own files, and every production file lands in 
     }
   }
   for (const [file, legs] of owners) {
+    const want = INTEGRATION_ONLY.includes(file) ? 0 : 1;
     assert.equal(
       legs.length,
-      1,
-      `${file} is mutated by ${JSON.stringify(legs)}, want exactly one leg`,
+      want,
+      `${file} is mutated by ${JSON.stringify(legs)}, want ${want} leg(s)`,
     );
   }
-  // The split is by file, so spot-check the three it was drawn around.
+  // Only a file the unit tests can't build may be left out.
+  for (const file of INTEGRATION_ONLY) {
+    const source = fs.readFileSync(path.join(ROOT, "internal/docker", file), "utf8");
+    assert.match(source, /^\/\/go:build integration$/mu, `${file} is built without the tag`);
+  }
+  // The split is by file, so spot-check the ones it was drawn around.
   assert.deepEqual(owners.get("client.go"), ["docker"]);
   assert.deepEqual(owners.get("compose_guard.go"), ["docker-compose"]);
-  assert.deepEqual(owners.get("compose_txn.go"), ["docker-compose-runtime"]);
+  assert.deepEqual(owners.get("compose_txn.go"), ["docker-compose-txn"]);
+  assert.deepEqual(owners.get("compose_txn_displaced.go"), ["docker-compose-runtime"]);
   assert.deepEqual(owners.get("compose_sandbox_run.go"), ["docker-compose-runtime"]);
 });
 

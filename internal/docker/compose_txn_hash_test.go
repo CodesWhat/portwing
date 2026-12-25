@@ -49,15 +49,13 @@ func requireNoStackFile(t *testing.T, stacks, rel string) {
 	}
 }
 
-// revertCompose puts compose.yaml back as the fixture had it, so a stack whose
-// files were all applied becomes a mix of original and applied files, which is
+// revertTail puts the env file back as the fixture had it, the last file the
+// update changes, so a stack whose files were all applied becomes a mix of
+// original and applied files that is a prefix of the update's order, which is
 // what a crash between renames leaves.
-func revertCompose(t *testing.T, stacks string) {
+func revertTail(t *testing.T, stacks string) {
 	t.Helper()
-	writeStackFile(t, stacks, "compose.yaml", "old compose\n")
-	if err := os.Chmod(filepath.Join(stacks, "app", "compose.yaml"), 0o640); err != nil { //nolint:gosec // G302: the fixture file is 0640
-		t.Fatal(err)
-	}
+	writeStackFile(t, stacks, ".env.drydock", "OLD=1\n")
 }
 
 func writeStackFile(t *testing.T, stacks, rel, data string) {
@@ -95,7 +93,7 @@ func requireAllApplied(t *testing.T, stacks string) {
 // files, restores every file still at its applied state.
 func TestRecoveryRestoresAMixOfOriginalAndAppliedFiles(t *testing.T) {
 	stacks, state := crashApplied(t)
-	revertCompose(t, stacks)
+	revertTail(t, stacks)
 	logs := captureWarnings(t)
 	journalManager(stacks, state)
 	requireStackFile(t, stacks, "compose.yaml", "old compose\n")
@@ -144,7 +142,7 @@ func TestRecoveryWithAPartlyChangedStackRestoresNothing(t *testing.T) {
 	for name, prep := range map[string]func(t *testing.T, stacks string){
 		"others applied": func(t *testing.T, stacks string) {},
 		"others original": func(t *testing.T, stacks string) {
-			revertCompose(t, stacks)
+			writeStackFile(t, stacks, "compose.yaml", "old compose\n")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -183,8 +181,27 @@ func TestRecoveryLeavesFilesWrittenAfterTheInterruptedUpdate(t *testing.T) {
 }
 
 func TestRecoveryHandlesCreatedAndRemovedFilesInEachState(t *testing.T) {
-	t.Run("created file already gone is original, the rest restore", func(t *testing.T) {
+	t.Run("created file already gone while later files are applied restores nothing", func(t *testing.T) {
+		// The created file is the update's first change: it can't be missing
+		// while the files after it are applied unless someone removed it.
 		stacks, state := crashApplied(t)
+		if err := os.Remove(filepath.Join(stacks, "app", "a", "b", "c.conf")); err != nil {
+			t.Fatal(err)
+		}
+		logs := captureWarnings(t)
+		journalManager(stacks, state)
+		requireNoStackFile(t, stacks, "a/b/c.conf")
+		requireStackFile(t, stacks, "compose.yaml", "new compose\n")
+		requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
+		requireNoStackFile(t, stacks, ".env.drydock")
+		requireKept(t, state, logs, "nothing restored", "stack=app", "a/b/c.conf")
+	})
+	t.Run("created file already gone is original, the rest restore", func(t *testing.T) {
+		// Nothing after the created file was applied: the order explains it.
+		stacks, state := crashApplied(t)
+		revertTail(t, stacks)
+		writeStackFile(t, stacks, "conf/keep.txt", "old keep\n")
+		writeStackFile(t, stacks, "compose.yaml", "old compose\n")
 		if err := os.Remove(filepath.Join(stacks, "app", "a", "b", "c.conf")); err != nil {
 			t.Fatal(err)
 		}
@@ -345,13 +362,4 @@ func TestRecoveryOfARollbackLeavesAStackAnotherWriterChanged(t *testing.T) {
 	requireStackFile(t, stacks, "conf/keep.txt", "someone else\n")
 	requireStackFile(t, stacks, "compose.yaml", "new compose\n")
 	requireKept(t, state, logs, "nothing restored", "stack=app", "conf/keep.txt")
-}
-
-// revertTail puts the env file back as the fixture had it, the last file the
-// update changes, so a stack whose files were all applied becomes a mix of
-// original and applied files that is a prefix of the update's order, which is
-// what a crash between renames leaves.
-func revertTail(t *testing.T, stacks string) {
-	t.Helper()
-	writeStackFile(t, stacks, ".env.drydock", "OLD=1\n")
 }

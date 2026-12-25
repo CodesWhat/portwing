@@ -39,7 +39,7 @@ func strandRestore(t *testing.T, stacks, opDir string, j txnJournal, rel string,
 		if c.Rel != rel {
 			continue
 		}
-		aside = filepath.Join(app, filepath.Dir(rel), compatDisplacedPrefix+filepath.Base(opDir)+"-"+strconv.Itoa(i))
+		aside = filepath.Join(app, filepath.Dir(rel), displacedPrefix+filepath.Base(opDir)+"-"+strconv.Itoa(i))
 		if err := os.Rename(filepath.Join(app, rel), aside); err != nil {
 			t.Fatal(err)
 		}
@@ -92,7 +92,7 @@ func TestRecoveryDoesNotPutBackAFileTheWorkloadDeleted(t *testing.T) {
 	stacks, state := journalFixture(t)
 	crashAtStep(t, journalManager(stacks, state), "synced", 0)
 	opDir, j := markRollingBack(t, state)
-	aside := strandRestore(t, stacks, opDir, j, "compose.yaml", false)
+	_ = strandRestore(t, stacks, opDir, j, "compose.yaml", false)
 	logs := captureWarnings(t)
 
 	journalManager(stacks, state)
@@ -100,10 +100,18 @@ func TestRecoveryDoesNotPutBackAFileTheWorkloadDeleted(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(stacks, "app", "compose.yaml")); err == nil {
 		t.Fatal("the deleted file was brought back")
 	}
-	if _, err := os.Stat(aside); err != nil {
-		t.Fatalf("the displaced entry was touched: %v", err)
+	// v1.11 moves the kept entry out of the stack into the retained
+	// operation's displaced/ directory (v1.10 leaves it beside the file).
+	requireNoDisplaced(t, filepath.Join(stacks, "app"))
+	if ops := retainedOps(t, state); len(ops) != 1 {
+		t.Fatalf("retained ops = %v, want exactly one", ops)
 	}
-	requireKept(t, state, logs, "nothing restored")
+	if kept, _ := filepath.Glob(filepath.Join(state, "compose-txn-retained", "*", txnDisplacedKeepDir, "*")); len(kept) == 0 {
+		t.Fatal("the displaced entry was not kept in the retained operation")
+	}
+	if !strings.Contains(logs.String(), "nothing restored") {
+		t.Fatalf("logs = %s, want the stack reported as changed", logs)
+	}
 }
 
 // A v1.11 undo that kept a workload's save in the operation directory
@@ -114,7 +122,7 @@ func TestRecoveryRetainsAnOperationHoldingAV111KeptCopy(t *testing.T) {
 	before := txnTreeSnapshot(t, stacks)
 	crashAtStep(t, journalManager(stacks, state), "armed", 0)
 	opDir, _ := markRollingBack(t, state)
-	kept := filepath.Join(opDir, compatKeptDir)
+	kept := filepath.Join(opDir, txnDisplacedKeepDir)
 	if err := os.Mkdir(kept, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +142,7 @@ func TestRecoveryRetainsAnOperationHoldingAV111KeptCopy(t *testing.T) {
 	if len(ops) != 1 {
 		t.Fatalf("retained ops = %v, want the operation", ops)
 	}
-	if got := readText(t, filepath.Join(state, txnRetainedDirName, ops[0], compatKeptDir, "1")); got != "workload save\n" {
+	if got := readText(t, filepath.Join(state, txnRetainedDirName, ops[0], txnDisplacedKeepDir, "1")); got != "workload save\n" {
 		t.Fatalf("the kept copy = %q", got)
 	}
 	if strings.Contains(logs.String(), "journal retired") {
@@ -147,7 +155,7 @@ func TestRecoveryRetiresAnOperationWithAnEmptyDisplacedDirectory(t *testing.T) {
 	stacks, state := journalFixture(t)
 	crashAtStep(t, journalManager(stacks, state), "armed", 0)
 	opDir, _ := markRollingBack(t, state)
-	if err := os.Mkdir(filepath.Join(opDir, compatKeptDir), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(opDir, txnDisplacedKeepDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	logs := captureWarnings(t)
@@ -173,7 +181,7 @@ func strandAs(t *testing.T, stacks, opDir string, j txnJournal, rel string, copy
 		if err := os.Rename(filepath.Join(app, rel), filepath.Join(t.TempDir(), "parked")); err != nil {
 			t.Fatal(err)
 		}
-		aside = filepath.Join(app, filepath.Dir(rel), compatDisplacedPrefix+filepath.Base(opDir)+"-"+strconv.Itoa(i+copyNo*compatDisplacedStride))
+		aside = filepath.Join(app, filepath.Dir(rel), displacedPrefix+filepath.Base(opDir)+"-"+strconv.Itoa(i+copyNo*displacedStride))
 		mk(aside)
 		backup, err := os.ReadFile(filepath.Join(opDir, c.Backup))
 		if err != nil {
@@ -250,9 +258,9 @@ func TestRecoveryPutsBackADirectoryEntryAndRestoresNothingOverIt(t *testing.T) {
 }
 
 // A crash between the link and the unlink leaves the name and the entry as one
-// file. The next recovery does not put anything back, restores the stack as it
-// would have, and leaves the entry: no copy is lost and a second recovery of
-// the same state is the same.
+// file. The next recovery does not put anything back and restores the stack as
+// it would have. The entry holds the applied copy, which the name held too, so
+// it is a duplicate and is removed (v1.10 left it beside the name).
 func TestRecoveryReadsAnEntryThatWasLinkedBackButNotUnlinked(t *testing.T) {
 	stacks, state := journalFixture(t)
 	before := txnTreeSnapshot(t, stacks)
@@ -271,18 +279,18 @@ func TestRecoveryReadsAnEntryThatWasLinkedBackButNotUnlinked(t *testing.T) {
 		t.Fatalf("a name that is there was put back over:\n%s", logs)
 	}
 	after := txnTreeSnapshot(t, stacks)
-	asideRel := filepath.Join("app", filepath.Base(aside))
-	if got := after[asideRel]; !strings.Contains(got, "new compose") {
-		t.Fatalf("the entry = %q, want the applied copy kept", got)
+	if got, ok := after[filepath.Join("app", filepath.Base(aside))]; ok {
+		t.Fatalf("the duplicate entry is still beside the name: %q", got)
 	}
-	delete(after, asideRel)
 	requireSameTxnTree(t, after, before)
 }
 
 // Entries of one change that share its number modulo the stride are copies of
 // the same name, and the newest, the highest number, is the one that held the
-// live entry. Entries of another operation, and of a number past the journal's
-// changes, are not this recovery's and stay.
+// live entry. The older copy holds the applied file, which the name held too
+// once the newest was put back, so it is removed (v1.10 left it). Entries of
+// another operation, and of a number past the journal's changes, are not this
+// recovery's and stay.
 func TestRecoveryPutsBackTheNewestOfSeveralEntriesOfOneChange(t *testing.T) {
 	stacks, state := journalFixture(t)
 	crashAtStep(t, journalManager(stacks, state), "synced", 0)
@@ -290,9 +298,9 @@ func TestRecoveryPutsBackTheNewestOfSeveralEntriesOfOneChange(t *testing.T) {
 	older := strandRestore(t, stacks, opDir, j, "compose.yaml", true)
 	idx := slices.IndexFunc(j.Changes, func(c stackChange) bool { return c.Rel == "compose.yaml" })
 	app := filepath.Join(stacks, "app")
-	newest := filepath.Join(app, compatDisplacedPrefix+filepath.Base(opDir)+"-"+strconv.Itoa(idx+compatDisplacedStride))
-	foreign := filepath.Join(app, compatDisplacedPrefix+"fedcba9876543210-"+strconv.Itoa(idx+compatDisplacedStride))
-	beyond := filepath.Join(app, compatDisplacedPrefix+filepath.Base(opDir)+"-"+strconv.Itoa(len(j.Changes)))
+	newest := filepath.Join(app, displacedPrefix+filepath.Base(opDir)+"-"+strconv.Itoa(idx+displacedStride))
+	foreign := filepath.Join(app, displacedPrefix+"fedcba9876543210-"+strconv.Itoa(idx+displacedStride))
+	beyond := filepath.Join(app, displacedPrefix+filepath.Base(opDir)+"-"+strconv.Itoa(len(j.Changes)))
 	for path, data := range map[string]string{newest: "the workload's save\n", foreign: "foreign\n", beyond: "beyond\n"} {
 		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 			t.Fatal(err)
@@ -308,7 +316,10 @@ func TestRecoveryPutsBackTheNewestOfSeveralEntriesOfOneChange(t *testing.T) {
 	if _, err := os.Lstat(newest); err == nil {
 		t.Fatal("the newest entry is still beside the name")
 	}
-	for path, want := range map[string]string{older: "new compose\n", foreign: "foreign\n", beyond: "beyond\n"} {
+	if _, err := os.Lstat(older); err == nil {
+		t.Fatal("the older duplicate entry is still beside the name")
+	}
+	for path, want := range map[string]string{foreign: "foreign\n", beyond: "beyond\n"} {
 		if got := readText(t, path); got != want {
 			t.Fatalf("%s = %q, want %q", filepath.Base(path), got, want)
 		}
@@ -323,7 +334,7 @@ func TestDisplacedRecoveryKeepsPendingOnLookupFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pin.Close() })
-	const aside = compatDisplacedPrefix + "op-0"
+	aside := displacedName("op", 0)
 	writeTestFile(t, filepath.Join(root, aside), "saved", 0o600)
 	writeTestFile(t, filepath.Join(root, "blocked"), "regular file", 0o600)
 	for _, c := range []stackChange{
@@ -332,11 +343,12 @@ func TestDisplacedRecoveryKeepsPendingOnLookupFailures(t *testing.T) {
 		{Rel: strings.Repeat("a", 400), Backup: "backup", Restore: "blocked"},
 	} {
 		j := txnJournal{Backed: 1, Changes: []stackChange{c}}
-		if putBackStranded(pin, "op", &j) {
+		if newDisplacer(pin, "op", &j).restoreStranded() {
 			t.Fatalf("finished recovery despite failed lookup of %+v", c)
 		}
 	}
-	if putBackIfAbsent(pin, "blocked", aside, "file") || putBackIfAbsent(pin, ".", "missing", "file") {
+	d := newDisplacer(pin, "op", &txnJournal{})
+	if d.putBack("blocked", aside, "file") || d.putBack(".", "missing", "file") {
 		t.Fatal("reported success after losing the parent or source")
 	}
 	if got, err := os.ReadFile(filepath.Join(root, aside)); err != nil || string(got) != "saved" {
@@ -348,7 +360,7 @@ func TestDisplacedRecoveryKeepsPendingOnLookupFailures(t *testing.T) {
 	if err := pin.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := listDisplacedNames(pin, "op", "."); err == nil {
+	if _, _, err := d.listDisplaced("."); err == nil {
 		t.Fatal("listed a closed stack")
 	}
 }
@@ -360,12 +372,13 @@ func TestDisplacedRecoveryRespectsMissingRestoreAndNewFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = pin.Close() }()
+	d := newDisplacer(pin, "op", &txnJournal{})
 	for _, path := range []string{"missing/tmp", "tmp"} {
-		if gone, err := restoreTempAbsent(pin, stackChange{Restore: path}); err != nil || !gone {
+		if gone, err := d.restoreTempGone(stackChange{Restore: path}); err != nil || !gone {
 			t.Fatalf("%s absent = %t, %v", path, gone, err)
 		}
 	}
-	const aside = compatDisplacedPrefix + "op-0"
+	aside := displacedName("op", 0)
 	writeTestFile(t, filepath.Join(root, aside), "old", 0o600)
 	writeTestFile(t, filepath.Join(root, "live"), "new", 0o600)
 	ref, err := walkDir(pin, ".", false)
@@ -373,14 +386,14 @@ func TestDisplacedRecoveryRespectsMissingRestoreAndNewFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ref.close()
-	if err := putBackDisplaced(ref, aside, "live"); err != nil {
+	if err := undisplace(ref, aside, "live"); err != nil {
 		t.Fatal(err)
 	}
-	if !putBackIfAbsent(pin, ".", aside, "live") {
+	if !d.putBack(".", aside, "live") {
 		t.Fatal("existing save blocked recovery")
 	}
 	j := txnJournal{Backed: 1, Changes: []stackChange{{Rel: "absent"}}}
-	if !putBackStranded(pin, "op", &j) {
+	if !newDisplacer(pin, "op", &j).restoreStranded() {
 		t.Fatal("no backup to recover")
 	}
 	for name, want := range map[string]string{aside: "old", "live": "new"} {

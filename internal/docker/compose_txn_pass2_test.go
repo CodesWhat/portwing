@@ -472,7 +472,7 @@ func TestPendingRefusalCoversTheStackItsAncestorsAndDescendants(t *testing.T) {
 	stacks, state := journalFixture(t)
 	cm := journalManager(stacks, state)
 	var txn stackTxn
-	req := ComposeRequest{StackName: "app/conf", Files: map[string]string{"keep.txt": "new\n", "added.txt": "a\n"}}
+	req := ComposeRequest{StackName: "app/conf", Files: map[string]string{"keep.txt": "new\n", "added.txt": "a\n", "zlast.txt": "z\n"}}
 	if err := cm.writeStackFilesTxn(req, &txn); err != nil {
 		t.Fatal(err)
 	}
@@ -504,9 +504,10 @@ func TestPendingRefusalCoversTheStackItsAncestorsAndDescendants(t *testing.T) {
 	// lock chain: its exclusive lock, the one the ancestor's request would
 	// otherwise be racing for, is taken during the restore.
 	release()
-	// A mix of original and applied files is restored: take the created file
-	// away, as it was before, so keep.txt is still applied and gets restored.
-	if err := os.Remove(filepath.Join(stacks, "app", "conf", "added.txt")); err != nil {
+	// A mix of original and applied files is restored: take the last created
+	// file away, as it was before, so the files before it (keep.txt among them)
+	// are applied, a prefix of the update's order, and get restored.
+	if err := os.Remove(filepath.Join(stacks, "app", "conf", "zlast.txt")); err != nil {
 		t.Fatal(err)
 	}
 	heldDuringRestore := false

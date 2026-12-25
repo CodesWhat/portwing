@@ -470,6 +470,9 @@ func TestConfinedGuardRefusalFinality(t *testing.T) {
 func TestGuardLoadRefusalFinality(t *testing.T) {
 	cm, stack, _ := guardFixture(t, outsideEnvYAML, nil)
 	stacks := filepath.Dir(stack)
+	// The load asks for the project name before it reads what the files
+	// reference, so without one it panics and never reaches their refusal.
+	named := func(*composeGuard, []string) (string, error) { return "p", nil }
 	for _, tc := range []struct {
 		name  string
 		dir   string
@@ -480,21 +483,27 @@ func TestGuardLoadRefusalFinality(t *testing.T) {
 		{"content of the files", "app", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := cm.guardLoad(t.Context(), tc.dir, "", nil, nil, false, nil)
+			_, err := cm.guardLoad(t.Context(), tc.dir, "", nil, nil, false, named)
 			wantFinal(t, err, tc.final)
+			if strings.Contains(err.Error(), composeLoadFailed) {
+				t.Fatalf("err = %v, want the guard's own refusal", err)
+			}
 			resp, err := RunComposeLoad(t.Context(), loadRequestJSON(t, ComposeLoadRequest{StacksDir: stacks, StackDir: tc.dir, ProjectName: "p"}), []string{"PATH=/usr/bin"})
 			if err != nil || resp.Refusal == "" || resp.Final != tc.final {
 				t.Fatalf("response = %+v, %v; want a refusal with final %v", resp, err, tc.final)
 			}
+			if tc.dir == "app" && !strings.Contains(resp.Refusal, "env_file") {
+				t.Fatalf("refusal = %q, want it to be about the env_file", resp.Refusal)
+			}
 		})
 	}
 	t.Run("confined stack directory missing", func(t *testing.T) {
-		_, err := cm.guardLoad(t.Context(), "gone", "", nil, nil, true, nil)
+		_, err := cm.guardLoad(t.Context(), "gone", "", nil, nil, true, named)
 		wantFinal(t, err, true)
 	})
 	t.Run("stacks directory can't be opened", func(t *testing.T) {
 		gone := &ComposeManager{stacksDir: filepath.Join(stacks, "no-such-dir")}
-		_, err := gone.guardLoad(t.Context(), "app", "", nil, nil, false, nil)
+		_, err := gone.guardLoad(t.Context(), "app", "", nil, nil, false, named)
 		wantFinal(t, err, true)
 	})
 }
