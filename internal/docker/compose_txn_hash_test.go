@@ -346,3 +346,12 @@ func TestRecoveryOfARollbackLeavesAStackAnotherWriterChanged(t *testing.T) {
 	requireStackFile(t, stacks, "compose.yaml", "new compose\n")
 	requireKept(t, state, logs, "nothing restored", "stack=app", "conf/keep.txt")
 }
+
+// revertTail puts the env file back as the fixture had it, the last file the
+// update changes, so a stack whose files were all applied becomes a mix of
+// original and applied files that is a prefix of the update's order, which is
+// what a crash between renames leaves.
+func revertTail(t *testing.T, stacks string) {
+	t.Helper()
+	writeStackFile(t, stacks, ".env.drydock", "OLD=1\n")
+}

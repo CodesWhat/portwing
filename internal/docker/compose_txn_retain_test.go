@@ -149,7 +149,7 @@ func TestRecoveryStillDeletesWhatItSettledCleanly(t *testing.T) {
 	})
 	t.Run("restore", func(t *testing.T) {
 		stacks, state := crashApplied(t)
-		revertCompose(t, stacks)
+		revertTail(t, stacks)
 		logs := captureWarnings(t)
 		journalManager(stacks, state)
 		requireRetired(t, state, logs, "journal retired")
@@ -208,7 +208,7 @@ func seedRetained(t *testing.T, state, name string, seq uint64, payload int) str
 	}
 	marker := fmt.Sprintf(`{"version":1,"seq":%d,"at":"2026-01-01T00:00:00Z"}`, seq)
 	for file, data := range map[string]string{
-		txnJournalName:        "{}",
+		txnJournalName:        string(sealJournal([]byte("{}"))),
 		txnRetainedMarkerName: marker,
 		"0001.bak":            strings.Repeat("x", payload),
 	} {
@@ -367,7 +367,7 @@ func TestChangedFilesSampleTotalIsBounded(t *testing.T) {
 // that a journal is pending.
 func TestRecoveryDoesNotClaimRetirementItDidNotDo(t *testing.T) {
 	stacks, state := crashApplied(t)
-	revertCompose(t, stacks)
+	revertTail(t, stacks)
 	opDir := filepath.Join(state, composeTxnDirName, opDirs(t, state)[0])
 	setTxnFsync(t, func(f *os.File) error {
 		// retireOpDir syncs the operation directory once the journal is gone.

@@ -42,7 +42,7 @@ run-name: >-
 # directory as a short-lived (1-day) artifact, and the `merge-corpus` job —
 # one instance per fuzzer, gated on both leg matrices via
 # `needs: [monthly-fuzz, monthly-fuzz-b]` (which has no matrix granularity,
-# so every merge-corpus instance waits for all 330 legs across every fuzzer,
+# so every merge-corpus instance waits for all 336 legs across every fuzzer,
 # not just this one's own six) — downloads the six, folds them into one directory,
 # and is the only thing that calls `actions/cache/save`. Go's fuzz corpus
 # entries are named by the content hash of the encoded value, so a file with
@@ -50,12 +50,12 @@ run-name: >-
 # six overlapping directories into one and letting duplicate names collide
 # is exactly as correct as copying one.
 #
-# 1 hour per fuzzer × 55 fuzzers × matrix-parallel = ~10-12 minutes wall time
+# 1 hour per fuzzer × 56 fuzzers × matrix-parallel = ~10-12 minutes wall time
 # per leg, unchanged total CPU-minutes. Crashes upload with 180-day retention
 # so a failing input from an older monthly run stays recoverable long enough
 # to turn into a committed regression test.
 #
-# Only 55 of the repo's 57 fuzz targets appear in the matrix below (PW-7.37).
+# Only 56 of the repo's 58 fuzz targets appear in the matrix below (PW-7.37).
 # FuzzParseImageRef and FuzzParseLabels are saturated — 5.5M/6.8M executions
 # with zero new interesting inputs, and path derivation was verified correct
 # — so a monthly hour finds nothing for either. They still run every night in
@@ -155,6 +155,7 @@ jobs:
           - { name: FuzzParseProcStartTime, pkg: ./internal/docker/ }
           - { name: FuzzParseComposeVersion, pkg: ./internal/docker/ }
           - { name: FuzzLabelProjectName, pkg: ./internal/docker/ }
+          - { name: FuzzRetainedStack, pkg: ./internal/docker/ }
           - { name: FuzzParseProcGroupState, pkg: ./internal/docker/ }
           - { name: FuzzDecodeContainerLogTail, pkg: ./internal/mcp/ }
           - { name: FuzzProxyConnectExchange, pkg: ./internal/edge/ }
@@ -427,7 +428,7 @@ jobs:
           retention-days: 1
           if-no-files-found: warn
 
-  # The other three chunks. 55 fuzzers x 6 chunks is 330 jobs, over the
+  # The other three chunks. 56 fuzzers x 6 chunks is 336 jobs, over the
   # 256 that GitHub allows one matrix, so the legs are two jobs. Keep
   # everything here but the chunk list the same as monthly-fuzz;
   # scripts/fuzz-tier-config-test.sh fails if they differ. It's a copy, not a
@@ -486,6 +487,7 @@ jobs:
           - { name: FuzzParseProcStartTime, pkg: ./internal/docker/ }
           - { name: FuzzParseComposeVersion, pkg: ./internal/docker/ }
           - { name: FuzzLabelProjectName, pkg: ./internal/docker/ }
+          - { name: FuzzRetainedStack, pkg: ./internal/docker/ }
           - { name: FuzzParseProcGroupState, pkg: ./internal/docker/ }
           - { name: FuzzDecodeContainerLogTail, pkg: ./internal/mcp/ }
           - { name: FuzzProxyConnectExchange, pkg: ./internal/edge/ }
@@ -842,6 +844,7 @@ jobs:
           - { name: FuzzParseProcStartTime, pkg: ./internal/docker/ }
           - { name: FuzzParseComposeVersion, pkg: ./internal/docker/ }
           - { name: FuzzLabelProjectName, pkg: ./internal/docker/ }
+          - { name: FuzzRetainedStack, pkg: ./internal/docker/ }
           - { name: FuzzParseProcGroupState, pkg: ./internal/docker/ }
           - { name: FuzzDecodeContainerLogTail, pkg: ./internal/mcp/ }
           - { name: FuzzProxyConnectExchange, pkg: ./internal/edge/ }
