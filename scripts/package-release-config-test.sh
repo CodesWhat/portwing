@@ -415,6 +415,38 @@ if [ "${archive_mtime_overrides}" -ne 3 ]; then
 fi
 # shellcheck disable=SC2016 # literal GoReleaser template, not a shell expansion
 require_text ".goreleaser.yml" 'signature: "${artifact}.bundle"' "checksums and packages must keep their .bundle cosign signatures"
+# GoReleaser runs sign entries concurrently and concurrent cosign processes race
+# on ~/.sigstore, so every entry must be `flock <the one lock> cosign ...`.
+unlocked_signers="$(active_lines ".goreleaser.yml" | awk -v lock='      - "/tmp/portwing-cosign.lock"' '
+	function finish() {
+		if (entry != "" && !(flocked && first == lock && second == "      - \"cosign\"")) print entry
+		entry = ""
+	}
+	/^[^[:space:]]/ {
+		finish()
+		block = ($0 ~ /^(signs|docker_signs|binary_signs):/) ? $1 : ""
+		next
+	}
+	block == "" { next }
+	/^  - / {
+		finish()
+		entry = block (++n)
+		flocked = 0; first = ""; second = ""; item = 0; in_args = 0
+	}
+	/^(  - |    )cmd:/ { flocked = ($0 ~ /cmd: flock$/) }
+	/^    [a-z_]+:/ { in_args = ($0 == "    args:"); next }
+	in_args && /^      - / {
+		item++
+		if (item == 1) first = $0
+		if (item == 2) second = $0
+	}
+	END { finish() }
+')"
+if [ -n "${unlocked_signers}" ]; then
+	echo "FAIL: every cosign signer must run through the shared lock (.goreleaser.yml entries not using flock /tmp/portwing-cosign.lock cosign: $(tr '\n' ' ' <<<"${unlocked_signers}"))" >&2
+	failures=$((failures + 1))
+fi
+
 for install_block in checksum release; do
 	if ! awk -v block="${install_block}" '
 		/^[a-z_]+:/ { in_block = ($1 == block ":") }
@@ -1007,6 +1039,20 @@ release_cut_tag_line="$(grep -nF -- '- name: Create and push release tag' \
 if [ -z "${release_cut_main_line}" ] || [ -z "${release_cut_tag_line}" ] ||
 	[ "${release_cut_main_line:-0}" -ge "${release_cut_tag_line:-0}" ]; then
 	echo "FAIL: release-cut.yml must prove TARGET_SHA is on origin/main before creating the release tag" >&2
+	failures=$((failures + 1))
+fi
+
+# The cut waits for main's CI, which can queue behind other repos on the shared
+# runner pool: at least 45 minutes of polling, inside a job limit that leaves 10
+# minutes for checkout, the contract tests and the tag push.
+cut_job="$(workflow_job_block ".github/workflows/release-cut.yml" "cut")"
+cut_attempts="$(sed -nE 's/^          max-attempts: "([0-9]+)"$/\1/p' <<<"${cut_job}")"
+cut_limit_minutes="$(sed -nE 's/^    timeout-minutes: ([0-9]+)$/\1/p' <<<"${cut_job}")"
+poll_seconds="$(sed -nE 's/^ +sleep_seconds=([0-9]+)$/\1/p' .github/actions/verify-ci-success/action.yml)"
+cut_wait_seconds=$((${cut_attempts:-0} * ${poll_seconds:-0}))
+if [ "${cut_wait_seconds}" -lt 2700 ] ||
+	[ $((${cut_limit_minutes:-0} * 60)) -lt $((cut_wait_seconds + 600)) ]; then
+	echo "FAIL: release-cut.yml must wait at least 45 minutes for CI inside a job limit with 10 minutes to spare (wait ${cut_wait_seconds}s, limit ${cut_limit_minutes:-none} minutes)" >&2
 	failures=$((failures + 1))
 fi
 
