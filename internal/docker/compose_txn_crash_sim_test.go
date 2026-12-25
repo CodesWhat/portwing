@@ -5,6 +5,7 @@ package docker
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -21,10 +22,12 @@ import (
 )
 
 // A crash simulator for the compose transaction. An update of a small stack is
-// undone in one of four ways (the scenes), and faults are injected at the
+// undone in one of five ways (the scenes), and faults are injected at the
 // points where the transaction touches the disk: the process dies, a call fails
-// with an I/O error, or a user saves one of the stack's files. Recovery then
-// runs until nothing is injected any more, and these hold:
+// with an I/O error, or a user saves one of the stack's files. A stat or a read
+// of an opened file is a point, and so is the write of a kept copy, which is
+// half done there: a fault leaves it torn. Recovery then runs until nothing is
+// injected any more, and these hold:
 //
 //  1. No save is lost: its content is still in the stack or the state directory.
 //  2. No old content goes over a newer save. A save made between a crash and the
@@ -39,7 +42,9 @@ import (
 //     displaced file is left in the stack.
 //  6. Another recovery changes nothing.
 //
-// Every single fault runs. Pairs of faults are sampled with a fixed seed.
+// Every single fault runs. Pairs of faults are sampled with a fixed seed. It
+// takes two faults to kill or fail a kept copy, which a sample seldom hits, so
+// some such pairs always run (see simKeptPoint).
 // PORTWING_CRASH_SIM=full runs all of them, and =off skips the test, which the
 // mutation run does: it repeats the package's tests for every mutant.
 
@@ -64,11 +69,14 @@ const (
 	simHalfApplied
 	// simRefused is recovery of an applied update the input guard refuses.
 	simRefused
+	// simHalfAppliedV110 is simHalfApplied from a journal as v1.10.0 wrote it,
+	// with no ordered field.
+	simHalfAppliedV110
 	simScenes
 )
 
 func (s simScene) String() string {
-	return [...]string{"rollback", "rollback without its marker", "half applied", "refused"}[s]
+	return [...]string{"rollback", "rollback without its marker", "half applied", "refused", "half applied from v1.10.0"}[s]
 }
 
 type simKind int
@@ -168,15 +176,52 @@ func (r *simRun) save(f simFault) {
 	r.saved = ""
 }
 
+// simKeptWriter writes a kept copy in two halves with a point between them.
+type simKeptWriter struct {
+	f   *os.File
+	run **simRun
+}
+
+func (w simKeptWriter) Write(p []byte) (int, error) {
+	n, err := w.f.Write(p[:len(p)/2])
+	if err != nil {
+		return n, err
+	}
+	if err := (*w.run).point(true, simKeptWrite); err != nil {
+		return n, err
+	}
+	m, err := w.f.Write(p[n:])
+	return n + m, err
+}
+
+// simReader makes the first read of a stack file a point that can fail.
+type simReader struct {
+	f    *os.File
+	run  **simRun
+	read bool
+}
+
+func (s *simReader) Read(p []byte) (int, error) {
+	if !s.read {
+		s.read = true
+		if err := (*s.run).point(true, "read "+filepath.Base(s.f.Name())); err != nil {
+			return 0, err
+		}
+	}
+	return s.f.Read(p)
+}
+
 // simInstall puts the hooks in for one test. Syncs are only points: nothing
 // here reads what a power loss would keep.
 func simInstall(t *testing.T, run **simRun) {
 	t.Helper()
 	fsync, rename, step, link, noReplace, putBack := txnFsync, txnRename, txnStep, txnLinkat, txnRenameNoReplace, txnPutBackRename
 	unlink, open, beforeUnlink, beforeDisplace, guard, logger := txnUnlinkat, txnOpenPinned, txnBeforeUnlinkInspected, txnBeforeDisplace, recoveryGuard, slog.Default()
+	keepWriter, fstat, hashRead := txnKeepWriter, txnFstat, txnHashRead
 	t.Cleanup(func() {
 		txnFsync, txnRename, txnStep, txnLinkat, txnRenameNoReplace, txnPutBackRename = fsync, rename, step, link, noReplace, putBack
 		txnUnlinkat, txnOpenPinned, txnBeforeUnlinkInspected, txnBeforeDisplace, recoveryGuard = unlink, open, beforeUnlink, beforeDisplace, guard
+		txnKeepWriter, txnFstat, txnHashRead = keepWriter, fstat, hashRead
 		slog.SetDefault(logger)
 	})
 	// call runs a call between two points, the first of which can fail it.
@@ -219,6 +264,14 @@ func simInstall(t *testing.T, run **simRun) {
 		}
 		return open(pin, rel)
 	}
+	txnKeepWriter = func(f *os.File) io.Writer { return simKeptWriter{f: f, run: run} }
+	txnFstat = func(f *os.File) (fs.FileInfo, error) {
+		if err := (*run).point(true, "fstat "+filepath.Base(f.Name())); err != nil {
+			return nil, err
+		}
+		return fstat(f)
+	}
+	txnHashRead = func(f *os.File) io.Reader { return &simReader{f: f, run: run} }
 	txnBeforeUnlinkInspected = func(rel string) { _ = (*run).point(false, "before unlinking "+rel) }
 	txnBeforeDisplace = func(rel string) { _ = (*run).point(false, "before displacing "+rel) }
 	recoveryGuard = func(*ComposeManager, string, *os.File) error {
@@ -314,7 +367,7 @@ func simulate(t *testing.T, base string, run **simRun, c simCase) simResult {
 			t.Fatal(err)
 		}
 	}
-	if c.scene == simHalfApplied {
+	if c.scene == simHalfApplied || c.scene == simHalfAppliedV110 {
 		applied, step := 0, txnStep
 		txnStep = func(name, _ string) {
 			if name == "applied" {
@@ -331,6 +384,12 @@ func simulate(t *testing.T, base string, run **simRun, c simCase) simResult {
 	live := c.scene == simRollback || c.scene == simNoMarker
 	if !live {
 		abandonTxn(&txn)
+	}
+	if c.scene == simHalfAppliedV110 {
+		stripOrdered(t, state)
+		if _, j := readTxnJournal(t, state); j.Ordered {
+			t.Fatal("the journal is still marked ordered")
+		}
 	}
 
 	// betweenSave is a save a recovery finds already made.
@@ -416,7 +475,8 @@ func simulate(t *testing.T, base string, run **simRun, c simCase) simResult {
 	if !isOld && !isNew && (saved == "" || !strings.Contains(res.log, "nothing restored")) {
 		broken("the stack is mixed: %q", got)
 	}
-	if saved == "" && isNew && (c.scene == simHalfApplied || c.scene == simRefused) {
+	halfApplied := c.scene == simHalfApplied || c.scene == simHalfAppliedV110
+	if saved == "" && isNew && (halfApplied || c.scene == simRefused) {
 		broken("the %s update was left installed", c.scene)
 	}
 	return res
@@ -457,6 +517,41 @@ func simPairs(first simFault, probe simResult) (pairs [][]simFault) {
 	return pairs
 }
 
+// simKeptWrite names the point halfway through the write of a kept copy.
+const simKeptWrite = "write kept copy"
+
+// simKeptPoint says whether f kills or fails a stat, a read or the write of a
+// kept copy, in a run whose points were names. The key is what f does and which
+// such point of its phase it hits, without the operation's name. The default
+// run runs the first pair of each key.
+func simKeptPoint(f simFault, names [2][]string) (string, bool) {
+	if f.isSave() || f.at > len(names[f.phase]) {
+		return "", false
+	}
+	kind := func(name string) string {
+		for _, prefix := range []string{"fstat ", "read "} {
+			if strings.HasPrefix(name, prefix+displacedPrefix) {
+				return prefix + "aside"
+			}
+		}
+		if name == simKeptWrite {
+			return name
+		}
+		return ""
+	}
+	hit := kind(names[f.phase][f.at-1])
+	if hit == "" {
+		return "", false
+	}
+	nth := 0
+	for _, name := range names[f.phase][:f.at] {
+		if kind(name) == hit {
+			nth++
+		}
+	}
+	return fmt.Sprintf("%d %s %d in phase %d", f.kind, hit, nth, f.phase), true
+}
+
 // simBase is where the stacks and state directories of the cases go: in memory
 // where the system has it, since nothing here reads what reaches a disk and the
 // run is thousands of small writes.
@@ -470,7 +565,8 @@ func simBase(t *testing.T) string {
 	return dir
 }
 
-// simSample is how many pairs each scene runs by default, on each filesystem.
+// simSample is how many pairs each scene samples by default, on each
+// filesystem.
 const simSample = 60
 
 // simShare names the environment variable that tells a child process which
@@ -539,10 +635,18 @@ func simSweep(t *testing.T, scene simScene, noLink, full bool) {
 		return res
 	}
 	clean := try()
-	var pairs [][]simFault
+	var pairs, kept [][]simFault
+	covered := map[string]bool{}
 	single := func(first simFault) {
 		singles++
-		pairs = append(pairs, simPairs(first, try(first))...)
+		probe := try(first)
+		for _, pair := range simPairs(first, probe) {
+			pairs = append(pairs, pair)
+			if key, ok := simKeptPoint(pair[1], probe.names); ok && !covered[key] {
+				covered[key] = true
+				kept = append(kept, pair)
+			}
+		}
 	}
 	for at := 0; at <= clean.points[0]; at++ {
 		if at > 0 {
@@ -560,7 +664,7 @@ func simSweep(t *testing.T, scene simScene, noLink, full bool) {
 	if !full {
 		rng := rand.New(rand.NewPCG(1, uint64(scene))) // #nosec G404 -- a fixed sample, not a secret.
 		rng.Shuffle(len(sample), func(i, j int) { sample[i], sample[j] = sample[j], sample[i] })
-		sample = sample[:min(len(sample), simSample)]
+		sample = append(kept, sample[:min(len(sample), simSample)]...)
 	}
 	for _, faults := range sample {
 		try(faults...)
