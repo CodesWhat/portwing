@@ -266,8 +266,9 @@ cosign verify-blob \\
           </pre>
         </div>
         <p className="note">
-          Stable packages are checksummed, keyless-signed and install-tested. Run the cosign check
-          above before you install.{" "}
+          Stable packages are checksummed and keyless-signed. The amd64 deb and rpm are
+          install-tested on Ubuntu 24.04 and Fedora 42. Run the cosign check above before you
+          install.{" "}
           <TrackedLink href="/docs/installation" ctaId="docs_installation" placement="get_started">
             Install and verify →
           </TrackedLink>

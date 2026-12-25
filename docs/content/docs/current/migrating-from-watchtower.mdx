@@ -165,7 +165,7 @@ Additional Edge mode variables:
 | `MAX_RECONNECT_DELAY` | `60` | Maximum reconnect backoff (seconds) |
 | `WELCOME_TIMEOUT` | `30` | Seconds to wait for the Drydock welcome message |
 
-Edge mode requires `DRYDOCK_URL` and an Ed25519 key via `PRIVATE_KEY_FILE`. The Drydock controller rejects token-only connections. If `DRYDOCK_URL` is missing, Portwing falls back to Standard mode.
+Edge mode requires `DRYDOCK_URL` and an Ed25519 key ([ways to supply one](/connection-modes#edge-mode)). The Drydock controller rejects token-only connections. If `DRYDOCK_URL` is missing, Portwing falls back to Standard mode.
 
 ---
 
@@ -173,27 +173,27 @@ Edge mode requires `DRYDOCK_URL` and an Ed25519 key via `PRIVATE_KEY_FILE`. The 
 
 1. **Stop Watchtower.**
 
-```bash
-docker stop watchtower && docker rm watchtower
-```
+   ```bash
+   docker stop watchtower && docker rm watchtower
+   ```
 
-1. **Deploy Portwing** using the Standard or Edge compose snippet above. See [Getting started](/getting-started) for the hardened sockguard configuration.
+2. **Deploy Portwing** using the Standard or Edge compose snippet above. See [Getting started](/getting-started) for the hardened sockguard configuration.
 
-2. **Update container labels**: replace `com.centurylinklabs.watchtower.*` labels with their `dd.*` equivalents from the mapping table above.
+3. **Update container labels**: replace `com.centurylinklabs.watchtower.*` labels with their `dd.*` equivalents from the mapping table above.
 
-3. **Add Portwing to Drydock**: configure the agent endpoint in the Drydock UI, or let Edge mode auto-register.
+4. **Add Portwing to Drydock**: configure the agent endpoint in the Drydock UI, or let Edge mode auto-register.
 
-4. **Verify**: check that `/_portwing/health` returns `{"status":"healthy"}` and the Drydock UI shows the host and its containers.
+5. **Verify**: check that `/_portwing/health` returns `{"status":"healthy"}` and the Drydock UI shows the host and its containers.
 
-```bash
-curl https://your-host:3000/_portwing/health
-```
+   ```bash
+   curl https://your-host:3000/_portwing/health
+   ```
 
-1. **Remove the Watchtower image.**
+6. **Remove the Watchtower image.**
 
-```bash
-docker rmi containrrr/watchtower
-```
+   ```bash
+   docker rmi containrrr/watchtower
+   ```
 
 ---
 
@@ -207,7 +207,7 @@ For production deployments, upgrade to Ed25519 per-request signing after the ini
 
 ---
 
-## Honest feature comparison
+## Feature comparison
 
 | Feature | Watchtower (archived) | Drydock + Portwing |
 |---------|-----------------------|-------------------|

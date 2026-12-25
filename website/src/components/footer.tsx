@@ -14,7 +14,7 @@ import {
 
 const YEAR = process.env.NEXT_PUBLIC_COPYRIGHT_YEAR;
 const BLURB =
-  "Security-first remote Docker agent. Lightweight Go binary, Ed25519 auth, sockguard-ready socket filter, structured audit log.";
+  "Security-first remote Docker agent. Lightweight Go binary, Ed25519 auth, structured audit log, optional Sockguard socket filter.";
 const GO_REFERENCE_URL = "https://pkg.go.dev/github.com/codeswhat/portwing";
 
 const SPONSOR_URL = "https://github.com/sponsors/CodesWhat";

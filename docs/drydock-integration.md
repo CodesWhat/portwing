@@ -87,9 +87,9 @@ sequenceDiagram
 
 The edge-mode hello is Ed25519-signed (`pubKeyId`/`timestamp`/`nonce`/`signature`); the controller endpoint is Ed25519-only and rejects token-hash hellos. The full `hello` payload (exact field set) is in [SPEC.md §3.2](../SPEC.md#32-hello-message).
 
-> **Drydock version:** Drydock `v1.6.0-rc.11+` is required for Portwing v0.9.0's complete controller-owned watcher/update behavior in Standard and Edge modes. Earlier controllers can remain `portwing/1.0` wire-compatible without implementing the additive transport/ownership/event markers.
+> **Drydock version:** Full watcher/update support in Standard and Edge modes requires Drydock `v1.6.0-rc.11+`. Earlier controllers can remain `portwing/1.0` wire-compatible without implementing the additive transport/ownership/event markers.
 >
-> **Wire versus feature compatibility:** the additive v0.9.0 markers do not bump `DrydockCompat` from 1.4.0. A successful connection alone does not prove the controller provides the v0.9.0 watcher/update feature path.
+> **Wire versus feature compatibility:** the additive watcher/update markers don't bump `DrydockCompat` from 1.4.0. A successful connection alone doesn't prove the controller provides the full watcher/update path.
 
 ---
 
@@ -253,8 +253,8 @@ POST endpoints continue to return 501 for older clients.
 
 The complete execution model requires Drydock `v1.6.0-rc.11` or later. Older
 controllers can remain wire-compatible because the descriptor fields and Edge
-ordering are additive, but they do not provide full v0.9.0 feature
-compatibility.
+ordering are additive, but they don't provide full watcher/update
+support.
 
 ---
 

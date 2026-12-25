@@ -53,32 +53,45 @@ func seedJournal(t *testing.T, state string, fields map[string]any) string {
 // is touched.
 func TestRecoverRefusesAJournalPathOutsideTheStack(t *testing.T) {
 	abs := func(p string) string { a, _ := filepath.Abs(p); return a }
-	cases := map[string]func(stacks string) map[string]any{
-		"changed file escapes": func(stacks string) map[string]any {
+	// Everything but the path is valid, so nothing else refuses the journal.
+	staged := txnTempPrefix + txnStagedKind + strings.Repeat("0", 2*stagingSuffixBytes)
+	if !txnStagedRe.MatchString(staged) {
+		t.Fatalf("%q is not a staged file name", staged)
+	}
+	const outside = "is not a path inside the stack directory"
+	cases := map[string]struct {
+		reason string
+		build  func(stacks string) map[string]any
+	}{
+		"changed file escapes": {"a changed file " + outside, func(stacks string) map[string]any {
 			return map[string]any{"version": 2, "stacksDir": abs(stacks), "own": "app", "state": "applying", "backed": 0,
-				"changes": []any{map[string]any{"rel": "../sibling/compose.yaml", "backup": ""}}, "dirs": []any{}}
-		},
-		"own escapes": func(stacks string) map[string]any {
+				"changes": []any{map[string]any{"rel": "../sibling/compose.yaml", "staged": "../sibling/" + staged}}, "dirs": []any{}}
+		}},
+		"own escapes": {"the stack directory is not a path inside the stacks directory", func(stacks string) map[string]any {
 			return map[string]any{"version": 2, "stacksDir": abs(stacks), "own": "../elsewhere", "state": "applying", "backed": 0,
 				"changes": []any{}, "dirs": []any{"x"}}
-		},
-		"created directory is absolute": func(stacks string) map[string]any {
+		}},
+		"created directory is absolute": {"a created directory " + outside, func(stacks string) map[string]any {
 			return map[string]any{"version": 2, "stacksDir": abs(stacks), "own": "app", "state": "applying", "backed": 0,
 				"changes": []any{}, "dirs": []any{abs(stacks) + "/sibling"}}
-		},
-		"temp file escapes": func(stacks string) map[string]any {
+		}},
+		"temp file escapes": {"a temp file is not named as this agent names one", func(stacks string) map[string]any {
 			return map[string]any{"version": 2, "stacksDir": abs(stacks), "own": "app", "state": "applying", "backed": 0,
-				"changes": []any{map[string]any{"rel": "compose.yaml", "staged": "../../sibling/compose.yaml"}}, "dirs": []any{}}
-		},
+				"changes": []any{map[string]any{"rel": "compose.yaml", "staged": "../sibling/" + staged}}, "dirs": []any{}}
+		}},
 	}
-	for name, build := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			stacks, state := journalFixture(t)
 			before := txnTreeSnapshot(t, stacks)
-			op := seedJournal(t, state, build(stacks))
+			op := seedJournal(t, state, tc.build(stacks))
+			logs := captureSlog(t)
 			journalManager(stacks, state)
 			if _, err := os.Stat(op); err != nil {
 				t.Fatalf("the op dir was removed: %v", err)
+			}
+			if !strings.Contains(logs.String(), tc.reason) {
+				t.Fatalf("the journal was refused for another reason than %q:\n%s", tc.reason, logs)
 			}
 			requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
 		})

@@ -15,7 +15,7 @@ Supply-chain evidence|2.45.3 controller archives have checksums; Agent images ha
 Fleet agent upgrades and policies|Business Edition beta update/rollback for Edge Agents on Docker Standalone environments|Not shipped; belongs in Drydock plus packaging|competitor
 Host file APIs and Swarm aggregation|Yes|Intentional non-goals|competitor
 Prometheus agent scrape endpoint|Local Kubernetes Edge metrics; equivalent Docker mediation scrape not documented|Yes|tie
-Documented read-only MCP endpoint|Not documented for the agent; separate unsupported controller MCP server|Five read-only tools; a shared token or full-role key also authorizes the mutating Docker proxy, while a readonly-role Ed25519 key (Standard mode) is limited to read routes|self
+Documented read-only MCP endpoint|Separate unsupported controller MCP server; none documented for the agent|Five read-only tools; a shared token or full-role key also authorizes the mutating Docker proxy, while a readonly-role Ed25519 key (Standard mode) is limited to read routes|self
 License|Zlib agent; proprietary Business features|MIT|tie
 `,
   highlightsTable: `

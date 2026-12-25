@@ -14,7 +14,7 @@ export function CompareSection() {
       id="compare"
       headingId="cmp-h"
       title="How we compare"
-      subtitle="A sourced snapshot of the four closest remote-agent peers. Sockguard is an optional separate deployment that enforces the configured Docker API allowlist when deployed. Portwing's MCP tools are read-only; their credentials also authorize the mutating Docker proxy."
+      subtitle="A sourced snapshot of the four closest remote-agent peers. Sockguard is an optional separate deployment that enforces the configured Docker API allowlist when deployed. Portwing's MCP tools are read-only. A shared token or full-role key used for MCP also opens the Docker proxy. An Ed25519 key with the readonly role only reaches read routes and the MCP endpoint."
       variant="c"
     >
       <div className="scroll" tabIndex={0} role="region" aria-label="Comparison table">

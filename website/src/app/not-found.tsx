@@ -29,7 +29,6 @@ export default function NotFound() {
               width={128}
               height={128}
             />
-            <p className="nf-c micro">Error 404 · Portwing</p>
             <h1 id="nf-h">404</h1>
             <p className="nf-p">
               The page isn't here. The path may be mistyped, or the page moved. Fly back home, or
