@@ -28,6 +28,9 @@ func TestValidateRequestFoldsFileKeys(t *testing.T) {
 		{"envVars versus a cased env file", ComposeRequest{StackName: "app", EnvVars: map[string]string{"A": "b"}, Files: map[string]string{".ENV.drydock": "1"}}, "resolve to the same file"},
 		{"file versus a cased directory", ComposeRequest{StackName: "app", Files: map[string]string{"dir": "1", "DIR/y": "2"}}, "needs it to be a directory"},
 		{"env file versus a cased directory", ComposeRequest{StackName: "app", EnvVars: map[string]string{"A": "b"}, Files: map[string]string{".ENV.DRYDOCK/y": "2"}}, "needs it to be a directory"},
+		{"cleared env file versus a directory", ComposeRequest{StackName: "app", ClearEnvFile: true, Files: map[string]string{".env.drydock/y": "2"}}, "needs it to be a directory"},
+		{"cleared env file versus a cased directory", ComposeRequest{StackName: "app", ClearEnvFile: true, Files: map[string]string{".ENV.DRYDOCK/y": "2"}}, "needs it to be a directory"},
+		{"cleared env file beside another file", ComposeRequest{StackName: "app", ClearEnvFile: true, Files: map[string]string{"a.txt": "1"}}, ""},
 		{"two files in one directory", ComposeRequest{StackName: "app", Files: map[string]string{"dir/x": "1", "DIR/y": "2"}}, ""},
 		{"distinct names", ComposeRequest{StackName: "app", Files: map[string]string{"a.txt": "1", "b.txt": "2"}}, ""},
 	}

@@ -1175,6 +1175,12 @@ func (cm *ComposeManager) validateRequest(req ComposeRequest) (string, error) {
 		targets[envDrydockKey] = ".env.drydock"
 		cleaned = append(cleaned, envDrydockKey)
 	}
+	if req.ClearEnvFile {
+		// The removal's target is a file too. envVars and clearEnvFile can't both
+		// be set, and a key that is this file was refused above.
+		targets[envDrydockKey] = ".env.drydock"
+		cleaned = append(cleaned, envDrydockKey)
+	}
 	if err := checkStackPathConflicts(targets, cleaned); err != nil {
 		return "", fmt.Errorf("invalid stack file path: %w", err)
 	}
