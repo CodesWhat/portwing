@@ -660,6 +660,15 @@ func simSweep(t *testing.T, scene simScene, noLink, full bool) {
 	for _, at := range clean.errable[0] {
 		single(simFault{kind: simError, at: at})
 	}
+	// Every scene keeps a copy, so a missing kind means its name has changed.
+	for _, kind := range []string{"fstat aside", "read aside", simKeptWrite} {
+		for _, fault := range []simKind{simCrash, simError} {
+			prefix := fmt.Sprintf("%d %s ", fault, kind)
+			if !slices.ContainsFunc(slices.Collect(maps.Keys(covered)), func(key string) bool { return strings.HasPrefix(key, prefix) }) {
+				t.Errorf("no pair of faults hits %q with fault kind %d", kind, fault)
+			}
+		}
+	}
 	sample := pairs
 	if !full {
 		rng := rand.New(rand.NewPCG(1, uint64(scene))) // #nosec G404 -- a fixed sample, not a secret.
