@@ -87,8 +87,8 @@ func TestValidateContainerRef(t *testing.T) {
 		strings.Repeat("a", 128),
 	}
 	for _, id := range valid {
-		if err := validateContainerRef(id); err != nil {
-			t.Errorf("validateContainerRef(%q) = %v, want nil", id, err)
+		if err := ValidateContainerRef(id); err != nil {
+			t.Errorf("ValidateContainerRef(%q) = %v, want nil", id, err)
 		}
 	}
 
@@ -101,8 +101,8 @@ func TestValidateContainerRef(t *testing.T) {
 		"has space",
 	}
 	for _, id := range invalid {
-		if err := validateContainerRef(id); err == nil {
-			t.Errorf("validateContainerRef(%q): expected error, got nil", id)
+		if err := ValidateContainerRef(id); err == nil {
+			t.Errorf("ValidateContainerRef(%q): expected error, got nil", id)
 		}
 	}
 }
