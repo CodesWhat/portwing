@@ -471,11 +471,15 @@ for (const [name, variable, target, content] of fileRecipes) {
     assert.ok(!dockerCalls[0].includes(SECRET), "credential must not appear in docker arguments");
     assert.ok(dockerCalls[0].includes("-p 127.0.0.1:3000:3000"));
 
-    // A rerun must not overwrite the existing credential.
+    // A rerun must not overwrite the existing credential, or start an agent
+    // that would use it.
     chmodSync(file, 0o600);
     writeFileSync(file, "existing-credential\n");
-    runBash(box, block, { env });
+    const rerun = runBash(box, block, { env });
+    assert.notEqual(rerun.status, 0);
     assert.equal(readFileSync(file, "utf8"), "existing-credential\n");
+    const runs = lines(box, "calls.log").filter((line) => line.startsWith("docker run"));
+    assert.equal(runs.length, 1, "a failed credential step must not reach docker run");
   });
 }
 

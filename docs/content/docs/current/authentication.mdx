@@ -46,11 +46,10 @@ docker run -d --name portwing \
 `TOKEN_FILE` points to a file containing the plaintext token. Mount the file as a read-only secret so the token never appears in environment variable dumps.
 
 ```bash
-TOKEN=$(openssl rand -hex 32)
-mkdir -m 0700 portwing-creds
-(umask 077 && set -C && printf '%s' "$TOKEN" > portwing-creds/token)
-sudo chown 65532:65532 portwing-creds/token && sudo chmod 0400 portwing-creds/token
-
+TOKEN=$(openssl rand -hex 32) &&
+mkdir -p -m 0700 portwing-creds &&
+(umask 077 && set -C && printf '%s' "$TOKEN" > portwing-creds/token) &&
+sudo chown 65532:65532 portwing-creds/token && sudo chmod 0400 portwing-creds/token &&
 docker run -d --name portwing \
   --group-add $(stat -c '%g' /var/run/docker.sock) \
   -v /var/run/docker.sock:/var/run/docker.sock \
@@ -88,10 +87,9 @@ docker run -d --name portwing \
 To keep the hash out of the environment entirely, write it to a file and use `TOKEN_HASH_FILE`:
 
 ```bash
-mkdir -p -m 0700 portwing-creds
-(umask 077 && set -C && printf '%s' "$TOKEN" | portwing hash-token > portwing-creds/token-hash)
-sudo chown 65532:65532 portwing-creds/token-hash && sudo chmod 0400 portwing-creds/token-hash
-
+mkdir -p -m 0700 portwing-creds &&
+(umask 077 && set -C && printf '%s' "$TOKEN" | portwing hash-token > portwing-creds/token-hash) &&
+sudo chown 65532:65532 portwing-creds/token-hash && sudo chmod 0400 portwing-creds/token-hash &&
 docker run -d --name portwing \
   --group-add $(stat -c '%g' /var/run/docker.sock) \
   -v /var/run/docker.sock:/var/run/docker.sock \
