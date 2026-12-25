@@ -17,6 +17,8 @@ func BenchmarkBoundFieldCost(b *testing.B) {
 		{"cut_ascii", "/" + strings.Repeat("p", 8192)},
 		{"cut_multibyte", strings.Repeat("é", 4096)},
 		{"cut_newlines", strings.Repeat("a\n", 4096)},
+		{"cut_newline_then_clean", "\n" + strings.Repeat("p", 8192)},
+		{"cut_sparse_newlines", strings.Repeat(strings.Repeat("p", 200)+"\n", 40)},
 	}
 	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {

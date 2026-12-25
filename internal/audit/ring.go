@@ -127,7 +127,7 @@ type ring struct {
 	buf      []Record
 	prev     []int // slot of the next-older record, or -1
 	next     []int // slot of the next-newer record, or -1
-	first    int   // slot of the oldest record, or -1 when empty
+	first    int   // slot of the oldest record; meaningful only when size > 0
 	last     int   // slot of the newest record, or -1 when empty
 	used     int   // slots ever handed out; slots at or past it are untouched
 	free     []int // slots vacated by an eviction, reused before untouched ones
@@ -149,7 +149,6 @@ func newRing(capacity int) *ring {
 		buf:      make([]Record, capacity),
 		prev:     make([]int, capacity),
 		next:     make([]int, capacity),
-		first:    -1,
 		last:     -1,
 		capacity: capacity,
 		pre:      make([]int, preAuthBudget(capacity)),
@@ -363,12 +362,11 @@ func boundField(value string, limit int) string {
 	// checked a word at a time in straight-line code, here, so a clean field
 	// that fits costs this one call. Longer ones go to indexLineBreak.
 	if n := len(value); n <= limit {
-		switch {
-		case n < 8:
+		if n < 8 {
 			if scanLineBreak(value, 0, n) < 0 {
 				return value
 			}
-		case n <= 32:
+		} else if n <= 32 {
 			// Up to four words, the last overlapping the one before it.
 			if !lowByte(value, 0) && !lowByte(value, n-8) && (n <= 16 || !lowByte(value, 8)) && (n <= 24 || !lowByte(value, 16)) {
 				return value
@@ -376,10 +374,8 @@ func boundField(value string, limit int) string {
 			if scanLineBreak(value, 0, n) < 0 {
 				return value
 			}
-		default:
-			if indexLineBreak(value) < 0 {
-				return value
-			}
+		} else if indexLineBreak(value) < 0 {
+			return value
 		}
 	}
 	return boundFieldSlow(value, limit)
@@ -412,8 +408,11 @@ func boundFieldSlow(value string, limit int) string {
 	n := 0
 	base := out.Len()
 	lastStart := base // out length before the most recent item that began on a rune start
-	clean := 0        // items in a row since the last line break
-	for i < len(value) {
+	// The loop has no condition because it always leaves by the break below:
+	// the whole value costs len(value) plus one per line break, which is over
+	// limit here and so over budget, and nothing is consumed past budget. So
+	// i < len(value) at the top of every pass and after the loop.
+	for {
 		// ASCII items while there is room for two bytes in both the buffer and
 		// the budget, which is the most any of them costs, so none of the
 		// checks the edge needs apply. The tight loop is what keeps a value
@@ -421,7 +420,6 @@ func boundFieldSlow(value string, limit int) string {
 		// Each item costs at most two bytes, so this many fit with room to
 		// spare, and the loop has no edge checks. It stops at a non-ASCII byte.
 		fast := min(len(scratch), budget-base)
-		n0 := n
 		start := i
 		run := value[i:min(len(value), i+(fast-n)/2)]
 		for j := 0; j < len(run); j++ {
@@ -439,34 +437,12 @@ func boundFieldSlow(value string, limit int) string {
 			i++
 		}
 		if i > start {
-			if processed := i - start; n-n0 == processed {
-				clean += processed // no line break among them
-			} else {
-				// Only a long clean stretch is worth copying whole, so a mixed
-				// one just restarts the count.
-				clean = 0
-			}
 			// The last item began where it ended minus its cost.
 			if lineBreakLetter[value[i-1]] != 0 {
 				lastStart = base + n - 2
 			} else {
 				lastStart = base + n - 1
 			}
-		}
-		if clean >= cleanRunTrigger {
-			// A long stretch with no line break: copy it as a run, the way the
-			// prefix is, and go back to walking at the next line break or the
-			// edge of the budget.
-			out.Write(scratch[:n])
-			base += n
-			n = 0
-			if run := cleanPrefixLen(value[i:], budget-base); run > 0 {
-				out.WriteString(value[i : i+run])
-				i += run
-				base += run
-			}
-			clean = 0
-			continue
 		}
 		if n > len(scratch)-utf8.UTFMax {
 			out.Write(scratch[:n])
@@ -489,20 +465,17 @@ func boundFieldSlow(value string, limit int) string {
 		switch r {
 		case '\n':
 			n += copy(scratch[n:], `\n`)
-			clean = 0
 		case '\r':
 			n += copy(scratch[n:], `\r`)
-			clean = 0
 		default:
 			n += copy(scratch[n:], value[i:i+size])
-			clean++
 		}
 		i += size
 	}
 	out.Write(scratch[:n])
 	// A cut that lands on a stray continuation byte backs up to the rune start
 	// before it, so a malformed tail never survives next to the marker.
-	if i < len(value) && !utf8.RuneStart(value[i]) {
+	if !utf8.RuneStart(value[i]) {
 		return out.String()[:lastStart] + truncationMarker
 	}
 	out.WriteString(truncationMarker)
@@ -531,10 +504,6 @@ var asciiItem = func() (t [256]uint32) {
 // utf8.UTFMax bytes.
 const walkScratchLen = 512
 
-// cleanRunTrigger is how many line-break-free items the cut walk takes one at a
-// time before it looks for a long run to copy whole.
-const cleanRunTrigger = 32
-
 // indexLineBreak returns the index of the first LF or CR in s, or -1. Short
 // fields are checked eight bytes at a time with plain integer arithmetic, which
 // beats the call overhead of a vectorised search at the few-dozen-byte sizes
@@ -542,10 +511,7 @@ const cleanRunTrigger = 32
 func indexLineBreak(s string) int {
 	if len(s) > swarMaxLen {
 		lf := strings.IndexByte(s, '\n')
-		if lf == 0 {
-			return 0
-		}
-		if lf > 0 {
+		if lf >= 0 {
 			s = s[:lf]
 		}
 		if cr := strings.IndexByte(s, '\r'); cr >= 0 {
@@ -566,9 +532,7 @@ func indexLineBreak(s string) int {
 		return -1
 	}
 	for i := 0; i < n; i += 8 {
-		if i+8 > n {
-			i = n - 8
-		}
+		i = min(i, n-8)
 		if lowByte(s, i) {
 			if j := scanLineBreak(s, i, i+8); j >= 0 {
 				return j
@@ -608,10 +572,7 @@ const swarMaxLen = 64
 // a decoded item, so the per-rune walk resumes exactly where it would have
 // been.
 func cleanPrefixLen(value string, budget int) int {
-	end := min(len(value), budget-utf8.UTFMax)
-	if end <= 0 {
-		return 0
-	}
+	end := max(0, min(len(value), budget-utf8.UTFMax))
 	if lb := indexLineBreak(value[:end]); lb >= 0 {
 		end = lb
 	}
@@ -655,8 +616,8 @@ func (rb *ring) exportAfterChecked(after uint64, limit int, validate bool) ([]Re
 	if validate && (cursorBehindWindow(after, oldest) || cursorAheadOfWindow(after, latest)) {
 		return out, oldest, latest
 	}
-	if n := len(out); n > 0 && out[n-1].Cursor > rb.exported {
-		rb.exported = out[n-1].Cursor
+	if n := len(out); n > 0 {
+		rb.exported = max(rb.exported, out[n-1].Cursor)
 	}
 	return out, oldest, latest
 }
@@ -708,8 +669,8 @@ func (rb *ring) recordsAfterLocked(after uint64, limit int) ([]Record, uint64, u
 	}
 
 	n := avail
-	if limit > 0 && limit < n {
-		n = limit
+	if limit > 0 {
+		n = min(n, limit)
 	}
 	out := make([]Record, 0, n)
 	// n bounds the walk, so a corrupt next link can't grow out without limit.
@@ -736,8 +697,8 @@ func (rb *ring) records(limit int) []Record {
 	defer rb.mu.Unlock()
 
 	n := rb.size
-	if limit > 0 && limit < n {
-		n = limit
+	if limit > 0 {
+		n = min(n, limit)
 	}
 	if n == 0 {
 		return []Record{}
