@@ -71,9 +71,9 @@ pre-push:
     # The package release contract, run here as well as in release-cut.yml.
     # release-cut.yml is the gate that matters, but it only runs when a tag is
     # being cut, so a README or docs change that breaks the contract sat green
-    # from the PR that introduced it until someone tried to ship. This is pure
-    # grep and awk against files already on disk, so it costs well under a
-    # second and belongs ahead of the lint and test steps.
+    # from the PR that introduced it until someone tried to ship. It only reads
+    # files already on disk (grep, awk and mikefarah yq v4), so it is quick and
+    # belongs ahead of the lint and test steps.
     release-contract:
       run: bash scripts/package-release-config-test.sh
       fail_text: "Package release contract broken — see the FAIL lines above"

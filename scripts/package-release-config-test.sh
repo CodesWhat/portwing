@@ -416,34 +416,29 @@ fi
 # shellcheck disable=SC2016 # literal GoReleaser template, not a shell expansion
 require_text ".goreleaser.yml" 'signature: "${artifact}.bundle"' "checksums and packages must keep their .bundle cosign signatures"
 # GoReleaser runs sign entries concurrently and concurrent cosign processes race
-# on ~/.sigstore, so every entry must be `flock <the one lock> cosign ...`.
-unlocked_signers="$(active_lines ".goreleaser.yml" | awk -v lock='      - "/tmp/portwing-cosign.lock"' '
-	function finish() {
-		if (entry != "" && !(flocked && first == lock && second == "      - \"cosign\"")) print entry
-		entry = ""
-	}
-	/^[^[:space:]]/ {
-		finish()
-		block = ($0 ~ /^(signs|docker_signs|binary_signs):/) ? $1 : ""
-		next
-	}
-	block == "" { next }
-	/^  - / {
-		finish()
-		entry = block (++n)
-		flocked = 0; first = ""; second = ""; item = 0; in_args = 0
-	}
-	/^(  - |    )cmd:/ { flocked = ($0 ~ /cmd: flock$/) }
-	/^    [a-z_]+:/ { in_args = ($0 == "    args:"); next }
-	in_args && /^      - / {
-		item++
-		if (item == 1) first = $0
-		if (item == 2) second = $0
-	}
-	END { finish() }
-')"
-if [ -n "${unlocked_signers}" ]; then
-	echo "FAIL: every cosign signer must run through the shared lock (.goreleaser.yml entries not using flock /tmp/portwing-cosign.lock cosign: $(tr '\n' ' ' <<<"${unlocked_signers}"))" >&2
+# on ~/.sigstore, so every entry must be `flock <the one lock> cosign ...`. Read
+# with a YAML parser (mikefarah yq v4) so indentation can't hide an entry, and
+# list the five known signers exactly so a missing or extra one fails too.
+expected_signers='docker_signs - flock /tmp/portwing-cosign.lock cosign sign
+signs checksums flock /tmp/portwing-cosign.lock cosign sign-blob
+signs checksums-sigstore flock /tmp/portwing-cosign.lock cosign sign-blob
+signs install-script flock /tmp/portwing-cosign.lock cosign sign-blob
+signs packages flock /tmp/portwing-cosign.lock cosign sign-blob'
+# shellcheck disable=SC2016 # $root and $block are yq variables, not shell
+signer_query='. as $root | ("signs", "docker_signs", "binary_signs") as $block
+	| ($root[$block] // [])[]
+	| [$block, .id // "-", .cmd // "-", .args[0] // "-", .args[1] // "-", .args[2] // "-"]
+	| join(" ")'
+if ! command -v yq >/dev/null 2>&1 || ! yq_version="$(yq --version 2>&1)" || ! grep -Eq 'mikefarah/yq.* v?4\.' <<<"${yq_version}"; then
+	echo "FAIL: mikefarah yq v4 is required to check the cosign signers and was not found on PATH" >&2
+	failures=$((failures + 1))
+elif ! signers="$(yq eval -r "${signer_query}" .goreleaser.yml 2>&1)"; then
+	echo "FAIL: every cosign signer must run through the shared lock (.goreleaser.yml is not readable YAML: ${signers})" >&2
+	failures=$((failures + 1))
+elif [ "$(LC_ALL=C sort <<<"${signers}")" != "${expected_signers}" ]; then
+	signer_count="$(grep -c . <<<"${signers}" || true)"
+	echo "FAIL: every cosign signer must run through the shared lock: expected exactly 4 signs and 1 docker_signs entries running flock /tmp/portwing-cosign.lock cosign sign-blob|sign, found ${signer_count}:" >&2
+	echo "${signers}" >&2
 	failures=$((failures + 1))
 fi
 
