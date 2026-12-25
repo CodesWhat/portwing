@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Delete in Drydock no longer removes the running Docker container on a Portwing host. `DELETE /api/containers/{id}` and `dd:container_delete_request` used to force-remove it, and now they check the ID and succeed without calling Docker, so the HTTP route doesn't return 404, 409 or 500 anymore. Both calls were documented as removal, so this is an exception to the stability policy. It's made because the old behavior destroyed running containers. If you relied on removal, send `DELETE /containers/{id}?force=true` through the Docker API proxy instead (a `request` frame in Edge mode).
 - When recovery can't start restoring an interrupted update, the error that says why now includes the operation ID (`op=`). Portwing doesn't follow it with a "partly rolled back" line anymore, since it didn't roll anything back.
 - On Linux, a process that's already dead (state `X` or `x`) no longer counts as a running member of a Compose process group.
 

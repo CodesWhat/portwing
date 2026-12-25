@@ -249,8 +249,14 @@ The Drydock `/api/portwing/ws` endpoint requires the Ed25519 fields (`pubKeyId`,
 | `dd:trigger_response` | Agent -> Server | Reserved legacy remote-trigger response |
 | `dd:container_log_request` | Server -> Agent | Request container logs (`tail`, `since`, `until`, `follow`, `timestamps`) |
 | `dd:container_log_response` | Agent -> Server | Container log data (correlated by `requestId`) |
-| `dd:container_delete_request` | Server -> Agent | Request container removal |
-| `dd:container_delete_response` | Agent -> Server | Removal result (`success`/`error`, correlated by `requestId`) |
+| `dd:container_delete_request` | Server -> Agent | Drydock's Delete; nothing is removed |
+| `dd:container_delete_response` | Agent -> Server | Delete result (`success`/`error`, correlated by `requestId`) |
+
+`dd:container_delete_request` and `DELETE /api/containers/:id` don't remove
+anything. Drydock's Delete means "stop tracking until rediscovered", and
+Portwing keeps no container list, so both only check the ID. To remove a
+container, send `DELETE /containers/{id}` through the Docker API proxy: over
+HTTP in Standard mode, or as a `request` frame in Edge mode.
 
 The `dd:container_log_*` and `dd:container_delete_*` pairs each carry an
 optional `requestId` that the agent echoes back on the response, so a controller
@@ -369,7 +375,7 @@ and container identifiers.
 | `/api/events` | GET | Yes | SSE stream (`dd:ack`, `dd:container-added/updated/removed`) |
 | `/api/containers` | GET | Yes | Full container inventory JSON |
 | `/api/containers/:id/logs` | GET | Yes | Container logs (demuxed) |
-| `/api/containers/:id` | DELETE | Yes | Remove container |
+| `/api/containers/:id` | DELETE | Yes | Drydock's Delete: checks the ID, returns 204, removes nothing |
 | `/api/watchers` | GET | Yes | Watcher component descriptors |
 | `/api/watchers/:type/:name` | GET | Yes | Single watcher descriptor (404 if unknown) |
 | `/api/triggers` | GET | Yes | Trigger component descriptors |

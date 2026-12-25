@@ -68,11 +68,11 @@ func (a *Adapter) handleContainerLogs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleContainerDelete doesn't remove anything. Drydock's Delete means "stop
+// tracking until rediscovered", and Portwing keeps no container list to forget.
 func (a *Adapter) handleContainerDelete(w http.ResponseWriter, r *http.Request) {
-	containerID := r.PathValue("id")
-
-	if err := a.dockerClient.RemoveContainer(r.Context(), containerID, true); err != nil {
-		http.Error(w, fmt.Sprintf("removing container: %v", err), docker.StatusCodeForError(err))
+	if err := docker.ValidateContainerRef(r.PathValue("id")); err != nil {
+		http.Error(w, err.Error(), docker.StatusCodeForError(err))
 		return
 	}
 

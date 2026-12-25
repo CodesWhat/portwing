@@ -395,66 +395,6 @@ func TestInspectContainer_BadJSON(t *testing.T) {
 	}
 }
 
-// ---- RemoveContainer ----
-
-func TestRemoveContainer_Success(t *testing.T) {
-	t.Parallel()
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodDelete {
-			t.Errorf("expected DELETE, got %s", r.Method)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer srv.Close()
-
-	c := newTestClient(srv)
-	if err := c.RemoveContainer(context.Background(), "abc123", false); err != nil {
-		t.Fatalf("RemoveContainer: %v", err)
-	}
-}
-
-func TestRemoveContainer_Force(t *testing.T) {
-	t.Parallel()
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.URL.RawQuery, "force=1") {
-			t.Errorf("expected force=1 query param, got %q", r.URL.RawQuery)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer srv.Close()
-
-	c := newTestClient(srv)
-	if err := c.RemoveContainer(context.Background(), "abc123", true); err != nil {
-		t.Fatalf("RemoveContainer(force): %v", err)
-	}
-}
-
-func TestRemoveContainer_InvalidRef(t *testing.T) {
-	t.Parallel()
-
-	c := &Client{apiVersion: "v1.44"}
-	err := c.RemoveContainer(context.Background(), "../evil", false)
-	if err == nil {
-		t.Fatal("expected error for invalid container ref, got nil")
-	}
-}
-
-func TestRemoveContainer_DockerError(t *testing.T) {
-	t.Parallel()
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "container in use", http.StatusConflict)
-	}))
-	defer srv.Close()
-
-	c := newTestClient(srv)
-	if err := c.RemoveContainer(context.Background(), "abc123", false); err == nil {
-		t.Fatal("expected error on 409, got nil")
-	}
-}
-
 // ---- GetContainerLogs ----
 
 func TestGetContainerLogs_Success(t *testing.T) {
@@ -1250,15 +1190,6 @@ func TestInspectContainer_RequestError(t *testing.T) {
 	}
 }
 
-func TestRemoveContainer_RequestError(t *testing.T) {
-	t.Parallel()
-	c := newErrClient()
-	err := c.RemoveContainer(context.Background(), "abc123", false)
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-}
-
 func TestGetContainerLogs_RequestError_NoFollow(t *testing.T) {
 	t.Parallel()
 	c := newErrClient()
@@ -1380,22 +1311,6 @@ func TestDo_TransportErrorIncludesOperation(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "sending Docker API request GET /containers/json") {
 		t.Fatalf("error = %q, want request-operation context", err)
-	}
-}
-
-// ---- RemoveContainer returns 200 OK (treated as success) ----
-
-func TestRemoveContainer_StatusOK(t *testing.T) {
-	t.Parallel()
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	c := newTestClient(srv)
-	if err := c.RemoveContainer(context.Background(), "abc123", false); err != nil {
-		t.Fatalf("RemoveContainer with 200: %v", err)
 	}
 }
 

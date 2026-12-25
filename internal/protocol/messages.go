@@ -452,6 +452,8 @@ type DDContainerLogCancelMessage struct {
 	ContainerID string `json:"containerId"`
 }
 
+// DDContainerDeleteRequestMessage is Drydock's Delete. The agent checks the ID
+// and answers; it doesn't remove the container.
 type DDContainerDeleteRequestMessage struct {
 	RequestID   string `json:"requestId,omitempty"`
 	ContainerID string `json:"containerId"`

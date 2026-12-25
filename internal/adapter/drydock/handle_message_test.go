@@ -192,11 +192,8 @@ func TestHandleMessage_ContainerLogRequestRecognized(t *testing.T) {
 
 // TestHandleMessage_ContainerDeleteRequestRecognized verifies that the
 // container_delete_request type is recognized (returns true) by HandleMessage.
-// The actual Docker removal is intentionally not exercised here because it
-// requires a live Docker client; invoking the goroutine would nil-deref.
-// We cancel the context immediately so spawnMessageHandler exits before the
-// goroutine body calls dockerClient (see TestHandleContainerDeleteRequest_Success
-// and _Error in adapter_test.go for the exercised-handler coverage).
+// The context is canceled so no handler goroutine runs; the handler itself is
+// covered by TestDeleteRequestNeverCallsDocker in adapter_test.go.
 func TestHandleMessage_ContainerDeleteRequestRecognized(t *testing.T) {
 	t.Parallel()
 

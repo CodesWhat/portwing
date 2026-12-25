@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -40,6 +41,7 @@ func TestReadPumpContainerDeleteWritesAuditRecord(t *testing.T) {
 		case r.URL.Path == "/version":
 			_, _ = w.Write([]byte(`{"ApiVersion":"1.44"}`))
 		case r.Method == http.MethodDelete:
+			t.Errorf("delete reached Docker: %s", r.URL.RequestURI())
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			_, _ = w.Write([]byte(`[]`))
@@ -98,10 +100,10 @@ func TestReadPumpContainerDeleteWritesAuditRecord(t *testing.T) {
 	}
 }
 
-// The delete worker is spawned and unjoined, so it can finish after a
+// A typed request worker is spawned and unjoined, so it can finish after a
 // key-rotation reconnect has replaced the session key. The record carries the
 // key that was current when the frame arrived.
-func TestTypedDeleteAuditKeepsDispatchTimeKeyAfterRotation(t *testing.T) {
+func TestTypedLogAuditKeepsDispatchTimeKeyAfterRotation(t *testing.T) {
 	t.Parallel()
 	dir, err := os.MkdirTemp("", "lk")
 	if err != nil {
@@ -120,10 +122,9 @@ func TestTypedDeleteAuditKeepsDispatchTimeKeyAfterRotation(t *testing.T) {
 		switch {
 		case r.URL.Path == "/version":
 			_, _ = w.Write([]byte(`{"ApiVersion":"1.44"}`))
-		case r.Method == http.MethodDelete:
+		case strings.HasSuffix(r.URL.Path, "/logs"):
 			once.Do(func() { close(reached) })
 			<-release
-			w.WriteHeader(http.StatusNoContent)
 		default:
 			_, _ = w.Write([]byte(`[]`))
 		}
@@ -169,11 +170,11 @@ func TestTypedDeleteAuditKeepsDispatchTimeKeyAfterRotation(t *testing.T) {
 		}
 	})
 
-	sendEnvelope(t, ctrl, protocol.TypeDDContainerDeleteRequest, protocol.DDContainerDeleteRequestMessage{RequestID: "r1", ContainerID: "prod-db"})
+	sendEnvelope(t, ctrl, protocol.TypeDDContainerLogRequest, protocol.DDContainerLogRequestMessage{RequestID: "r1", ContainerID: "prod-db"})
 	select {
 	case <-reached:
 	case <-time.After(5 * time.Second):
-		t.Fatal("delete never reached Docker")
+		t.Fatal("log request never reached Docker")
 	}
 
 	// Key rotation reconnect: the session key changes while the worker runs.
@@ -182,10 +183,10 @@ func TestTypedDeleteAuditKeepsDispatchTimeKeyAfterRotation(t *testing.T) {
 	c.keyIDMu.Unlock()
 	close(release)
 
-	var reply protocol.DDContainerDeleteResponseMessage
-	decodeData(t, expectType(t, ctrl, protocol.TypeDDContainerDeleteResponse), &reply)
-	if !reply.Success {
-		t.Fatalf("delete reply = %+v, want success", reply)
+	var reply protocol.DDContainerLogResponseMessage
+	decodeData(t, expectType(t, ctrl, protocol.TypeDDContainerLogResponse), &reply)
+	if reply.RequestID != "r1" {
+		t.Fatalf("log reply = %+v, want requestId r1", reply)
 	}
 	recs := recordsOfEvent(logger, audit.EventAPIRequest)
 	if len(recs) != 1 {

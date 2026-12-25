@@ -110,7 +110,7 @@ body. The `/health` endpoint is unauthenticated.
 | `AgentClient._doHandshake()` L559 | `GET /api/triggers` | GET | `[]ComponentDescriptor` (empty) |
 | `AgentClient.getWatcher()` L1552 | `GET /api/watchers/{type}/{name}` | GET | Single watcher descriptor |
 | `AgentClient.getContainerLogs()` L1523 | `GET /api/containers/{id}/logs` | GET | Plain text or `{logs:"..."}` |
-| `AgentClient.deleteContainer()` L1539 | `DELETE /api/containers/{id}` | DELETE | 204 on success |
+| `AgentClient.deleteContainer()` L1539 | `DELETE /api/containers/{id}` | DELETE | 204; the container isn't removed |
 | `AgentClient.watch()` L1567 | `POST /api/watchers/{type}/{name}` | POST | 501 (legacy route; controller runs the watcher through the Docker proxy) |
 | `AgentClient.watchContainer()` L1586 | `POST /api/watchers/{type}/{name}/container/{id}` | POST | 501 (same controller-owned path) |
 | `AgentClient.runRemoteTrigger()` L1421 | `POST /api/triggers/{type}/{name}` | POST | 501 (Portwing advertises no remote trigger) |

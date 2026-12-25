@@ -46,21 +46,19 @@ func (r *auditRecorder) wantOne(t *testing.T, want auditCall) {
 
 func TestContainerDeleteRequestAudited(t *testing.T) {
 	t.Parallel()
-	msg := json.RawMessage(`{"requestId":"r1","containerId":"prod-db"}`)
 
 	for _, tc := range []struct {
-		name    string
-		status  int
-		outcome string
+		name        string
+		containerID string
+		outcome     string
 	}{
-		{"success", http.StatusNoContent, "allowed"},
-		{"docker failure", http.StatusNotFound, "error"},
+		{"success", "prod-db", "allowed"},
+		{"malformed id", "../prod-db", "error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			client, _, shutdown := newDeleteTestDockerClient(t, tc.status)
-			defer shutdown()
-			a := NewAdapter(client, "test-agent", AgentInfo{})
+			msg := json.RawMessage(`{"requestId":"r1","containerId":"` + tc.containerID + `"}`)
+			a := NewAdapter(nil, "test-agent", AgentInfo{})
 			rec := &auditRecorder{}
 			a.SetAuditHook(rec.hook)
 			sender := newLogStreamTestSender()
@@ -69,7 +67,7 @@ func TestContainerDeleteRequestAudited(t *testing.T) {
 				t.Fatal("delete not handled")
 			}
 			waitForLogStreamEvent(t, sender)
-			rec.wantOne(t, auditCall{protocol.TypeDDContainerDeleteRequest, "prod-db", tc.outcome})
+			rec.wantOne(t, auditCall{protocol.TypeDDContainerDeleteRequest, tc.containerID, tc.outcome})
 		})
 	}
 }
@@ -124,7 +122,7 @@ func TestContainerLogRequestDockerErrorAudited(t *testing.T) {
 		`{"requestId":"r1","containerId":"container-1"}`,
 		`{"requestId":"r2","containerId":"container-1","stream":true}`,
 	} {
-		client, shutdown := newErrorDockerServer(t, http.StatusInternalServerError, http.StatusInternalServerError)
+		client, shutdown := newErrorDockerServer(t, http.StatusInternalServerError)
 		a := NewAdapter(client, "test-agent", AgentInfo{})
 		rec := &auditRecorder{}
 		a.SetAuditHook(rec.hook)
@@ -168,9 +166,7 @@ func TestContainerLogRequestRefusedAuditedDenied(t *testing.T) {
 
 func TestAuditHookNilIsSafe(t *testing.T) {
 	t.Parallel()
-	client, _, shutdown := newDeleteTestDockerClient(t, http.StatusNoContent)
-	defer shutdown()
-	a := NewAdapter(client, "test-agent", AgentInfo{})
+	a := NewAdapter(nil, "test-agent", AgentInfo{})
 	sender := newLogStreamTestSender()
 	a.HandleMessage(context.Background(), sender, protocol.TypeDDContainerDeleteRequest,
 		json.RawMessage(`{"requestId":"r1","containerId":"c1"}`))
@@ -183,9 +179,7 @@ var _ adapter.MessageSender = (*logStreamTestSender)(nil)
 // that finishes after the session changed still reports the dispatch-time key.
 func TestContainerDeleteRequestAuditUsesContextKeyID(t *testing.T) {
 	t.Parallel()
-	client, _, shutdown := newDeleteTestDockerClient(t, http.StatusNoContent)
-	defer shutdown()
-	a := NewAdapter(client, "test-agent", AgentInfo{})
+	a := NewAdapter(nil, "test-agent", AgentInfo{})
 	rec := &auditRecorder{}
 	a.SetAuditHook(rec.hook)
 	sender := newLogStreamTestSender()

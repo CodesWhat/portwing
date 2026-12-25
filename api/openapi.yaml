@@ -1788,8 +1788,13 @@ paths:
   /api/containers/{id}:
     delete:
       operationId: deleteApiContainer
-      summary: Remove a container
-      description: Removes a container (force=true). Returns 204 on success.
+      summary: Stop tracking a container
+      description: >
+        Drydock's Delete means "stop tracking this container until it's
+        rediscovered". Portwing keeps no container list, so it checks the ID
+        and returns 204 without calling Docker. The container isn't removed.
+        To remove it, send `DELETE /containers/{id}` through the Docker API
+        proxy.
       tags: [Drydock Compat]
       security:
         - bearerToken: []
@@ -1803,19 +1808,13 @@ paths:
           description: Container ID or name.
       responses:
         "204":
-          description: Container removed.
+          description: ID accepted. Nothing was removed.
+        "400":
+          description: Malformed container ID or name.
         "401":
           description: Missing or invalid token.
-        "404":
-          description: Container not found (Docker reported status 404).
-        "409":
-          description: >
-            Removal conflict — e.g. the container is still running and cannot
-            be removed (Docker reported status 409).
         "429":
           description: Rate limit exceeded.
-        "500":
-          description: Error removing container.
         "403":
           $ref: '#/components/responses/ForbiddenOrigin'
 

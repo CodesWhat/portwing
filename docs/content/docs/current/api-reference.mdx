@@ -336,7 +336,7 @@ These endpoints are used by the Drydock controller when Portwing runs in Standar
 |--------|------|------|-------------|
 | `GET` | `/api/containers` | Required | Full container inventory with `dd.*` label metadata applied. |
 | `GET` | `/api/containers/{id}/logs` | Required | Demuxed container logs. Supports `tail`, `since`, `until`, `follow` query params. |
-| `DELETE` | `/api/containers/{id}` | Required | Force-remove a container. Returns HTTP 204 on success. |
+| `DELETE` | `/api/containers/{id}` | Required | Drydock's Delete. Returns HTTP 204 and doesn't remove the container. |
 | `GET` | `/api/events` | Required | SSE stream of container lifecycle events in Drydock envelope format. |
 | `GET` | `/api/watchers` | Required | Watcher component descriptors registered with this agent. |
 | `GET` | `/api/watchers/{type}/{name}` | Required | Single watcher descriptor by type and name. Returns HTTP 404 when no watcher matches. |
@@ -346,6 +346,8 @@ These endpoints are used by the Drydock controller when Portwing runs in Standar
 | `POST` | `/api/watchers/{type}/{name}/container/{id}` | Required | Check single container. **Not implemented in v1.0**, returns HTTP 501. |
 | `POST` | `/api/triggers/{type}/{name}` | Required | Execute trigger. **Not implemented in v1.0**, returns HTTP 501. |
 | `POST` | `/api/triggers/{type}/{name}/batch` | Required | Execute batch trigger. **Not implemented in v1.0**, returns HTTP 501. |
+
+`DELETE /api/containers/{id}` doesn't remove anything. Drydock's Delete means "stop tracking this container until it's rediscovered", and Portwing keeps no container list, so it only checks the ID (HTTP 400 if it's malformed). To remove a container, send `DELETE /containers/{id}` to the Docker API proxy, with `?force=true` if it's running. In Standard Mode it takes the same authentication as this route, and a readonly key is refused. In Edge Mode the controller sends it as a `request` frame over the tunnel.
 
 <Callout type="info">
 Registry checks (`/api/watchers/.../container/...`) are performed by the Drydock controller, not the agent. The stub endpoints exist for API-compatibility and always return HTTP 501.
