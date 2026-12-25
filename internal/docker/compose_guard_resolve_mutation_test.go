@@ -105,3 +105,23 @@ func TestGuardOpenedFilesRebaseAClimbingReferenceOnTheStackPath(t *testing.T) {
 		t.Fatalf("a climbing reference to a file = %v, want it refused", err)
 	}
 }
+
+// A stacks directory reached through a symlink is bounded by where it really
+// is, so a reference spelled with the real path of the stack is accepted.
+func TestGuardAcceptsTheRealPathOfAStackUnderALinkedStacksDir(t *testing.T) {
+	cm, stack, _ := guardFixture(t, "services: {}\n", map[string]string{"web.env": "A=1\n"})
+	physical, err := filepath.EvalSymlinks(stack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(t.TempDir(), "stacks")
+	if err := os.Symlink(cm.stacksDir, linked); err != nil {
+		t.Fatal(err)
+	}
+	cm.stacksDir = linked
+	compose := "services:\n  web:\n    image: x\n    env_file: " + filepath.Join(physical, "web.env") + "\n"
+	mkfile(t, filepath.Join(physical, "compose.yaml"), []byte(compose), 0o600)
+	if _, err := runGuard(t, cm, guardReq(), "app"); err != nil {
+		t.Fatalf("guard = %v, want the stack's own file accepted by its real path", err)
+	}
+}
