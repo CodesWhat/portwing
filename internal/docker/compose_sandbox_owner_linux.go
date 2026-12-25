@@ -134,5 +134,5 @@ func readProcGroupMember(procRoot, pid string, pgid int) (live, known bool) {
 		return false, errors.Is(err, os.ErrNotExist)
 	}
 	state, group, ok := parseProcGroupState(b)
-	return ok && group == pgid && state != 'Z' && state != 'X', ok
+	return ok && group == pgid && !deadProcState(state), ok
 }

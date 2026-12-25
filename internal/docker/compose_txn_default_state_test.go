@@ -144,3 +144,26 @@ func TestProbeTxnDirReportsAnUnusableDirectory(t *testing.T) {
 		t.Fatalf("err = %v, want the sync failure", err)
 	}
 }
+
+// A state directory that a link puts inside the stacks directory is reported at
+// startup, by the paths the link resolves to.
+func TestStartupNamesAStateDirectoryThatOverlapsTheStacks(t *testing.T) {
+	stacks, _ := journalFixture(t)
+	link := filepath.Join(t.TempDir(), "state")
+	if err := os.Symlink(filepath.Join(stacks, "app"), link); err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := filepath.EvalSymlinks(stacks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := captureWarnings(t)
+
+	journalManager(stacks, link)
+
+	txn := filepath.Join(canonical, "app", composeTxnDirName)
+	want := "the transaction directory " + txn + " and STACKS_DIR " + canonical + " overlap"
+	if got := strings.Count(logs.String(), want); got != 1 {
+		t.Fatalf("%q logged %d times, want once:\n%s", want, got, logs)
+	}
+}

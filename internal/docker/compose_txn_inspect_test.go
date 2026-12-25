@@ -90,6 +90,7 @@ func TestRecoveryLeavesTheJournalPendingOnAnUnexpectedInspectionError(t *testing
 			if got := strings.Count(logs.String(), "the journal stays pending"); got != 1 {
 				t.Fatalf("logged %d pending lines, want once:\n%s", got, logs)
 			}
+			requireOneBlockedError(t, state, logs.String(), "reading a compose stack file before restoring it failed")
 			if strings.Contains(logs.String(), "nothing restored") || strings.Contains(logs.String(), "journal retired") {
 				t.Fatalf("an unreadable stack was reported as settled:\n%s", logs)
 			}

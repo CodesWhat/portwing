@@ -484,6 +484,16 @@ for mutation in \
 	git -C "${fixture}" checkout -q -- "${target}"
 done
 
+# A quoted action reference is still a GoReleaser step, so its version counts.
+for quote in '"' "'"; do
+	printf '      - uses: %sgoreleaser/goreleaser-action@v0%s\n        with:\n          version: "v2.0.0"\n' \
+		"${quote}" "${quote}" >>"${fixture}/.github/workflows/ci-verify.yml"
+	expect_release_contract_failure \
+		"FAIL: GoReleaser versions must match" \
+		"the package release contract must compare the version of a quoted GoReleaser action (${quote})"
+	git -C "${fixture}" checkout -q -- .github/workflows/ci-verify.yml
+done
+
 sed 's/workflow-file: ci-verify.yml/workflow-file: other.yml/' \
 	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
 mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"

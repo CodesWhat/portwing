@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- When recovery can't start restoring an interrupted update, the error that says why now includes the operation ID (`op=`). Portwing doesn't follow it with a "partly rolled back" line anymore, since it didn't roll anything back.
+- On Linux, a process that's already dead (state `X` or `x`) no longer counts as a running member of a Compose process group.
+
 ## [v1.11.0] - 2026-12-25
 
 ### Upgrade notes

@@ -484,7 +484,12 @@ func TestRecoverKeepsTheBackupWhenTheRestoreCantFinish(t *testing.T) {
 		}
 		return err
 	})
+	logs := captureWarnings(t)
 	journalManager(stacks, state)
+	// A restore that was attempted and failed is a partial rollback.
+	if !strings.Contains(logs.String(), "only partly rolled back") {
+		t.Fatalf("no partial rollback line:\n%s", logs)
+	}
 	dir, _ := readTxnJournal(t, state)
 	if backups, _ := filepath.Glob(filepath.Join(dir, "*.bak")); len(backups) == 0 {
 		t.Fatal("the backups were discarded although a restore failed")

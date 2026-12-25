@@ -2004,7 +2004,7 @@ require_verify_first "website/src/components/get-started.tsx" '${SITE_CONFIG.ver
 # release.yml releases with, so every one of them names the same version.
 goreleaser_action_versions() {
 	active_lines "$1" | awk '
-		/uses:[[:space:]]*goreleaser\/goreleaser-action@/ { if (step) print "unpinned"; step = 1; next }
+		/uses:[[:space:]]*["\047]?goreleaser\/goreleaser-action@/ { if (step) print "unpinned"; step = 1; next }
 		step && /^[[:space:]]*-[[:space:]]/ { print "unpinned"; step = 0 }
 		step && $1 == "version:" { gsub(/["\047]/, "", $2); print $2; step = 0 }
 		END { if (step) print "unpinned" }
