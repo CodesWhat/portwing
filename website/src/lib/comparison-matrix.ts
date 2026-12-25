@@ -55,7 +55,7 @@ export const TOOLS: Tool[] = [
   {
     name: "Portainer",
     slug: "portainer",
-    cells: cells("yes", "yes", "partial", "no", "partial", "yes", "partial", "undocumented"),
+    cells: cells("yes", "yes", "partial", "no", "partial", "yes", "partial", "partial"),
   },
   {
     name: "Komodo",
