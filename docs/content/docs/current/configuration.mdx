@@ -176,6 +176,8 @@ On a filesystem that has neither hard links nor a rename that refuses a taken na
 
 #### Downgrading to v1.10
 
+v1.12 keeps the same journal and retained files as v1.11, so what this section says about v1.11 applies to v1.12 too.
+
 v1.10 doesn't create `.portwing-displaced-*` entries or `displaced/` directories, but it reads them: before it classifies an interrupted update's stack it puts back a file a killed v1.11 restore had moved aside, and it retains, instead of deleting, an operation directory that holds kept copies. To check by hand before you start it, stop the agent first, then:
 
 - Copy what you still need out of `STATE_DIR/compose-txn-retained/` first, both the backups and the saved files in `*/displaced/`. Starting either version can finish a pending update and retain it, which prunes older directories past 16 or 512 MiB. v1.10 reads what v1.11 retained, but it removes the oldest directory first whichever stack it belongs to, so it can remove a stack's only backup.

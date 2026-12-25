@@ -1,6 +1,6 @@
 # Portwing Roadmap
 
-> Portwing is stable software. The current release line is `v1.11.0`.
+> Portwing is stable software. The current release line is `v1.12.0`.
 > The v1.2 line requires TLS for enrollment by default and uses a glibc-free
 > container runtime.
 > [GitHub Releases](https://github.com/CodesWhat/portwing/releases) lists what's published. This roadmap describes
@@ -240,6 +240,11 @@ holds the stack when the guard can't decide. A file saved while an update is
 being undone is kept, and pruning the retained backups is done per stack. File
 keys that collide by case or Unicode normalization, or that use a `.portwing-`
 name, are refused. Read the upgrade notes in [CHANGELOG.md](CHANGELOG.md).
+
+**Shipped in v1.12: hybrid post-quantum key exchange.** The Standard HTTPS
+listener offers `X25519MLKEM768` alongside X25519 and P-256. It needs TLS 1.3
+and a client that supports it, and certificates and request signatures don't
+change. The examples pin Sockguard 3.5.15.
 
 **Next.** Drydock v1.9.0-rc.3 (prerelease) and later send the request-timeout
 hint and cancel.
