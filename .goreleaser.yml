@@ -110,11 +110,17 @@ sboms:
     args: ["$artifact", "--output", "cyclonedx-json=$document"]
     artifacts: archive
 
+# GoReleaser runs the entries below concurrently, and concurrent cosign runs
+# race writing the TUF metadata in ~/.sigstore. Every cosign signer (including
+# docker_signs) therefore runs as `flock <lock> cosign ...`, one at a time.
+# `--parallelism` would serialize the builds too.
 signs:
   - id: checksums
-    cmd: cosign
+    cmd: flock
     signature: "${artifact}.bundle"
     args:
+      - "/tmp/portwing-cosign.lock"
+      - "cosign"
       - "sign-blob"
       - "--bundle=${signature}"
       - "${artifact}"
@@ -125,9 +131,11 @@ signs:
   # check recognises (*.sigstore.json). checksums.txt.bundle above stays: the
   # install script and docs reference it, and Scorecard ignores *.bundle.
   - id: checksums-sigstore
-    cmd: cosign
+    cmd: flock
     signature: "${artifact}.sigstore.json"
     args:
+      - "/tmp/portwing-cosign.lock"
+      - "cosign"
       - "sign-blob"
       - "--bundle=${signature}"
       - "${artifact}"
@@ -141,9 +149,11 @@ signs:
   # ${artifact} and signs the script. The bundle lands in dist/ and is
   # uploaded like every other signature.
   - id: install-script
-    cmd: cosign
+    cmd: flock
     signature: "install-package.sh.bundle"
     args:
+      - "/tmp/portwing-cosign.lock"
+      - "cosign"
       - "sign-blob"
       - "--bundle=${signature}"
       - "scripts/install-package.sh"
@@ -151,9 +161,11 @@ signs:
     artifacts: checksum
     output: true
   - id: packages
-    cmd: cosign
+    cmd: flock
     signature: "${artifact}.bundle"
     args:
+      - "/tmp/portwing-cosign.lock"
+      - "cosign"
       - "sign-blob"
       - "--bundle=${signature}"
       - "${artifact}"
@@ -164,8 +176,10 @@ signs:
     output: true
 
 docker_signs:
-  - cmd: cosign
+  - cmd: flock
     args:
+      - "/tmp/portwing-cosign.lock"
+      - "cosign"
       - "sign"
       - "${artifact}@${digest}"
       - "--yes"

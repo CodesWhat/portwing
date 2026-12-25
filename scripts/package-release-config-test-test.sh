@@ -54,6 +54,7 @@ cp scripts/ci/go-release-check.sh "${fixture}/scripts/ci/"
 cp scripts/ci/verify-compose-containerd.sh "${fixture}/scripts/ci/"
 restore_release_workflows
 restore_grype_workflow
+cp .goreleaser.yml "${fixture}/"
 git -C "${fixture}" init -q
 git -C "${fixture}" add .
 git -C "${fixture}" -c user.email=test@example.com -c user.name=test commit -q -m 'fixture commit'
@@ -1274,5 +1275,69 @@ PY
 		"an RC release must reject mismatched image version ${stale_rc}"
 	cp "${fixture}/rc-example" "${rc_example}"
 done
+
+# Every cosign signer goes through the shared lock: unwrapping any one of the
+# five must fail, as must a signer pointed at its own lock.
+restore_goreleaser_config
+for signer in 1 2 3 4 5; do
+	awk -v signer="${signer}" '
+		/cmd: flock$/ && ++seen == signer { sub(/flock$/, "cosign") }
+		{ print }
+	' .goreleaser.yml >"${fixture}/.goreleaser.yml"
+	expect_release_contract_failure \
+		"FAIL: every cosign signer must run through the shared lock" \
+		"the package release contract must reject unlocked cosign signer ${signer}"
+done
+awk '/portwing-cosign\.lock"$/ && ++seen == 2 { sub(/cosign\.lock/, "other.lock") } { print }' \
+	.goreleaser.yml >"${fixture}/.goreleaser.yml"
+expect_release_contract_failure \
+	"FAIL: every cosign signer must run through the shared lock" \
+	"the package release contract must reject a signer holding a different lock"
+
+# Re-indenting the signer lists (still valid YAML) must not hide an unlocked one.
+for indent in 0 4; do
+	awk -v indent="${indent}" '
+		/^[^[:space:]#]/ { in_signers = ($0 ~ /^(signs|docker_signs):/) }
+		in_signers && /cmd: flock$/ && !unlocked++ { sub(/flock$/, "cosign") }
+		in_signers && /^  / { $0 = (indent == 0) ? substr($0, 3) : "  " $0 }
+		{ print }
+	' .goreleaser.yml >"${fixture}/.goreleaser.yml"
+	expect_release_contract_failure \
+		"FAIL: every cosign signer must run through the shared lock" \
+		"the package release contract must reject an unlocked signer in a list indented by ${indent}"
+done
+awk '
+	/^  - id: checksums-sigstore$/ { skip = 1; next }
+	skip && /^  [-#]/ { skip = 0 }
+	!skip { print }
+' .goreleaser.yml >"${fixture}/.goreleaser.yml"
+expect_release_contract_failure \
+	"expected exactly 4 signs and 1 docker_signs entries" \
+	"the package release contract must reject a deleted signer"
+awk '
+	/^docker_signs:$/ { skip = 1; next }
+	skip && /^[^[:space:]#]/ { skip = 0 }
+	!skip { print }
+' .goreleaser.yml >"${fixture}/.goreleaser.yml"
+expect_release_contract_failure \
+	"expected exactly 4 signs and 1 docker_signs entries" \
+	"the package release contract must reject a deleted docker_signs"
+for verb in sign-blob sign; do
+	awk -v line="      - \"${verb}\"" '$0 == line && !dropped++ { next } { print }' \
+		.goreleaser.yml >"${fixture}/.goreleaser.yml"
+	expect_release_contract_failure \
+		"FAIL: every cosign signer must run through the shared lock" \
+		"the package release contract must reject a signer without its ${verb} verb"
+done
+restore_goreleaser_config
+
+# The cut's CI wait is long enough and fits inside its job limit.
+for mutation in 's/max-attempts: "180"/max-attempts: "76"/' 's/timeout-minutes: 60/timeout-minutes: 50/'; do
+	sed "${mutation}" .github/workflows/release-cut.yml >"${fixture}/.github/workflows/release-cut.yml"
+	expect_release_contract_failure \
+		"FAIL: release-cut.yml must wait at least 45 minutes for CI" \
+		"the package release contract must reject ${mutation}"
+done
+restore_release_workflows
 
 echo "Package release contract self-tests passed."

@@ -14,6 +14,7 @@ bash scripts/package-release-config-self-test-cleanup-test.sh
 bash scripts/package-release-config-test-test.sh
 bash scripts/package-release-config-test.sh
 bash scripts/release-cut-version-test.sh
+bash scripts/verify-ci-success-test.sh
 bash scripts/go-direct-deps-test.sh
 bash scripts/install-config-permissions-test.sh
 bash scripts/install-package-test.sh

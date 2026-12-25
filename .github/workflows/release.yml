@@ -154,9 +154,10 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
 
-      # Fetch the Sigstore TUF root once, up front. GoReleaser runs several
-      # cosign `signs` in parallel and each would otherwise race to write the
-      # same ~/.sigstore metadata. Fails the job on error.
+      # Fetch the Sigstore TUF root once, up front, so a trust root problem
+      # fails the job before anything is built. This does not stop concurrent
+      # cosign runs from racing on ~/.sigstore; the `flock` wrapper on every
+      # signer in .goreleaser.yml does that.
       - name: Initialize Sigstore trust root
         run: cosign initialize
 
