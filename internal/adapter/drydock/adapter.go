@@ -890,13 +890,13 @@ func (a *Adapter) sendContainerLogStreamError(sender adapter.MessageSender, msg 
 }
 
 // handleContainerDeleteRequest doesn't remove anything. Drydock's Delete means
-// "stop tracking until rediscovered", and Portwing keeps no container list to
-// forget.
+// "stop tracking until rediscovered", and this agent's inventory mirrors
+// Docker, so there's no tracking to turn off.
 func (a *Adapter) handleContainerDeleteRequest(ctx context.Context, sender adapter.MessageSender, msg protocol.DDContainerDeleteRequestMessage) {
 	start := time.Now()
 	if err := docker.ValidateContainerRef(msg.ContainerID); err != nil {
 		a.audit(ctx, protocol.TypeDDContainerDeleteRequest, msg.ContainerID, auditError, start)
-		slog.Warn("failed to delete container", "container", applog.Sanitize(msg.ContainerID), "error", applog.Sanitize(err.Error()))
+		slog.Warn("rejected container delete request", "container", applog.Sanitize(msg.ContainerID), "error", applog.Sanitize(err.Error()))
 		a.sendTypedMessage(sender, protocol.TypeDDContainerDeleteResponse, protocol.DDContainerDeleteResponseMessage{
 			RequestID:   msg.RequestID,
 			ContainerID: msg.ContainerID,

@@ -254,7 +254,8 @@ The Drydock `/api/portwing/ws` endpoint requires the Ed25519 fields (`pubKeyId`,
 
 `dd:container_delete_request` and `DELETE /api/containers/:id` don't remove
 anything. Drydock's Delete means "stop tracking until rediscovered", and
-Portwing keeps no container list, so both only check the ID. To remove a
+Portwing's inventory mirrors Docker, so there's no tracking to turn off: both
+only check the ID, and the container stays in `GET /api/containers`. To remove a
 container, send `DELETE /containers/{id}` through the Docker API proxy: over
 HTTP in Standard mode, or as a `request` frame in Edge mode.
 

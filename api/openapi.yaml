@@ -1791,8 +1791,10 @@ paths:
       summary: Stop tracking a container
       description: >
         Drydock's Delete means "stop tracking this container until it's
-        rediscovered". Portwing keeps no container list, so it checks the ID
-        and returns 204 without calling Docker. The container isn't removed.
+        rediscovered". Portwing's inventory mirrors Docker and has no tracking
+        to turn off, so it checks the ID and returns 204 without calling
+        Docker. The container isn't removed and stays in
+        `GET /api/containers`.
         To remove it, send `DELETE /containers/{id}` through the Docker API
         proxy.
       tags: [Drydock Compat]
@@ -1816,7 +1818,23 @@ paths:
         "429":
           description: Rate limit exceeded.
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          description: >
+            The key's role doesn't allow this request (JSON body), or the
+            `Origin` or `Host` header was refused (see `ForbiddenOrigin`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  code: { type: string, example: role_forbidden }
+                  role: { type: string, example: readonly }
+            text/plain:
+              schema:
+                type: string
+                example: forbidden origin
+        "503":
+          description: Too many concurrent signed requests from this source. Retry after `Retry-After` seconds.
 
   /api/watchers:
     get:
