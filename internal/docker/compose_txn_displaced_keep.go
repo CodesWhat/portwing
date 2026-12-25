@@ -76,6 +76,9 @@ const (
 	// keepOverBudget: the operation has already kept as much as it may (see
 	// txnMaxKeptCopies), so the aside stays in the stack.
 	keepOverBudget
+	// keepUnreadable: the agent may not open the aside, so it stays in the
+	// stack. Trying again would give the same answer.
+	keepUnreadable
 )
 
 // displacedCopy is the sidecar of a kept copy: which stack file the bytes were
@@ -109,6 +112,9 @@ func (d *displacer) retainedCopyPath(slot string) string {
 // It returns the slot the bytes are in.
 func (d *displacer) keepAside(dispRel, rel string, n int) (keepResult, string, error) {
 	f, err := txnOpenPinned(d.pin, dispRel)
+	if errors.Is(err, fs.ErrPermission) {
+		return keepUnreadable, "", nil
+	}
 	if err != nil {
 		_, present, cerr := classifyOpenError(err)
 		switch {

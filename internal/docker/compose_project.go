@@ -310,7 +310,7 @@ func declaresNameAtStackRoot(stack *os.Root, projectDir string, files []string) 
 func composeFileDeclaresName(stack *os.Root, rel string) (bool, error) {
 	data, err := readCappedFile(stack, rel, guardMaxFileBytes)
 	if err != nil {
-		return false, refuse("a compose file could not be read to find the project name")
+		return false, refuseRead("a compose file could not be read to find the project name", err)
 	}
 	name, err := composeFileName(data)
 	if err != nil {

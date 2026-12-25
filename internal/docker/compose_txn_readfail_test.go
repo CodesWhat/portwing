@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: MIT
+
+package docker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+// Recovery restores the previous files only on a verdict about the stack's
+// content. A guard that could not read something hasn't reached one, so the
+// journal stays pending and the next attempt decides.
+
+// readFailStack is a stack whose accepted update is still journaled as applying,
+// plus the files its compose file needs that the update didn't write.
+type readFailStack struct {
+	compose string
+	files   map[string]string
+	links   map[string]string
+	// locked is made unreadable (a file) or unsearchable (a directory) for the
+	// first recovery.
+	locked string
+}
+
+func (s readFailStack) build(t *testing.T) (stacks, state string) {
+	t.Helper()
+	_, stacks, state = crashAppliedCompose(t, s.compose, false)
+	app := filepath.Join(stacks, "app")
+	for name, content := range s.files {
+		covWrite(t, filepath.Join(app, name), content)
+	}
+	for name, target := range s.links {
+		if err := os.Symlink(target, filepath.Join(app, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return stacks, state
+}
+
+// lockPath takes every permission off path and returns what gives them back.
+func lockPath(t *testing.T, path string) (unlock func()) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file whatever its permission bits are")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	unlock = func() {
+		if err := os.Chmod(path, info.Mode().Perm()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, info.Mode().Perm()) })
+	return unlock
+}
+
+const readFailService = "services:\n  b:\n    image: b\n"
+
+func TestRecoveryDoesNotRestoreWhenTheGuardCouldNotRead(t *testing.T) {
+	for name, tc := range map[string]readFailStack{
+		"override file, read for the project name": {
+			compose: guardNewCompose,
+			files:   map[string]string{"compose.override.yaml": readFailService},
+			locked:  "compose.override.yaml",
+		},
+		"included file, read by compose-go": {
+			compose: "name: app\ninclude:\n  - inc/other.yaml\nservices:\n  a:\n    image: new\n",
+			files:   map[string]string{"inc/other.yaml": readFailService},
+			locked:  "inc/other.yaml",
+		},
+		"extends file, read by compose-go": {
+			compose: "name: app\nservices:\n  a:\n    extends:\n      file: base.yaml\n      service: b\n",
+			files:   map[string]string{"base.yaml": readFailService},
+			locked:  "base.yaml",
+		},
+		"default env file": {
+			compose: guardNewCompose,
+			files:   map[string]string{".env": "A=1\n"},
+			locked:  ".env",
+		},
+		"the stack's .env.drydock": {
+			compose: guardNewCompose,
+			files:   map[string]string{".env.drydock": "A=1\n"},
+			locked:  ".env.drydock",
+		},
+		".env.drydock that can't be looked up": {
+			compose: "name: app\nservices:\n  a:\n    image: ${IMG:?set IMG}\n",
+			files:   map[string]string{"locked/env": "IMG=new\n"},
+			links:   map[string]string{".env.drydock": "locked/env"},
+			locked:  "locked",
+		},
+		"env_file in a directory that can't be searched": {
+			compose: "name: app\nservices:\n  a:\n    image: new\n    env_file: locked/a.env\n",
+			files:   map[string]string{"locked/a.env": "A=1\n"},
+			locked:  "locked",
+		},
+		"default override file that can't be looked up": {
+			compose: guardNewCompose,
+			files:   map[string]string{"locked/o.yaml": readFailService},
+			links:   map[string]string{"compose.override.yaml": "locked/o.yaml"},
+			locked:  "locked",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stacks, state := tc.build(t)
+			unlock := lockPath(t, filepath.Join(stacks, "app", tc.locked))
+			calls := useRealRecoveryGuard(t)
+			logs := captureWarnings(t)
+
+			cm := recoverGuardStacks(stacks, state)
+
+			if *calls != 1 {
+				t.Fatalf("the guard ran %d times, want once:\n%s", *calls, logs)
+			}
+			requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
+			requireStackFile(t, stacks, "conf/extra.txt", "created\n")
+			if len(opDirs(t, state)) != 1 || !strings.Contains(logs.String(), "could not decide") {
+				t.Fatalf("want the journal pending and a log that says why, op dirs %v:\n%s", opDirs(t, state), logs)
+			}
+			if err := cm.checkTxnPending(pwKey(t, cm, "app")); err == nil {
+				t.Fatal("the stack takes operations over an update nothing has decided")
+			}
+
+			unlock()
+			logs.Reset()
+			recoverGuardStacks(stacks, state)
+
+			requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
+			requireRetired(t, state, logs, "kept as they are")
+		})
+	}
+}
+
+// A file that isn't there, or a path that ends at a file, is what the content
+// says, not a failed read: the refused revision is restored.
+func TestRecoveryStillRestoresWhenAReferenceDoesNotResolve(t *testing.T) {
+	for name, compose := range map[string]string{
+		"missing include":      "name: app\ninclude:\n  - inc/missing.yaml\nservices:\n  a:\n    image: new\n",
+		"include below a file": "name: app\ninclude:\n  - compose.yaml/x.yaml\nservices:\n  a:\n    image: new\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, stacks, state := crashAppliedCompose(t, compose, false)
+			useRealRecoveryGuard(t)
+			logs := captureWarnings(t)
+
+			recoverGuardStacks(stacks, state)
+
+			requireStackFile(t, stacks, "compose.yaml", guardOldCompose)
+			requireRetired(t, state, logs, "revision is refused by the compose input guard")
+		})
+	}
+}
+
+// The loader says whether it reached a verdict, and recovery acts only on an
+// answer that says it did. One without the field is from an older loader.
+func TestRecoveryTakesOnlyADecidedLoaderAnswer(t *testing.T) {
+	const refusal = `{"refusal":"refusing compose input: the reason"`
+	for name, tc := range map[string]struct {
+		field            string
+		refused, pending bool
+	}{
+		"a decided refusal":               {`,"undecided":false}`, true, false},
+		"a refusal after a failed read":   {`,"undecided":true}`, true, true},
+		"a refusal that doesn't say":      {`}`, true, true},
+		"a plan made after a failed read": {`,"undecided":true}`, false, true},
+		"a plan that doesn't say":         {`}`, false, true},
+		"a decided plan":                  {`,"undecided":false}`, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, state := crashedUnderSandbox(t, `exit 1`)
+			answer := refusal
+			if !tc.refused {
+				plan, err := json.Marshal(ComposeLoadPlan{ProjectDir: r.stack, Files: []string{r.composeFile()}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				answer = `{"plan":` + string(plan)
+			}
+			r.loader(t, "printf '%s' '"+answer+tc.field+"'")
+			useRealRecoveryGuard(t)
+			logs := captureWarnings(t)
+
+			r.cm.RecoverComposeTxns()
+
+			switch {
+			case tc.pending:
+				requireStackFile(t, r.stacks, "compose.yaml", guardNewCompose)
+				if len(opDirs(t, state)) != 1 || !strings.Contains(logs.String(), "could not decide") {
+					t.Fatalf("want the journal pending, op dirs %v:\n%s", opDirs(t, state), logs)
+				}
+			case tc.refused:
+				requireStackFile(t, r.stacks, "compose.yaml", "services: {}\n")
+				requireRetired(t, state, logs, "refused by the compose input guard")
+			default:
+				requireStackFile(t, r.stacks, "compose.yaml", guardNewCompose)
+				requireRetired(t, state, logs, "kept as they are")
+			}
+		})
+	}
+}
+
+// The loader marks what it concluded past a failed read, and only that.
+func TestRunComposeLoadMarksAFailedRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files     map[string]string
+		locked    string
+		undecided bool
+		refused   bool
+	}{
+		"everything read":                          {nil, "", false, false},
+		"a verdict on the files":                   {map[string]string{"compose.yaml": "name: app\nservices:\n  a:\n    image: a\n    env_file: /etc/hosts\n"}, "", false, true},
+		"a missing include":                        {map[string]string{"compose.yaml": "name: app\ninclude: [missing.yaml]\n"}, "", false, true},
+		"a compose file that can't be read":        {nil, "compose.yaml", true, true},
+		"an override file that can't be looked up": {map[string]string{"locked/o.yaml": readFailService}, "locked", true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cm, stack, _ := guardFixture(t, guardNewCompose, tc.files)
+			if name == "an override file that can't be looked up" {
+				if err := os.Symlink("locked/o.yaml", filepath.Join(stack, "compose.override.yaml")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.locked != "" {
+				lockPath(t, filepath.Join(stack, tc.locked))
+			}
+			resp, err := RunComposeLoad(t.Context(), loadRequestJSON(t, ComposeLoadRequest{StacksDir: cm.stacksDir, StackDir: "app", ProjectName: "p"}), []string{"PATH=/usr/bin"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (resp.Refusal != "") != tc.refused || resp.Undecided == nil || *resp.Undecided != tc.undecided {
+				t.Fatalf("response = %+v (undecided %v), want refused %v, undecided %v", resp, resp.Undecided, tc.refused, tc.undecided)
+			}
+		})
+	}
+}
+
+// Some of the guard's lookups drop an error and go on to accept what is left.
+func TestRecoveryDoesNotTakeAPlanMadePastAFailedRead(t *testing.T) {
+	_, stacks, state := crashAppliedCompose(t, guardNewCompose, false)
+	useRealRecoveryGuard(t)
+	load := guardInputs
+	guardInputs = func(cm *ComposeManager, ctx context.Context, req ComposeRequest, env []string, pin *os.File, nameFor composeNameFor) (*composePlan, error) {
+		plan, err := load(cm, ctx, req, env, pin, nameFor)
+		markUnread(plan, err, syscall.EIO)
+		return plan, err
+	}
+	t.Cleanup(func() { guardInputs = load })
+	logs := captureWarnings(t)
+
+	recoverGuardStacks(stacks, state)
+
+	requireStackFile(t, stacks, "compose.yaml", guardNewCompose)
+	if len(opDirs(t, state)) != 1 || !strings.Contains(logs.String(), "could not decide: input/output error") {
+		t.Fatalf("want the journal pending, op dirs %v:\n%s", opDirs(t, state), logs)
+	}
+}
+
+// What counts as a failed read. Anything the files themselves could cause
+// doesn't.
+func TestReadFailed(t *testing.T) {
+	for err, want := range map[error]bool{
+		nil:                    false,
+		errOutsideComposeStack: false,
+		&os.PathError{Op: "open", Path: "x", Err: syscall.ENOENT}:            false,
+		&os.PathError{Op: "open", Path: "x", Err: syscall.ELOOP}:             false,
+		&os.PathError{Op: "open", Path: "x", Err: syscall.ENOTDIR}:           false,
+		&os.PathError{Op: "open", Path: "x", Err: syscall.EACCES}:            true,
+		&os.PathError{Op: "open", Path: "x", Err: syscall.EMFILE}:            true,
+		&os.PathError{Op: "read", Path: "x", Err: syscall.EIO}:               true,
+		&os.PathError{Op: "open", Path: "x", Err: syscall.ENOMEM}:            true,
+		fmt.Errorf("load: %w", errors.Join(errors.New("a"), syscall.ESTALE)): true,
+	} {
+		if got := readFailed(err); got != want {
+			t.Errorf("readFailed(%v) = %v, want %v", err, got, want)
+		}
+	}
+}

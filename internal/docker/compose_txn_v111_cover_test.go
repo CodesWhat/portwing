@@ -610,7 +610,8 @@ func TestRetainKeptRefusesAnOverlappingDirectory(t *testing.T) {
 	cm := journalManager(stacks, state)
 	// The stacks directory taken to be the state directory's parent contains
 	// the retained directory.
-	cm.stacksDir = filepath.Dir(cm.retainedDir())
+	retained, _ := cm.retainedDir()
+	cm.stacksDir = filepath.Dir(retained)
 	if _, err := cm.retainKept(filepath.Join(state, "op")); err == nil || !strings.Contains(err.Error(), "overlap") {
 		t.Fatalf("err = %v", err)
 	}
@@ -627,7 +628,8 @@ func TestLiveRollbackThatCantRetainAKeptCopyStaysPending(t *testing.T) {
 	workloadSaves(t, app, map[string]string{"compose.yaml": "workload save\n"})
 	opDir := txn.opDir
 	// Retaining is checked against the stacks directory when the rollback gets there.
-	cm.stacksDir = filepath.Dir(cm.retainedDir())
+	retained, _ := cm.retainedDir()
+	cm.stacksDir = filepath.Dir(retained)
 	logs := captureWarnings(t)
 
 	txn.rollback()

@@ -125,45 +125,79 @@ func TestRecoveryLogSaysWhatItDidWithTheStack(t *testing.T) {
 	}
 }
 
-// Without the rolling_back marker a rollback still restores. If one file's
-// restore also fails, the journal still reads applying over files an update
-// could not have left in that order, so recovery changes nothing and keeps the
-// backups rather than guessing.
-func TestRecoveryKeepsAPartialRollbackThatHasNoMarker(t *testing.T) {
-	stacks, state := journalFixture(t)
-	cm := journalManager(stacks, state)
-	var txn stackTxn
-	if err := applyJournalRequest(cm, &txn); err != nil {
-		t.Fatal(err)
-	}
-	failRollingBackMarker(t)
-	setLinkat(t, func(od int, op string, nd int, np string, flags int) error {
-		if np == "keep.txt" && strings.HasPrefix(op, ".portwing-r") {
-			return unix.EIO
-		}
-		return unix.Linkat(od, op, nd, np, flags)
-	})
-	txn.rollback()
+// Without the rolling_back marker a rollback still restores, and stops at the
+// first restore or removal that fails. What is left applied is then the start of
+// the update's order, as a crash between renames leaves it, so recovery finishes
+// the job instead of taking the mix for someone else's work.
+func TestRecoveryFinishesAPartialRollbackThatHasNoMarker(t *testing.T) {
+	for name, fail := range map[string]func(t *testing.T){
+		"a restore fails": func(t *testing.T) {
+			setLinkat(t, func(od int, op string, nd int, np string, flags int) error {
+				if np == "keep.txt" && strings.HasPrefix(op, ".portwing-r") {
+					return unix.EIO
+				}
+				return unix.Linkat(od, op, nd, np, flags)
+			})
+		},
+		"a removal fails": func(t *testing.T) {
+			orig := txnRenameNoReplace
+			txnRenameNoReplace = func(fromfd int, from string, tofd int, to string) error {
+				if from == "d.conf" {
+					return unix.EIO
+				}
+				return orig(fromfd, from, tofd, to)
+			}
+			t.Cleanup(func() { txnRenameNoReplace = orig })
+		},
+		"a sync between restores fails": func(t *testing.T) {
+			setTxnFsync(t, func(f *os.File) error {
+				if filepath.Base(f.Name()) == "conf" {
+					return unix.EIO
+				}
+				return f.Sync()
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stacks, state := journalFixture(t)
+			before := txnTreeSnapshot(t, stacks)
+			cm := journalManager(stacks, state)
+			var txn stackTxn
+			// The created file sorts between the replaced ones and the env
+			// file, so its removal is not the rollback's last step.
+			req := ComposeRequest{
+				StackName: "app",
+				Files: map[string]string{
+					"compose.yaml":  "new compose\n",
+					"conf/keep.txt": "new keep\n",
+					"z/d.conf":      "created\n",
+				},
+				ClearEnvFile: true,
+			}
+			if err := cm.updateStackTxn(req, &txn); err != nil {
+				t.Fatal(err)
+			}
+			origRename, origNoReplace, origLinkat, origFsync := txnRename, txnRenameNoReplace, txnLinkat, txnFsync
+			failRollingBackMarker(t)
+			fail(t)
+			txn.rollback()
 
-	mixed := txnTreeSnapshot(t, stacks)
-	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
-	requireStackFile(t, stacks, "compose.yaml", "old compose\n")
-	if j := readTxnJournalState(t, state); j != txnApplying {
-		t.Fatalf("journal state = %q, want applying", j)
-	}
-	if err := cm.checkTxnPending(pwKey(t, cm, "app")); err == nil {
-		t.Fatal("the stack takes operations after a rollback that didn't finish")
-	}
+			// compose.yaml is restored last, so a rollback that stopped left it.
+			requireStackFile(t, stacks, "compose.yaml", "new compose\n")
+			if j := readTxnJournalState(t, state); j != txnApplying {
+				t.Fatalf("journal state = %q, want applying", j)
+			}
+			if err := cm.checkTxnPending(pwKey(t, cm, "app")); err == nil {
+				t.Fatal("the stack takes operations after a rollback that didn't finish")
+			}
 
-	setLinkat(t, unix.Linkat)
-	journalManager(stacks, state)
-	requireSameTxnTree(t, txnTreeSnapshot(t, stacks), mixed)
-	ops := retainedOps(t, state)
-	if len(ops) != 1 {
-		t.Fatalf("retained ops = %v, want one", ops)
-	}
-	if backups, _ := filepath.Glob(filepath.Join(state, txnRetainedDirName, ops[0], "*.bak")); len(backups) == 0 {
-		t.Fatal("the backups of the unrestored file were dropped")
+			txnRename, txnRenameNoReplace, txnLinkat, txnFsync = origRename, origNoReplace, origLinkat, origFsync
+			logs := captureWarnings(t)
+			journalManager(stacks, state)
+
+			requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
+			requireRetired(t, state, logs)
+		})
 	}
 }
 

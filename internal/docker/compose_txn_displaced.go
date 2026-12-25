@@ -650,6 +650,12 @@ func (d *displacer) keepOrStay(dispRel, rel string, n int, msg, stayMsg, why str
 		// Counted, and logged once for the settle.
 		d.overBudget++
 		d.kept = d.kept || onlyCopy
+	case keepUnreadable:
+		// It can be the only copy of what was saved, so the backups stay as
+		// well, and the stack is not held over a file nothing here can read.
+		slog.Warn("a displaced compose stack file could not be opened by the agent, so it was left where it is: read it as its owner, move what you need over the restored file, then delete it",
+			append(args, "displaced", boundLog(dispRel, logNameBytes))...)
+		d.kept = true
 	case keepStays:
 		// Nothing was copied, so this entry doesn't need the operation
 		// directory, and the stack file that matters is the one it displaced.

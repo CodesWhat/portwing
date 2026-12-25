@@ -85,7 +85,17 @@ type ComposeLoadResponse struct {
 	Refusal string           `json:"refusal,omitempty"`
 	// Final marks a refusal as final (see composeInputError).
 	Final bool `json:"final,omitempty"`
+	// Undecided says a read failed on the way to the plan or the refusal, so
+	// neither is a verdict on the files (see readFailed). The loader always sets
+	// it. One that doesn't is from before it existed, which the agent can run
+	// after its executable was replaced without a restart, and its answer is no
+	// verdict either.
+	Undecided *bool `json:"undecided,omitempty"`
 }
+
+// errLoaderUnread is the cause the agent records for a loader answer that
+// recovery must not take as a verdict.
+var errLoaderUnread = errors.New("the compose loader could not read everything it needed, or did not say")
 
 // RunComposeLoad is the body of `portwing compose-load`. It reads one
 // ComposeLoadRequest from in and runs the input guard with env as the
@@ -114,9 +124,12 @@ func RunComposeLoad(ctx context.Context, in io.Reader, env []string) (ComposeLoa
 	plan, err := cm.guardLoad(ctx, req.StackDir, req.EnvFile, env, nil, true, nameFor)
 	if err != nil {
 		var refused *composeInputError
-		return ComposeLoadResponse{Refusal: boundRefusal(err.Error()), Final: errors.As(err, &refused) && refused.final}, nil
+		ok := errors.As(err, &refused)
+		undecided := ok && refused.unread != nil
+		return ComposeLoadResponse{Refusal: boundRefusal(err.Error()), Final: ok && refused.final, Undecided: &undecided}, nil
 	}
-	return ComposeLoadResponse{Plan: &ComposeLoadPlan{
+	undecided := plan.unread != nil
+	return ComposeLoadResponse{Undecided: &undecided, Plan: &ComposeLoadPlan{
 		ProjectDir:  plan.projectDir,
 		ProjectName: plan.projectName,
 		Files:       plan.files,
@@ -194,9 +207,15 @@ func (cm *ComposeManager) guardConfined(ctx context.Context, req ComposeRequest,
 	}
 
 	lreq := ComposeLoadRequest{StacksDir: stacksAbs, StackDir: stackDir}
+	// unread is a failed read behind what the loader is told or answers.
+	var unread error
 	if !req.ClearEnvFile {
-		if p, err := cm.statRootedEnvFile(stackDir); err == nil {
+		p, err := cm.statRootedEnvFile(stackDir)
+		switch {
+		case err == nil:
 			lreq.EnvFile = p
+		case readFailed(err):
+			unread = err
 		}
 	}
 	name, adopted, nameErr := cm.undeclaredProjectName(ctx, stackDir, stackAbs)
@@ -231,12 +250,16 @@ func (cm *ComposeManager) guardConfined(ctx context.Context, req ComposeRequest,
 		slog.Debug("compose load output rejected", "stack", applog.Sanitize(req.StackName), "error", applog.Sanitize(err.Error()))
 		return nil, failedLoad(err)
 	}
+	if unread == nil && (resp.Undecided == nil || *resp.Undecided) {
+		unread = errLoaderUnread
+	}
 	if resp.Plan == nil {
 		rerr := loadRefusal(resp.Refusal, nameErr)
 		var refused *composeInputError
 		if resp.Final && errors.As(rerr, &refused) {
 			refused.final = true
 		}
+		markUnread(nil, rerr, unread)
 		return nil, rerr
 	}
 	plan, err := validateLoadPlan(resp.Plan, stackAbs, root, name, nameErr != nil, stack)
@@ -249,6 +272,7 @@ func (cm *ComposeManager) guardConfined(ctx context.Context, req ComposeRequest,
 		}
 		return nil, err
 	}
+	markUnread(plan, nil, unread)
 	if adopted && plan.projectName == name {
 		if _, seen := cm.adoptionLogged.LoadOrStore(stackAbs, struct{}{}); !seen {
 			slog.Info("adopting existing compose project for stack deployed by an earlier Portwing version",

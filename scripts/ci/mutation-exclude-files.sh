@@ -12,8 +12,8 @@
 #
 #   docker                  everything that isn't compose*.go
 #   docker-compose          compose.go and the files that decide what a request
-#                           may do: guard, host, load, project, registry config,
-#                           trust and the integration hooks
+#                           may do: guard, host, load, project, registry config
+#                           and trust
 #   docker-compose-txn      the transaction journal's core: compose_txn.go,
 #                           compose_txn_fd.go and compose_txn_guard.go
 #   docker-compose-runtime  the rest of what runs an update: the displaced
@@ -22,9 +22,13 @@
 #                           sandbox, the process group, the pinned stack
 #                           directory and the no-replace rename
 #
+# One category is mutated by no leg: compose_integration_hooks.go is built only
+# with the integration tag, so the unit tests Gremlins runs can't reach a mutant
+# in it, and each one would count against mutator coverage.
+#
 # The legs are defined here, by file, rather than by a pattern in the workflow,
 # so the gating matrix and the advisory matrix can't drift apart. A production
-# file that no leg claims is an error, not a silent hole: a leg that skipped it
+# file in neither a leg nor that category is an error, not a silent hole: a leg that skipped it
 # would pass with the file never mutated. scripts/mutation-config.test.mjs runs
 # this against the real directory and checks every file lands in exactly one leg.
 #
@@ -56,7 +60,11 @@ fi
 # The leg a production file belongs to.
 leg_of() {
 	case "$1" in
-	compose.go | compose_guard.go | compose_host.go | compose_integration_hooks.go | \
+	# Built only with -tags integration: no leg.
+	compose_integration_hooks.go)
+		echo integration-only
+		;;
+	compose.go | compose_guard.go | compose_host.go | \
 		compose_label.go | compose_load.go | compose_project.go | compose_registry_config.go | compose_trust.go)
 		echo docker-compose
 		;;

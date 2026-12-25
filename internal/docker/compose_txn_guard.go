@@ -142,17 +142,21 @@ func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
 			break
 		}
 	}
-	type outcome struct{ err error }
+	type outcome struct {
+		plan *composePlan
+		err  error
+	}
 	done := make(chan outcome, 1)
 	load := guardInputs
 	go func() {
-		_, err := load(cm, ctx, req, env, pin, nameFor)
+		plan, err := load(cm, ctx, req, env, pin, nameFor)
 		cm.recoveryLoads.CompareAndDelete(own, entry)
-		done <- outcome{err}
+		done <- outcome{plan, err}
 	}()
+	var plan *composePlan
 	select {
 	case res := <-done:
-		err = res.err
+		plan, err = res.plan, res.err
 	case <-ctx.Done():
 		err = ctx.Err()
 		if cm.sandbox.info.Active {
@@ -195,7 +199,15 @@ func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
 			// restore on it.
 			return errors.New("the compose input guard could not decide: " + err.Error())
 		}
+		if refused.unread != nil {
+			// Not wrapped either: a read that failed says nothing about the
+			// files.
+			return errors.New("the compose input guard could not decide: " + err.Error() + ": " + refused.unread.Error())
+		}
 		return err
+	}
+	if plan != nil && plan.unread != nil {
+		return errors.New("the compose input guard could not decide: " + plan.unread.Error())
 	}
 	return nil
 }

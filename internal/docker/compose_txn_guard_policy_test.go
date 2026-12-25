@@ -118,7 +118,7 @@ func TestExecuteStillRefusesWhenTheConfinedLoaderFails(t *testing.T) {
 
 // A loader that does refuse is still a refusal in recovery, which restores.
 func TestRecoveryRestoresWhenTheConfinedLoaderRefuses(t *testing.T) {
-	r, state := crashedUnderSandbox(t, `printf '%s' '{"refusal":"refusing compose input: env_file leaves the stack"}'`)
+	r, state := crashedUnderSandbox(t, `printf '%s' '{"refusal":"refusing compose input: env_file leaves the stack","undecided":false}'`)
 	useRealRecoveryGuard(t)
 	logs := captureWarnings(t)
 	r.cm.RecoverComposeTxns()

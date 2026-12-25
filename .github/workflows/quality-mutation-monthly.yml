@@ -39,6 +39,9 @@ permissions:
 
 env:
   GREMLINS_VERSION: v0.6.0
+  # Gremlins runs a package's tests again for every mutant, and the Compose
+  # crash simulator alone takes about a minute. Unit tests cover the same paths.
+  PORTWING_CRASH_SIM: "off"
 
 concurrency:
   group: mutation-testing-${{ github.workflow }}-${{ github.ref }}-${{ inputs.packages == '' && 'full' || 'scoped' }}

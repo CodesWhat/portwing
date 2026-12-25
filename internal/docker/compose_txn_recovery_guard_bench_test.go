@@ -82,7 +82,7 @@ func BenchmarkTxnRecoveryGuard(b *testing.B) {
 					b.Cleanup(func() { txnBeforeDisplace = origHook })
 
 					template := txnLeftover(b, r)
-					retained := r.cm.retainedDir()
+					retained, _ := r.cm.retainedDir()
 					b.ReportAllocs()
 					for b.Loop() {
 						b.StopTimer()

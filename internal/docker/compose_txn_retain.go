@@ -492,7 +492,10 @@ func sweepPruned(retained string) {
 // is retaining or pruning already, and startup has no reason to wait for that.
 // A retained directory that doesn't exist has nothing to prune, and isn't made.
 func (cm *ComposeManager) reconcileRetained() {
-	retained := cm.retainedDir()
+	retained, err := cm.retainedDir()
+	if err != nil {
+		return
+	}
 	if _, err := os.Lstat(retained); err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			slog.Error("could not look at the retained compose transactions", "dir", applog.Sanitize(retained), "error", applog.Sanitize(err.Error()))

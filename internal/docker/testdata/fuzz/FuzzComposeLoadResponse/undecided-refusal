@@ -1,0 +1,3 @@
+go test fuzz v1
+[]byte("{\"refusal\":\"refusing compose input: a compose file could not be read to find the project name\",\"undecided\":true}")
+bool(false)

@@ -397,7 +397,7 @@ func txnFuzzRequireBackups(t *testing.T, backups map[string]string, stacks, opDi
 	}
 }
 
-// txnFuzzHasHole reports whether journal is an applying journal that the files
+// txnFuzzHasHole reports whether journal is an ordered applying journal that the files
 // below app put in a state its own order can't explain: every file is at its
 // original or its applied content (read here from the bytes the fuzz world
 // stages, not through recovery), and a change that is not applied comes before
@@ -406,7 +406,7 @@ func txnFuzzRequireBackups(t *testing.T, backups map[string]string, stacks, opDi
 // stage) is not judged; validate already refuses a change listed twice.
 func txnFuzzHasHole(journal []byte, app string) bool {
 	var j txnJournal
-	if json.Unmarshal(journal, &j) != nil || j.validate() != nil || j.State != txnApplying || j.Own != "app" || j.Backed == 0 {
+	if json.Unmarshal(journal, &j) != nil || j.validate() != nil || j.State != txnApplying || !j.Ordered || j.Own != "app" || j.Backed == 0 {
 		return false
 	}
 	backups := txnFuzzBackups(journal, j)

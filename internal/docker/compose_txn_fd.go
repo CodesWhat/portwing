@@ -58,6 +58,9 @@ func walkDir(pin *os.File, dir string, create bool) (dirRef, error) {
 	return cur, nil
 }
 
+// txnUnlinkat removes a stack entry. Tests replace it to fail a removal.
+var txnUnlinkat = unix.Unlinkat
+
 // unlinkPinned removes the file rel below the pinned directory. A file or
 // parent directory that is already gone is not an error.
 func unlinkPinned(pin *os.File, rel string) error {
@@ -66,7 +69,7 @@ func unlinkPinned(pin *os.File, rel string) error {
 		return err
 	}
 	defer parent.close()
-	return unix.Unlinkat(parent.fd, filepath.Base(rel), 0)
+	return txnUnlinkat(parent.fd, filepath.Base(rel), 0)
 }
 
 // fileID names an inode: the device and inode number of a file.
@@ -122,7 +125,7 @@ func unlinkInspectedAt(dirfd int, name, rel string, id fileID, regular bool) (sw
 	if (regular && st.Mode&unix.S_IFMT != unix.S_IFREG) || fileIDOf(&st) != id {
 		return true, nil
 	}
-	return false, unix.Unlinkat(dirfd, name, 0)
+	return false, txnUnlinkat(dirfd, name, 0)
 }
 
 // rmdirPinned removes the empty directory rel below the pinned directory.
@@ -132,7 +135,7 @@ func rmdirPinned(pin *os.File, rel string) error {
 		return err
 	}
 	defer parent.close()
-	return unix.Unlinkat(parent.fd, filepath.Base(rel), unix.AT_REMOVEDIR)
+	return txnUnlinkat(parent.fd, filepath.Base(rel), unix.AT_REMOVEDIR)
 }
 
 // syncPinnedDir flushes the directory dir below the pinned directory. A
