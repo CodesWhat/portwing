@@ -14,12 +14,7 @@ const workflow = fs.readFileSync(
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const EXCLUDE_SCRIPT = path.join(ROOT, "scripts/ci/mutation-exclude-files.sh");
-const DOCKER_LEGS = [
-  "docker",
-  "docker-compose",
-  "docker-compose-txn",
-  "docker-compose-runtime",
-];
+const DOCKER_LEGS = ["docker", "docker-compose", "docker-compose-txn", "docker-compose-runtime"];
 
 // No leg mutates these: they are built only with the integration tag, so the
 // tests Gremlins runs can't reach them.
