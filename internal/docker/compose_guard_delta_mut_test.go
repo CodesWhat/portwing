@@ -59,7 +59,7 @@ func TestRetireOpDirRefusesToRetainIntoAnOverlappingStacksDir(t *testing.T) {
 	if !strings.Contains(err.Error(), "overlap") {
 		t.Fatalf("err = %v, want the overlap named", err)
 	}
-	if got, readErr := os.ReadFile(filepath.Join(opDir, compatKeptDir, "0")); readErr != nil || string(got) != "a save\n" {
+	if got, readErr := os.ReadFile(filepath.Join(opDir, txnDisplacedKeepDir, "0")); readErr != nil || string(got) != "a save\n" {
 		t.Fatalf("the kept copy = %q, %v; want it left in place", got, readErr)
 	}
 	if _, statErr := os.Lstat(filepath.Join(opDir, txnJournalName)); statErr != nil {

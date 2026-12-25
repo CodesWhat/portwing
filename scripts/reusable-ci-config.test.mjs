@@ -73,6 +73,8 @@ const FUZZERS = [
   ["FuzzParseProcStartTime", "./internal/docker/"],
   ["FuzzParseComposeVersion", "./internal/docker/"],
   ["FuzzLabelProjectName", "./internal/docker/"],
+  ["FuzzRetainedStack", "./internal/docker/"],
+  ["FuzzParseDisplaced", "./internal/docker/"],
   ["FuzzParseProcGroupState", "./internal/docker/"],
   ["FuzzDecodeContainerLogTail", "./internal/mcp/"],
   ["FuzzProxyConnectExchange", "./internal/edge/"],

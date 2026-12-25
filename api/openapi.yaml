@@ -1322,8 +1322,11 @@ paths:
         - Each `files` key is judged by where it lands inside the stack
           directory. A key that lands on the stack directory itself (empty,
           `.` or `../<stack>`) is refused, as are two keys that resolve to
-          the same file and a key that resolves to `.env.drydock` when
-          `envVars` is set or `clearEnvFile` is true.
+          the same file (including keys that differ only in case or Unicode
+          normalization) and a key that resolves to `.env.drydock` when
+          `envVars` is set or `clearEnvFile` is true. A key with a path
+          segment that starts with `.portwing-` (any case) is refused too:
+          the agent names its own temp files and asides that way.
         - A stack whose Compose model references a file outside its stack
           directory is refused before Compose runs. Bind mount sources
           aren't part of this check. `down`, `stop`, `start`,

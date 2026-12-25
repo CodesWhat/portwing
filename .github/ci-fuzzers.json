@@ -45,6 +45,8 @@
   { "name": "FuzzParseProcStartTime", "pkg": "./internal/docker/" },
   { "name": "FuzzParseComposeVersion", "pkg": "./internal/docker/" },
   { "name": "FuzzLabelProjectName", "pkg": "./internal/docker/" },
+  { "name": "FuzzRetainedStack", "pkg": "./internal/docker/" },
+  { "name": "FuzzParseDisplaced", "pkg": "./internal/docker/" },
   { "name": "FuzzParseProcGroupState", "pkg": "./internal/docker/" },
   { "name": "FuzzDecodeContainerLogTail", "pkg": "./internal/mcp/" },
   { "name": "FuzzProxyConnectExchange", "pkg": "./internal/edge/" },

@@ -84,8 +84,9 @@ func TestEveryJournalWriterSeals(t *testing.T) {
 	}
 	requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
 
-	// Recovery rewrites the journal before it restores, keeping rolling_back.
-	for _, start := range []string{txnApplying, txnRollingBack} {
+	// Recovery rewrites the journal before it restores, and marks an applying
+	// one rolling_back before the first file is restored.
+	for start, want := range map[string]string{txnApplying: "applying rolling_back", txnRollingBack: "rolling_back"} {
 		stacks, state = journalFixture(t)
 		before = txnTreeSnapshot(t, stacks)
 		crashMidApply(t, stacks, state)
@@ -93,8 +94,8 @@ func TestEveryJournalWriterSeals(t *testing.T) {
 		j.State = start
 		gapsWriteJournal(t, opDir, j)
 		got = writtenStates(t, func() { journalManager(stacks, state) })
-		if got != start {
-			t.Errorf("recovery of %s wrote %q", start, got)
+		if got != want {
+			t.Errorf("recovery of %s wrote %q, want %q", start, got, want)
 		}
 		requireSameTxnTree(t, txnTreeSnapshot(t, stacks), before)
 		if left := opDirs(t, state); len(left) != 0 {

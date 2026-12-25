@@ -15,8 +15,8 @@
 #                           may do: guard, host, load, project, registry config,
 #                           trust and the integration hooks
 #   docker-compose-runtime  the files that run it: the transaction journal
-#                           (compose_txn*), the sandbox, the process group and
-#                           the pinned stack directory
+#                           (compose_txn*), the sandbox, the process group, the
+#                           pinned stack directory and the no-replace rename
 #
 # The legs are defined here, by file, rather than by a pattern in the workflow,
 # so the gating matrix and the advisory matrix can't drift apart. A production
@@ -56,7 +56,7 @@ leg_of() {
 		compose_label.go | compose_load.go | compose_project.go | compose_registry_config.go | compose_trust.go)
 		echo docker-compose
 		;;
-	compose_txn*.go | compose_sandbox*.go | compose_procgroup*.go | compose_pin*.go)
+	compose_txn*.go | compose_sandbox*.go | compose_procgroup*.go | compose_pin*.go | compose_rename_noreplace*.go)
 		echo docker-compose-runtime
 		;;
 	compose*.go)

@@ -88,7 +88,7 @@ func TestPutBackDisplacedDirectoryKeepsReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ref.close()
-	if err := putBackDisplaced(ref, aside, name); err != nil {
+	if err := undisplace(ref, aside, name); err != nil {
 		t.Fatalf("putting back a displaced directory with an occupied destination: %v", err)
 	}
 	for _, dir := range []string{aside, name} {

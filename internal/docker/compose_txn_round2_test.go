@@ -92,7 +92,7 @@ func TestRecoveryRestoresAMixOnAFilesystemThatIgnoresChmod(t *testing.T) {
 	if got := stackFileMode(t, stacks, "conf/keep.txt"); got != 0o664 {
 		t.Fatalf("mode = %04o, the filesystem was not simulated", got)
 	}
-	revertCompose(t, stacks)
+	revertTail(t, stacks)
 	logs := captureWarnings(t)
 	journalManager(stacks, state)
 	requireRetired(t, state, logs, "journal retired")
@@ -207,7 +207,7 @@ func TestRecoveryOfAJournalWithoutModesGoesByContent(t *testing.T) {
 	t.Run("a mix still restores", func(t *testing.T) {
 		stacks, state := crashApplied(t)
 		stripJournalFields(t, state, "appliedMode")
-		revertCompose(t, stacks)
+		revertTail(t, stacks)
 		chmodStackFile(t, stacks, "conf/keep.txt", 0o660)
 		logs := captureWarnings(t)
 		journalManager(stacks, state)
@@ -551,7 +551,7 @@ func backupPath(t *testing.T, state, rel string) string {
 // stack or to restore it: the journal stays pending, once, until it is whole.
 func TestRecoveryLeavesTheJournalPendingOnATruncatedBackup(t *testing.T) {
 	stacks, state := crashApplied(t)
-	revertCompose(t, stacks)
+	revertTail(t, stacks)
 	backup := backupPath(t, state, "compose.yaml")
 	if err := os.WriteFile(backup, []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
@@ -565,7 +565,7 @@ func TestRecoveryLeavesTheJournalPendingOnATruncatedBackup(t *testing.T) {
 		t.Fatalf("retained = %v", ops)
 	}
 	// Nothing was restored from a truncated copy, or from the others.
-	requireStackFile(t, stacks, "compose.yaml", "old compose\n")
+	requireStackFile(t, stacks, "compose.yaml", "new compose\n")
 	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
 	requireStackFile(t, stacks, "a/b/c.conf", "created\n")
 	if got := strings.Count(logs.String(), "the journal stays pending"); got != 1 {
@@ -687,7 +687,7 @@ func TestRecoveryReadsASocketAsChanged(t *testing.T) {
 // journal stays pending.
 func TestRecoveryLeavesTheJournalPendingOnAnENXIONothingConfirms(t *testing.T) {
 	stacks, state := crashApplied(t)
-	revertCompose(t, stacks)
+	revertTail(t, stacks)
 	forceENXIO(t, "keep.txt")
 	logs := captureWarnings(t)
 	journalManager(stacks, state)
@@ -752,7 +752,7 @@ func TestRecoveryLeavesTheJournalPendingWhenAnOpenedFileCannotBeStatted(t *testi
 		for name, errno := range map[string]error{"ENOENT": unix.ENOENT, "ENOTDIR": unix.ENOTDIR, "ELOOP": unix.ELOOP} {
 			t.Run(fmt.Sprintf("%s on stat %d", name, failOn), func(t *testing.T) {
 				stacks, state := crashApplied(t)
-				revertCompose(t, stacks)
+				revertTail(t, stacks)
 				orig := txnFstat
 				calls := 0
 				txnFstat = func(f *os.File) (fs.FileInfo, error) {
