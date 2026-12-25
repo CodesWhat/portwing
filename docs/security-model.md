@@ -257,7 +257,8 @@ presents TLS with:
   ECDHE-RSA-AES128-GCM-SHA256, ECDHE-ECDSA-CHACHA20-POLY1305,
   ECDHE-RSA-CHACHA20-POLY1305. All are AEAD modes; CBC and RC4 suites are
   not in the list.
-- **Curves:** X25519, P-256.
+- **Key exchange:** X25519MLKEM768, X25519, P-256. The `X25519MLKEM768` hybrid protects the key exchange against someone recording traffic to decrypt later,
+  but only with TLS 1.3 and a client that supports it; certificates and signatures are still classical.
 
 TLS 1.3 cipher suites are controlled by Go's TLS stack, which selects only
 AEAD suites by design.
