@@ -1797,6 +1797,9 @@ type undoOutcome struct {
 	unchecked bool
 	// restored says at least one file was put back or removed.
 	restored bool
+	// blocked says the undo gave up before restoring the stack and has logged
+	// why, with the operation id, so the caller adds nothing.
+	blocked bool
 }
 
 // undoTxnKeep is undoTxn that also reports what it did. keep is set when the
@@ -1810,6 +1813,7 @@ type undoOutcome struct {
 // and any other error to leave the journal pending.
 func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool, gate func() error, retainable, stopOnFailure bool) (ok bool, out undoOutcome) {
 	ok = true
+	op := applog.Sanitize(filepath.Base(opDir))
 	gone := func(err error) bool { return err == nil || errors.Is(err, fs.ErrNotExist) }
 	if pin != nil {
 		var plan recoveryPlan
@@ -1824,8 +1828,8 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool, gate fu
 			}
 			var err error
 			if plan, err = planRecovery(pin, opDir, j); err != nil {
-				slog.Error("reading a compose stack file before restoring it failed, the journal stays pending", "stack", boundLog(j.Own, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
-				return false, undoOutcome{}
+				slog.Error("reading a compose stack file before restoring it failed, the journal stays pending", "op", op, "stack", boundLog(j.Own, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
+				return false, undoOutcome{blocked: true}
 			}
 			d.known = plan.known
 			out.unchecked = plan.unverified || len(plan.changed) > 0
@@ -1836,8 +1840,8 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool, gate fu
 				if err := gate(); err != nil {
 					var refused *composeInputError
 					if !errors.As(err, &refused) {
-						slog.Error("the compose input guard could not check an interrupted update's files, the journal stays pending", "stack", boundLog(j.Own, logNameBytes), "error", boundLog(err.Error(), logNameBytes))
-						return false, undoOutcome{}
+						slog.Error("the compose input guard could not check an interrupted update's files, the journal stays pending", "op", op, "stack", boundLog(j.Own, logNameBytes), "error", boundLog(err.Error(), logNameBytes))
+						return false, undoOutcome{blocked: true}
 					}
 					slog.Warn("compose stack files restored: the interrupted update's revision is refused by the compose input guard", "stack", boundLog(j.Own, logNameBytes), "reason", boundLog(refused.Error(), logNameBytes))
 					plan.undo, plan.forward = plan.forwardUndo, false
@@ -1854,8 +1858,8 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool, gate fu
 			// is restored and the journal stays pending.
 			if j.State == txnApplying && slices.Contains(plan.undo, true) {
 				if err := persistRollingBack(opDir, j); err != nil {
-					slog.Error("the journal of an interrupted update could not be marked rolling back, nothing is restored and the journal stays pending", "stack", boundLog(j.Own, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
-					return false, undoOutcome{}
+					slog.Error("the journal of an interrupted update could not be marked rolling back, nothing is restored and the journal stays pending", "op", op, "stack", boundLog(j.Own, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
+					return false, undoOutcome{blocked: true}
 				}
 				j.State = txnRollingBack
 			}
@@ -3146,6 +3150,9 @@ func (cm *ComposeManager) rollbackInterrupted(opDir, op string, j *txnJournal) b
 		undone, out = undoTxnKeep(pin, opDir, j, true, gate, cm.txnDir != "", false)
 	}
 	if !undone {
+		if out.blocked {
+			return false
+		}
 		slog.Error("compose transaction was only partly rolled back, left for the next attempt", "op", op)
 		return false
 	}
