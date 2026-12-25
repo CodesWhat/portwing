@@ -46,6 +46,18 @@
         "(?<depName>(?:github\\.com|golang\\.org|go\\.opentelemetry\\.io)/[A-Za-z0-9_./-]+)@(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
       ],
       "datasourceTemplate": "go"
+    },
+    {
+      "description": "GoReleaser version the CI config check runs. The release contract test fails unless it matches release.yml and ci-verify.yml.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^scripts/ci/go-release-check\\.sh$/"
+      ],
+      "matchStrings": [
+        "goreleaser/goreleaser/v2@(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "goreleaser/goreleaser"
     }
   ],
   "packageRules": [
@@ -108,6 +120,13 @@
         "lighthouse"
       ],
       "allowedVersions": "!/^13\\.6\\.0$/"
+    },
+    {
+      "description": "The workflows and scripts/ci/go-release-check.sh must name one GoReleaser version, so bump them in one PR.",
+      "matchPackageNames": [
+        "goreleaser/goreleaser"
+      ],
+      "groupName": "goreleaser"
     }
   ]
 }

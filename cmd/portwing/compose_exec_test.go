@@ -628,6 +628,43 @@ func TestComposeExecStatusLineBoundIsExact(t *testing.T) {
 	}
 }
 
+// The cut lands on a rune boundary, so a multi-byte character that straddles
+// the bound is left out whole. Bytes that were never valid UTF-8 are cut at the
+// bound.
+func TestComposeExecStatusLineIsCutAtARuneBoundary(t *testing.T) {
+	const bound = maxComposeExecStatus - 16
+	x := func(n int) string { return strings.Repeat("x", n) }
+	stray := strings.Repeat("\x80", bound+8)
+	type cut struct{ name, msg, want string }
+	cases := []cut{
+		{"invalid continuation bytes", stray, stray[:bound]},
+		{"incomplete sequence", x(bound-2) + "\xe2\x82" + x(8), x(bound-2) + "\xe2\x82"},
+		{"stray byte at the bound", x(bound-1) + "\x80\x80" + x(8), x(bound-1) + "\x80"},
+	}
+	for _, r := range []string{"é", "€", "😀"} {
+		for start := bound - len(r); start <= bound; start++ {
+			want := x(start)
+			if start+len(r) <= bound {
+				want += r + x(bound-start-len(r))
+			}
+			cases = append(cases, cut{fmt.Sprintf("%s at %d", r, start), x(start) + r + x(8), want})
+		}
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fd, r := statusPipe(t)
+			stubComposeExecRestrict(t, errors.New(tc.msg))
+			var stderr bytes.Buffer
+			if code := runComposeExec([]string{"--", "/bin/sh"}, reader(fmt.Sprintf(`{"status_fd":%d}`, fd)), fd, &stderr); code != 1 {
+				t.Fatalf("exit %d, want 1", code)
+			}
+			if got, want := readStatus(t, r), "0 "+tc.want+"\n"; got != want {
+				t.Fatalf("status is %d bytes ending %q, want %d ending %q", len(got), got[max(0, len(got)-8):], len(want), want[len(want)-8:])
+			}
+		})
+	}
+}
+
 // The marker is on the pipe before the exec is attempted, without closing the
 // descriptor, so a failed exec appends its failure line after it.
 func TestComposeExecWritesTheMarkerBeforeExec(t *testing.T) {

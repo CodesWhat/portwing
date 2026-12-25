@@ -13,6 +13,15 @@ import (
 	"testing"
 )
 
+// A ring with no slots has no oldest record to read a cursor from.
+func TestStatsOfAZeroCapacityRing(t *testing.T) {
+	t.Parallel()
+	records, capacity, oldest, latest := newRing(0).stats()
+	if records != 0 || capacity != 0 || oldest != 0 || latest != 0 {
+		t.Fatalf("stats() = %d, %d, %d, %d, want all zero", records, capacity, oldest, latest)
+	}
+}
+
 func TestLoggerCloseRunsCloserOnce(t *testing.T) {
 	t.Parallel()
 	calls := 0
