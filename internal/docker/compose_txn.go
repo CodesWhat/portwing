@@ -1634,7 +1634,7 @@ func retireOpDir(opDir string) (retained bool, err error) {
 }
 
 // retireOp is retireOpDir with kept-copy retention under cm's scan lock
-// budget (see retainOp). A nil cm retains without a budget.
+// budget (see retainOpTo). A nil cm retains without a budget.
 func (cm *ComposeManager) retireOp(opDir string) (retained bool, err error) {
 	has, err := opDirHasKeptCopies(opDir)
 	if err != nil {
@@ -2798,7 +2798,7 @@ func (cm *ComposeManager) scanTxns() bool {
 	if err != nil {
 		slog.Error("retained compose transactions are not reconciled", "dir", applog.Sanitize(retained), "error", boundLog(err.Error(), logSampleBytes))
 	} else {
-		cm.reconcileRetained()
+		cm.reconcileRetained(retained)
 	}
 	d, err := os.Open(cm.txnDir) // #nosec G304 -- the configured transaction directory.
 	if err != nil {
@@ -3204,7 +3204,7 @@ func (cm *ComposeManager) retainKept(opDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return cm.retainOp(opDir)
+	return cm.retainOpTo(opDir, retained)
 }
 
 // leftInPlace says where the journal and backups are when there is no state
@@ -3214,17 +3214,8 @@ func leftInPlace(opDir string) {
 	slog.Warn("there is no state directory to retain a compose transaction in, its journal and backups stay where they are: copy out what you need, then delete the directory", "dir", applog.Sanitize(opDir))
 }
 
-// retainOp is retainOpDir under the scan's lock budget.
-func (cm *ComposeManager) retainOp(opDir string) (string, error) {
-	retained, err := cm.retainedDir()
-	if err != nil {
-		return "", err
-	}
-	return cm.retainOpTo(opDir, retained)
-}
-
-// retainOpTo is retainOp into the retained directory given. A nil cm has no
-// scan, so no budget.
+// retainOpTo is retainOpDir into the retained directory given, under the scan's
+// lock budget. A nil cm has no scan, so no budget.
 func (cm *ComposeManager) retainOpTo(opDir, retained string) (string, error) {
 	if cm == nil {
 		return retainOpDir(opDir, retained)

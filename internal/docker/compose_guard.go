@@ -377,6 +377,10 @@ func (cm *ComposeManager) guardLoad(ctx context.Context, stackDir, drydock strin
 // pathname while the guard runs. Nothing outside tests assigns it.
 var guardLoadHook func()
 
+// guardReadlink reads a link in a stack, a variable so tests can fail it the
+// way a bad disk does.
+var guardReadlink = (*os.Root).Readlink
+
 type composeGuard struct {
 	// projectDir is the stack directory the guard reads through: the lexical
 	// stack directory, as --project-directory gets it, or the pinned descriptor's
@@ -544,7 +548,7 @@ func (g *composeGuard) resolve(base, path string, allowMissing bool, links *int)
 		if *links > 40 {
 			return "", errOutsideComposeStack
 		}
-		target, err := g.stack.Readlink(next)
+		target, err := guardReadlink(g.stack, next)
 		if err != nil {
 			g.note(err)
 			return "", err

@@ -25,7 +25,7 @@ func TestListRetainedDistinguishesAbsentAndInaccessiblePaths(t *testing.T) {
 
 	log := captureSlog(t)
 	cm := &ComposeManager{txnDir: filepath.Join(filepath.Dir(blocked), composeTxnDirName)}
-	cm.reconcileRetained()
+	cm.reconcileRetained(blocked)
 	if !strings.Contains(log.String(), "could not look at the retained compose transactions") {
 		t.Fatalf("missing retention lookup error: %s", log.String())
 	}
@@ -47,7 +47,7 @@ func TestUnreadableRetentionDirectoryDoesNotLoseOperations(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(retained, 0o700) }) // #nosec G302 -- restore private directory access.
 	log := captureSlog(t)
 	cm := &ComposeManager{txnDir: filepath.Join(state, composeTxnDirName)}
-	cm.reconcileRetained()
+	cm.reconcileRetained(retained)
 	if !strings.Contains(log.String(), "could not list the retained compose transactions") {
 		t.Fatalf("missing retention listing error: %s", log.String())
 	}
@@ -58,7 +58,7 @@ func TestUnreadableRetentionDirectoryDoesNotLoseOperations(t *testing.T) {
 	if err := os.Chmod(retained, 0o700); err != nil { // #nosec G302 -- restore private directory access.
 		t.Fatal(err)
 	}
-	cm.reconcileRetained()
+	cm.reconcileRetained(retained)
 	if _, err := os.Stat(pruning); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("reconciliation did not retry the pruning entry: %v", err)
 	}

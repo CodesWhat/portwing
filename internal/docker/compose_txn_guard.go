@@ -58,13 +58,6 @@ func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
 	if err := cm.checkSandbox(); err != nil {
 		return errors.New("the compose input guard could not decide: " + err.Error())
 	}
-	// A load the last attempt abandoned at its deadline is still running, so
-	// starting another would pile up one blocked goroutine per retry. The
-	// journal stays pending until it returns.
-	errRunning := errors.New("the compose input guard could not decide: an earlier check of this stack is still running")
-	if cm.recoveryLoadRunning(own) {
-		return errRunning
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), recoveryGuardTimeout)
 	defer cancel()
 	req := ComposeRequest{StackName: own, StackDir: own, Operation: "ps"}
@@ -134,7 +127,10 @@ func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
 			break
 		}
 		if h, ok := held.(*recoveryLoad); ok && time.Since(h.started) < recoveryLoadExpiry {
-			return errRunning
+			// A load an earlier attempt abandoned at its deadline is still
+			// running: starting another would pile up one blocked goroutine
+			// per retry. The journal stays pending until it returns.
+			return errors.New("the compose input guard could not decide: an earlier check of this stack is still running")
 		}
 		// An expired entry is replaced; losing the race to another retry means
 		// that one's load is the running one.
@@ -210,15 +206,4 @@ func (cm *ComposeManager) guardInterrupted(own string, pin *os.File) error {
 		return errors.New("the compose input guard could not decide: " + plan.unread.Error())
 	}
 	return nil
-}
-
-// recoveryLoadRunning reports whether a load abandoned by an earlier guard call
-// of the stack is still running and not expired.
-func (cm *ComposeManager) recoveryLoadRunning(own string) bool {
-	held, ok := cm.recoveryLoads.Load(own)
-	if !ok {
-		return false
-	}
-	h, isLoad := held.(*recoveryLoad)
-	return !isLoad || time.Since(h.started) < recoveryLoadExpiry
 }

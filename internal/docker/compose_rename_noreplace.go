@@ -8,6 +8,10 @@ import "golang.org/x/sys/unix"
 // caller's decision and the rename.
 var txnRenameNoReplace = renameNoReplace
 
+// txnRenameExclusive is renameExclusive, a variable so tests can have it answer
+// as a filesystem without a no-replace rename does.
+var txnRenameExclusive = renameExclusive
+
 // renameNoReplace renames from (below fromfd) to to (below tofd) and fails with
 // EEXIST, replacing nothing, when to exists. The stack directory is writable
 // by the workload, so a free check followed by a plain rename lets it create
@@ -16,7 +20,7 @@ var txnRenameNoReplace = renameNoReplace
 // and the window stays. A caller that can't accept that window uses
 // renameExclusive.
 func renameNoReplace(fromfd int, from string, tofd int, to string) error {
-	err := renameExclusive(fromfd, from, tofd, to)
+	err := txnRenameExclusive(fromfd, from, tofd, to)
 	if !noExclusiveRename(err) {
 		return err
 	}

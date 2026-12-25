@@ -170,3 +170,30 @@ func TestNothingIsRetainedWithoutAStateDirectory(t *testing.T) {
 		requireStackFile(t, stacks, "compose.yaml", "another writer's\n")
 	})
 }
+
+// Nothing copies into an operation directory without a state directory today.
+// If one holds a kept copy all the same, retiring it must neither remove it nor
+// move it to a path derived from the temp directory.
+func TestAKeptCopyIsNotRetiredWithoutAStateDirectory(t *testing.T) {
+	base := t.TempDir()
+	tmp := filepath.Join(base, "tmp")
+	opDir := filepath.Join(tmp, "portwing-compose-txn-1")
+	kept := filepath.Join(opDir, txnDisplacedKeepDir, "1")
+	covWrite(t, kept, "a save\n")
+	logs := captureWarnings(t)
+
+	retained, err := (&ComposeManager{stacksDir: t.TempDir()}).retireOp(opDir)
+
+	if !retained || err != nil {
+		t.Fatalf("retireOp = %v, %v, want it retained:\n%s", retained, err, logs)
+	}
+	if got := readText(t, kept); got != "a save\n" {
+		t.Fatalf("the kept copy = %q, want the save", got)
+	}
+	if entries, err := os.ReadDir(base); err != nil || len(entries) != 1 {
+		t.Fatalf("beside the temp directory there is %v (%v), want only it", entries, err)
+	}
+	if !strings.Contains(logs.String(), "no state directory") || !strings.Contains(logs.String(), opDir) {
+		t.Fatalf("the log doesn't give the path %s:\n%s", opDir, logs)
+	}
+}

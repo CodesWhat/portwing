@@ -154,6 +154,78 @@ func TestRecoveryDoesNotRestoreWhenTheGuardCouldNotRead(t *testing.T) {
 	}
 }
 
+// A link the guard can't read is a failed read like any other: the override it
+// names is left out of the load, so that load is no verdict.
+func TestRecoveryDoesNotDecidePastALinkItCouldNotRead(t *testing.T) {
+	stacks, state := readFailStack{
+		compose: guardNewCompose,
+		files:   map[string]string{"o.yaml": readFailService},
+		links:   map[string]string{"compose.override.yaml": "o.yaml"},
+	}.build(t)
+	orig := guardReadlink
+	t.Cleanup(func() { guardReadlink = orig })
+	guardReadlink = func(*os.Root, string) (string, error) {
+		return "", &os.PathError{Op: "readlinkat", Path: "compose.override.yaml", Err: syscall.EIO}
+	}
+	useRealRecoveryGuard(t)
+	logs := captureWarnings(t)
+
+	recoverGuardStacks(stacks, state)
+
+	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
+	if len(opDirs(t, state)) != 1 || !strings.Contains(logs.String(), "could not decide: readlinkat compose.override.yaml: input/output error") {
+		t.Fatalf("want the journal pending and a log that says why, op dirs %v:\n%s", opDirs(t, state), logs)
+	}
+
+	guardReadlink = orig
+	logs.Reset()
+	recoverGuardStacks(stacks, state)
+
+	requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
+	requireRetired(t, state, logs, "kept as they are")
+}
+
+// The agent looks .env.drydock up before it starts the confined loader. When
+// that lookup fails the loader isn't told of the file, so its answer, decided
+// or not, decides nothing.
+func TestRecoveryDoesNotDecideWhenTheEnvFileCantBeLookedUpForTheLoader(t *testing.T) {
+	r, state := crashedUnderSandbox(t, `exit 1`)
+	plan, err := json.Marshal(ComposeLoadPlan{ProjectDir: r.stack, Files: []string{r.composeFile()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	covWrite(t, filepath.Join(r.stack, "locked", "env"), "A=1\n")
+	if err := os.Symlink("locked/env", filepath.Join(r.stack, ".env.drydock")); err != nil {
+		t.Fatal(err)
+	}
+	unlock := lockPath(t, filepath.Join(r.stack, "locked"))
+	useRealRecoveryGuard(t)
+	logs := captureWarnings(t)
+
+	for _, answer := range []string{
+		`{"plan":` + string(plan) + `,"undecided":false}`,
+		`{"refusal":"refusing compose input: the reason","undecided":false}`,
+	} {
+		r.loader(t, "printf '%s' '"+answer+"'")
+		logs.Reset()
+
+		r.cm.RecoverComposeTxns()
+
+		requireStackFile(t, r.stacks, "compose.yaml", guardNewCompose)
+		if len(opDirs(t, state)) != 1 || !strings.Contains(logs.String(), "could not decide") || !strings.Contains(logs.String(), "permission denied") {
+			t.Fatalf("answer %s: want the journal pending on the failed lookup, op dirs %v:\n%s", answer, opDirs(t, state), logs)
+		}
+	}
+
+	// Once the file can be looked up, the loader's verdict is taken.
+	unlock()
+	logs.Reset()
+	r.cm.RecoverComposeTxns()
+
+	requireStackFile(t, r.stacks, "compose.yaml", "services: {}\n")
+	requireRetired(t, state, logs, "refused by the compose input guard")
+}
+
 // An included project's .env can name a file the guard refuses. While it can't
 // be looked up, the guard sees only the harmless default and must not accept it.
 func TestRecoveryDoesNotAcceptPastAnIncludedEnvFile(t *testing.T) {
@@ -313,6 +385,45 @@ func TestRunComposeLoadMarksAFailedRead(t *testing.T) {
 				t.Fatalf("response = %+v (undecided %v), want refused %v, undecided %v", resp, resp.Undecided, tc.refused, tc.undecided)
 			}
 		})
+	}
+}
+
+// A stack directory swapped between recovery opening it and the guard loading
+// it says nothing about the files: no load runs and the journal stays pending.
+func TestRecoveryDoesNotLoadASwappedStackDirectory(t *testing.T) {
+	_, stacks, state := crashAppliedCompose(t, guardNewCompose, false)
+	app := filepath.Join(stacks, "app")
+	moved := app + ".moved"
+	orig, load := recoveryGuard, guardInputs
+	t.Cleanup(func() { recoveryGuard, guardInputs = orig, load })
+	loads := 0
+	guardInputs = func(cm *ComposeManager, ctx context.Context, req ComposeRequest, env []string, pin *os.File, nameFor composeNameFor) (*composePlan, error) {
+		loads++
+		return load(cm, ctx, req, env, pin, nameFor)
+	}
+	recoveryGuard = func(cm *ComposeManager, own string, pin *os.File) error {
+		if err := os.Rename(app, moved); err != nil {
+			t.Fatal(err)
+		}
+		covWrite(t, filepath.Join(app, "compose.yaml"), guardOldCompose)
+		return cm.guardInterrupted(own, pin)
+	}
+	logs := captureWarnings(t)
+
+	cm := recoverGuardStacks(stacks, state)
+
+	if loads != 0 {
+		t.Fatalf("the guard loaded a stack %d times, want none:\n%s", loads, logs)
+	}
+	requireStackFile(t, stacks, "compose.yaml", guardOldCompose)
+	if got := readText(t, filepath.Join(moved, "conf", "keep.txt")); got != "new keep\n" {
+		t.Fatalf("the moved stack's conf/keep.txt = %q, want it left as it was", got)
+	}
+	if len(opDirs(t, state)) != 1 || !strings.Contains(logs.String(), "could not decide: ") || !strings.Contains(logs.String(), "directory changed") {
+		t.Fatalf("want the journal pending, op dirs %v:\n%s", opDirs(t, state), logs)
+	}
+	if err := cm.checkTxnPending(pwKey(t, cm, "app")); err == nil {
+		t.Fatal("the stack takes operations over an update nothing has decided")
 	}
 }
 
