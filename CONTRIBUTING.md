@@ -111,6 +111,7 @@ go test -run=^$ -fuzz=^FuzzComposeLoadResponse$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzRecoverComposeTxn$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzReadComposeOwner$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzParseProcStartTime$ -fuzztime=5s ./internal/docker/
+go test -run=^$ -fuzz=^FuzzRetainedStack$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzParseProcGroupState$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzParseComposeVersion$ -fuzztime=5s ./internal/docker/
 go test -run=^$ -fuzz=^FuzzLabelProjectName$ -fuzztime=5s ./internal/docker/
