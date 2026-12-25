@@ -29,6 +29,12 @@ var (
 	signalGroup = syscall.Kill
 )
 
+// deadProcState reports whether the state field of a /proc/<pid>/stat says the
+// process has exited: a zombie (Z), or one being torn down (X, x).
+func deadProcState(state byte) bool {
+	return state == 'Z' || state == 'X' || state == 'x'
+}
+
 // groupGuard serialises every signal sent to the process group with the end of
 // the run. Once finish has returned no signal is sent, so a late context
 // cancellation (or a grace timer) can never reach a PGID that has been
