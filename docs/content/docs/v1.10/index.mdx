@@ -1,0 +1,82 @@
+---
+title: Introduction
+description: Portwing is a Docker agent for remote hosts that authenticates callers, proxies the Docker API and logs what happens.
+---
+
+## Why Portwing?
+
+The Docker socket (`/var/run/docker.sock`) is effectively root on your host. Most
+remote-management agents mount it straight in and hope nothing goes wrong. A
+compromised agent, a leaked token, or a single missing check is enough to own the
+box. Portwing is built the other way around: **authenticate callers, log what they do,
+and put a filter in front of the raw socket if you can.**
+
+Portwing is the remote agent for [Drydock](https://github.com/CodesWhat/drydock), one
+controller for the containers on all your hosts. It also runs standalone.
+
+- **Default-deny socket (optional)**: deploy the sibling project [Sockguard](https://github.com/CodesWhat/sockguard)
+  and Portwing talks to a filtered Unix socket instead of the raw daemon. A compromised
+  agent is then limited to an explicit Docker API allowlist.
+- **Ed25519 per-client auth**: in Standard mode, clients can sign each request, with
+  replay protection and no shared secret. Edge mode signs the hello over TLS; later
+  messages aren't individually signed. Standard mode also accepts a shared token, which
+  you can store as an Argon2id hash.
+- **Signed and verifiable**: every release ships cosign signatures, per-archive
+  SBOMs, an image SBOM attestation and SLSA provenance. Verify the image before
+  you run it.
+- **Hardened runtime**: ships to run `read_only`, `cap_drop: ALL` and
+  `no-new-privileges`, with tokens delivered as mounted secrets.
+- **Structured audit log**: security-relevant events as JSON, kept in memory by default.
+  Set `AUDIT_LOG` to write them to a file or stdout.
+- **Zero-dependency metrics**: a cAdvisor-compatible `/metrics` endpoint drops into
+  the dashboards you already run.
+- **Read-only MCP server**: shows host and container state to MCP clients. Give them a
+  [`readonly` Ed25519 key](/mcp-server#read-only-tools-not-a-read-only-credential),
+  because a shared token or full-role key also opens the Docker proxy.
+- **Multi-arch**: a single static Go binary for amd64, arm64 and arm/v7.
+
+<Callout type="info">
+  The v1 HTTP API, environment variables, MCP tool surface and `portwing/1.0` protocol
+  follow the [stability policy](https://github.com/CodesWhat/portwing/blob/main/STABILITY.md).
+  Pin an exact version and review the changelog before upgrading.
+</Callout>
+
+The [competitive landscape](/competitive-landscape) compares the Portainer, Komodo,
+Arcane and Hawser agents, with sources.
+
+## Architecture
+
+One Drydock controller connects inbound to a Portwing agent on each host (standard
+mode). In the recommended deployment each agent reaches the Docker Engine through a
+Sockguard socket filter. Without Sockguard, Portwing doesn't filter what an
+authenticated caller can ask the Docker API to do, apart from `DISABLE_EXEC`,
+`DISABLE_COMPOSE` and `readonly` keys.
+
+```text
+                         ┌──────────────────── Remote host A ─────────────────────┐
+                         │  Portwing → sockguard (optional) → Docker Engine       │
+   Drydock ──HTTPS+SSE──▶│                                                        │
+  (controller)           └────────────────────────────────────────────────────────┘
+        │                ┌──────────────────── Remote host B ─────────────────────┐
+        └─────HTTPS+SSE─▶│  Portwing → sockguard (optional) → Docker Engine       │
+                         └────────────────────────────────────────────────────────┘
+```
+
+## Quick start
+
+The initial Compose setup gives Portwing a mounted Docker secret for authentication.
+Sockguard mounts the raw Docker socket and applies its allowlist. Portwing connects
+to the filtered socket through a shared volume.
+
+```bash
+mkdir -m 0700 portwing-creds && cd portwing-creds &&
+  (umask 077 && set -C && openssl rand -hex 32 > portwing_token.txt) &&
+  sudo chown 65532:65532 portwing_token.txt && sudo chmod 0400 portwing_token.txt
+export DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)
+curl -fsSLO https://raw.githubusercontent.com/CodesWhat/portwing/main/examples/docker-compose.with-sockguard.yml
+curl -fsSLO https://raw.githubusercontent.com/CodesWhat/portwing/main/examples/sockguard.yaml
+docker compose -f docker-compose.with-sockguard.yml up -d
+```
+
+See [Getting started](/getting-started) for the full compose file, the edge-mode
+variant, and the upgrade to Ed25519 key authentication.

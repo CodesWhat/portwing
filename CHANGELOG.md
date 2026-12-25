@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.11.0] - 2026-12-25
+
+### Upgrade notes
+
+- **Compose file keys.** A request is refused if two `files` keys differ only in case or Unicode normalization (`a.txt` and `A.txt`), if a file is named like another key's directory (`dir` and `DIR/y`), or if a key has a path segment that starts with `.portwing-`. 1.10.0 didn't check for any of these. On a case-insensitive volume, two names that differ only in case could silently overwrite each other, and a file and directory clash made the update fail part-way. A `.portwing-` name could collide with one of the agent's own files. Rename the file, and any reference to it in your compose file.
+- **Interrupted updates.** If an update was interrupted and the compose input guard can't check the stack, the stack is now held and compose operations on it are refused. That happens when a file can't be read, the check fails or takes over 30 seconds, or `COMPOSE_SANDBOX=required` and there's no sandbox. Stacks in a directory above or below it are held too. The log names the stack, and the next line has the operation ID (`op=`). Fix the cause, then send another compose operation for that stack or restart. For the sandbox case, make the sandbox available or change `COMPOSE_SANDBOX`, then restart. If you can't fix the cause, move `STATE_DIR/compose-txn/<operation ID>` out of `compose-txn/`. That releases the stack with the new files in place, and the directory still has the previous ones. If the guard refuses the new files, the previous ones are restored.
+- **Downgrading to 1.10.0.** There's nothing to do unless an update was interrupted or Portwing kept a copy of a saved file. In that case follow [Downgrading to v1.10](https://portwing.codeswhat.com/docs/configuration#downgrading-to-v110) before you start 1.10.0.
+
 ### Added
 
 - A fuzz target now covers the names Portwing gives a file it moves aside while undoing an update.
@@ -18,14 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A compose request now refuses two file keys that differ only in case or Unicode normalization (`a.txt` and `A.txt`), and a file named like another key's directory (`dir` and `DIR/y`). On APFS and NTFS those are the same path, so the later write silently replaced the earlier one. The check applies on case-sensitive volumes too. Two files in one directory (`dir/x` and `DIR/y`) still pass, and files keep the spelling you send.
+- A compose request now refuses two file keys that differ only in case or Unicode normalization (`a.txt` and `A.txt`), and a file named like another key's directory (`dir` and `DIR/y`). On APFS and NTFS those are the same path, so the later of two files silently replaced the earlier one, and a file and directory clash failed part-way through the update. A key that matches `.env.drydock` in any case is refused too when `envVars` or `clearEnvFile` is set. The check applies on case-sensitive volumes too. Two files in one directory (`dir/x` and `DIR/y`) still pass, and files keep the spelling you send.
 - A compose request now refuses a file key with a path segment that starts with `.portwing-`, in any case. The agent uses those names for its own temporary files while it updates a stack, so an upload could collide with one. `.portwing` and `a.portwing-x` are still accepted.
 - When Portwing prunes the backups it kept from interrupted Compose updates, one stack can no longer push out another stack's only copy. Past 16 directories or 512 MiB, the oldest used to go whichever stack it belonged to. Now a stack's own older directories go first, and a stack's newest goes only when every stack is down to one. The same name in two stacks directories is two stacks, and a directory whose stack can't be worked out counts as its own. Both limits still hold, and the one just kept is never removed.
 - Recovery of an interrupted compose update keeps the new files only when the compose input guard accepts them, and restores the previous ones when it refuses. When it can't tell (a file it can't read, a load that failed or ran past 30 seconds, or no sandbox while `COMPOSE_SANDBOX=required`), it changes nothing, holds the stack and tries again at the next start or operation.
-- Recovery leaves a stack alone, and names the files, when what is on disk is a mix the interrupted update couldn't have left. A rollback that stopped part-way, this version's or v1.10.0's, is finished.
-- A compose rollback that can't record that it has started now restores the files at once instead of waiting for a restart.
-- A file saved while an update is being undone is no longer overwritten or deleted. It's moved to `STATE_DIR/compose-txn-retained`, out of reach of the stack's build context, and a warning names it. One the agent isn't allowed to open stays beside the restored file, and the stack keeps working.
+- Recovery leaves a stack alone, and names the files, when what is on disk is a mix the interrupted update couldn't have left. A rollback that stopped part-way is still finished, including one 1.10.0 left.
+- A compose rollback that can't record that it has started now restores the files at once instead of leaving them for the next operation or restart. The exception is an update that may already be recorded as finished, which still waits for recovery.
+- A file saved while an update is being undone is no longer overwritten or deleted. It's moved to `STATE_DIR/compose-txn-retained`, out of reach of the stack's build context, and a warning names it. If it can't be moved there, for example because the agent isn't allowed to open it, it stays in the stack beside the restored file and the warning names it. Past 256 files or 256 MiB for one update, the warning gives a count instead of names. If the copy fails, for example on a full disk, the stack is held until a retry works.
 - With no state directory, backups that have to be kept stay in the temporary directory and the log gives the path.
+- With the sandbox on, a long refusal from the compose input guard, or one with a line break in a name from your compose file, is now reported with its reason, cut to fit. It used to come back as a generic load failure.
 - Site analytics no longer count choosing an install tab as an install click. Clicking a tab sends `install_tab`, and `install_quick`, `install_secure` and `install_native` are sent only when text is copied from that tab's command block. Moving between tabs with the arrow, Home and End keys sends nothing.
 - A long Compose launch error is no longer cut in the middle of a multi-byte character.
 
