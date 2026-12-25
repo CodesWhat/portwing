@@ -106,7 +106,7 @@ Environment variables reference:
 ## Edge mode (outbound WebSocket)
 
 Use this when your host is behind NAT, a firewall, or has a dynamic IP.
-Portwing initiates the outbound connection to the Drydock controller; no inbound control port is needed. The stable `portwing/1.0` controller endpoint is production supported (Ed25519 key required). Use Drydock `v1.6.0-rc.11+` with Portwing v0.9.0 for the complete controller-owned watcher/update feature path; older controllers may remain wire-compatible without it.
+Portwing initiates the outbound connection to the Drydock controller; no inbound control port is needed. The stable `portwing/1.0` controller endpoint is production supported (Ed25519 key required). Full watcher/update support requires Drydock `v1.6.0-rc.11+`; older controllers may remain wire-compatible without it.
 
 Drydock's edge endpoint is Ed25519-only, so generate a keypair first and register the public key with your controller:
 

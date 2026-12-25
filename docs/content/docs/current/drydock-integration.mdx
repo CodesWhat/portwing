@@ -23,7 +23,7 @@ Drydock supports two agent connectivity patterns. Portwing implements both.
 **Edge Mode** (stable `portwing/1.0`): Portwing dials outbound to the Drydock controller's `/api/portwing/ws` WebSocket endpoint. All communication is multiplexed over the single connection. This works behind NAT and dynamic IPs.
 
 <Callout type="info">
-Edge Mode is implemented on both sides. Drydock's cross-repo `quality-portwing-fleet-soak.yml` workflow covers it with real Portwing processes under multi-agent reconnect, exec, continuous-log, and controller-backpressure load; Portwing's separate weekly soak covers Standard/generic HTTP and SSE RSS growth. Drydock `v1.6.0-rc.11+` is the minimum for Portwing v0.9.0's complete controller-owned watcher/update behavior. Older 1.6 prereleases and Drydock 1.5 may remain wire-compatible, but do not provide that full feature contract.
+Edge Mode is implemented on both sides. Drydock's cross-repo `quality-portwing-fleet-soak.yml` workflow covers it with real Portwing processes under multi-agent reconnect, exec, continuous-log, and controller-backpressure load; Portwing's separate weekly soak covers Standard/generic HTTP and SSE RSS growth. Full watcher/update support requires Drydock `v1.6.0-rc.11+`. Older 1.6 prereleases and Drydock 1.5 may remain wire-compatible, but don't provide that full feature contract.
 </Callout>
 
 ---
@@ -92,7 +92,7 @@ Sent on every new SSE connection. Drydock reads `version`, `os`, `arch`, `cpus`,
 {
   "type": "dd:ack",
   "data": {
-    "version": "0.9.0",
+    "version": "1.11.0",
     "os": "linux",
     "arch": "amd64",
     "cpus": 4,
@@ -299,7 +299,7 @@ The sequence below is the production handshake, implemented on the agent side in
 </Callout>
 
 <Callout type="info">
-Drydock `v1.6.0-rc.11+` supplies the complete v0.9 watcher/update contract. Earlier controllers may accept the stable wire protocol but lack the coordinated execution markers and ordering.
+Full watcher/update support requires Drydock `v1.6.0-rc.11+`. Earlier controllers may accept the stable wire protocol but lack the coordinated execution markers and ordering.
 </Callout>
 
 Handshake sequence:
@@ -322,7 +322,7 @@ Handshake sequence:
   "data": {
     "version": "1.11.0",
     "protocol": "portwing/1.0",
-    "agentId": "uuid",
+    "agentId": "<32 hex characters>",
     "agentName": "my-server",
     "pubKeyId": "a3f2b1c9d8e7f6a4",
     "timestamp": 1749820800,
@@ -575,7 +575,7 @@ unrecognized code are retried with backoff.
 
 | Variable | Purpose | Drydock counterpart |
 |---|---|---|
-| `TOKEN` | Shared secret (preferred) | Drydock agent `secret` |
+| `TOKEN` | Shared secret (plaintext; prefer `TOKEN_HASH` in Standard mode) | Drydock agent `secret` |
 | `DD_AGENT_SECRET` | Drydock agent secret | Drydock agent `secret` |
 | `TOKEN_FILE` | Path to file containing token | Drydock `DD_AGENT_SECRET_FILE` |
 | `DD_AGENT_SECRET_FILE` | Path to file containing token | Drydock `DD_AGENT_SECRET_FILE` |
@@ -592,7 +592,7 @@ unrecognized code are retried with backoff.
 | `ADAPTER` | `drydock` (default) or `generic` | n/a |
 
 <Callout type="info">
-`AGENT_NAME`: in Edge Mode the (sanitized) `hello.agentName` sent by Portwing is now honored by Drydock as the agent's display name, as of Drydock dev/v1.6. Sanitization lowercases the name, replaces runs of non-`[a-z0-9-]` characters with a single `-`, trims leading/trailing `-`, and truncates to 63 characters; an empty result falls back to `portwing-edge-<agentId>`.
+`AGENT_NAME`: in Edge Mode the (sanitized) `hello.agentName` sent by Portwing is now honored by Drydock as the agent's display name, since Drydock v1.6. Sanitization lowercases the name, replaces runs of non-`[a-z0-9-]` characters with a single `-`, trims leading/trailing `-`, and truncates to 63 characters; an empty result falls back to `portwing-edge-<agentId>`.
 </Callout>
 
 <Callout type="info">
@@ -670,8 +670,7 @@ Never pair `TOKEN` with plain HTTP on a port published to all interfaces. If the
 
 ## Controller-managed upgrades
 
-Portwing has no self-updater, host package manager or privileged helper, and
-this release adds none. A controller upgrades a Portwing container the same way
+Portwing has no self-updater, host package manager or privileged helper. A controller upgrades a Portwing container the same way
 it upgrades any other workload: through the Docker API calls Portwing already
 proxies. Drydock owns the sequencing, the health decision and the rollback
 policy. Portwing only needs to start up with the same identity.

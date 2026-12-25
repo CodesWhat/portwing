@@ -218,7 +218,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Commands:")
 	fmt.Fprintln(w, "  healthcheck     probe the local health endpoint")
 	fmt.Fprintln(w, "  hash-token      hash a token from stdin for use as TOKEN_HASH")
-	fmt.Fprintln(w, "  keygen          generate an Ed25519 keypair for AUTHORIZED_KEYS auth")
+	fmt.Fprintln(w, "  keygen          generate an Ed25519 keypair for AUTHORIZED_KEYS or PRIVATE_KEY_FILE")
 	fmt.Fprintln(w, "  signature-lock  list or clear per-key v3 downgrade locks")
 	fmt.Fprintln(w, "  version         print the agent version")
 	fmt.Fprintln(w)

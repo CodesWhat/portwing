@@ -166,7 +166,7 @@ Prometheus-format host and agent metrics. See [Observability](/observability) fo
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `GET` | `/_portwing/metrics` | Required | Agent metrics only, prefixed `portwing_`. Preferred for targeted scraping. |
+| `GET` | `/_portwing/metrics` | Required | Metrics prefixed `portwing_` and `container_`. Preferred for targeted scraping. |
 | `GET` | `/metrics` | Required | Alias for `/_portwing/metrics`. Provided for compatibility with default Prometheus scrape configs. Also accepts the read-only credential from `PORTWING_METRICS_AUTH_FILE`, which no other route accepts. |
 
 Both endpoints return `text/plain` in Prometheus exposition format 0.0.4.
@@ -212,12 +212,12 @@ export on its local operations listener, without inbound authentication.
 </Callout>
 
 For initial export, omit `cursor`. After consuming the response, persist
-`X-Portwing-Next-Cursor` and pass it on the next poll:
+`X-Portwing-Next-Cursor` and pass it as `cursor` on the next poll:
 
 ```bash
 curl -sS -D headers.txt \
   -H "@$AUTH_HEADER_FILE" \
-  "https://localhost:3000/_portwing/audit/export?cursor=42&limit=500"
+  "http://localhost:3000/_portwing/audit/export?limit=500"
 ```
 
 The response also includes `X-Portwing-Oldest-Cursor`,
@@ -230,7 +230,7 @@ Authorization header:
 
 ```bash
 curl -sS -D headers.txt \
-  "http://portwing-edge:3000/_portwing/audit/export?cursor=42&limit=500"
+  "http://portwing-edge:3000/_portwing/audit/export?limit=500"
 ```
 
 See [Audit logging](/audit-logging) for the stable sink/export schemas and
@@ -342,10 +342,10 @@ These endpoints are used by the Drydock controller when Portwing runs in Standar
 | `GET` | `/api/watchers/{type}/{name}` | Required | Single watcher descriptor by type and name. Returns HTTP 404 when no watcher matches. |
 | `GET` | `/api/triggers` | Required | Trigger component descriptors registered with this agent. |
 | `GET` | `/api/log/entries` | Required | Compatibility stub for Drydock's agent log viewer. Portwing keeps no in-memory log buffer, so it always returns `[]`. |
-| `POST` | `/api/watchers/{type}/{name}` | Required | Trigger watcher poll. **Not implemented in v1.0**, returns HTTP 501. |
-| `POST` | `/api/watchers/{type}/{name}/container/{id}` | Required | Check single container. **Not implemented in v1.0**, returns HTTP 501. |
-| `POST` | `/api/triggers/{type}/{name}` | Required | Execute trigger. **Not implemented in v1.0**, returns HTTP 501. |
-| `POST` | `/api/triggers/{type}/{name}/batch` | Required | Execute batch trigger. **Not implemented in v1.0**, returns HTTP 501. |
+| `POST` | `/api/watchers/{type}/{name}` | Required | Trigger watcher poll. **Not implemented**, returns HTTP 501. |
+| `POST` | `/api/watchers/{type}/{name}/container/{id}` | Required | Check single container. **Not implemented**, returns HTTP 501. |
+| `POST` | `/api/triggers/{type}/{name}` | Required | Execute trigger. **Not implemented**, returns HTTP 501. |
+| `POST` | `/api/triggers/{type}/{name}/batch` | Required | Execute batch trigger. **Not implemented**, returns HTTP 501. |
 
 `DELETE /api/containers/{id}` doesn't remove anything. Drydock's Delete means "stop tracking this container until it's rediscovered", and Portwing's inventory mirrors Docker with no tracking to turn off. So it only checks the ID (HTTP 400 if it's malformed), and the container stays in `GET /api/containers`. To remove a container, send `DELETE /containers/{id}` to the Docker API proxy, with `?force=true` if it's running. In Standard Mode it takes the same authentication as this route, and a readonly key is refused. In Edge Mode the controller sends it as a `request` frame over the tunnel.
 
@@ -371,6 +371,7 @@ Registry checks (`/api/watchers/.../container/...`) are performed by the Drydock
 | `dd:container-updated` | Container state or metadata changed. |
 | `dd:container-removed` | Container removed. |
 | `dd:container-event` | Raw Docker lifecycle event (`die`, `oom`, `stop`, `start`, `restart`). |
+| `dd:watcher-snapshot` | Full container inventory for the watcher, sent on connect and after each poll. |
 
 ### curl examples
 
@@ -687,7 +688,7 @@ provide this setting.
 ```json
 {
   "enrollment_token": "<the value of ENROLLMENT_TOKEN>",
-  "public_key": "AAAAC3NzaC1lZDI1NTE5AAAAIB3..."
+  "public_key": "<base64 of the raw 32-byte Ed25519 public key>"
 }
 ```
 
@@ -726,6 +727,7 @@ curl -s -X POST \
 | `204` | Success, no body (Drydock's Delete, which removes nothing) |
 | `400` | Bad request: invalid body or parameters |
 | `401` | Missing, invalid, or burned token |
+| `403` | Refused: disabled capability, readonly role, rejected Origin or Host, source outside `ALLOWED_CIDRS`, or an unsupported API path |
 | `405` | Method not allowed |
 | `409` | Conflict: audit export cursor is outside the retained buffer, or a Docker conflict response passed through on container log routes |
 | `413` | Payload too large: request body exceeds its limit (64 KiB enrollment, 1 MiB signed request or 32 MiB signed compose request, 10 MB exec/attach upgrade) |

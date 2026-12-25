@@ -131,12 +131,12 @@ no such frame: closing the HTTP connection cancels the request.
 `portwing/1.0` connection. It does **not** promise that an older controller
 implements every additive Portwing feature.
 
-Portwing v0.9.0 keeps `DrydockCompat` at `1.4.0`: the watcher configuration
+Portwing keeps `DrydockCompat` at `1.4.0`: the watcher configuration
 keys (`transport=docker-api`, `execution=controller`, `events=portwing`), empty
 remote-trigger advertisement, and component-before-inventory ordering are
 additive. A wire-compatible older Drydock can still connect, but it does not
 provide the complete controller-owned watcher/update path. Use Drydock
-`v1.6.0-rc.11` or later for full v0.9.0 behavior in both Standard Mode (Docker
+`v1.6.0-rc.11` or later for full watcher/update support in both Standard Mode (Docker
 calls through authenticated HTTP) and Edge Mode (correlated WebSocket
 `request`/`response`).
 
