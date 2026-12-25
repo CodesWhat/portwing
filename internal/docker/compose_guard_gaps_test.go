@@ -78,6 +78,20 @@ func TestDotDotAfterSymlinkEdges(t *testing.T) {
 	}
 }
 
+// The kernel can't open anything through a prefix of guardMaxLstatPath bytes, so
+// such a prefix isn't looked up before a "..". One byte shorter still is.
+func TestDotDotAfterSymlinkStopsLookingAtThePathLimit(t *testing.T) {
+	// Every lookup that happens makes the path ambiguous.
+	lstat := func(string) (os.FileInfo, error) { return nil, errOutsideComposeStack }
+	sep := string(filepath.Separator)
+	for length, want := range map[int]bool{guardMaxLstatPath - 1: true, guardMaxLstatPath: false} {
+		prefix := sep + strings.Repeat("x", length-len(sep))
+		if got := dotDotAfterSymlink(prefix+sep+".."+sep+"f", lstat); got != want {
+			t.Errorf("a %d-byte prefix before \"..\": ambiguous = %v, want %v", length, got, want)
+		}
+	}
+}
+
 func TestCheckBuildDirectEdges(t *testing.T) {
 	_, stack, _ := guardFixture(t, "services: {}\n", nil)
 	root, err := os.OpenRoot(stack)
