@@ -68,22 +68,22 @@ func TestParseDisplacedRejectsANonDigitSuffix(t *testing.T) {
 	}
 }
 
-func TestDisplacerChainRefusesWhatItCantVerify(t *testing.T) {
+func TestDisplacerStatesRefusesWhatItCantVerify(t *testing.T) {
 	t.Run("a change with no recorded hash", func(t *testing.T) {
 		d, _, _ := covDisplacer(t, []stackChange{{Rel: "a"}}, 1)
-		if _, err := d.chain("a"); err == nil || !strings.Contains(err.Error(), "no hash") {
+		if _, err := d.statesOf("a"); err == nil || !strings.Contains(err.Error(), "no hash") {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("a file the journal does not list", func(t *testing.T) {
 		d, _, _ := covDisplacer(t, []stackChange{{Rel: "a", Hashed: true}}, 1)
-		if _, err := d.chain("b"); err == nil || !strings.Contains(err.Error(), "does not list") {
+		if _, err := d.statesOf("b"); err == nil || !strings.Contains(err.Error(), "does not list") {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("a backup that can't be read", func(t *testing.T) {
 		d, _, _ := covDisplacer(t, []stackChange{{Rel: "a", Hashed: true, Backup: "0001.bak"}}, 1)
-		if _, err := d.chain("a"); err == nil {
+		if _, err := d.statesOf("a"); err == nil {
 			t.Fatal("hashed a backup that isn't there")
 		}
 	})

@@ -4,8 +4,17 @@
 
 package docker
 
-// renameNoReplaceNative has no atomic no-replace rename here, so the caller
-// checks the name and then renames.
-func renameNoReplaceNative(int, string, int, string) (handled bool, err error) {
-	return false, nil
+import (
+	"errors"
+
+	"golang.org/x/sys/unix"
+)
+
+// renameExclusive has no atomic no-replace rename to call here.
+func renameExclusive(int, string, int, string) error {
+	return unix.ENOTSUP
+}
+
+func noExclusiveRename(err error) bool {
+	return errors.Is(err, unix.ENOTSUP)
 }

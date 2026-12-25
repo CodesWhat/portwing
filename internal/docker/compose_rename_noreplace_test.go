@@ -5,6 +5,7 @@ package docker
 import (
 	"errors"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -48,5 +49,28 @@ func TestRenameNoReplaceKeepsAnExistingTarget(t *testing.T) {
 	}
 	if v111Read(t, filepath.Join(dir, "taken")) != "existing" {
 		t.Fatal("the target was replaced")
+	}
+}
+
+// Only an error that says the filesystem can't refuse a taken name sends a
+// rename to the check-then-rename fallback.
+func TestNoExclusiveRenameReadsOnlyUnsupportedErrors(t *testing.T) {
+	for _, err := range []error{nil, unix.EEXIST, unix.ENOENT, unix.EACCES, unix.EIO} {
+		if noExclusiveRename(err) {
+			t.Errorf("noExclusiveRename(%v) = true", err)
+		}
+	}
+	unsupported := []error{unix.EINVAL, unix.ENOSYS}
+	switch runtime.GOOS {
+	case "linux":
+	case "darwin":
+		unsupported = append(unsupported, unix.ENOTSUP)
+	default:
+		unsupported = []error{unix.ENOTSUP}
+	}
+	for _, err := range unsupported {
+		if !noExclusiveRename(err) {
+			t.Errorf("noExclusiveRename(%v) = false", err)
+		}
 	}
 }

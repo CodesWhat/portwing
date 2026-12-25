@@ -12,11 +12,12 @@ var txnRenameNoReplace = renameNoReplace
 // EEXIST, replacing nothing, when to exists. The stack directory is writable
 // by the workload, so a free check followed by a plain rename lets it create
 // the name in between and lose the file to the rename. Where the kernel can't
-// refuse the replacement itself (see renameNoReplaceNative), the check comes
-// first and the window stays.
+// refuse the replacement itself (see noExclusiveRename), the check comes first
+// and the window stays. A caller that can't accept that window uses
+// renameExclusive.
 func renameNoReplace(fromfd int, from string, tofd int, to string) error {
-	handled, err := renameNoReplaceNative(fromfd, from, tofd, to)
-	if handled {
+	err := renameExclusive(fromfd, from, tofd, to)
+	if !noExclusiveRename(err) {
 		return err
 	}
 	return renameCheckedFree(fromfd, from, tofd, to)

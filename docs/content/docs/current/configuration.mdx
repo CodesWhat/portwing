@@ -170,6 +170,8 @@ A restore or rollback never overwrites a stack file by name. It renames the file
 
 If the copy can't be made (a full disk, an I/O error), nothing is dropped: the displaced file stays in the stack, the journal stays pending, and the agent logs an error that says so and names it, and retries at the next start or before the stack's next operation. A crash after the copy and before the removal is finished the same way, without copying twice. A displaced entry that has no bytes to copy (a directory, a link, a special file) or is larger than 64 MiB, the most a backup holds, stays in the stack beside the restored file with a warning naming it; delete it when you don't need it, and add `.portwing-displaced-*` to the `.dockerignore` of a stack that is a build context. With no `STATE_DIR` there is no retained directory to move it to, and a kept file stays in the stack too. A leftover from a crash is settled at the next startup the same way. Compose ignores these names.
 
+On a filesystem that has neither hard links nor a rename that refuses a taken name, Portwing won't put a file a crash left displaced back itself, so move the `.portwing-displaced-*` file the error log names to the file name it gives, and the next start or stack operation finishes the recovery.
+
 #### Downgrading to v1.10
 
 v1.10.0 doesn't create `.portwing-displaced-*` entries or `displaced/` directories, but it reads them: before it classifies an interrupted update's stack it puts back a file a killed v1.11 restore had moved aside, and it retains, instead of deleting, an operation directory that holds kept copies. To check by hand before you start it, stop the agent first, then:

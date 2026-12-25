@@ -10,14 +10,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// renameNoReplaceNative renames with RENAME_EXCL, which fails with EEXIST when
-// the target exists. handled is false on a volume that doesn't support the
-// flag (ENOTSUP or EINVAL), and the caller falls back to a check followed by a
-// plain rename.
-func renameNoReplaceNative(fromfd int, from string, tofd int, to string) (handled bool, err error) {
-	err = unix.RenameatxNp(fromfd, from, tofd, to, unix.RENAME_EXCL)
-	if errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOSYS) {
-		return false, nil
-	}
-	return true, err
+// renameExclusive renames with RENAME_EXCL, which fails with EEXIST when the
+// target exists.
+func renameExclusive(fromfd int, from string, tofd int, to string) error {
+	return unix.RenameatxNp(fromfd, from, tofd, to, unix.RENAME_EXCL)
+}
+
+// noExclusiveRename reports an error of renameExclusive that says the volume
+// doesn't support the flag.
+func noExclusiveRename(err error) bool {
+	return errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOSYS)
 }

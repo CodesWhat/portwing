@@ -20,42 +20,6 @@ import (
 // sealed journal, its strict checks and v1.10.0's reading of the same files.
 // They swap the txn hooks, so none of them runs in parallel.
 
-// A retained operation whose journal fails its checksum is not read: it doesn't
-// count as one of the stack it names, so that stack's churn can't evict it, and
-// nothing in it is logged or rewritten.
-func TestPruneRetainedLeavesAJournalThatFailsItsChecksumAlone(t *testing.T) {
-	state := t.TempDir()
-	retained := filepath.Join(state, txnRetainedDirName)
-	bad := seedStackRetained(t, state, opName(0), 1, 1, "app")
-	broken := strings.Replace(stackJournal("app"), `"state":"applying"`, `"state":"planted-marker"`, 1)
-	if broken == stackJournal("app") {
-		t.Fatal("the journal was not changed")
-	}
-	if err := os.WriteFile(filepath.Join(bad, txnJournalName), []byte(broken), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for i := 1; i <= 3; i++ {
-		seedStackRetained(t, state, opName(i), uint64(i+1), 1, "app")
-	}
-	old := txnMaxRetained
-	txnMaxRetained = 2
-	t.Cleanup(func() { txnMaxRetained = old })
-	logs := captureWarnings(t)
-
-	pruneRetained(retained, "")
-
-	got := retainedSet(t, state)
-	if len(got) != 2 || !got[opName(0)] || !got[opName(3)] {
-		t.Fatalf("retained = %v, want the unreadable one and the stack's newest", got)
-	}
-	if data, err := os.ReadFile(filepath.Join(bad, txnJournalName)); err != nil || string(data) != broken {
-		t.Fatalf("the refused journal changed: %q, %v", data, err)
-	}
-	if strings.Contains(logs.String(), "planted-marker") {
-		t.Fatalf("the refused journal was logged:\n%s", logs)
-	}
-}
-
 // The names a restore leaves behind, in the stack and in the operation
 // directory, are none of the names the strict journal checks own. The literals
 // are v1.10.0's (compose_txn_compat.go), which reads them after a downgrade.
@@ -95,7 +59,11 @@ func TestKeptCopySurvivesASecondRecoveryOfItsOperation(t *testing.T) {
 		}
 		return os.Rename(oldpath, newpath)
 	})
+	logs := captureWarnings(t)
 	journalManager(stacks, state)
+	if out := logs.String(); !strings.Contains(out, "could not be moved aside") || !strings.Contains(out, "restored=true") {
+		t.Fatalf("the pending notice doesn't say the files were restored:\n%s", out)
+	}
 	ops := opDirs(t, state)
 	if len(ops) != 1 {
 		t.Fatalf("op dirs = %v, want the pending one", ops)
@@ -107,14 +75,53 @@ func TestKeptCopySurvivesASecondRecoveryOfItsOperation(t *testing.T) {
 
 	setTxnRename(t, nil)
 	setBeforeDisplace(t, func(string) {})
-	logs := captureWarnings(t)
+	logs.Reset()
 	journalManager(stacks, state)
+	if out := logs.String(); !strings.Contains(out, "needed no file restored, a displaced file was kept") || strings.Contains(out, "restored nothing") {
+		t.Fatalf("the second pass is reported wrongly:\n%s", out)
+	}
 
 	requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
 	requireKeptCopies(t, state, map[string]string{"conf/keep.txt": "workload save\n"})
 	requireRetired(t, state, logs)
 	if strings.Contains(logs.String(), "not usable") || strings.Contains(logs.String(), "checksum") {
 		t.Fatalf("the operation directory was refused:\n%s", logs)
+	}
+}
+
+// A directory is retained for two different reasons, and the log says which:
+// the stack couldn't be checked and nothing was touched, or the files were put
+// back and a displaced copy stays with the backups.
+func TestRecoveryLogSaysWhatItDidWithTheStack(t *testing.T) {
+	const (
+		rolledBack = "rolled back, a displaced file was kept and so are its journal and backups"
+		untouched  = "restored nothing, its journal and backups are kept"
+	)
+	for _, tc := range []struct {
+		name      string
+		prepare   func(t *testing.T, stacks string)
+		keep      string
+		want, not string
+	}{
+		{"files restored beside a kept copy", func(t *testing.T, stacks string) {
+			workloadSaves(t, filepath.Join(stacks, "app"), map[string]string{"conf/keep.txt": "workload save\n"})
+		}, "old keep\n", rolledBack, "restored nothing"},
+		{"a file somebody else wrote", func(t *testing.T, stacks string) {
+			writeStackFile(t, stacks, "conf/keep.txt", "someone else\n")
+		}, "someone else\n", untouched, "rolled back"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stacks, state := crashApplied(t)
+			revertTail(t, stacks)
+			tc.prepare(t, stacks)
+			logs := captureWarnings(t)
+			journalManager(stacks, state)
+			requireStackFile(t, stacks, "conf/keep.txt", tc.keep)
+			requireRetired(t, state, logs, tc.want)
+			if strings.Contains(logs.String(), tc.not) {
+				t.Fatalf("the log says %q:\n%s", tc.not, logs)
+			}
+		})
 	}
 }
 
@@ -161,8 +168,9 @@ func TestRecoveryKeepsAPartialRollbackThatHasNoMarker(t *testing.T) {
 }
 
 // With neither hard links nor a rename that refuses a taken name, an entry a
-// crash left aside stays aside and the journal stays pending. It goes back once
-// the filesystem can do it without the risk of replacing a file.
+// crash left aside stays aside and the journal stays pending. The log says
+// which file to move where, and moving it lets the recovery finish on that same
+// filesystem.
 func TestStrandedEntryStaysAsideWithoutAnAtomicPutBack(t *testing.T) {
 	stacks, state := crashApplied(t)
 	revertTail(t, stacks)
@@ -181,7 +189,13 @@ func TestStrandedEntryStaysAsideWithoutAnAtomicPutBack(t *testing.T) {
 	covWrite(t, filepath.Join(stacks, "app", j.Changes[i].Restore), "old keep\n")
 	setLinkat(t, func(int, string, int, string, int) error { return unix.EPERM })
 	setPutBackRename(t, func(int, string, string) error { return unix.ENOSYS })
+	logs := captureWarnings(t)
 	journalManager(stacks, state)
+	for _, want := range []string{"by hand", "stack=app", "file=conf/keep.txt", "displaced=conf/" + filepath.Base(aside)} {
+		if !strings.Contains(logs.String(), want) {
+			t.Fatalf("the log doesn't say %q:\n%s", want, logs)
+		}
+	}
 
 	if got := readText(t, aside); got != "new keep\n" {
 		t.Fatalf("the aside = %q, want it untouched", got)
@@ -191,10 +205,15 @@ func TestStrandedEntryStaysAsideWithoutAnAtomicPutBack(t *testing.T) {
 		t.Fatalf("op dirs = %v, want the pending one", ops)
 	}
 
-	setLinkat(t, unix.Linkat)
+	if err := os.Rename(aside, keep); err != nil {
+		t.Fatal(err)
+	}
+	logs.Reset()
 	journalManager(stacks, state)
 	requireStackFile(t, stacks, "conf/keep.txt", "old keep\n")
+	requireStackFile(t, stacks, "compose.yaml", "old compose\n")
 	requireNoDisplaced(t, filepath.Join(stacks, "app"))
+	requireRetired(t, state, logs)
 }
 
 // A name taken before the put-back keeps both entries, and no rename is tried.

@@ -331,10 +331,11 @@ The five survivors: `compose_txn.go` `hashPinnedFile` (`+1` on the read limit,
 `>` against `>=`), `hashBackup` (`+1` on the read limit) and `persistApplying`
 (`State != txnRollingBack`) are killed by `compose_txn_boundary_mutation_test.go`.
 
-| Location | Mutant | Why |
-| --- | --- | --- |
-| compose_txn_displaced.go `buildChainStates` (was in `planRecovery`), `make([]fileState, 0, len(chain)+1)` and the `sizes` slice beside it | ARITHMETIC_BASE | Capacity hint. A chain always has at least one change, so `len(chain)-1` is never negative, and the slice grows by `append` either way |
-| compose_txn.go `planRecovery`, `else if pos > 0` | CONDITIONALS_BOUNDARY | `pos > 0` against `>= 0`. At `pos == 0` the loop over `chain[:0]` has nothing to mark, so the plan is the same |
+This section also recorded two equivalents in the code that grouped several
+changes of one file: the capacity hints on the per-chain slices and
+`planRecovery`'s `pos > 0`. The journal's `validate()` refuses a file listed
+twice, so that code is gone. `pos > 0` in `planRecovery` now marks one change
+and both of its boundary mutants are killed.
 
 ## Run 49376094857 (rehearsal/v110-1213 at 61d3977b)
 
@@ -357,8 +358,6 @@ test is `TestParseDisplacedReadsOnlyPlainDigits` in
 | compose_txn_retain.go `slices.SortFunc` in the retained-operation sort, `a.seq < b.seq` | CONDITIONALS_BOUNDARY | `<` against `<=`. It sits inside `if a.seq != b.seq`, so equality can't reach it |
 | compose_txn.go `boundLog`, `cut > 0` | CONDITIONALS_BOUNDARY | `> 0` against `>= 0`. `StripControl` replaces invalid UTF-8 with U+FFFD first, so `value[0]` is always a rune start and the loop stops at `cut == 0` either way |
 | compose_label.go `labelScrubEnv` map, `len(labelScrubEnv)+1` (rehearsal only; this branch has no compose_label.go) | ARITHMETIC_BASE | Map capacity hint. A negative map hint is treated as zero |
-| compose_txn_displaced.go:119, 120 `make(..., len(chain)+1)` | ARITHMETIC_BASE | The capacity hints recorded above for `buildChainStates` |
-| compose_txn.go:2115 `pos > 0` | CONDITIONALS_BOUNDARY | The `planRecovery` row recorded above |
 
 Re-keyed rows that still held, same expression as recorded: `compose.go:1024` (map hint, was 988), `compose.go:1247` (was 1211),
 `compose_guard.go:747` (was 738), `compose_registry_config.go:154` (was 151) and
@@ -437,7 +436,7 @@ tree with an entry named `0` or `9999999`. Those tests are Linux-only.
 
 | Location | Mutant | Why |
 | --- | --- | --- |
-| compose_txn_displaced.go:440 `restoreStranded`, `n > cur` | CONDITIONALS_BOUNDARY | `>` against `>=` choosing the newest aside of one change. Two names only share an `n` when one is zero-padded (`7` and `07`), and the undo writes `strconv.Itoa`, so no agent makes the pair and which one a tie picks is the directory listing order |
+| compose_txn_displaced.go:431 `restoreStranded`, `n > cur` | CONDITIONALS_BOUNDARY | `>` against `>=` choosing the newest aside of one change. Two names only share an `n` when one is zero-padded (`7` and `07`), and the undo writes `strconv.Itoa`, so no agent makes the pair and which one a tie picks is the directory listing order |
 | compose_txn_retain.go:358 `nextPrune`, `surplus >= 0` | CONDITIONALS_BOUNDARY | `>=` against `>`. `surplus` is only 0 when index 0 was the first candidate seen, and then `oldest` is also 0, so falling through to `oldest` returns the same index |
 
 ## Run 51432469952 (a3572c0a)

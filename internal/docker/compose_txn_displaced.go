@@ -52,10 +52,12 @@ var txnBeforeDisplace = func(rel string) {}
 var txnLinkat = unix.Linkat
 
 // txnPutBackRename puts a displaced entry back where a link can't. It has no
-// check-then-rename fallback: where the kernel can't refuse a taken name
-// itself, the entry stays and the journal stays pending. A variable so tests
-// can create the name first.
-var txnPutBackRename = renameDisplacedNoReplace
+// check-then-rename fallback: where the filesystem has no rename that refuses a
+// taken name, the entry stays aside and the journal stays pending. A variable
+// so tests can make that happen.
+var txnPutBackRename = func(fd int, from, to string) error {
+	return renameExclusive(fd, from, fd, to)
+}
 
 // errDisplacedStranded marks a failed restore that left the file's displaced
 // entry beside an absent name: neither the restored file nor the put-back could
@@ -93,16 +95,18 @@ func parseDisplaced(opID, name string) (int, bool) {
 	return n, err == nil
 }
 
-// chainStates are the states a file can be in during a transaction: the
-// original first, if it is known, then what each change wrote, with the length
-// of each when the journal records it.
-type chainStates struct {
+// changeStates are the two states a changed file can be in during a
+// transaction, the original and then what the change wrote, with the length of
+// each when the journal records it. A transaction changes a file once: its plan
+// is one request's distinct paths, and validate refuses a journal that lists a
+// file twice.
+type changeStates struct {
 	states []fileState
 	sizes  []*int64
 }
 
 // plausible reports whether size is the length of one of the present states.
-func (cs chainStates) plausible(size int64) bool {
+func (cs changeStates) plausible(size int64) bool {
 	for k, st := range cs.states {
 		if st.present && (cs.sizes[k] == nil || *cs.sizes[k] == size) {
 			return true
@@ -111,35 +115,28 @@ func (cs chainStates) plausible(size int64) bool {
 	return false
 }
 
-// buildChainStates reads the states of the file the changes in chain (indexes
-// into the journal, all of one Rel) lead through.
-func buildChainStates(opDir string, j *txnJournal, chain []int) (chainStates, error) {
-	first := j.Changes[chain[0]]
-	cs := chainStates{
-		states: make([]fileState, 0, len(chain)+1),
-		sizes:  make([]*int64, 0, len(chain)+1),
-	}
-	if first.Backup == "" {
-		cs.states = append(cs.states, fileState{})
-		cs.sizes = append(cs.sizes, nil)
-	} else {
-		h, err := hashBackup(opDir, first.Backup, first.BackupSize)
+// buildChangeStates reads the states of the file change i of the journal
+// changes.
+func buildChangeStates(opDir string, j *txnJournal, i int) (changeStates, error) {
+	c := j.Changes[i]
+	var original fileState
+	var originalSize *int64
+	if c.Backup != "" {
+		h, err := hashBackup(opDir, c.Backup, c.BackupSize)
 		if err != nil {
-			return cs, err
+			return changeStates{}, err
 		}
-		cs.states = append(cs.states, fileState{present: true, sum: h, mode: first.Mode, modeKnown: true})
-		cs.sizes = append(cs.sizes, first.BackupSize)
+		original = fileState{present: true, sum: h, mode: c.Mode, modeKnown: true}
+		originalSize = c.BackupSize
 	}
-	for _, i := range chain {
-		c := j.Changes[i]
-		st := fileState{present: c.Staged != "", sum: c.Applied}
-		if st.present && c.AppliedMode != nil {
-			st.mode, st.modeKnown = *c.AppliedMode, true
-		}
-		cs.states = append(cs.states, st)
-		cs.sizes = append(cs.sizes, c.AppliedSize)
+	applied := fileState{present: c.Staged != "", sum: c.Applied}
+	if applied.present && c.AppliedMode != nil {
+		applied.mode, applied.modeKnown = *c.AppliedMode, true
 	}
-	return cs, nil
+	return changeStates{
+		states: []fileState{original, applied},
+		sizes:  []*int64{originalSize, c.AppliedSize},
+	}, nil
 }
 
 // displacer moves live stack entries aside during one undo and settles them.
@@ -148,9 +145,9 @@ type displacer struct {
 	opDir string
 	opID  string
 	j     *txnJournal
-	// chains are the states by file, from the recovery plan, and read on demand
+	// known are the states by file, from the recovery plan, and read on demand
 	// for a live rollback.
-	chains map[string]chainStates
+	known map[string]changeStates
 	// dirs are the directories (below the stack) something was displaced into.
 	dirs map[string]bool
 	// failed are the changes whose restore or removal failed in this pass. An
@@ -178,33 +175,27 @@ type displacer struct {
 func newDisplacer(pin *os.File, opDir string, j *txnJournal) *displacer {
 	return &displacer{
 		pin: pin, opDir: opDir, opID: filepath.Base(opDir), j: j,
-		chains: map[string]chainStates{}, dirs: map[string]bool{}, failed: map[int]bool{},
+		known: map[string]changeStates{}, dirs: map[string]bool{}, failed: map[int]bool{},
 	}
 }
 
-// chain returns the states of rel.
-func (d *displacer) chain(rel string) (chainStates, error) {
-	if cs, ok := d.chains[rel]; ok {
+// statesOf returns the states of rel.
+func (d *displacer) statesOf(rel string) (changeStates, error) {
+	if cs, ok := d.known[rel]; ok {
 		return cs, nil
 	}
-	var idx []int
-	for i, c := range d.j.Changes[:d.j.Backed] {
-		if c.Rel != rel {
-			continue
-		}
-		if !c.Hashed {
-			return chainStates{}, errors.New("the journal records no hash of what the update wrote")
-		}
-		idx = append(idx, i)
+	i := slices.IndexFunc(d.j.Changes[:d.j.Backed], func(c stackChange) bool { return c.Rel == rel })
+	if i < 0 {
+		return changeStates{}, errors.New("the journal does not list the file")
 	}
-	if len(idx) == 0 {
-		return chainStates{}, errors.New("the journal does not list the file")
+	if !d.j.Changes[i].Hashed {
+		return changeStates{}, errors.New("the journal records no hash of what the update wrote")
 	}
-	cs, err := buildChainStates(d.opDir, d.j, idx)
+	cs, err := buildChangeStates(d.opDir, d.j, i)
 	if err != nil {
 		return cs, err
 	}
-	d.chains[rel] = cs
+	d.known[rel] = cs
 	return cs, nil
 }
 
@@ -501,7 +492,8 @@ func (d *displacer) putBack(dirRel, dname, name string) bool {
 		return false
 	}
 	if err := undisplace(ref, dname, name); err != nil {
-		slog.Error("putting a displaced compose stack file back failed, the journal stays pending", "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
+		slog.Error("putting a displaced compose stack file back failed, the journal stays pending: if this repeats, move the displaced file to its file name by hand",
+			"stack", boundLog(d.j.Own, logNameBytes), "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "displaced", boundLog(filepath.Join(dirRel, dname), logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 		return false
 	}
 	return true
@@ -690,7 +682,7 @@ func (d *displacer) liveName(dirRel, name string) (bool, error) {
 // It also returns the identity of the file it read, for removing it only if
 // the name still refers to it.
 func (d *displacer) unchanged(rel, dispRel string) (bool, fileID, error) {
-	cs, err := d.chain(rel)
+	cs, err := d.statesOf(rel)
 	if err != nil {
 		return false, fileID{}, err
 	}

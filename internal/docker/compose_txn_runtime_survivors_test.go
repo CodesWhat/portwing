@@ -3,7 +3,6 @@
 package docker
 
 import (
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -50,37 +49,5 @@ func TestSettleCountsTheCopiesAnEarlierPassKept(t *testing.T) {
 	}
 	if d2.keptCount != 2 {
 		t.Fatalf("keptCount = %d, want the 2 copies already in the directory", d2.keptCount)
-	}
-}
-
-// A journal of exactly txnMaxJournal bytes is read whole, one byte over is not.
-func TestRetainedStackReadsAJournalOfExactlyTheLimit(t *testing.T) {
-	journal := stackJournal("a")
-	retained := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(retained, "op"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(retained, "op", txnJournalName), []byte(journal), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	setInt64(t, &txnMaxJournal, int64(len(journal)))
-	got, refused := retainedStack(retained, "op")
-	if want := foldStackKey("a"); got != want || refused {
-		t.Fatalf("a journal of exactly the limit: retainedStack = %q, want %q", got, want)
-	}
-	setInt64(t, &txnMaxJournal, int64(len(journal))-1)
-	if got, refused := retainedStack(retained, "op"); got != "" || refused {
-		t.Fatalf("a journal one byte over the limit: retainedStack = %q, want none", got)
-	}
-}
-
-// When the first candidate already has a surplus, a later candidate with one
-// too doesn't replace it: the oldest of the surplus goes.
-func TestNextPruneTakesTheFirstOfSeveralStacksWithASurplus(t *testing.T) {
-	ops := []retainedOp{{name: "o0"}, {name: "o1"}, {name: "o2"}, {name: "o3"}}
-	stacks := []string{"x", "x", "y", "y"}
-	state := make([]int, len(ops))
-	if got := nextPrune(ops, stacks, state, ""); got != 0 {
-		t.Fatalf("nextPrune = %d, want 0", got)
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // stackJournal is the smallest journal that names a stack, sealed.
@@ -225,5 +227,98 @@ func TestPruneRetainedCountsCaseVariantsAsOneStack(t *testing.T) {
 	got := retainedSet(t, state)
 	if len(got) != 2 || !got[opName(1)] || !got[opName(4)] {
 		t.Fatalf("retained = %v, want b's op and the newest of app", got)
+	}
+}
+
+// A retained operation whose journal fails its checksum is not read: it doesn't
+// count as one of the stack it names, so that stack's churn can't evict it, and
+// nothing in it is logged or rewritten.
+func TestPruneRetainedLeavesAJournalThatFailsItsChecksumAlone(t *testing.T) {
+	state := t.TempDir()
+	retained := filepath.Join(state, txnRetainedDirName)
+	bad := seedStackRetained(t, state, opName(0), 1, 1, "app")
+	broken := strings.Replace(stackJournal("app"), `"state":"applying"`, `"state":"planted-marker"`, 1)
+	if broken == stackJournal("app") {
+		t.Fatal("the journal was not changed")
+	}
+	if err := os.WriteFile(filepath.Join(bad, txnJournalName), []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 3; i++ {
+		seedStackRetained(t, state, opName(i), uint64(i+1), 1, "app")
+	}
+	old := txnMaxRetained
+	txnMaxRetained = 2
+	t.Cleanup(func() { txnMaxRetained = old })
+	logs := captureWarnings(t)
+
+	pruneRetained(retained, "")
+
+	got := retainedSet(t, state)
+	if len(got) != 2 || !got[opName(0)] || !got[opName(3)] {
+		t.Fatalf("retained = %v, want the unreadable one and the stack's newest", got)
+	}
+	if data, err := os.ReadFile(filepath.Join(bad, txnJournalName)); err != nil || string(data) != broken {
+		t.Fatalf("the refused journal changed: %q, %v", data, err)
+	}
+	if strings.Contains(logs.String(), "planted-marker") {
+		t.Fatalf("the refused journal was logged:\n%s", logs)
+	}
+}
+
+// A journal of exactly txnMaxJournal bytes is read whole, one byte over is not.
+func TestRetainedStackReadsAJournalOfExactlyTheLimit(t *testing.T) {
+	journal := stackJournal("a")
+	retained := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(retained, "op"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(retained, "op", txnJournalName), []byte(journal), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setInt64(t, &txnMaxJournal, int64(len(journal)))
+	got, refused := retainedStack(retained, "op")
+	if want := foldStackKey("a"); got != want || refused {
+		t.Fatalf("a journal of exactly the limit: retainedStack = %q, want %q", got, want)
+	}
+	setInt64(t, &txnMaxJournal, int64(len(journal))-1)
+	if got, refused := retainedStack(retained, "op"); got != "" || refused {
+		t.Fatalf("a journal one byte over the limit: retainedStack = %q, want none", got)
+	}
+}
+
+// When the first candidate already has a surplus, a later candidate with one
+// too doesn't replace it: the oldest of the surplus goes.
+func TestNextPruneTakesTheFirstOfSeveralStacksWithASurplus(t *testing.T) {
+	ops := []retainedOp{{name: "o0"}, {name: "o1"}, {name: "o2"}, {name: "o3"}}
+	stacks := []string{"x", "x", "y", "y"}
+	state := make([]int, len(ops))
+	if got := nextPrune(ops, stacks, state, ""); got != 0 {
+		t.Fatalf("nextPrune = %d, want 0", got)
+	}
+}
+
+func TestRetainedStackIgnoresAJournalThatIsNotAPlainFile(t *testing.T) {
+	retained := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(retained, "op", txnJournalName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, refused := retainedStack(retained, "op"); got != "" || refused {
+		t.Fatalf("retainedStack = %q, want none", got)
+	}
+}
+
+func TestPruneRetainedKeepsAnOperationItCouldNotRename(t *testing.T) {
+	_, state := journalFixture(t)
+	for _, name := range []string{"00000000000000a1", "00000000000000a2", "00000000000000a3"} {
+		seedRetained(t, state, name, uint64(name[len(name)-1]-'0'), 10)
+	}
+	setInt(t, &txnMaxRetained, 1)
+	orig := txnRename
+	txnRename = func(string, string) error { return unix.EIO }
+	t.Cleanup(func() { txnRename = orig })
+	pruneRetained(filepath.Join(state, txnRetainedDirName), "")
+	if got := len(retainedOps(t, state)); got != 3 {
+		t.Fatalf("%d operations left, want all 3 after the failed removals", got)
 	}
 }

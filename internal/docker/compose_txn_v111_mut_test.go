@@ -121,27 +121,27 @@ func TestV111RestoreBackupOverADirectoryFailsAndCleansUp(t *testing.T) {
 	}
 }
 
-func TestV111ChainReturnsTheErrorOfAnUnreadableBackup(t *testing.T) {
+func TestV111StatesReturnsTheErrorOfAnUnreadableBackup(t *testing.T) {
 	t.Run("a backup that is gone", func(t *testing.T) {
 		d, _, _ := covDisplacer(t, []stackChange{{Rel: "a", Hashed: true, Backup: "missing.bak"}}, 1)
-		if _, err := d.chain("a"); err == nil {
-			t.Fatal("chain swallowed the error of a missing backup")
+		if _, err := d.statesOf("a"); err == nil {
+			t.Fatal("statesOf swallowed the error of a missing backup")
 		}
-		if _, cached := d.chains["a"]; cached {
-			t.Fatal("a failed chain was cached")
+		if _, cached := d.known["a"]; cached {
+			t.Fatal("failed states were cached")
 		}
 	})
-	t.Run("a readable chain is cached", func(t *testing.T) {
+	t.Run("readable states are cached", func(t *testing.T) {
 		d, _, _ := covDisplacer(t, []stackChange{{Rel: "a", Hashed: true, Staged: "s", Applied: v111Sum("x")}}, 1)
-		cs, err := d.chain("a")
+		cs, err := d.statesOf("a")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(cs.states) != 2 {
 			t.Fatalf("states = %v", cs.states)
 		}
-		if _, cached := d.chains["a"]; !cached {
-			t.Fatal("a good chain was not cached")
+		if _, cached := d.known["a"]; !cached {
+			t.Fatal("good states were not cached")
 		}
 	})
 }

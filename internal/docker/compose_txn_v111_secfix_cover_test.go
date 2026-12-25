@@ -176,31 +176,6 @@ func TestKeepAsideReportsAnUncountableKeptDirectory(t *testing.T) {
 	}
 }
 
-func TestRetainedStackIgnoresAJournalThatIsNotAPlainFile(t *testing.T) {
-	retained := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(retained, "op", txnJournalName), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if got, refused := retainedStack(retained, "op"); got != "" || refused {
-		t.Fatalf("retainedStack = %q, want none", got)
-	}
-}
-
-func TestPruneRetainedKeepsAnOperationItCouldNotRename(t *testing.T) {
-	_, state := journalFixture(t)
-	for _, name := range []string{"00000000000000a1", "00000000000000a2", "00000000000000a3"} {
-		seedRetained(t, state, name, uint64(name[len(name)-1]-'0'), 10)
-	}
-	setInt(t, &txnMaxRetained, 1)
-	orig := txnRename
-	txnRename = func(string, string) error { return unix.EIO }
-	t.Cleanup(func() { txnRename = orig })
-	pruneRetained(filepath.Join(state, txnRetainedDirName), "")
-	if got := len(retainedOps(t, state)); got != 3 {
-		t.Fatalf("%d operations left, want all 3 after the failed removals", got)
-	}
-}
-
 // A displaced name whose index belongs to a change in another directory is not
 // that directory's to put back or settle.
 func TestDisplacedNameOfAnotherDirectorysChangeIsLeftAlone(t *testing.T) {

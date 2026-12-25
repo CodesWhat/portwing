@@ -14,7 +14,12 @@ const workflow = fs.readFileSync(
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const EXCLUDE_SCRIPT = path.join(ROOT, "scripts/ci/mutation-exclude-files.sh");
-const DOCKER_LEGS = ["docker", "docker-compose", "docker-compose-runtime"];
+const DOCKER_LEGS = [
+  "docker",
+  "docker-compose",
+  "docker-compose-txn",
+  "docker-compose-runtime",
+];
 
 // The production files of internal/docker, by basename.
 function dockerProductionFiles() {
@@ -182,10 +187,11 @@ test("each docker leg mutates its own files, and every production file lands in 
       `${file} is mutated by ${JSON.stringify(legs)}, want exactly one leg`,
     );
   }
-  // The split is by file, so spot-check the three it was drawn around.
+  // The split is by file, so spot-check the ones it was drawn around.
   assert.deepEqual(owners.get("client.go"), ["docker"]);
   assert.deepEqual(owners.get("compose_guard.go"), ["docker-compose"]);
-  assert.deepEqual(owners.get("compose_txn.go"), ["docker-compose-runtime"]);
+  assert.deepEqual(owners.get("compose_txn.go"), ["docker-compose-txn"]);
+  assert.deepEqual(owners.get("compose_txn_displaced.go"), ["docker-compose-runtime"]);
   assert.deepEqual(owners.get("compose_sandbox_run.go"), ["docker-compose-runtime"]);
 });
 

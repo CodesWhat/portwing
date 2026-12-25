@@ -75,7 +75,7 @@ func TestRenameDisplacedNoReplace(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = unix.Close(fd) })
 
-	err = renameDisplacedNoReplace(fd, "displaced", "current")
+	err = renameExclusive(fd, "displaced", fd, "current")
 	switch runtime.GOOS {
 	case "linux", "darwin":
 		if !errors.Is(err, unix.EEXIST) {
