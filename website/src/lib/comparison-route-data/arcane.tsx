@@ -24,7 +24,7 @@ shieldcheck|Compare the actual socket policy|Arcane recommends a wollomatic meth
 network|Transparent Docker compatibility|Portwing preserves Docker Engine request and response formats for compatible clients. Arcane exposes its own controller API and UI workflows.
 activity|Mediation-point audit|Portwing records API, authentication, enrollment, Compose, and exec activity at the host agent and supports cursor-based export. Arcane persists agent and controller events and can export logs and traces through OTLP.
 packagecheck|Both publish verifiable artifacts|On v2.16.1, Arcane image signatures and signed checksums verified successfully (v3.x was not re-verified); its images also carry SPDX SBOMs and BuildKit/GitHub provenance statements. Portwing publishes Cosign signatures, CycloneDX SBOMs, and SLSA Build L2 provenance. SBOM format is a difference, not evidence that Arcane lacks provenance.
-bot|Read-Only MCP|Portwing exposes five read-only host and container inspection tools over MCP. Arcane does not document an MCP endpoint in the reviewed material.
+bot|Read-only MCP|Portwing exposes five read-only host and container inspection tools over MCP. Arcane does not document an MCP endpoint in the reviewed material.
 `,
   highlightIconMap: {
     keyround: "key",

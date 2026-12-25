@@ -113,7 +113,7 @@ export default function ComparePage() {
         <section className="cmp-hero" aria-labelledby="ix-h1">
           <div className="wrap">
             <h1 className="cp" id="ix-h1">
-              Portwing vs Alternatives
+              Portwing vs alternatives
             </h1>
             <p className="cp-sub">
               Current agent capabilities, controller tradeoffs, and deliberate non-goals, sourced

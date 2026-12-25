@@ -88,6 +88,7 @@ printf -- '-----BEGIN PRIVATE KEY-----\\n${SECRET}\\n-----END PRIVATE KEY-----\\
     "portwing",
     `printf 'portwing %s\\n' "$*" >>"$SANDBOX/calls.log"
 case "$1" in
+hash-token) cat >/dev/null; printf 'dummy-argon2id-hash\\n' ;;
 keygen)
   if [ "$2" = -pub-from ]; then printf 'ssh-ed25519 AAAA edge\\n'; exit 0; fi
   ${keygen}
@@ -436,6 +437,45 @@ for (const [name, needle, secrets] of kubernetesRecipes) {
     assert.match(header, /umask 077/);
     assert.match(header, /rm -rf "\$staging"/);
     assert.doesNotMatch(header, /^#\s+(openssl rand|portwing keygen) .*> portwing_/m);
+  });
+}
+
+// The authentication guide's secret-file recipes, run end to end.
+const fileRecipes = [
+  ["token", "TOKEN_FILE", "/run/secrets/portwing-token", `${SECRET}`],
+  ["token-hash", "TOKEN_HASH_FILE", "/run/secrets/portwing-token-hash", "dummy-argon2id-hash\n"],
+];
+
+for (const [name, variable, target, content] of fileRecipes) {
+  test(`authentication guide ${variable} recipe creates an owner-only file and mounts it`, (t) => {
+    const box = sandbox();
+    t.after(() => cleanup(box));
+    const source = `portwing-creds/${name}`;
+    const block = blockContaining(
+      "docs/content/docs/current/authentication.mdx",
+      `-e ${variable}=${target}`,
+    );
+    assert.match(block, /umask 077 && set -C/);
+    assert.ok(block.includes(`-v "$PWD/${source}:${target}:ro"`), "bind the created file");
+    // The hash recipe reuses the TOKEN the guide generated just above it.
+    const env = { TOKEN: SECRET };
+
+    const first = runBash(box, block, { env });
+    assert.equal(first.status, 0, first.stderr);
+    const file = join(box.work, source);
+    assert.equal(modeOf(join(box.work, "portwing-creds")), "700");
+    assert.equal(modeOf(file), "400");
+    assert.equal(readFileSync(file, "utf8"), content);
+    const dockerCalls = lines(box, "calls.log").filter((line) => line.startsWith("docker run"));
+    assert.equal(dockerCalls.length, 1);
+    assert.ok(!dockerCalls[0].includes(SECRET), "credential must not appear in docker arguments");
+    assert.ok(dockerCalls[0].includes("-p 127.0.0.1:3000:3000"));
+
+    // A rerun must not overwrite the existing credential.
+    chmodSync(file, 0o600);
+    writeFileSync(file, "existing-credential\n");
+    runBash(box, block, { env });
+    assert.equal(readFileSync(file, "utf8"), "existing-credential\n");
   });
 }
 

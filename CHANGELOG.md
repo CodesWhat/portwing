@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In Edge mode, the startup errors for a leftover `TOKEN_HASH` and for a missing key now say what to set. They used to ask for `TOKEN` or `AUTHORIZED_KEYS`, which Edge mode doesn't use. The same configurations are accepted and refused as before.
+- The docs, README and website are corrected. Some commands didn't work as written (the audit export and secret file examples), and several claims about authentication, Edge enrollment, MCP credentials, compatibility and competitor support were wrong or out of date.
 - When recovery can't start restoring an interrupted update, the error that says why now includes the operation ID (`op=`). Portwing doesn't follow it with a "partly rolled back" line anymore, since it didn't roll anything back.
 - On Linux, a process that's already dead (state `X` or `x`) no longer counts as a running member of a Compose process group.
 

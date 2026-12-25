@@ -55,12 +55,12 @@ export const TOOLS: Tool[] = [
   {
     name: "Portainer",
     slug: "portainer",
-    cells: cells("yes", "yes", "partial", "no", "partial", "yes", "undocumented", "partial"),
+    cells: cells("yes", "yes", "partial", "no", "partial", "yes", "partial", "undocumented"),
   },
   {
     name: "Komodo",
     slug: "komodo",
-    cells: cells("yes", "yes", "yes", "no", "partial", "no", "no", "undocumented"),
+    cells: cells("yes", "yes", "yes", "no", "partial", "no", "undocumented", "undocumented"),
   },
   {
     name: "Arcane",
@@ -70,7 +70,7 @@ export const TOOLS: Tool[] = [
   {
     name: "Hawser",
     slug: "hawser",
-    cells: cells("yes", "yes", "no", "no", "partial", "yes", "no", "undocumented"),
+    cells: cells("yes", "yes", "no", "no", "partial", "yes", "undocumented", "undocumented"),
   },
   {
     name: "Watchtower",

@@ -26,7 +26,7 @@ Portwing runs next to the Docker socket on a remote host. Use it when you want D
 
 <h2 align="center" id="quick-start">Quick start</h2>
 
-**Recommended: the hardened deployment.** The initial Compose setup uses a mounted Docker secret for authentication. Portwing and Sockguard run with `read_only`, `cap_drop: ALL`, and `no-new-privileges`. The plaintext examples publish port 3000 only on host loopback. For remote access, either configure Portwing TLS before widening that bind, or keep the plaintext listener private behind a TLS-terminating reverse proxy. Use [edge mode](https://portwing.codeswhat.com/docs/connection-modes) when the host must dial out, and Drydock `v1.6.0-rc.11+` for the complete v0.9 watcher/update contract.
+**Recommended: the hardened deployment.** The initial Compose setup uses a mounted Docker secret for authentication. Portwing and Sockguard run with `read_only`, `cap_drop: ALL`, and `no-new-privileges`. The plaintext examples publish port 3000 only on host loopback. For remote access, either configure Portwing TLS before widening that bind, or keep the plaintext listener private behind a TLS-terminating reverse proxy. Use [edge mode](https://portwing.codeswhat.com/docs/connection-modes) when the host must dial out, and Drydock `v1.6.0-rc.11+` for full watcher/update support.
 
 **Step 1: generate a token and pull the example.** The credential is created inside a fresh owner-only directory with `umask 077`, so no other local user can read it at any point, and the command stops instead of overwriting an existing one:
 
@@ -137,7 +137,7 @@ The `sockguard.yaml` preset above (a copy of sockguard's `portwing.yaml`) denies
 <details>
 <summary>Edge mode variant (outbound WebSocket, stable portwing/1.0)</summary>
 
-> **Production supported.** Edge mode uses the stable `portwing/1.0` protocol and is covered by Drydock's cross-repo `quality-portwing-fleet-soak.yml` workflow: real Portwing processes under multi-agent reconnect, exec, backpressure, and continuous-log load. Portwing's separate `quality-soak-weekly.yml` covers the Standard/generic HTTP path and SSE churn under an RSS-growth budget. Use Drydock `v1.6.0-rc.11+` for full v0.9 watcher/update feature compatibility; older controllers may remain wire-compatible without that behavior.
+> **Production supported.** Edge mode uses the stable `portwing/1.0` protocol and is covered by Drydock's cross-repo `quality-portwing-fleet-soak.yml` workflow: real Portwing processes under multi-agent reconnect, exec, backpressure, and continuous-log load. Portwing's separate `quality-soak-weekly.yml` covers the Standard/generic HTTP path and SSE churn under an RSS-growth budget. Full watcher/update support requires Drydock `v1.6.0-rc.11+`; older controllers may remain wire-compatible without that behavior.
 
 For hosts behind NAT or a firewall, [`examples/docker-compose.edge.yml`](examples/docker-compose.edge.yml) has Portwing dial out to your Drydock controller's edge endpoint (`DRYDOCK_URL` + `/api/portwing/ws`); no port is published on the remote host.
 
@@ -380,7 +380,7 @@ flowchart LR
     DD -- "standard mode: HTTPS + SSE · X-Dd-Agent-Secret" --> LB
 ```
 
-> The Drydock controller connects **inbound** to each standard-mode Portwing agent over HTTP/HTTPS (it initiates; Portwing serves). In the recommended deployment, a separate sockguard socket filter restricts the Docker API operations that reach the daemon. Sockguard is optional; Portwing alone authenticates callers without restricting their Docker API authority. In production-supported **edge mode**, the agent instead dials Drydock over the stable `portwing/1.0` WebSocket tunnel, so no inbound control port needs publishing. Full v0.9 watcher/update integration requires Drydock `v1.6.0-rc.11+`. Keep the separate unauthenticated operations listener private. See [Connection modes](https://portwing.codeswhat.com/docs/connection-modes).
+> The Drydock controller connects **inbound** to each standard-mode Portwing agent over HTTP/HTTPS (it initiates; Portwing serves). In the recommended deployment, a separate sockguard socket filter restricts the Docker API operations that reach the daemon. Sockguard is optional; Portwing alone authenticates callers without restricting their Docker API authority. In production-supported **edge mode**, the agent instead dials Drydock over the stable `portwing/1.0` WebSocket tunnel, so no inbound control port needs publishing. Full watcher/update support requires Drydock `v1.6.0-rc.11+`. Keep the separate unauthenticated operations listener private. See [Connection modes](https://portwing.codeswhat.com/docs/connection-modes).
 
 <hr>
 
@@ -388,7 +388,7 @@ flowchart LR
 
 | Feature | Description |
 |---|---|
-| **Connection modes** | Standard mode lets Drydock connect inbound over HTTP/SSE. Production-supported edge mode lets the agent dial outbound over the stable `portwing/1.0` WebSocket tunnel for NAT/firewalled hosts; full v0.9 watcher/update support requires Drydock `v1.6.0-rc.11+`. |
+| **Connection modes** | Standard mode lets Drydock connect inbound over HTTP/SSE. Production-supported edge mode lets the agent dial outbound over the stable `portwing/1.0` WebSocket tunnel for NAT/firewalled hosts; full watcher/update support requires Drydock `v1.6.0-rc.11+`. |
 | **Transparent Docker API proxy** | All Docker Engine API paths forwarded to the local daemon: streaming endpoints, exec session hijacking, and long-lived connections included. Podman's Docker-compatible socket is auto-detected when none of the Docker socket paths exist (see [Podman](https://portwing.codeswhat.com/docs/configuration#podman)); its native `/libpod` API isn't served. |
 | **Ed25519 per-client authentication** | Standard mode supports Ed25519-signed HTTP requests with per-client keys, nonce and timestamp replay checks, and `authorized_keys` reload via SIGHUP. Shared-secret authentication is another Standard-mode option. Edge requires a signed Ed25519 hello over TLS by default; ALLOW_INSECURE_EDGE_URL=true permits plaintext controller URLs for trusted testing only. Later tunnel messages aren't individually signed. A key can carry `role=readonly` for MCP clients, scripts and monitors (Standard mode). |
 | **Access controls** | Standard mode can limit callers to a source allowlist with `ALLOWED_CIDRS` (a `403` before any body is read; the edge operations listener isn't covered). `DISABLE_EXEC` and `DISABLE_COMPOSE` turn off the exec, attach and compose routes; they don't stop container create plus start, so pair them with Sockguard. `SIGHUP` reloads `TLS_CERT`, `TLS_KEY` and `TLS_CLIENT_CA`, so certificate renewals need no restart. |
@@ -444,7 +444,7 @@ flowchart LR
 </tbody>
 </table>
 
-> Full v0.9 watcher/update behavior needs Drydock `v1.6.0-rc.11+`. The edge connection itself works with Drydock 1.6 or later, or 1.5.x with `DD_EXPERIMENTAL_PORTWING=true`; see [COMPATIBILITY.md](COMPATIBILITY.md). Portwing has no RBAC, GitOps or Swarm support by design; the fleet product features belong in Drydock.
+> Full watcher/update support requires Drydock `v1.6.0-rc.11+`. The edge connection itself works with Drydock 1.6 or later, or 1.5.x with `DD_EXPERIMENTAL_PORTWING=true`; see [COMPATIBILITY.md](COMPATIBILITY.md). Portwing has no RBAC, GitOps or Swarm support by design; the fleet product features belong in Drydock.
 
 <h4 align="center">Update tools</h4>
 
