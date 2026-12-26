@@ -39,8 +39,10 @@ func (s *payloadFuzzSender) SendTypedMessage(msgType string, data any) error {
 // Drydock iterates it.
 //
 // The handlers that reach the Docker client (buffered logs, streamed logs with
-// ids, container delete) are skipped; they have no parsing of their own beyond
-// the json.Unmarshal this target already covers for the other frame types.
+// ids) are skipped; they have no parsing of their own beyond the
+// json.Unmarshal this target already covers for the other frame types.
+// Container delete answers from its own goroutine, so its handler is called
+// directly, with no Docker client for it to reach for.
 func FuzzDrydockPayloads(f *testing.F) {
 	f.Add(protocol.TypeDDWatchRequest, []byte(`{"watcherType":"docker","watcherName":"local"}`), "/api/watchers/docker/local")
 	f.Add(protocol.TypeDDWatchRequest, []byte(`{"watcherType":null,"watcherName":7}`), "/api/watchers/%00/%2e%2e")
@@ -51,6 +53,7 @@ func FuzzDrydockPayloads(f *testing.F) {
 	f.Add(protocol.TypeDDCancel, []byte(`{"requestId":"r1","reason":"timeout"}`), "/api/watchers/docker")
 	f.Add(protocol.TypeDDCancel, []byte(`{"requestId":123}`), "/api/watchers/a/b/c")
 	f.Add("dd:unknown", []byte(`{}`), "/")
+	f.Add(protocol.TypeDDContainerDeleteRequest, []byte(`{"requestId":"r1","containerId":"../c1"}`), "/")
 	f.Add("", []byte(``), "")
 	f.Add("ping", []byte(`not json`), "/api/containers/x")
 	// Docker events, in the shape the daemon sends them.
@@ -65,6 +68,18 @@ func FuzzDrydockPayloads(f *testing.F) {
 		ctx := context.Background()
 
 		if msgType == protocol.TypeDDContainerDeleteRequest {
+			var req protocol.DDContainerDeleteRequestMessage
+			if json.Unmarshal(data, &req) == nil {
+				replies := &payloadFuzzSender{}
+				a.handleContainerDeleteRequest(ctx, replies, req)
+				if len(replies.sent) != 1 || replies.sent[0].msgType != protocol.TypeDDContainerDeleteResponse {
+					t.Fatalf("a delete request got %d replies, want one %s", len(replies.sent), protocol.TypeDDContainerDeleteResponse)
+				}
+				resp, ok := replies.sent[0].data.(protocol.DDContainerDeleteResponseMessage)
+				if !ok || resp.RequestID != req.RequestID || resp.ContainerID != req.ContainerID || resp.Success != (resp.Error == "") {
+					t.Fatalf("delete response = %+v for request %+v", replies.sent[0].data, req)
+				}
+			}
 			msgType = "dd:unknown"
 		}
 		if msgType == protocol.TypeDDContainerLogRequest {

@@ -359,6 +359,12 @@ func validateContainerRef(ref string) error {
 	return nil
 }
 
+// ValidateContainerRef is validateContainerRef for callers that check an id
+// without making a Docker call.
+func ValidateContainerRef(ref string) error {
+	return validateContainerRef(ref)
+}
+
 // maxDockerErrorBodyBytes bounds how much of a non-2xx Docker response body
 // is read into an error message, so a misbehaving daemon or proxy can't
 // inflate error text (and anything downstream, like a wire message) without
@@ -428,10 +434,9 @@ func extractDockerErrorMessage(body []byte) string {
 	return trimmed
 }
 
-// StatusCodeForError maps a Docker API error (e.g. from RemoveContainer or
-// GetContainerLogs) to the HTTP status a caller should respond with, so a
-// container that doesn't exist reports 404 instead of a generic 500, and a
-// conflicting operation (e.g. removing a running container without force)
+// StatusCodeForError maps a Docker API error (e.g. from GetContainerLogs) to
+// the HTTP status a caller should respond with, so a container that doesn't
+// exist reports 404 instead of a generic 500, and a conflicting operation
 // reports 409. A malformed container id or name (ErrInvalidContainerRef)
 // reports 400. Anything else, including a nil error, collapses to 500.
 //
@@ -502,32 +507,6 @@ func (c *Client) InspectContainer(ctx context.Context, id string) (*ContainerIns
 		return nil, fmt.Errorf("decoding container inspect: %w", err)
 	}
 	return &info, nil
-}
-
-// RemoveContainer deletes a container. If force is true, the container is
-// killed before removal.
-func (c *Client) RemoveContainer(ctx context.Context, id string, force bool) error {
-	if err := validateContainerRef(id); err != nil {
-		return fmt.Errorf("remove container: %w", err)
-	}
-	path := "/containers/" + id
-	if force {
-		path += "?force=1"
-	}
-
-	resp, err := c.Do(ctx, http.MethodDelete, path, nil)
-	if err != nil {
-		return fmt.Errorf("remove container: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxDockerErrorBodyBytes))
-		err = dockerError("remove container", resp.StatusCode, body)
-		slog.Warn("docker error", "method", "RemoveContainer", "path", applog.Sanitize(path), "status", resp.StatusCode, "error", applog.Sanitize(err.Error()))
-		return err
-	}
-	return nil
 }
 
 // GetContainerLogs returns a stream of container logs. The caller is

@@ -6,97 +6,58 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 
 	"github.com/codeswhat/portwing/internal/adapter/drydock"
-	"github.com/codeswhat/portwing/internal/docker"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
 
-type completedDeleteSender chan struct{}
+// heldDeleteSender parks every reply, so each delete handler keeps its slot
+// until release is closed.
+type heldDeleteSender struct {
+	started chan struct{}
+	release chan struct{}
+	done    chan struct{}
+}
 
-func (s completedDeleteSender) SendTypedMessage(string, any) error {
-	s <- struct{}{}
+func (s heldDeleteSender) SendTypedMessage(string, any) error {
+	s.started <- struct{}{}
+	<-s.release
+	s.done <- struct{}{}
 	return nil
 }
 
 func TestReadPumpControlsContinueWhenAdapterPoolFull(t *testing.T) {
 	t.Parallel()
-	dir, err := os.MkdirTemp("", "lk")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	socket := filepath.Join(dir, "docker.sock")
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	started := make(chan struct{}, 33)
-	release := make(chan struct{})
-	var requests atomic.Int32
-	var handlers sync.WaitGroup
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/version" {
-			_, _ = w.Write([]byte(`{"ApiVersion":"1.44"}`))
-			return
-		}
-		if r.Method != http.MethodDelete {
-			t.Errorf("unexpected fake Docker request: %s %s", r.Method, r.URL.Path)
-		}
-		handlers.Add(1)
-		defer handlers.Done()
-		requests.Add(1)
-		started <- struct{}{}
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	_ = srv.Listener.Close()
-	srv.Listener = listener
-	srv.Start()
-	t.Cleanup(srv.Close)
-	dc, err := docker.NewClient(socket, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := drydock.NewAdapter(dc, "test-agent", drydock.AgentInfo{})
+	// No Docker client: delete handlers don't call one.
+	a := drydock.NewAdapter(nil, "test-agent", drydock.AgentInfo{})
 	ctx, cancel := context.WithCancel(context.Background())
-	completed := make(completedDeleteSender, 32)
+	held := heldDeleteSender{started: make(chan struct{}, 32), release: make(chan struct{}), done: make(chan struct{}, 32)}
 	admitted := 0
 	defer func() {
 		cancel()
-		close(release)
+		close(held.release)
 		for i := 0; i < admitted; i++ {
 			select {
-			case <-completed:
+			case <-held.done:
 			case <-time.After(2 * time.Second):
 				t.Error("adapter worker did not finish")
 				return
 			}
 		}
-		handlers.Wait()
 	}()
 	for i := 0; i < 32; i++ {
-		if !a.HandleMessage(ctx, completed, protocol.TypeDDContainerDeleteRequest, json.RawMessage(`{"requestId":"occupied","containerId":"container"}`)) {
+		if !a.HandleMessage(ctx, held, protocol.TypeDDContainerDeleteRequest, json.RawMessage(`{"requestId":"occupied","containerId":"container"}`)) {
 			t.Fatal("delete not recognized")
 		}
 		admitted++
 		select {
-		case <-started:
+		case <-held.started:
 		case <-time.After(2 * time.Second):
-			t.Fatal("fake delete did not start")
+			t.Fatal("delete handler did not start")
 		}
 	}
 	c, ctrl := newTestClient(t)
@@ -133,9 +94,6 @@ func TestReadPumpControlsContinueWhenAdapterPoolFull(t *testing.T) {
 	case <-session.done:
 	default:
 		t.Fatal("exec-end was not processed")
-	}
-	if requests.Load() != 32 {
-		t.Fatalf("Docker requests=%d, want 32", requests.Load())
 	}
 	_ = ctrl.Close()
 	select {
