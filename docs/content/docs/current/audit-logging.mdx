@@ -153,10 +153,10 @@ spent reading the stream. An active stream has no completion record yet.
 In Edge mode, a typed `dd:container_delete_request` or `dd:container_log_request`
 adapter frame also writes one `api_request` record once its payload decodes, with the frame type as
 `method`, the container ID as `path` and `status` 0. `allowed` means the delete
-succeeded or Docker opened the log stream (a buffered or streamed log request
-writes its record when Docker answers, not after the read). `error` means Docker
-failed it, and `denied` means the agent refused it: busy, over its stream
-limit, or, for a streamed log request, a missing request ID or container ID or a request ID that is already active. `duration_ms` covers the Docker call.
+request had a valid ID (nothing is removed) or Docker opened the log stream (a buffered or streamed log request
+writes its record when Docker answers, not after the read). `error` means the
+delete request had a malformed ID or Docker failed the log request, and `denied` means the agent refused it: busy, over its stream
+limit, or, for a streamed log request, a missing request ID or container ID or a request ID that is already active. `duration_ms` covers the Docker call; a delete makes none.
 
 Not every frame leaves a record. A valid envelope whose data fails typed decoding, such as `{"containerId":5}`, is logged as a warning and produces no audit record. A disconnect before a spawned handler starts can also prevent one. The `key_id` on these records is the key that signed the session when the frame arrived, even if the handler finishes after a key rotation reconnect.
 

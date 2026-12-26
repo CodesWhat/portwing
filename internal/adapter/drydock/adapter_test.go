@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
@@ -244,21 +245,18 @@ func TestHandleMessage_RespectsContextCancellationWhileWaitingForSemaphore(t *te
 }
 
 // ---------------------------------------------------------------------------
-// handleContainerDeleteRequest
+// container delete
 // ---------------------------------------------------------------------------
 
-// deleteTestDockerCalls records the DELETE requests observed by the fake
-// docker daemon used in the container-delete tests below.
-type deleteTestDockerCalls struct {
-	count     atomic.Int32
-	lastPath  atomic.Value // string
-	lastQuery atomic.Value // string
+// recordingDaemon is a fake Docker daemon that remembers every request it gets
+// once the client has been built. It accepts everything, so only what was
+// recorded tells a delete that reached Docker from one that didn't.
+type recordingDaemon struct {
+	mu       sync.Mutex
+	requests []string
 }
 
-// newDeleteTestDockerClient stands up a fake Docker daemon (over a Unix
-// socket, mirroring newRouteTestDockerClient in routes_test.go) whose
-// DELETE /containers/{id} response status is controlled by respondStatus.
-func newDeleteTestDockerClient(t *testing.T, respondStatus int) (*docker.Client, *deleteTestDockerCalls, func()) {
+func newRecordingDaemon(t *testing.T) (*docker.Client, *recordingDaemon) {
 	t.Helper()
 
 	socketPath := shortSocketPath(t)
@@ -267,170 +265,132 @@ func newDeleteTestDockerClient(t *testing.T, respondStatus int) (*docker.Client,
 		t.Fatalf("listen on unix socket: %v", err)
 	}
 
-	calls := &deleteTestDockerCalls{}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(docker.VersionResponse{
-			Version:    "26.0.0",
-			APIVersion: "1.44",
-		})
-	})
-	mux.HandleFunc("/v1.44/containers/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodDelete {
-			http.NotFound(w, r)
+	d := &recordingDaemon{}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		d.requests = append(d.requests, r.Method+" "+r.URL.RequestURI())
+		d.mu.Unlock()
+		if r.URL.Path == "/version" {
+			_ = json.NewEncoder(w).Encode(docker.VersionResponse{Version: "26.0.0", APIVersion: "1.44"})
 			return
 		}
-		calls.count.Add(1)
-		calls.lastPath.Store(strings.TrimPrefix(r.URL.Path, "/v1.44/containers/"))
-		calls.lastQuery.Store(r.URL.RawQuery)
-
-		if respondStatus == http.StatusNoContent {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		http.Error(w, "container not found", respondStatus)
-	})
-
-	server := &http.Server{Handler: mux}
+		w.WriteHeader(http.StatusNoContent)
+	})}
 	serverDone := make(chan struct{})
 	go func() {
 		defer close(serverDone)
 		_ = server.Serve(listener)
 	}()
+	t.Cleanup(func() {
+		_ = server.Close()
+		<-serverDone
+	})
 
 	client, err := docker.NewClient(socketPath, 2)
 	if err != nil {
 		t.Fatalf("new docker client: %v", err)
 	}
+	d.mu.Lock()
+	d.requests = nil // the version negotiation
+	d.mu.Unlock()
 
-	shutdown := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		_ = server.Shutdown(ctx)
-		_ = listener.Close()
-		<-serverDone
-	}
-
-	return client, calls, shutdown
+	return client, d
 }
 
-// TestHandleContainerDeleteRequest_Success verifies that a successful Docker
-// removal produces a DDContainerDeleteResponseMessage with Success=true and
-// no Error, and that RemoveContainer was called with the requested ID.
-func TestHandleContainerDeleteRequest_Success(t *testing.T) {
-	t.Parallel()
-
-	client, calls, shutdown := newDeleteTestDockerClient(t, http.StatusNoContent)
-	defer shutdown()
-
-	a := &Adapter{
-		dockerClient: client,
-		messageSem:   make(chan struct{}, defaultMessageHandlerConcurrency),
-	}
-	sender := &captureSender{}
-
-	msg := protocol.DDContainerDeleteRequestMessage{RequestID: "req-delete-success", ContainerID: "container-1"}
-	a.handleContainerDeleteRequest(context.Background(), sender, msg)
-
-	if calls.count.Load() != 1 {
-		t.Fatalf("expected RemoveContainer to be called once, got %d", calls.count.Load())
-	}
-	if got := calls.lastPath.Load(); got != "container-1" {
-		t.Fatalf("expected RemoveContainer called with id %q, got %q", "container-1", got)
-	}
-
-	if sender.msgType != protocol.TypeDDContainerDeleteResponse {
-		t.Fatalf("expected message type %q, got %q", protocol.TypeDDContainerDeleteResponse, sender.msgType)
-	}
-	resp, ok := sender.data.(protocol.DDContainerDeleteResponseMessage)
-	if !ok {
-		t.Fatalf("expected response payload type protocol.DDContainerDeleteResponseMessage, got %T", sender.data)
-	}
-	if resp.ContainerID != "container-1" {
-		t.Fatalf("expected ContainerID %q, got %q", "container-1", resp.ContainerID)
-	}
-	if resp.RequestID != "req-delete-success" {
-		t.Fatalf("expected RequestID %q, got %q", "req-delete-success", resp.RequestID)
-	}
-	if !resp.Success {
-		t.Fatalf("expected Success=true, got false (error=%q)", resp.Error)
-	}
-	if resp.Error != "" {
-		t.Fatalf("expected empty Error on success, got %q", resp.Error)
+func (d *recordingDaemon) wantNoRequests(t *testing.T) {
+	t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.requests) != 0 {
+		t.Errorf("Docker requests = %q, want none", d.requests)
 	}
 }
 
-// TestHandleContainerDeleteRequest_Error verifies that a Docker removal
-// failure produces a DDContainerDeleteResponseMessage with Success=false and
-// a populated Error.
-func TestHandleContainerDeleteRequest_Error(t *testing.T) {
+func TestDeleteRouteNeverCallsDocker(t *testing.T) {
 	t.Parallel()
 
-	client, calls, shutdown := newDeleteTestDockerClient(t, http.StatusNotFound)
-	defer shutdown()
+	for _, tc := range []struct {
+		name string
+		ref  string // as it appears in the request path
+		want int
+	}{
+		{"full id", strings.Repeat("a1", 32), http.StatusNoContent},
+		{"name", "web_1.prod-a", http.StatusNoContent},
+		{"encoded traversal", "..%2Fevil", http.StatusBadRequest},
+		{"leading dash", "-web", http.StatusBadRequest},
+		{"space", "web%20db", http.StatusBadRequest},
+		{"smuggled query", "web%3Fforce=1", http.StatusBadRequest},
+		{"too long", strings.Repeat("a", 129), http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client, daemon := newRecordingDaemon(t)
+			mux := http.NewServeMux()
+			pass := func(h http.HandlerFunc) http.Handler { return h }
+			NewAdapter(client, "test-agent", AgentInfo{}).RegisterRoutes(mux, pass, adapter.StreamAdmitter(nil))
 
-	a := &Adapter{
-		dockerClient: client,
-		messageSem:   make(chan struct{}, defaultMessageHandlerConcurrency),
-	}
-	sender := &captureSender{}
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/containers/"+tc.ref, nil))
 
-	msg := protocol.DDContainerDeleteRequestMessage{RequestID: "req-delete-error", ContainerID: "missing-container"}
-	a.handleContainerDeleteRequest(context.Background(), sender, msg)
-
-	if calls.count.Load() != 1 {
-		t.Fatalf("expected RemoveContainer to be called once, got %d", calls.count.Load())
-	}
-
-	if sender.msgType != protocol.TypeDDContainerDeleteResponse {
-		t.Fatalf("expected message type %q, got %q", protocol.TypeDDContainerDeleteResponse, sender.msgType)
-	}
-	resp, ok := sender.data.(protocol.DDContainerDeleteResponseMessage)
-	if !ok {
-		t.Fatalf("expected response payload type protocol.DDContainerDeleteResponseMessage, got %T", sender.data)
-	}
-	if resp.ContainerID != "missing-container" {
-		t.Fatalf("expected ContainerID %q, got %q", "missing-container", resp.ContainerID)
-	}
-	if resp.RequestID != "req-delete-error" {
-		t.Fatalf("expected RequestID %q, got %q", "req-delete-error", resp.RequestID)
-	}
-	if resp.Success {
-		t.Fatal("expected Success=false on docker error")
-	}
-	if resp.Error == "" {
-		t.Fatal("expected a populated Error on failure")
+			if rec.Code != tc.want {
+				t.Errorf("status = %d, want %d (body: %s)", rec.Code, tc.want, rec.Body.String())
+			}
+			daemon.wantNoRequests(t)
+		})
 	}
 }
 
-func TestHandleContainerDeleteRequest_EmptyRequestID(t *testing.T) {
+func TestDeleteRequestNeverCallsDocker(t *testing.T) {
 	t.Parallel()
 
-	client, _, shutdown := newDeleteTestDockerClient(t, http.StatusNoContent)
-	defer shutdown()
+	for _, tc := range []struct {
+		name        string
+		requestID   string
+		containerID string
+		success     bool
+	}{
+		{"id", "req-1", strings.Repeat("a1", 32), true},
+		{"name", "req-2", "web_1.prod-a", true},
+		{"empty request id", "", "container-1", true},
+		{"traversal", "req-3", "../evil", false},
+		{"empty container id", "req-4", "", false},
+		{"space", "", "web db", false},
+		{"too long", "req-5", strings.Repeat("a", 129), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client, daemon := newRecordingDaemon(t)
+			a := NewAdapter(client, "test-agent", AgentInfo{})
+			audited := &auditRecorder{}
+			a.SetAuditHook(audited.hook)
+			sender := newSyncCaptureSender()
 
-	a := &Adapter{
-		dockerClient: client,
-		messageSem:   make(chan struct{}, defaultMessageHandlerConcurrency),
-	}
-	sender := &captureSender{}
+			a.handleContainerDeleteRequest(context.Background(), sender, protocol.DDContainerDeleteRequestMessage{RequestID: tc.requestID, ContainerID: tc.containerID})
 
-	msg := protocol.DDContainerDeleteRequestMessage{ContainerID: "container-1"}
-	a.handleContainerDeleteRequest(context.Background(), sender, msg)
-
-	if sender.msgType != protocol.TypeDDContainerDeleteResponse {
-		t.Fatalf("expected message type %q, got %q", protocol.TypeDDContainerDeleteResponse, sender.msgType)
-	}
-	resp, ok := sender.data.(protocol.DDContainerDeleteResponseMessage)
-	if !ok {
-		t.Fatalf("expected response payload type protocol.DDContainerDeleteResponseMessage, got %T", sender.data)
-	}
-	if resp.RequestID != "" {
-		t.Fatalf("expected empty RequestID, got %q", resp.RequestID)
-	}
-	if !resp.Success {
-		t.Fatalf("expected Success=true, got false (error=%q)", resp.Error)
+			if sender.MsgType() != protocol.TypeDDContainerDeleteResponse {
+				t.Fatalf("message type = %q, want %q", sender.MsgType(), protocol.TypeDDContainerDeleteResponse)
+			}
+			resp, ok := sender.Data().(protocol.DDContainerDeleteResponseMessage)
+			if !ok {
+				t.Fatalf("payload type = %T", sender.Data())
+			}
+			if resp.RequestID != tc.requestID || resp.ContainerID != tc.containerID {
+				t.Errorf("echo = %q/%q, want %q/%q", resp.RequestID, resp.ContainerID, tc.requestID, tc.containerID)
+			}
+			outcome := auditAllowed
+			if !tc.success {
+				outcome = auditError
+				if !strings.Contains(resp.Error, "invalid container id/name") {
+					t.Errorf("Error = %q, want an invalid container ref error", resp.Error)
+				}
+			} else if resp.Error != "" {
+				t.Errorf("Error = %q, want empty", resp.Error)
+			}
+			if resp.Success != tc.success {
+				t.Errorf("Success = %v, want %v", resp.Success, tc.success)
+			}
+			audited.wantOne(t, auditCall{protocol.TypeDDContainerDeleteRequest, tc.containerID, outcome})
+			daemon.wantNoRequests(t)
+		})
 	}
 }

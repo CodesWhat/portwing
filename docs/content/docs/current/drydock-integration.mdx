@@ -54,7 +54,7 @@ All authenticated `/api/*` endpoints accept an `Authorization: Bearer`, `X-Dd-Ag
 | `AgentClient._doHandshake()` | `GET /api/triggers` | GET | Returns `[]ComponentDescriptor` (empty) |
 | `AgentClient.getWatcher()` | `GET /api/watchers/{type}/{name}` | GET | Single watcher descriptor |
 | `AgentClient.getContainerLogs()` | `GET /api/containers/{id}/logs` | GET | Plain text or `{"logs":"..."}` |
-| `AgentClient.deleteContainer()` | `DELETE /api/containers/{id}` | DELETE | 204 on success |
+| `AgentClient.deleteContainer()` | `DELETE /api/containers/{id}` | DELETE | 204; the container isn't removed |
 | `AgentClient.watch()` | `POST /api/watchers/{type}/{name}` | POST | 501: legacy route; controller runs the watcher through the Docker proxy |
 | `AgentClient.watchContainer()` | `POST /api/watchers/{type}/{name}/container/{id}` | POST | 501: same controller-owned path |
 | `AgentClient.runRemoteTrigger()` | `POST /api/triggers/{type}/{name}` | POST | 501: Portwing advertises no remote trigger |
@@ -540,8 +540,10 @@ Sockguard only includes the detailed reason in its `reason` field when the prese
 | `dd:container_log_error` | Agent → Controller | Streaming request failed |
 | `dd:container_log_cancel` | Controller → Agent | Cancel a streaming request when its viewer closes |
 | `dd:container_log_response` | Agent → Controller | Legacy bounded, one-shot container log data |
-| `dd:container_delete_request` | Controller → Agent | Request container removal |
-| `dd:container_delete_response` | Agent → Controller | Removal result (`success`/`error`, correlated by `requestId`) |
+| `dd:container_delete_request` | Controller → Agent | Drydock's Delete; nothing is removed |
+| `dd:container_delete_response` | Agent → Controller | Delete result (`success`/`error`, correlated by `requestId`) |
+
+Delete in Drydock means "stop tracking this container until it's rediscovered". Portwing's inventory mirrors Docker and has no tracking to turn off, so neither this frame nor `DELETE /api/containers/{id}` removes anything, and the container stays in `GET /api/containers`. To remove a container, use `DELETE /containers/{id}` through the Docker API proxy.
 
 For continuous logs, Drydock sends `stream:true` with a mandatory `requestId`.
 Portwing emits separate `stdout`/`stderr` chunks and then an end or error frame.

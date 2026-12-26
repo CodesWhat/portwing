@@ -16,7 +16,7 @@ func TestOnConnectLogsInitialSyncFailureOnly(t *testing.T) {
 
 	t.Run("failure is logged", func(t *testing.T) {
 		sink := captureDebugLogs(t)
-		client, shutdown := newErrorDockerServer(t, http.StatusInternalServerError, http.StatusInternalServerError)
+		client, shutdown := newErrorDockerServer(t, http.StatusInternalServerError)
 		defer shutdown()
 
 		a := NewAdapter(client, "test-agent", AgentInfo{})

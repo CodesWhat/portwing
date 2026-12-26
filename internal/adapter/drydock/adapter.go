@@ -97,7 +97,7 @@ type Adapter struct {
 	// directSeq is the newest seq sent while no session existed; sessMu guards it.
 	directSeq uint64
 
-	// auditHook records typed edge frames that act on containers (delete and
+	// auditHook records typed edge frames that name a container (delete and
 	// log requests). Set by the edge client; the nil zero value is legal, which
 	// keeps standard mode (audited by the server middleware) and every test
 	// that builds an Adapter directly unchanged.
@@ -889,12 +889,14 @@ func (a *Adapter) sendContainerLogStreamError(sender adapter.MessageSender, msg 
 	})
 }
 
+// handleContainerDeleteRequest doesn't remove anything. Drydock's Delete means
+// "stop tracking until rediscovered", and this agent's inventory mirrors
+// Docker, so there's no tracking to turn off.
 func (a *Adapter) handleContainerDeleteRequest(ctx context.Context, sender adapter.MessageSender, msg protocol.DDContainerDeleteRequestMessage) {
 	start := time.Now()
-	err := a.dockerClient.RemoveContainer(ctx, msg.ContainerID, true)
-	if err != nil {
+	if err := docker.ValidateContainerRef(msg.ContainerID); err != nil {
 		a.audit(ctx, protocol.TypeDDContainerDeleteRequest, msg.ContainerID, auditError, start)
-		slog.Warn("failed to delete container", "container", applog.Sanitize(msg.ContainerID), "error", applog.Sanitize(err.Error()))
+		slog.Warn("rejected container delete request", "container", applog.Sanitize(msg.ContainerID), "error", applog.Sanitize(err.Error()))
 		a.sendTypedMessage(sender, protocol.TypeDDContainerDeleteResponse, protocol.DDContainerDeleteResponseMessage{
 			RequestID:   msg.RequestID,
 			ContainerID: msg.ContainerID,

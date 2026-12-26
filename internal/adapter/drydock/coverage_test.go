@@ -473,7 +473,7 @@ func TestHandleContainerLogRequest_RequestIDOnDockerError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			client, shutdown := newErrorDockerServer(t, http.StatusInternalServerError, http.StatusNoContent)
+			client, shutdown := newErrorDockerServer(t, http.StatusInternalServerError)
 			defer shutdown()
 
 			a := NewAdapter(client, "test-agent", AgentInfo{})
@@ -770,211 +770,6 @@ func TestRegisterRoutes_RegistrationCoversKeyPaths(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// routes.go — handleContainerDelete
-// ---------------------------------------------------------------------------
-
-// newDeleteServer spins up a minimal Docker-like HTTP server over a unix
-// socket that responds 204 to DELETE /v1.44/containers/{id} and stubs
-// /version for client negotiation.
-func newDeleteServer(t *testing.T) (client *docker.Client, shutdown func()) {
-	t.Helper()
-
-	dir, err := os.MkdirTemp("", "lk")
-	if err != nil {
-		t.Fatalf("mkdtemp: %v", err)
-	}
-	socketPath := filepath.Join(dir, "d.sock")
-
-	ln, err := net.Listen("unix", socketPath)
-	if err != nil {
-		_ = os.RemoveAll(dir)
-		t.Fatalf("listen: %v", err)
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(docker.VersionResponse{
-			Version:    "26.0.0",
-			APIVersion: "1.44",
-		})
-	})
-	mux.HandleFunc("/v1.44/containers/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		// Stub inspect so NewAdapter/BuildInventory doesn't blow up if called.
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{})
-	})
-
-	srv := &http.Server{Handler: mux}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = srv.Serve(ln)
-	}()
-
-	c, err := docker.NewClient(socketPath, 2)
-	if err != nil {
-		_ = srv.Close()
-		_ = os.RemoveAll(dir)
-		t.Fatalf("new docker client: %v", err)
-	}
-
-	return c, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
-		_ = ln.Close()
-		<-done
-		_ = os.RemoveAll(dir)
-	}
-}
-
-func TestHandleContainerDelete_Success(t *testing.T) {
-	t.Parallel()
-
-	client, shutdown := newDeleteServer(t)
-	defer shutdown()
-
-	a := NewAdapter(client, "test-agent", AgentInfo{})
-	req := httptest.NewRequest(http.MethodDelete, "/api/containers/container-1", nil)
-	req.SetPathValue("id", "container-1")
-	rec := httptest.NewRecorder()
-	a.handleContainerDelete(rec, req)
-
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("expected 204, got %d (body: %s)", rec.Code, rec.Body.String())
-	}
-}
-
-func TestHandleContainerDelete_NotFound(t *testing.T) {
-	t.Parallel()
-
-	// Use the existing fake docker server. It returns 404 from the default
-	// handler for paths it doesn't recognise.
-	dir, err := os.MkdirTemp("", "lk")
-	if err != nil {
-		t.Fatalf("mkdtemp: %v", err)
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-
-	socketPath := filepath.Join(dir, "d.sock")
-	ln, err := net.Listen("unix", socketPath)
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(docker.VersionResponse{
-			Version:    "26.0.0",
-			APIVersion: "1.44",
-		})
-	})
-	mux.HandleFunc("/v1.44/containers/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
-			http.Error(w, `{"message":"No such container: missing"}`, http.StatusNotFound)
-			return
-		}
-		http.NotFound(w, r)
-	})
-
-	srv := &http.Server{Handler: mux}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = srv.Serve(ln)
-	}()
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
-		_ = ln.Close()
-		<-done
-	}()
-
-	client, err := docker.NewClient(socketPath, 2)
-	if err != nil {
-		t.Fatalf("new docker client: %v", err)
-	}
-
-	a := NewAdapter(client, "test-agent", AgentInfo{})
-	req := httptest.NewRequest(http.MethodDelete, "/api/containers/missing", nil)
-	req.SetPathValue("id", "missing")
-	rec := httptest.NewRecorder()
-	a.handleContainerDelete(rec, req)
-
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404, got %d (body: %s)", rec.Code, rec.Body.String())
-	}
-}
-
-func TestHandleContainerDelete_Conflict(t *testing.T) {
-	t.Parallel()
-
-	dir, err := os.MkdirTemp("", "lk")
-	if err != nil {
-		t.Fatalf("mkdtemp: %v", err)
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-
-	socketPath := filepath.Join(dir, "d.sock")
-	ln, err := net.Listen("unix", socketPath)
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(docker.VersionResponse{
-			Version:    "26.0.0",
-			APIVersion: "1.44",
-		})
-	})
-	mux.HandleFunc("/v1.44/containers/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
-			http.Error(w, `{"message":"conflict: container running"}`, http.StatusConflict)
-			return
-		}
-		http.NotFound(w, r)
-	})
-
-	srv := &http.Server{Handler: mux}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = srv.Serve(ln)
-	}()
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
-		_ = ln.Close()
-		<-done
-	}()
-
-	client, err := docker.NewClient(socketPath, 2)
-	if err != nil {
-		t.Fatalf("new docker client: %v", err)
-	}
-
-	a := NewAdapter(client, "test-agent", AgentInfo{})
-	req := httptest.NewRequest(http.MethodDelete, "/api/containers/busy-container", nil)
-	req.SetPathValue("id", "busy-container")
-	rec := httptest.NewRecorder()
-	a.handleContainerDelete(rec, req)
-
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("expected 409, got %d (body: %s)", rec.Code, rec.Body.String())
-	}
-}
-
-// ---------------------------------------------------------------------------
 // routes.go — handleWatchers
 // ---------------------------------------------------------------------------
 
@@ -1226,11 +1021,11 @@ func TestSSEServeHTTP_DeliversInitialAckAndSnapshot(t *testing.T) {
 // ---------------------------------------------------------------------------
 // newErrorDockerServer — helper for tests that need Docker to return errors.
 // Returns a client wired to a fake server whose /v1.44/containers/<id>/logs
-// endpoint returns the given HTTP status, and whose DELETE returns the given
-// delStatus. /version and /v1.44/containers/json are stubbed minimally.
+// endpoint returns the given HTTP status. /version and /v1.44/containers/json
+// are stubbed minimally.
 // ---------------------------------------------------------------------------
 
-func newErrorDockerServer(t *testing.T, logsStatus, delStatus int) (*docker.Client, func()) {
+func newErrorDockerServer(t *testing.T, logsStatus int) (*docker.Client, func()) {
 	t.Helper()
 
 	dir, err := os.MkdirTemp("", "lk")
@@ -1258,13 +1053,8 @@ func newErrorDockerServer(t *testing.T, logsStatus, delStatus int) (*docker.Clie
 		_ = json.NewEncoder(w).Encode([]docker.ContainerJSON{})
 	})
 	mux.HandleFunc("/v1.44/containers/", func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodDelete:
-			http.Error(w, `{"message":"internal error"}`, delStatus)
-		default:
-			// Logs endpoint (GET).
-			http.Error(w, `{"message":"internal error"}`, logsStatus)
-		}
+		// Logs endpoint (GET).
+		http.Error(w, `{"message":"internal error"}`, logsStatus)
 	})
 
 	srv := &http.Server{Handler: mux}
@@ -1300,7 +1090,7 @@ func TestOnConnect_StillSendsComponentSyncWhenContainerSyncFails(t *testing.T) {
 
 	// Use an error server — lists endpoint returns empty list so NewAdapter works,
 	// but we cancel context before BuildInventory to simulate failure.
-	client, shutdown := newErrorDockerServer(t, http.StatusInternalServerError, http.StatusInternalServerError)
+	client, shutdown := newErrorDockerServer(t, http.StatusInternalServerError)
 	defer shutdown()
 
 	a := NewAdapter(client, "test-agent", AgentInfo{})
@@ -1370,7 +1160,7 @@ func TestHandleContainerLogs_DockerErrorStatusMapping(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			client, shutdown := newErrorDockerServer(t, tc.dockerStatus, http.StatusNoContent)
+			client, shutdown := newErrorDockerServer(t, tc.dockerStatus)
 			defer shutdown()
 
 			a := NewAdapter(client, "test-agent", AgentInfo{})
@@ -1387,34 +1177,13 @@ func TestHandleContainerLogs_DockerErrorStatusMapping(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// routes.go — handleContainerDelete: generic 500 path
-// ---------------------------------------------------------------------------
-
-func TestHandleContainerDelete_InternalError(t *testing.T) {
-	t.Parallel()
-
-	client, shutdown := newErrorDockerServer(t, http.StatusOK, http.StatusInternalServerError)
-	defer shutdown()
-
-	a := NewAdapter(client, "test-agent", AgentInfo{})
-	req := httptest.NewRequest(http.MethodDelete, "/api/containers/container-1", nil)
-	req.SetPathValue("id", "container-1")
-	rec := httptest.NewRecorder()
-	a.handleContainerDelete(rec, req)
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("expected 500, got %d (body: %s)", rec.Code, rec.Body.String())
-	}
-}
-
-// ---------------------------------------------------------------------------
 // adapter.go — handleContainerLogRequest: docker error response
 // ---------------------------------------------------------------------------
 
 func TestHandleContainerLogRequest_DockerErrorSendsResponse(t *testing.T) {
 	t.Parallel()
 
-	client, shutdown := newErrorDockerServer(t, http.StatusInternalServerError, http.StatusNoContent)
+	client, shutdown := newErrorDockerServer(t, http.StatusInternalServerError)
 	defer shutdown()
 
 	a := NewAdapter(client, "test-agent", AgentInfo{})
