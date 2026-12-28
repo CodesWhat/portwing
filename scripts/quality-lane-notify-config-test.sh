@@ -164,6 +164,31 @@ fi
 grep -Fxq '          WORKFLOW_NAME: ${{ github.event.workflow.name }}' <<<"${job_block}" ||
 	fail "notify step must take WORKFLOW_NAME from github.event.workflow.name"
 
+# --- one title per kind of run ----------------------------------------------
+#
+# Both workflows must build the same two titles from the source run's event, so
+# a manual result never touches the scheduled issue and vice versa.
+
+# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+expected_titles='if [ "${RUN_EVENT}" = "workflow_dispatch" ]; then TITLE="[quality] ${WORKFLOW_NAME} (manual) is failing" else TITLE="[quality] ${WORKFLOW_NAME} is failing" fi '
+
+# Comment-free, trimmed, one-line form of a block.
+code_line() {
+	sed -e 's/^[[:space:]]*//' -e '/^#/d' <<<"$1" | tr '\n' ' '
+}
+
+# True when the block has the expected title statement and no other TITLE=.
+builds_titles() {
+	case "$(code_line "$1")" in
+	*"${expected_titles}"*) ;;
+	*) return 1 ;;
+	esac
+	[ "$(grep -c '^[[:space:]]*TITLE=' <<<"$1")" -eq 2 ]
+}
+
+builds_titles "${job_block}" ||
+	fail "notify step must build the scheduled and manual titles from RUN_EVENT"
+
 # --- failure and success branches -------------------------------------------
 
 # shellcheck disable=SC2016 # Asserting the literal text of the workflow.
@@ -214,19 +239,6 @@ grep -Fq "gh issue comment" <<<"${failure_branch}" ||
 grep -Fq "gh issue close" <<<"${success_branch}" ||
 	fail "success branch must close the tracking issue"
 
-# The manual-run guard must open the success arm, ahead of any close: a
-# dispatch can cover a subset of what the scheduled run does.
-success_code="$(
-	sed -e 's/^[[:space:]]*//' -e '/^#/d' <<<"${success_branch}" |
-		tr '\n' ' '
-)"
-# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
-guard_head='if [ "${RUN_EVENT}" != "schedule" ] && [ "${RUN_EVENT}" != "workflow_run" ]; then echo '
-case "${success_code}" in
-"${guard_head}"*' exit 0 fi existing='*) ;;
-*) fail "success branch must not close the tracking issue for a manual run" ;;
-esac
-
 # The `gh issue create` invocation itself, not the file at large: the label
 # and title have to be on the call that actually creates the issue.
 create_call="$(
@@ -248,9 +260,6 @@ if ! grep -Fq -- '--title "${TITLE}"' <<<"${create_call}"; then
 fi
 
 # shellcheck disable=SC2016 # Asserting the literal text of the workflow.
-grep -Fq 'TITLE="[quality] ${WORKFLOW_NAME} is failing"' "${workflow}" ||
-	fail "tracking issue title must follow the [quality] <workflow> is failing convention"
-# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
 grep -Fq 'select(.title == $t)' "${workflow}" ||
 	fail "the open-issue search must filter by the same title it creates with"
 
@@ -264,7 +273,7 @@ grep -Fq "gh issue list" "${workflow}" ||
 # first attempt, which the notifier skips. These assertions lock the step it
 # uses to close that gap: it must fire for the three refusal verdicts and for
 # infra (attempt 2's event is unproven to reach the notifier), the job must be able
-# to write the issue, and the title must stay byte-identical to the
+# to write the issue, and the titles must stay byte-identical to the
 # notifier's so the two never open competing issues.
 
 rerun_workflow="${2:-.github/workflows/quality-fuzz-monthly-rerun.yml}"
@@ -316,9 +325,11 @@ grep -Fq "steps.triage.outputs.kind == 'infra'" <<<"${rerun_step}" ||
 grep -Fq 'OUTCOME="looked like runner infrastructure, a re-run of the failed jobs was requested"' <<<"${rerun_step}" ||
 	fail "rerun tracking-issue step must say an infra failure had a re-run requested"
 
+builds_titles "${rerun_step}" ||
+	fail "rerun tracking-issue step must build the same titles as the notifier"
 # shellcheck disable=SC2016 # Asserting the literal text of the workflow.
-grep -Fq 'TITLE="[quality] ${WORKFLOW_NAME} is failing"' <<<"${rerun_step}" ||
-	fail "rerun tracking-issue step title must match the notifier's title literal"
+grep -Fxq '          RUN_EVENT: ${{ github.event.workflow_run.event }}' <<<"${rerun_step}" ||
+	fail "rerun tracking-issue step must read the source run's event"
 # shellcheck disable=SC2016 # Asserting the literal text of the workflow.
 grep -Fxq '          WORKFLOW_NAME: ${{ github.event.workflow.name }}' <<<"${rerun_step}" ||
 	fail "rerun tracking-issue step must take WORKFLOW_NAME from github.event.workflow.name"

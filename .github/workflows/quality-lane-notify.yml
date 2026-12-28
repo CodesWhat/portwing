@@ -17,15 +17,24 @@ run-name: >-
 # lane, with a state machine of exactly two transitions:
 #
 #   * conclusion == 'failure' -> open, or comment on, one tracking issue for
-#     that workflow. Idempotent: it searches open `quality-lane`-labelled
-#     issues for an exact title match before creating, so a lane that stays
-#     red every night gets one issue with a growing comment thread, not one
-#     issue per run.
-#   * conclusion == 'success' on a `schedule` or `workflow_run` run -> close
-#     that issue, if one is open, with a comment pointing at the green run. A
-#     green `workflow_dispatch` run never closes it: a manual run can cover a
-#     subset (fewer packages, shorter soak or fuzz time, a dev branch), and it
-#     shares the scheduled run's title.
+#     that workflow and kind of run. Idempotent: it searches open
+#     `quality-lane`-labelled issues for an exact title match before creating,
+#     so a lane that stays red every night gets one issue with a growing
+#     comment thread, not one issue per run.
+#   * conclusion == 'success' -> close that issue, if one is open, with a
+#     comment pointing at the green run.
+#
+# There is one title per kind of run, so neither kind can close the other's:
+#
+#   * `schedule` and `workflow_run`: `[quality] <workflow> is failing`
+#   * `workflow_dispatch`: `[quality] <workflow> (manual) is failing`
+#
+# Accepted: a narrower manual run (fewer packages, shorter soak or fuzz time,
+# another branch) can still close a broader manual run's issue.
+#
+# An issue for the rerun lane itself ("Quality: Deep Fuzz Infra Rerun")
+# usually has to be closed by hand, because that lane is skipped when the
+# monthly run is green.
 #
 # One refinement to the first transition: a `cancelled` run whose event is
 # `schedule` or `workflow_run` counts as a failure. Nobody is at the keyboard
@@ -134,16 +143,17 @@ jobs:
     #     Doing it here would need the same triage logic this workflow
     #     deliberately does not duplicate.
     #   * Attempt 2's completed event, if it arrives, is handled normally,
-    #     since the exclusion only matches run_attempt == 1. A green attempt 2
-    #     of a scheduled run closes the issue; a red one comments on it.
+    #     since the exclusion only matches run_attempt == 1. It keeps the run's
+    #     original event, so green closes and red comments on the same issue.
     #
     # The event filter is the second exclusion, and it arrived with
     # quality-integration-engines.yml — the first registered lane that also
-    # runs on `pull_request`. The tracking issue is keyed on the workflow NAME
-    # alone, so without this filter a PR run and the weekly run share one
-    # issue: a red PR run would open or comment on one that claims the weekly
-    # lane is broken when it isn't. That isn't recoverable by reading the
-    # issue, since both runs report the same title.
+    # runs on `pull_request`. Every non-dispatch event gets the scheduled
+    # title, so without this filter a PR run and the weekly run would share one
+    # issue: a green PR run would close an issue the weekly lane is still
+    # legitimately failing on, and a red PR run would open one that claims the
+    # weekly lane is broken when it isn't. Neither is recoverable by reading
+    # the issue, since both runs report the same title.
     #
     # Origin gate, an allow-list. This job holds issues: write, so the
     # triggering run has to be one of ours. All three clauses are required:
@@ -211,7 +221,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          TITLE="[quality] ${WORKFLOW_NAME} is failing"
+          # Manual runs get their own issue; the rerun step must build the same titles.
+          if [ "${RUN_EVENT}" = "workflow_dispatch" ]; then
+            TITLE="[quality] ${WORKFLOW_NAME} (manual) is failing"
+          else
+            TITLE="[quality] ${WORKFLOW_NAME} is failing"
+          fi
 
           # A cancelled scheduled or rerun-lane run is a lane that never
           # finished, so it takes the failure arm. A cancelled manual dispatch
@@ -267,11 +282,6 @@ jobs:
             fi
             ;;
           success)
-            # A manual run can cover a subset of what the scheduled one does.
-            if [ "${RUN_EVENT}" != "schedule" ] && [ "${RUN_EVENT}" != "workflow_run" ]; then
-              echo "A manual run doesn't close the ${WORKFLOW_NAME} tracking issue."
-              exit 0
-            fi
             existing="$(find_open_issue)"
             if [ -n "${existing}" ]; then
               gh issue close "${existing}" \
@@ -279,7 +289,7 @@ jobs:
                 --comment "Resolved: ${RUN_URL} succeeded."
               echo "Closed tracking issue #${existing}."
             else
-              echo "No open tracking issue for ${WORKFLOW_NAME}; nothing to close."
+              echo "No open tracking issue titled '${TITLE}'; nothing to close."
             fi
             ;;
           *)

@@ -341,10 +341,11 @@ jobs:
         # requests one with GITHUB_TOKEN, and it's unproven that its completion
         # starts the notifier, so a second failure could otherwise be silent.
         # This step only runs for infra once the request succeeded: a failed
-        # request fails the triage step. The title matches
-        # quality-lane-notify.yml's exactly, so the two never open competing
-        # issues, and a green scheduled monthly run that reaches the notifier
-        # closes this one.
+        # request fails the triage step. The titles match
+        # quality-lane-notify.yml's exactly (manual monthly runs get their own,
+        # and attempt 2 keeps the original event), so the two never open
+        # competing issues, and a green run of the same kind that reaches the
+        # notifier closes this one.
         if: >-
           steps.triage.outputs.kind == 'crash' ||
           steps.triage.outputs.kind == 'error' ||
@@ -355,6 +356,7 @@ jobs:
           REPO: ${{ github.repository }}
           # workflow.name, not workflow_run.name: the latter is the run-name title when set.
           WORKFLOW_NAME: ${{ github.event.workflow.name }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
           KIND: ${{ steps.triage.outputs.kind }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           TRIAGE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -365,7 +367,11 @@ jobs:
             --color "d93f0b" \
             --description "Automated: a scheduled quality lane is failing" \
             --force
-          TITLE="[quality] ${WORKFLOW_NAME} is failing"
+          if [ "${RUN_EVENT}" = "workflow_dispatch" ]; then
+            TITLE="[quality] ${WORKFLOW_NAME} (manual) is failing"
+          else
+            TITLE="[quality] ${WORKFLOW_NAME} is failing"
+          fi
           OUTCOME="no re-run"
           if [ "${KIND}" = "infra" ]; then
             OUTCOME="looked like runner infrastructure, a re-run of the failed jobs was requested"
