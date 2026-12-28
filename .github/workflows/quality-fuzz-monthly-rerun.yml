@@ -166,7 +166,7 @@ jobs:
       # omitted entirely rather than set to read, because nothing here reads
       # the repository.
       actions: write
-      # Writes the tracking issue for refusals quality-lane-notify.yml structurally cannot see.
+      # Writes the tracking issue for first-attempt failures, which quality-lane-notify.yml skips.
       issues: write
 
     steps:
@@ -331,28 +331,32 @@ jobs:
           # already red for, and would make a genuine breakage in this
           # workflow's own logic indistinguishable from a crash it correctly
           # declined to re-run. The verdict lives in the summary above, and for
-          # a refusal (kind=crash, kind=error, or kind=none) it also lands in
-          # the quality-lane tracking issue via the step below, since none of
-          # those verdicts produce an attempt 2 for quality-lane-notify.yml to
-          # react to.
+          # crash, error, none and infra it also lands in the quality-lane
+          # tracking issue via the step below, since quality-lane-notify.yml
+          # skips the failed first attempt.
 
       - name: Open or update the quality-lane tracking issue
-        # kind=crash, kind=error and kind=none are refusals: no attempt 2 is
-        # created, so quality-lane-notify.yml never sees a later `completed`
-        # event for the monthly fuzz run, and its attempt-1 exclusion already
-        # skipped the first one. Without this, the case that matters most (a
-        # fuzzer actually found something) is the one case PW-2.2 does not
-        # notify for. The title matches quality-lane-notify.yml's exactly, so
-        # the two never open competing issues and the next green monthly run
-        # closes this one through that workflow's success branch.
+        # quality-lane-notify.yml skips the failed first attempt. kind=crash,
+        # kind=error and kind=none are refusals with no attempt 2. kind=infra
+        # requests one with GITHUB_TOKEN, and it's unproven that its completion
+        # starts the notifier, so a second failure could otherwise be silent.
+        # This step only runs for infra once the request succeeded: a failed
+        # request fails the triage step. The titles match
+        # quality-lane-notify.yml's exactly (manual monthly runs get their own,
+        # and attempt 2 keeps the original event), so the two never open
+        # competing issues, and a green run of the same kind that reaches the
+        # notifier closes this one.
         if: >-
           steps.triage.outputs.kind == 'crash' ||
           steps.triage.outputs.kind == 'error' ||
-          steps.triage.outputs.kind == 'none'
+          steps.triage.outputs.kind == 'none' ||
+          steps.triage.outputs.kind == 'infra'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          # workflow.name, not workflow_run.name: the latter is the run-name title when set.
+          WORKFLOW_NAME: ${{ github.event.workflow.name }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
           KIND: ${{ steps.triage.outputs.kind }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           TRIAGE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -363,10 +367,18 @@ jobs:
             --color "d93f0b" \
             --description "Automated: a scheduled quality lane is failing" \
             --force
-          TITLE="[quality] ${WORKFLOW_NAME} is failing"
+          if [ "${RUN_EVENT}" = "workflow_dispatch" ]; then
+            TITLE="[quality] ${WORKFLOW_NAME} (manual) is failing"
+          else
+            TITLE="[quality] ${WORKFLOW_NAME} is failing"
+          fi
+          OUTCOME="no re-run"
+          if [ "${KIND}" = "infra" ]; then
+            OUTCOME="looked like runner infrastructure, a re-run of the failed jobs was requested"
+          fi
           # shellcheck disable=SC2016 # The backticks are literal Markdown for the issue body, not command substitution.
-          BODY="$(printf 'Run: %s\nVerdict: `kind=%s` (no re-run)\nTriage: %s\n' \
-            "${RUN_URL}" "${KIND}" "${TRIAGE_URL}")"
+          BODY="$(printf 'Run: %s\nVerdict: `kind=%s` (%s)\nTriage: %s\n' \
+            "${RUN_URL}" "${KIND}" "${OUTCOME}" "${TRIAGE_URL}")"
           existing="$(
             gh issue list \
               --repo "${REPO}" \

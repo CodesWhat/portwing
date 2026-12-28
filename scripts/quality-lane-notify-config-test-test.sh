@@ -63,10 +63,18 @@ done
 # A cancelled scheduled run must take the failure arm.
 reset_fixture
 # shellcheck disable=SC2016 # sed program text, not a shell expansion.
-sed -i.bak 's/^          if \[ "\${CONCLUSION}" = "cancelled" \] && \[ "\${RUN_EVENT}" = "schedule" \]; then$/          if false; then/' "${fixture}"
+sed -i.bak 's/^          if \[ "\${CONCLUSION}" = "cancelled" \] && .*; then$/          if false; then/' "${fixture}"
 assert_rejected \
-	"a cancelled scheduled run must be treated as a failure" \
+	"a cancelled scheduled or workflow_run run must be treated as a failure" \
 	"contract must reject a workflow that ignores cancelled scheduled runs"
+
+# Back to schedule only: a timed-out triage job would hide a failed monthly run.
+reset_fixture
+# shellcheck disable=SC2016 # sed program text, not a shell expansion.
+sed -i.bak 's/&& { \[ "\${RUN_EVENT}" = "schedule" \] || \[ "\${RUN_EVENT}" = "workflow_run" \]; }; then$/\&\& [ "${RUN_EVENT}" = "schedule" ]; then/' "${fixture}"
+assert_rejected \
+	"a cancelled scheduled or workflow_run run must be treated as a failure" \
+	"contract must reject ignoring a cancelled rerun-lane run"
 
 # The case statement must branch on the remapped conclusion, not the raw one.
 reset_fixture
@@ -161,7 +169,7 @@ assert_rejected \
 
 # Exclusion condition inverted: requires the excluded case instead of skipping it.
 reset_fixture
-sed -i.bak 's/      !(github.event.workflow_run.name/      (github.event.workflow_run.name/' "${fixture}"
+sed -i.bak 's/      !(github.event.workflow\.name/      (github.event.workflow.name/' "${fixture}"
 assert_rejected \
 	"notify job condition must be exactly:" \
 	"contract must reject a condition that runs only for the excluded case"
@@ -226,6 +234,83 @@ sed -i.bak \
 assert_rejected \
 	"rerun triage job condition must be exactly:" \
 	"contract must reject a rerun job with no workflow path pin"
+
+# Issue titles built from the run title instead of the workflow name.
+reset_fixture
+reset_rerun_fixture
+sed -i.bak 's/WORKFLOW_NAME: \(.*\)github\.event\.workflow\.name/WORKFLOW_NAME: \1github.event.workflow_run.name/' "${fixture}"
+assert_rejected \
+	"notify step must take WORKFLOW_NAME from github.event.workflow.name" \
+	"contract must reject a notify title built from workflow_run.name"
+
+# The monthly exclusion compared against the run title never matches.
+reset_fixture
+sed -i.bak 's/github\.event\.workflow\.name ==/github.event.workflow_run.name ==/' "${fixture}"
+assert_rejected \
+	"notify job condition must be exactly:" \
+	"contract must reject a monthly exclusion compared against workflow_run.name"
+
+# The rerun lane's title must agree with the notifier's.
+reset_fixture
+reset_rerun_fixture
+sed -i.bak 's/WORKFLOW_NAME: \(.*\)github\.event\.workflow\.name/WORKFLOW_NAME: \1github.event.workflow_run.name/' "${rerun_fixture}"
+assert_rejected \
+	"rerun tracking-issue step must take WORKFLOW_NAME from github.event.workflow.name" \
+	"contract must reject a rerun title built from workflow_run.name"
+
+# The rerun lane stops filing for infra: a failed attempt 2 could be silent.
+reset_fixture
+reset_rerun_fixture
+sed -i.bak "s/steps\.triage\.outputs\.kind == 'infra'/steps.triage.outputs.kind == 'unknown'/" "${rerun_fixture}"
+assert_rejected \
+	"rerun tracking-issue step must fire for kind=infra" \
+	"contract must reject a rerun lane that files nothing for infra"
+
+# An infra issue body that claims no re-run.
+reset_fixture
+reset_rerun_fixture
+sed -i.bak '/OUTCOME="looked like runner infrastructure/d' "${rerun_fixture}"
+assert_rejected \
+	"rerun tracking-issue step must say an infra failure had a re-run requested" \
+	"contract must reject an infra issue that doesn't mention the requested re-run"
+
+# Either title, or the event test choosing between them, reverted in either
+# workflow.
+# shellcheck disable=SC2016 # sed program text, not shell expansions.
+title_mutations=(
+	's/ (manual) is failing"$/ is failing"/'
+	's/TITLE="\[quality\] \${WORKFLOW_NAME} is failing"$/TITLE="[quality] ${WORKFLOW_NAME} run is failing"/'
+	's/= "workflow_dispatch" \]; then$/= "schedule" ]; then/'
+	's/if \[ "\${RUN_EVENT}" = "workflow_dispatch" \]; then$/if false; then/'
+)
+for mutation in "${title_mutations[@]}"; do
+	reset_fixture
+	reset_rerun_fixture
+	sed -i.bak "${mutation}" "${fixture}"
+	assert_rejected \
+		"notify step must build the scheduled and manual titles from RUN_EVENT" \
+		"contract must reject the notifier title mutation ${mutation}"
+
+	reset_fixture
+	sed -i.bak "${mutation}" "${rerun_fixture}"
+	assert_rejected \
+		"rerun tracking-issue step must build the same titles as the notifier" \
+		"contract must reject the rerun title mutation ${mutation}"
+done
+
+# The event must be the source run's, not the listener's own.
+reset_fixture
+reset_rerun_fixture
+sed -i.bak 's/RUN_EVENT: \(.*\)github\.event\.workflow_run\.event/RUN_EVENT: \1github.event_name/' "${fixture}"
+assert_rejected \
+	"notify step must read the triggering run's event" \
+	"contract must reject a notifier that titles from its own event"
+
+reset_fixture
+sed -i.bak 's/RUN_EVENT: \(.*\)github\.event\.workflow_run\.event/RUN_EVENT: \1github.event_name/' "${rerun_fixture}"
+assert_rejected \
+	"rerun tracking-issue step must read the source run's event" \
+	"contract must reject a rerun step that titles from its own event"
 
 # Success branch dropped entirely.
 reset_fixture
