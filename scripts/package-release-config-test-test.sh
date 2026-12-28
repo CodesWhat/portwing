@@ -1252,6 +1252,21 @@ expect_release_contract_failure \
 	"the package release contract must reject a publish step that fails a rerun after the release was already published"
 restore_release_workflows
 
+# The draft is compared with what verify-native-packages saw: dropping the
+# comparison, either end of the output wiring or one copy of the shared line
+# must fail.
+while IFS='|' read -r mutation expected description; do
+	sed "${mutation}" "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
+	mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
+	expect_release_contract_failure "FAIL: ${expected}" "the package release contract must reject ${description}"
+	restore_release_workflows
+done <<'CASES'
+s/if \[ "${fingerprint}" != "${ASSETS_FINGERPRINT}" \]; then/if false; then/|the publish step must refuse a draft with a replaced asset|a publish step that never compares the draft's assets
+/^      assets-fingerprint: /d|verify-native-packages must export the fingerprint|a verify job that drops the fingerprint output
+/^          ASSETS_FINGERPRINT: /d|the promote job must compare the draft with the asset fingerprint|a publish step that is not given the fingerprint
+/ASSETS_FINGERPRINT.*exit 1; }$/,$ s/sort_by(\.id)/sort_by(.name)/|the publish step must fingerprint the draft's assets with the same line|fingerprint lines that drift apart
+CASES
+
 # shellcheck disable=SC2016 # sed pattern for the literal workflow expression.
 sed "s#format('release-promote-{0}', github.ref)#'release-promote-stable'#" \
 	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
