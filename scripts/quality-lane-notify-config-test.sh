@@ -169,11 +169,11 @@ grep -Fxq '          WORKFLOW_NAME: ${{ github.event.workflow.name }}' <<<"${job
 # shellcheck disable=SC2016 # Asserting the literal text of the workflow.
 grep -Fq 'case "${EFFECTIVE_CONCLUSION}" in' "${workflow}" ||
 	fail "notify step must branch on the effective run conclusion"
-# A cancelled scheduled run has to take the failure arm, and only a scheduled
-# one: a cancelled manual dispatch is a human decision.
+# A cancelled scheduled or rerun-lane (workflow_run) run has to take the
+# failure arm, and only those: a cancelled manual dispatch is a human decision.
 # shellcheck disable=SC2016 # Asserting the literal text of the workflow.
-grep -Fq 'if [ "${CONCLUSION}" = "cancelled" ] && [ "${RUN_EVENT}" = "schedule" ]; then' "${workflow}" ||
-	fail "a cancelled scheduled run must be treated as a failure"
+grep -Fq 'if [ "${CONCLUSION}" = "cancelled" ] && { [ "${RUN_EVENT}" = "schedule" ] || [ "${RUN_EVENT}" = "workflow_run" ]; }; then' "${workflow}" ||
+	fail "a cancelled scheduled or workflow_run run must be treated as a failure"
 grep -Fq 'EFFECTIVE_CONCLUSION="failure"' "${workflow}" ||
 	fail "the cancelled-schedule remap must resolve to failure"
 # shellcheck disable=SC2016 # Asserting the literal text of the workflow.
@@ -214,6 +214,19 @@ grep -Fq "gh issue comment" <<<"${failure_branch}" ||
 grep -Fq "gh issue close" <<<"${success_branch}" ||
 	fail "success branch must close the tracking issue"
 
+# The manual-run guard must open the success arm, ahead of any close: a
+# dispatch can cover a subset of what the scheduled run does.
+success_code="$(
+	sed -e 's/^[[:space:]]*//' -e '/^#/d' <<<"${success_branch}" |
+		tr '\n' ' '
+)"
+# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+guard_head='if [ "${RUN_EVENT}" != "schedule" ] && [ "${RUN_EVENT}" != "workflow_run" ]; then echo '
+case "${success_code}" in
+"${guard_head}"*' exit 0 fi existing='*) ;;
+*) fail "success branch must not close the tracking issue for a manual run" ;;
+esac
+
 # The `gh issue create` invocation itself, not the file at large: the label
 # and title have to be on the call that actually creates the issue.
 create_call="$(
@@ -247,10 +260,10 @@ grep -Fq "gh issue list" "${workflow}" ||
 
 # --- rerun lane: quality-fuzz-monthly-rerun.yml must also file for refusals -
 #
-# quality-fuzz-monthly-rerun.yml owns the crash/error/none classification the
-# notifier structurally cannot see (no attempt 2 means no completed event for
-# it to react to). These assertions lock the step it uses to close that gap:
-# it must fire for exactly the three refusal verdicts, the job must be able
+# quality-fuzz-monthly-rerun.yml owns the classification of the monthly lane's
+# first attempt, which the notifier skips. These assertions lock the step it
+# uses to close that gap: it must fire for the three refusal verdicts and for
+# infra (attempt 2's event is unproven to reach the notifier), the job must be able
 # to write the issue, and the title must stay byte-identical to the
 # notifier's so the two never open competing issues.
 
@@ -298,6 +311,10 @@ grep -Fq "steps.triage.outputs.kind == 'error'" <<<"${rerun_step}" ||
 	fail "rerun tracking-issue step must fire for kind=error"
 grep -Fq "steps.triage.outputs.kind == 'none'" <<<"${rerun_step}" ||
 	fail "rerun tracking-issue step must fire for kind=none"
+grep -Fq "steps.triage.outputs.kind == 'infra'" <<<"${rerun_step}" ||
+	fail "rerun tracking-issue step must fire for kind=infra"
+grep -Fq 'OUTCOME="looked like runner infrastructure, a re-run of the failed jobs was requested"' <<<"${rerun_step}" ||
+	fail "rerun tracking-issue step must say an infra failure had a re-run requested"
 
 # shellcheck disable=SC2016 # Asserting the literal text of the workflow.
 grep -Fq 'TITLE="[quality] ${WORKFLOW_NAME} is failing"' <<<"${rerun_step}" ||

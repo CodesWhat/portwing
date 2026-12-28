@@ -63,10 +63,32 @@ done
 # A cancelled scheduled run must take the failure arm.
 reset_fixture
 # shellcheck disable=SC2016 # sed program text, not a shell expansion.
-sed -i.bak 's/^          if \[ "\${CONCLUSION}" = "cancelled" \] && \[ "\${RUN_EVENT}" = "schedule" \]; then$/          if false; then/' "${fixture}"
+sed -i.bak 's/^          if \[ "\${CONCLUSION}" = "cancelled" \] && .*; then$/          if false; then/' "${fixture}"
 assert_rejected \
-	"a cancelled scheduled run must be treated as a failure" \
+	"a cancelled scheduled or workflow_run run must be treated as a failure" \
 	"contract must reject a workflow that ignores cancelled scheduled runs"
+
+# Back to schedule only: a timed-out triage job would hide a failed monthly run.
+reset_fixture
+# shellcheck disable=SC2016 # sed program text, not a shell expansion.
+sed -i.bak 's/&& { \[ "\${RUN_EVENT}" = "schedule" \] || \[ "\${RUN_EVENT}" = "workflow_run" \]; }; then$/\&\& [ "${RUN_EVENT}" = "schedule" ]; then/' "${fixture}"
+assert_rejected \
+	"a cancelled scheduled or workflow_run run must be treated as a failure" \
+	"contract must reject ignoring a cancelled rerun-lane run"
+
+# A green manual run closes the issue again.
+reset_fixture
+sed -i.bak '/^              exit 0$/d' "${fixture}"
+assert_rejected \
+	"success branch must not close the tracking issue for a manual run" \
+	"contract must reject a manual-run guard that falls through to the close"
+
+# The guard lets dispatch through.
+reset_fixture
+sed -i.bak 's/!= "workflow_run" \]; then$/!= "workflow_run" ] \&\& false; then/' "${fixture}"
+assert_rejected \
+	"success branch must not close the tracking issue for a manual run" \
+	"contract must reject a weakened manual-run guard"
 
 # The case statement must branch on the remapped conclusion, not the raw one.
 reset_fixture
@@ -249,6 +271,22 @@ sed -i.bak 's/WORKFLOW_NAME: \(.*\)github\.event\.workflow\.name/WORKFLOW_NAME: 
 assert_rejected \
 	"rerun tracking-issue step must take WORKFLOW_NAME from github.event.workflow.name" \
 	"contract must reject a rerun title built from workflow_run.name"
+
+# The rerun lane stops filing for infra: a failed attempt 2 could be silent.
+reset_fixture
+reset_rerun_fixture
+sed -i.bak "s/steps\.triage\.outputs\.kind == 'infra'/steps.triage.outputs.kind == 'unknown'/" "${rerun_fixture}"
+assert_rejected \
+	"rerun tracking-issue step must fire for kind=infra" \
+	"contract must reject a rerun lane that files nothing for infra"
+
+# An infra issue body that claims no re-run.
+reset_fixture
+reset_rerun_fixture
+sed -i.bak '/OUTCOME="looked like runner infrastructure/d' "${rerun_fixture}"
+assert_rejected \
+	"rerun tracking-issue step must say an infra failure had a re-run requested" \
+	"contract must reject an infra issue that doesn't mention the requested re-run"
 
 # Success branch dropped entirely.
 reset_fixture

@@ -21,15 +21,20 @@ run-name: >-
 #     issues for an exact title match before creating, so a lane that stays
 #     red every night gets one issue with a growing comment thread, not one
 #     issue per run.
-#   * conclusion == 'success' -> close that issue, if one is open, with a
-#     comment pointing at the green run.
+#   * conclusion == 'success' on a `schedule` or `workflow_run` run -> close
+#     that issue, if one is open, with a comment pointing at the green run. A
+#     green `workflow_dispatch` run never closes it: a manual run can cover a
+#     subset (fewer packages, shorter soak or fuzz time, a dev branch), and it
+#     shares the scheduled run's title.
 #
 # One refinement to the first transition: a `cancelled` run whose event is
-# `schedule` counts as a failure. Nobody is at the keyboard to cancel a cron
-# run, so a cancelled scheduled run is a lane that never finished (the 11-01
-# mutation and monthly fuzz runs were cancelled and nothing said so). A
-# cancelled `workflow_dispatch` run is still a human decision and still does
-# nothing here.
+# `schedule` or `workflow_run` counts as a failure. Nobody is at the keyboard
+# to cancel a cron run, so a cancelled scheduled run is a lane that never
+# finished (the 11-01 mutation and monthly fuzz runs were cancelled and
+# nothing said so). `workflow_run` is only the rerun lane, where a triage job
+# that times out would otherwise hide a failed monthly run. A cancelled
+# `workflow_dispatch` run is still a human decision and still does nothing
+# here.
 #
 # Anything else (`skipped`, `timed_out`, `action_required`, `stale`, and a
 # cancelled run from any other event) does nothing, same reasoning
@@ -124,28 +129,21 @@ jobs:
     # (`conclusion == 'failure' && run_attempt == 1`) to decide whether to
     # re-run the matrix. Two consequences of skipping it here:
     #
-    #   * A first attempt that gets re-run and comes back green on attempt 2
-    #     never generates a tracking issue at all — attempt 2's own completed
-    #     event reaches this job normally and finds a success.
-    #   * A first attempt that gets re-run and fails again on attempt 2 (or
-    #     one the rerun lane classified as a real crash/error, so there is no
-    #     attempt 2) reaches this job on whatever its own final completed
-    #     event is, since the exclusion only matches run_attempt == 1.
-    #
-    # A crash or ordinary code failure that the rerun lane declines to retry
-    # on attempt 1 is the one case this does not raise an issue for by itself;
-    # the rerun lane's own step summary and `::error::` annotation are the
-    # record for that case. Extending coverage to it needs the same triage
-    # logic this workflow deliberately does not duplicate.
+    #   * The rerun lane files the tracking issue itself, both when it
+    #     re-runs (kind=infra) and when it declines to (crash, error, none).
+    #     Doing it here would need the same triage logic this workflow
+    #     deliberately does not duplicate.
+    #   * Attempt 2's completed event, if it arrives, is handled normally,
+    #     since the exclusion only matches run_attempt == 1. A green attempt 2
+    #     of a scheduled run closes the issue; a red one comments on it.
     #
     # The event filter is the second exclusion, and it arrived with
     # quality-integration-engines.yml — the first registered lane that also
     # runs on `pull_request`. The tracking issue is keyed on the workflow NAME
     # alone, so without this filter a PR run and the weekly run share one
-    # issue: a green PR run would close an issue the weekly lane is still
-    # legitimately failing on, and a red PR run would open one that claims the
-    # weekly lane is broken when it isn't. Neither is recoverable by reading
-    # the issue, since both runs report the same title.
+    # issue: a red PR run would open or comment on one that claims the weekly
+    # lane is broken when it isn't. That isn't recoverable by reading the
+    # issue, since both runs report the same title.
     #
     # Origin gate, an allow-list. This job holds issues: write, so the
     # triggering run has to be one of ours. All three clauses are required:
@@ -215,10 +213,11 @@ jobs:
 
           TITLE="[quality] ${WORKFLOW_NAME} is failing"
 
-          # A cancelled scheduled run is a lane that never finished, so it
-          # takes the failure arm. A cancelled manual dispatch stays a no-op.
+          # A cancelled scheduled or rerun-lane run is a lane that never
+          # finished, so it takes the failure arm. A cancelled manual dispatch
+          # stays a no-op.
           EFFECTIVE_CONCLUSION="${CONCLUSION}"
-          if [ "${CONCLUSION}" = "cancelled" ] && [ "${RUN_EVENT}" = "schedule" ]; then
+          if [ "${CONCLUSION}" = "cancelled" ] && { [ "${RUN_EVENT}" = "schedule" ] || [ "${RUN_EVENT}" = "workflow_run" ]; }; then
             EFFECTIVE_CONCLUSION="failure"
           fi
 
@@ -268,6 +267,11 @@ jobs:
             fi
             ;;
           success)
+            # A manual run can cover a subset of what the scheduled one does.
+            if [ "${RUN_EVENT}" != "schedule" ] && [ "${RUN_EVENT}" != "workflow_run" ]; then
+              echo "A manual run doesn't close the ${WORKFLOW_NAME} tracking issue."
+              exit 0
+            fi
             existing="$(find_open_issue)"
             if [ -n "${existing}" ]; then
               gh issue close "${existing}" \
