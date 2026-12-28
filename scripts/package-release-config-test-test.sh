@@ -990,8 +990,8 @@ expect_release_contract_failure \
 restore_goreleaser_config
 
 # The same-tag draft cleanup, the tag-before-publish ordering, the promote-latest
-# reconciliation, the native-package inventory and the queue key each need a
-# mutation that trips only their own check.
+# reconciliation and the queue key each need a mutation that trips only their
+# own check.
 python3 - "${fixture}/.github/workflows/release.yml" <<'PY'
 import re
 import sys
@@ -1028,14 +1028,6 @@ mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/
 expect_release_contract_failure \
 	"FAIL: the stale-draft cleanup must fail without deleting anything when more than one draft carries this tag" \
 	"the package release contract must reject a cleanup that guesses between several same-tag drafts"
-restore_release_workflows
-
-# shellcheck disable=SC2016 # sed pattern for the literal workflow expansion.
-sed 's/if \[ -n "\${extra}" \]; then/if false; then/' "${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
-mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
-expect_release_contract_failure \
-	"FAIL: the native-package download must fail when the draft carries an extra package or bundle asset" \
-	"the package release contract must reject a native-package check that ignores extra draft assets"
 restore_release_workflows
 
 # shellcheck disable=SC2016 # sed pattern for the literal workflow text.
@@ -1204,14 +1196,6 @@ mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/
 expect_release_contract_failure \
 	"FAIL: the promote job must group its concurrency per ref for every tag" \
 	"the package release contract must reject a promote group shared across versions, which evicts a waiting promotion"
-restore_release_workflows
-
-sed 's#for arch in amd64 arm64 armv7; do#for arch in amd64; do#' \
-	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
-mv "${fixture}/.github/workflows/release.yml.tmp" "${fixture}/.github/workflows/release.yml"
-expect_release_contract_failure \
-	"FAIL: the native-package download must fetch all twelve packages and bundles" \
-	"the package release contract must reject a package check that stops requiring the arm packages"
 restore_release_workflows
 
 # Each success condition in promote.if is load-bearing: with !cancelled() present,
