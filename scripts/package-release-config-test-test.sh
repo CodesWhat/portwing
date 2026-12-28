@@ -2,8 +2,81 @@
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 
+# The cases are split across this many shards, run side by side. Each shard is
+# this script with its own fixture: it applies every mutation in order, but runs
+# the contract only for its own share of the cases.
+jobs="${PACKAGE_RELEASE_TEST_JOBS:-4}"
+if ! [[ ${jobs} =~ ^[1-9][0-9]*$ ]]; then
+	echo "FAIL: PACKAGE_RELEASE_TEST_JOBS must be a positive integer, got: ${jobs}" >&2
+	exit 1
+fi
+
+if [ -z "${PACKAGE_RELEASE_TEST_SHARD:-}" ]; then
+	results="$(mktemp -d)"
+	shard_pids=()
+	# shellcheck disable=SC2317,SC2329 # Runs from the EXIT trap.
+	stop_shards() {
+		local pid
+		# Each shard leads its own process group, so this takes its children too.
+		for pid in ${shard_pids[@]+"${shard_pids[@]}"}; do
+			kill -TERM -- "-${pid}" 2>/dev/null || true
+			wait "${pid}" 2>/dev/null || true
+		done
+		rm -rf "${results}"
+	}
+	trap stop_shards EXIT
+	trap 'exit 129' HUP
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+
+	for ((shard = 0; shard < jobs; shard++)); do
+		set -m
+		PACKAGE_RELEASE_TEST_SHARD="${shard}" PACKAGE_RELEASE_TEST_RESULT="${results}/${shard}" \
+			"${BASH}" "$0" >"${results}/${shard}.log" 2>&1 &
+		shard_pids[shard]=$!
+		set +m
+	done
+
+	failed=0
+	total=''
+	ran=0
+	# Each log is printed only here, so output from shards never mixes.
+	for ((shard = 0; shard < jobs; shard++)); do
+		status=0
+		wait "${shard_pids[shard]}" || status=$?
+		if [ "${status}" -ne 0 ] || [ ! -f "${results}/${shard}.count" ]; then
+			failed=1
+			echo "FAIL: shard ${shard} of ${jobs} exited ${status}; last case it started:" >&2
+			cat "${results}/${shard}.current" >&2 2>/dev/null || echo "(none)" >&2
+			cat "${results}/${shard}.log" >&2
+			continue
+		fi
+		read -r shard_total shard_ran <"${results}/${shard}.count"
+		if [ -n "${total}" ] && [ "${shard_total}" -ne "${total}" ]; then
+			echo "FAIL: shard ${shard} saw ${shard_total} cases, another saw ${total}" >&2
+			failed=1
+		fi
+		total="${shard_total}"
+		ran=$((ran + shard_ran))
+	done
+	shard_pids=()
+	[ "${failed}" -eq 0 ] || exit 1
+	if [ "${ran}" -eq 0 ] || [ "${ran}" -ne "${total}" ]; then
+		echo "FAIL: ${ran} cases ran, ${total} were launched" >&2
+		exit 1
+	fi
+	echo "Package release contract self-tests passed (${ran} cases)."
+	exit 0
+fi
+
+shard="${PACKAGE_RELEASE_TEST_SHARD}"
+result="${PACKAGE_RELEASE_TEST_RESULT}"
+case_number=0
+cases_ran=0
+
 fixture="$(mktemp -d)"
 trap 'rm -rf "${fixture}"' EXIT
+trap 'exit 143' TERM
 
 heading_pattern='^## \[v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$'
 release_version="$(
@@ -59,21 +132,41 @@ git -C "${fixture}" init -q
 git -C "${fixture}" add .
 git -C "${fixture}" -c user.email=test@example.com -c user.name=test commit -q -m 'fixture commit'
 
-expect_release_contract_failure() {
-	local expected="$1"
-	local description="$2"
+# Counts every case, and runs the contract for the ones this shard owns. A
+# "failure" case must exit non-zero and print the expected line; a "success"
+# case must exit zero.
+run_case() {
+	local want="$1"
+	local expected="$2"
+	local headline="$3"
 	local output
-	local status
+	local status=0
 
-	set +e
-	output="$(cd "${fixture}" && bash scripts/package-release-config-test.sh 2>&1)"
-	status=$?
-	set -e
-	if [ "${status}" -eq 0 ] || ! grep -Fq "${expected}" <<<"${output}"; then
-		echo "FAIL: ${description}" >&2
+	case_number=$((case_number + 1))
+	[ $((case_number % jobs)) -eq "${shard}" ] || return 0
+	printf 'case %s: %s\n' "${case_number}" "${headline}" >"${result}.current"
+
+	output="$(cd "${fixture}" && bash scripts/package-release-config-test.sh 2>&1)" || status=$?
+	if [ "${want}" = "success" ]; then
+		[ "${status}" -eq 0 ] || status=failed
+	# A status of 128 or more means the contract was killed, not that it failed.
+	elif [ "${status}" -eq 0 ] || [ "${status}" -ge 128 ] || ! grep -Fq "${expected}" <<<"${output}"; then
+		status=failed
+	fi
+	if [ "${status}" = "failed" ]; then
+		echo "${headline}" >&2
 		echo "${output}" >&2
 		exit 1
 	fi
+	cases_ran=$((cases_ran + 1))
+}
+
+expect_release_contract_failure() {
+	run_case failure "$1" "FAIL: $2"
+}
+
+expect_release_contract_success() {
+	run_case success "" "FAIL: $1"
 }
 
 # A full checkout with no release tags can only be a broken clone, so the
@@ -86,17 +179,19 @@ expect_release_contract_failure \
 # A depth-1 clone carries no tags either, and the org's reusable GoReleaser
 # gate runs the script from one. That shape must pass with a visible SKIP
 # line, not fail every PR and not pass silently.
-shallow="$(mktemp -d)"
-git clone -q --depth 1 "file://${fixture}" "${shallow}/repo" 2>/dev/null
-set +e
-shallow_output="$(cd "${shallow}/repo" && bash scripts/package-release-config-test.sh 2>&1)"
-shallow_status=$?
-set -e
-rm -rf "${shallow}"
-if [ "${shallow_status}" -ne 0 ] || ! grep -Fq "SKIP: shallow checkout carries no release tags" <<<"${shallow_output}"; then
-	echo "FAIL: a shallow checkout must skip the tag-heading check with a SKIP line and pass" >&2
-	echo "${shallow_output}" >&2
-	exit 1
+if [ "${shard}" -eq 0 ]; then
+	shallow="$(mktemp -d)"
+	git clone -q --depth 1 "file://${fixture}" "${shallow}/repo" 2>/dev/null
+	set +e
+	shallow_output="$(cd "${shallow}/repo" && bash scripts/package-release-config-test.sh 2>&1)"
+	shallow_status=$?
+	set -e
+	rm -rf "${shallow}"
+	if [ "${shallow_status}" -ne 0 ] || ! grep -Fq "SKIP: shallow checkout carries no release tags" <<<"${shallow_output}"; then
+		echo "FAIL: a shallow checkout must skip the tag-heading check with a SKIP line and pass" >&2
+		echo "${shallow_output}" >&2
+		exit 1
+	fi
 fi
 
 git -C "${fixture}" tag "v${release_version}"
@@ -346,10 +441,8 @@ PY_CASE
 	done
 done
 
-if ! (cd "${fixture}" && bash scripts/package-release-config-test.sh >/dev/null); then
-	echo "FAIL: complete package release fixture must pass" >&2
-	exit 1
-fi
+expect_release_contract_success \
+	"complete package release fixture must pass"
 
 sed 's/GRYPE_VERSION: "0.122.1"/GRYPE_VERSION: "0.118.0"/' \
 	"${fixture}/.github/workflows/release.yml" >"${fixture}/.github/workflows/release.yml.tmp"
@@ -456,15 +549,9 @@ git -C "${fixture}" checkout -q -- lefthook.yml
 sed '/bash scripts\/package-release-config-test.sh/d' \
 	"${fixture}/scripts/ci/go-release-check.sh" >"${fixture}/scripts/ci/go-release-check.sh.tmp"
 mv "${fixture}/scripts/ci/go-release-check.sh.tmp" "${fixture}/scripts/ci/go-release-check.sh"
-set +e
-adapter_output="$(cd "${fixture}" && bash scripts/package-release-config-test.sh 2>&1)"
-adapter_status=$?
-set -e
-if [ "${adapter_status}" -eq 0 ] || ! grep -Fq \
-	"FAIL: CI release adapter must enforce the package release contract" <<<"${adapter_output}"; then
-	echo "FAIL: package release contract must reject a disconnected CI adapter" >&2
-	exit 1
-fi
+expect_release_contract_failure \
+	"FAIL: CI release adapter must enforce the package release contract" \
+	"package release contract must reject a disconnected CI adapter"
 cp scripts/ci/go-release-check.sh "${fixture}/scripts/ci/"
 cp scripts/ci/verify-compose-containerd.sh "${fixture}/scripts/ci/"
 
@@ -685,21 +772,9 @@ awk -v from="portwing_${release_version}_" -v to="portwing_${prefix_version}_" '
 ' "${fixture}/README.md" >"${fixture}/README.md.tmp"
 mv "${fixture}/README.md.tmp" "${fixture}/README.md"
 
-set +e
-validator_output="$(cd "${fixture}" && bash scripts/package-release-config-test.sh 2>&1)"
-validator_status=$?
-set -e
-expected_diagnostic="FAIL: README release commands and asset names must use ${release_version}:"
-
-if [ "${validator_status}" -eq 0 ]; then
-	echo "FAIL: prefix version ${prefix_version} must not match current version ${release_version}" >&2
-	exit 1
-fi
-if ! grep -Fq "${expected_diagnostic}" <<<"${validator_output}"; then
-	echo "FAIL: prefix-version fixture failed without the expected stale README diagnostic" >&2
-	echo "${validator_output}" >&2
-	exit 1
-fi
+expect_release_contract_failure \
+	"FAIL: README release commands and asset names must use ${release_version}:" \
+	"prefix version ${prefix_version} must not match current version ${release_version}, and the stale README diagnostic must name it"
 mv "${readme_prefix_backup}" "${fixture}/README.md"
 
 expect_stale_release_example_failure() {
@@ -794,17 +869,13 @@ compatibility_backup="${fixture}/COMPATIBILITY.md.evidence-backup"
 cp "${fixture}/COMPATIBILITY.md" "${compatibility_backup}"
 printf '\nThe exact v%s artifacts passed the hosted matrix on 2026-10-16:\n' "${previous_version}" >>"${fixture}/COMPATIBILITY.md"
 printf '| v%s | v1.6.1 | v2.2.10 | PASS / PASS / PASS | Matrix run |\n' "${previous_version}" >>"${fixture}/COMPATIBILITY.md"
-if ! (cd "${fixture}" && bash scripts/package-release-config-test.sh >/dev/null); then
-	echo "FAIL: published matrix evidence must retain the version actually tested" >&2
-	exit 1
-fi
+expect_release_contract_success \
+	"published matrix evidence must retain the version actually tested"
 # The previous version's RC evidence is exempt in COMPATIBILITY.md only.
 printf '\nThe exact v%s-rc.1 artifacts passed the hosted matrix on 2026-10-16:\n' "${previous_version}" >>"${fixture}/COMPATIBILITY.md"
 printf '| v%s-rc.1 | v1.6.1 | v2.2.10 | PASS / PASS / PASS | Matrix run |\n' "${previous_version}" >>"${fixture}/COMPATIBILITY.md"
-if ! (cd "${fixture}" && bash scripts/package-release-config-test.sh >/dev/null); then
-	echo "FAIL: previous-version RC matrix evidence must be accepted in COMPATIBILITY.md" >&2
-	exit 1
-fi
+expect_release_contract_success \
+	"previous-version RC matrix evidence must be accepted in COMPATIBILITY.md"
 releasing_rc_backup="${fixture}/RELEASING.md.rc-backup"
 cp "${fixture}/RELEASING.md" "${releasing_rc_backup}"
 printf '\nCandidate v%s-rc.1 notes.\n' "${previous_version}" >>"${fixture}/RELEASING.md"
@@ -829,10 +900,8 @@ cp "${fixture}/RELEASING.md" "${releasing_peer_backup}"
 	printf '| v1.0.0-rc.1 | v%s | v2.2.10 | PASS / PASS / PASS | Matrix run |\n' "${previous_version}"
 	printf 'Drydock v%s and Sockguard [v%s](https://github.com/CodesWhat/sockguard/actions/runs/1) passed.\n' "${previous_version}" "${previous_version}"
 } >>"${fixture}/RELEASING.md"
-if ! (cd "${fixture}" && bash scripts/package-release-config-test.sh >/dev/null); then
-	echo "FAIL: Drydock and Sockguard peer references to the previous version must be accepted" >&2
-	exit 1
-fi
+expect_release_contract_success \
+	"Drydock and Sockguard peer references to the previous version must be accepted"
 printf 'The current release line is \140v%s\140.\n' "${previous_version}" >>"${fixture}/RELEASING.md"
 expect_release_contract_failure \
 	"FAIL: stale references to v${previous_version} remain outside the changelog" \
@@ -848,10 +917,8 @@ watchtower_guide="${fixture}/docs/content/docs/current/competitive-landscape.mdx
 watchtower_backup="${watchtower_guide}.peer-backup"
 cp "${watchtower_guide}" "${watchtower_backup}"
 printf '\n[Watchtower v%s](https://github.com/containrrr/watchtower/releases/tag/v%s).\n' "${previous_version}" "${previous_version}" >>"${watchtower_guide}"
-if ! (cd "${fixture}" && bash scripts/package-release-config-test.sh >/dev/null); then
-	echo "FAIL: Watchtower comparison evidence must keep its own release version" >&2
-	exit 1
-fi
+expect_release_contract_success \
+	"Watchtower comparison evidence must keep its own release version"
 printf 'Watchtower v%s and Portwing v%s.\n' "${previous_version}" "${previous_version}" >>"${watchtower_guide}"
 expect_release_contract_failure \
 	"FAIL: stale references to v${previous_version} remain outside the changelog" \
@@ -871,10 +938,8 @@ mv "${releasing_stale_backup}" "${fixture}/RELEASING.md"
 readme_since_backup="${fixture}/README.md.since-phrase-backup"
 cp "${fixture}/README.md" "${readme_since_backup}"
 printf '\nNo changes since v%s.\n' "${previous_version}" >>"${fixture}/README.md"
-if ! (cd "${fixture}" && bash scripts/package-release-config-test.sh >/dev/null); then
-	echo "FAIL: a 'since v<previous>' phrase in README.md must not fail the stale-version check" >&2
-	exit 1
-fi
+expect_release_contract_success \
+	"a 'since v<previous>' phrase in README.md must not fail the stale-version check"
 mv "${readme_since_backup}" "${fixture}/README.md"
 
 # The same "since v<previous>" phrase outside README.md is not exempt; the
@@ -895,10 +960,8 @@ archive_stale_dir="${fixture}/docs/content/docs/v0.0"
 mkdir -p "${archive_stale_dir}"
 printf 'Installed with VERSION=%s in this release.\n' "${previous_version}" >"${archive_stale_dir}/index.mdx"
 git -C "${fixture}" add docs/content/docs/v0.0
-if ! (cd "${fixture}" && bash scripts/package-release-config-test.sh >/dev/null); then
-	echo "FAIL: a previous-version literal inside docs/content/docs/vX.Y/ must not fail the stale-version check" >&2
-	exit 1
-fi
+expect_release_contract_success \
+	"a previous-version literal inside docs/content/docs/vX.Y/ must not fail the stale-version check"
 current_stale_file="${fixture}/docs/content/docs/current/stale-probe.mdx"
 cp "${archive_stale_dir}/index.mdx" "${current_stale_file}"
 git -C "${fixture}" add docs/content/docs/current/stale-probe.mdx
@@ -1260,15 +1323,8 @@ changelog = root / "CHANGELOG.md"
 entry = f"## [Unreleased]\n\n## [v{candidate}] - 2026-10-15\n\n- Release candidate."
 changelog.write_text(changelog.read_text().replace("## [Unreleased]", entry, 1))
 PY
-set +e
-rc_output="$(cd "${fixture}" && bash scripts/package-release-config-test.sh 2>&1)"
-rc_status=$?
-set -e
-if [ "${rc_status}" -ne 0 ]; then
-	echo "FAIL: consistent RC metadata must pass the package release contract" >&2
-	echo "${rc_output}" >&2
-	exit 1
-fi
+expect_release_contract_success \
+	"consistent RC metadata must pass the package release contract"
 
 rc_example="${fixture}/examples/docker-compose.edge.yml"
 cp "${rc_example}" "${fixture}/rc-example"
@@ -1350,4 +1406,4 @@ for mutation in 's/max-attempts: "180"/max-attempts: "76"/' 's/timeout-minutes: 
 done
 restore_release_workflows
 
-echo "Package release contract self-tests passed."
+printf '%s %s\n' "${case_number}" "${cases_ran}" >"${result}.count"
