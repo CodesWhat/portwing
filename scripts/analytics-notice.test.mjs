@@ -13,8 +13,9 @@ const SHARED = [
   "PostHog analytics, with no cookies",
   "page views, when you leave a page, page speed",
   "clicks on some docs, GitHub and Discord links",
-  "page path, referring domain, browser user agent and any utm campaign labels",
-  "nothing's sent if you have Do Not Track or Global Privacy Control on",
+  "page path, referring domain and any utm campaign labels",
+  "To count daily visitors, PostHog hashes your IP address and browser's user agent with a salt that changes every day, and doesn't keep either one with the event.",
+  "Nothing's sent if you have Do Not Track or Global Privacy Control on",
 ];
 
 test("the marketing footer says what analytics records", () => {
