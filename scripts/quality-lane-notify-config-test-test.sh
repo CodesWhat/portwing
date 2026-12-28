@@ -161,7 +161,7 @@ assert_rejected \
 
 # Exclusion condition inverted: requires the excluded case instead of skipping it.
 reset_fixture
-sed -i.bak 's/      !(github.event.workflow_run.name/      (github.event.workflow_run.name/' "${fixture}"
+sed -i.bak 's/      !(github.event.workflow\.name/      (github.event.workflow.name/' "${fixture}"
 assert_rejected \
 	"notify job condition must be exactly:" \
 	"contract must reject a condition that runs only for the excluded case"
@@ -226,6 +226,29 @@ sed -i.bak \
 assert_rejected \
 	"rerun triage job condition must be exactly:" \
 	"contract must reject a rerun job with no workflow path pin"
+
+# Issue titles built from the run title instead of the workflow name.
+reset_fixture
+reset_rerun_fixture
+sed -i.bak 's/WORKFLOW_NAME: \(.*\)github\.event\.workflow\.name/WORKFLOW_NAME: \1github.event.workflow_run.name/' "${fixture}"
+assert_rejected \
+	"notify step must take WORKFLOW_NAME from github.event.workflow.name" \
+	"contract must reject a notify title built from workflow_run.name"
+
+# The monthly exclusion compared against the run title never matches.
+reset_fixture
+sed -i.bak 's/github\.event\.workflow\.name ==/github.event.workflow_run.name ==/' "${fixture}"
+assert_rejected \
+	"notify job condition must be exactly:" \
+	"contract must reject a monthly exclusion compared against workflow_run.name"
+
+# The rerun lane's title must agree with the notifier's.
+reset_fixture
+reset_rerun_fixture
+sed -i.bak 's/WORKFLOW_NAME: \(.*\)github\.event\.workflow\.name/WORKFLOW_NAME: \1github.event.workflow_run.name/' "${rerun_fixture}"
+assert_rejected \
+	"rerun tracking-issue step must take WORKFLOW_NAME from github.event.workflow.name" \
+	"contract must reject a rerun title built from workflow_run.name"
 
 # Success branch dropped entirely.
 reset_fixture

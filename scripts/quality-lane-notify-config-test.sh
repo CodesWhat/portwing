@@ -150,10 +150,19 @@ job_if_normalized="$(
 		sed -e 's/[[:space:]]\+/ /g' -e 's/[[:space:]]*$//'
 )"
 # shellcheck disable=SC2016 # Asserting the literal text of the workflow.
-expected_job_if="github.event.workflow_run.head_repository.full_name == github.repository && contains(fromJSON('[\"schedule\",\"workflow_dispatch\",\"workflow_run\"]'), github.event.workflow_run.event) && (github.event.workflow_run.head_branch == github.event.repository.default_branch || startsWith(github.event.workflow_run.head_branch, 'dev/v')) && !(github.event.workflow_run.name == 'Quality: Deep Fuzz (monthly)' && github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1)"
+expected_job_if="github.event.workflow_run.head_repository.full_name == github.repository && contains(fromJSON('[\"schedule\",\"workflow_dispatch\",\"workflow_run\"]'), github.event.workflow_run.event) && (github.event.workflow_run.head_branch == github.event.repository.default_branch || startsWith(github.event.workflow_run.head_branch, 'dev/v')) && !(github.event.workflow.name == 'Quality: Deep Fuzz (monthly)' && github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1)"
 if [ "${job_if_normalized}" != "${expected_job_if}" ]; then
 	fail "notify job condition must be exactly: ${expected_job_if}"
 fi
+
+# --- source workflow name ----------------------------------------------------
+#
+# workflow_run.name carries the evaluated run-name when the source workflow
+# sets one, so titles built from it differ between scheduled and manual runs.
+
+# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+grep -Fxq '          WORKFLOW_NAME: ${{ github.event.workflow.name }}' <<<"${job_block}" ||
+	fail "notify step must take WORKFLOW_NAME from github.event.workflow.name"
 
 # --- failure and success branches -------------------------------------------
 
@@ -293,6 +302,9 @@ grep -Fq "steps.triage.outputs.kind == 'none'" <<<"${rerun_step}" ||
 # shellcheck disable=SC2016 # Asserting the literal text of the workflow.
 grep -Fq 'TITLE="[quality] ${WORKFLOW_NAME} is failing"' <<<"${rerun_step}" ||
 	fail "rerun tracking-issue step title must match the notifier's title literal"
+# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+grep -Fxq '          WORKFLOW_NAME: ${{ github.event.workflow.name }}' <<<"${rerun_step}" ||
+	fail "rerun tracking-issue step must take WORKFLOW_NAME from github.event.workflow.name"
 
 if [ "${failures}" -ne 0 ]; then
 	echo "${failures} quality-lane-notify contract check(s) failed" >&2

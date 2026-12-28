@@ -352,7 +352,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          # workflow.name, not workflow_run.name: the latter is the run-name title when set.
+          WORKFLOW_NAME: ${{ github.event.workflow.name }}
           KIND: ${{ steps.triage.outputs.kind }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           TRIAGE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
