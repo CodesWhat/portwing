@@ -127,6 +127,12 @@ export function Footer() {
             />
             A CodesWhat project
           </TrackedLink>
+          <p>
+            These docs use PostHog analytics, with no cookies, to record page views, when you leave
+            a page, page speed and clicks on some docs, GitHub and Discord links. Each one carries
+            the page path, referring domain, browser user agent and any utm campaign labels, and
+            nothing's sent if you have Do Not Track or Global Privacy Control on.
+          </p>
         </div>
       </div>
     </footer>
