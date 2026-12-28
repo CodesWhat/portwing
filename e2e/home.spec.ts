@@ -2,6 +2,7 @@
 
 import { gunzipSync } from "node:zlib";
 import { expect, type Page } from "@playwright/test";
+import { STARTUP_ART } from "../website/src/components/startup-art";
 import { MOBILE, overflowsHorizontally, test } from "./fixtures";
 
 test.describe("home at 375px", () => {
@@ -117,6 +118,26 @@ test.describe("home on desktop", () => {
       expect(response.status(), href).toBe(200);
       if (anchor) expect(await response.text(), href).toContain(`id="${anchor}"`);
     }
+  });
+
+  test("the start scene paints the logo with the banner's colors", async ({ page }) => {
+    await page.goto("/");
+    const term = page.locator("#term");
+    await term.scrollIntoViewIfNeeded();
+    await term.getByRole("button", { name: "agent" }).click();
+    await expect(term).toHaveAttribute("data-state", "done", { timeout: 30_000 });
+
+    const rows = term.locator("#term-body .tl.logo");
+    await expect(rows).toHaveCount(STARTUP_ART.length);
+    // The first cell is a lower half block: clear on top, its color on the bottom.
+    const bottom = STARTUP_ART[0].colors.slice(1, 7);
+    const rgb = [0, 2, 4].map((at) => Number.parseInt(bottom.slice(at, at + 2), 16)).join(", ");
+    const cell = rows.first().locator(".art-cell").first();
+    await expect(cell).toHaveText("▄");
+    await expect(cell).toHaveCSS(
+      "background-image",
+      new RegExp(`rgba\\(0, 0, 0, 0\\) 50%, rgb\\(${rgb}\\) 50%`),
+    );
   });
 
   test("terminal replay plays and reaches its done state", async ({ page }) => {

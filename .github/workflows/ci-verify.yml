@@ -461,7 +461,7 @@ jobs:
       # The browsers ship in this image, so nothing downloads them from cdn.playwright.dev (whose
       # block-mode DNS answers disagree with harden-runner, upstream harden-runner#708). The tag
       # must match the exact @playwright/test version; the digest pins the linux/amd64 image.
-      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.65.2-noble@sha256:3f936b2fe433744e8e63bb238a2659b9eb1fdd201d7aa65e4c43f2a84726f97c
+      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.66.0-noble@sha256:53d5d5e3cd8179ce4918b00797931f5bc2c4ea4963349bef423e6d43628308e9
 
     steps:
       # The image runs through `docker run` on the host rather than a job-level `container:`,
@@ -676,7 +676,7 @@ jobs:
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de  # v7.3.0
         with:
           # Kept equal to the version release.yml runs.
-          version: "v2.20.5"
+          version: "v2.20.6"
           args: release --snapshot --clean --skip=docker,sbom,sign,publish
 
   # Runs scripts/install-package.sh on clean Ubuntu and Fedora containers
@@ -742,7 +742,7 @@ jobs:
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de  # v7.3.0
         with:
           # Kept equal to the version release.yml runs.
-          version: "v2.20.5"
+          version: "v2.20.6"
           args: release --snapshot --clean --skip=docker,sbom,sign,publish
 
       - name: Install on Ubuntu

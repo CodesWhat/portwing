@@ -265,6 +265,7 @@ footer{margin-top:84px;border-top:1px solid var(--dd-border-strong);background:v
 .icons a{display:grid;place-items:center;width:34px;height:34px;border:1px solid var(--dd-border-strong);border-radius:var(--r);background:var(--dd-bg-card)}
 .icons .ic{width:18px;height:18px}
 .fbot{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:center;border-top:1px solid var(--dd-border-strong);padding:18px 0 28px;font-size:12px;color:var(--tx-sec)}
+.fbot p{flex-basis:100%;margin:0;padding-right:max(0px,100% - 80ch)}
 
 @media (max-width:980px){
   .split{grid-template-columns:1fr;gap:0}.split>.sec-h{position:static;margin-bottom:28px}
@@ -471,6 +472,13 @@ html[data-product="drydock"] .modetog,html:not([data-product="drydock"]) details
 .term-body:focus-visible{outline:2px solid var(--term-prompt);outline-offset:-2px}
 .tl{white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.55em}
 .tl.art{white-space:pre;overflow-wrap:normal;font-family:Menlo,"DejaVu Sans Mono","Courier New",monospace;line-height:1.05}
+/* the startup logo: centered like the binary does it, two square pixels to a cell. Whole-pixel rows, or a seam shows between them */
+.tl.art.logo{width:max-content;margin-inline:auto;min-height:0;line-height:14px}
+.art-cell{display:inline-block;width:1ch;height:14px;overflow:hidden;vertical-align:top;color:transparent}
+/* small enough for the whole logo to fit a 375px phone */
+@media (max-width:480px){.tl.art.logo{font-size:10px;line-height:12px}.art-cell{height:12px}}
+/* forced colors drops to the one-color silhouette, at the text art's row height so it isn't striped */
+@media (forced-colors:active){.tl.art.logo{line-height:1.05}.art-cell{height:auto;background-image:none!important;color:CanvasText}}
 .tl.cmd{margin-top:8px}
 .tl.cmd:first-child{margin-top:0}
 .tl .ps{color:var(--term-prompt);font-weight:700;margin-right:8px;user-select:none}

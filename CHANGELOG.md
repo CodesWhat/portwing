@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Examples and integration CI now pin Sockguard 3.5.15, which has security fixes. The bundled presets match that release.
+- The website and docs footers now say what PostHog analytics records.
 
 ### Fixed
 
