@@ -38,7 +38,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-version="$(git -C "$root" describe --tags --always 2>/dev/null | sed 's/^v//')"
+version="$(git -C "$root" describe --tags --always 2>/dev/null | sed 's/^v//' || true)"
 (cd "$root" && go build \
 	-ldflags "-X github.com/codeswhat/portwing/internal/protocol.AgentVersion=${version:-dev}" \
 	-o "$work/portwing" ./cmd/portwing)
