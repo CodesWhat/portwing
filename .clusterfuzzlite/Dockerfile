@@ -20,7 +20,7 @@
 # Renovate groups this digest with the two local runtime action digests.
 # After a runtime action changes, refresh the workflow references to the
 # commit containing the new runtime digests before verifying a fuzz run.
-FROM gcr.io/oss-fuzz-base/base-builder-go:ubuntu-24-04@sha256:d3ae8375123de20f0aaf25f3799029f51d929ecc1c7eeb4f95f896985f9b0198
+FROM gcr.io/oss-fuzz-base/base-builder-go:ubuntu-24-04@sha256:8c2efe0626c46a094ff31a9f2764e535dd0e46c7c7e1243ec120ed1cd62b235a
 
 COPY . $SRC/portwing
 COPY ./.clusterfuzzlite/build.sh $SRC/
