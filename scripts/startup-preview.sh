@@ -10,6 +10,14 @@ set -euo pipefail
 # The agent refuses an authorized_keys file that other users can read.
 umask 077
 
+seconds="${PREVIEW_SECONDS:-4}"
+case "$seconds" in
+'' | *[!0-9]*)
+	echo "startup-preview: PREVIEW_SECONDS must be a whole number of seconds" >&2
+	exit 2
+	;;
+esac
+
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # A short path: macOS limits unix socket paths to 104 bytes.
 work="$(mktemp -d /tmp/pwpv.XXXXXX)"
@@ -94,7 +102,7 @@ agent_pid=$!
 
 # The marker records that this script, not something else, asked the agent to stop.
 (
-	sleep "${PREVIEW_SECONDS:-4}" &
+	sleep "$seconds" &
 	sleeper=$!
 	trap 'kill "$sleeper" 2>/dev/null; exit 0' TERM
 	wait "$sleeper"

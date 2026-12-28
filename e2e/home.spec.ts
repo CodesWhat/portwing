@@ -134,7 +134,10 @@ test.describe("home on desktop", () => {
     const rgb = [0, 2, 4].map((at) => Number.parseInt(bottom.slice(at, at + 2), 16)).join(", ");
     const cell = rows.first().locator(".art-cell").first();
     await expect(cell).toHaveText("▄");
-    await expect(cell).toHaveCSS("background-image", new RegExp(`rgb\\(${rgb}\\)`));
+    await expect(cell).toHaveCSS(
+      "background-image",
+      new RegExp(`rgba\\(0, 0, 0, 0\\) 50%, rgb\\(${rgb}\\) 50%`),
+    );
   });
 
   test("terminal replay plays and reaches its done state", async ({ page }) => {

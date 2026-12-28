@@ -319,8 +319,9 @@ export function Terminal() {
           the same calls the repo's <code>signRequest</code> test helper makes. Redacted: the
           private key body in the keygen output, and the machine hostname in the agent's info reply.
           The displayed version identifies this recording. The recording was captured without color,
-          so the logo's colors and centering come from the banner file the binary embeds. The colors
-          on the log lines are added by this page.
+          so the logo's colors come from the banner file the binary embeds, and it's centered the
+          way the binary does it in a wide terminal. The colors on the log lines are added by this
+          page.
         </div>
       </details>
       <p className="sr" id="term-live" ref={liveRef} aria-live="polite" />

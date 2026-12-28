@@ -56,7 +56,7 @@ export function parseArt(ansi) {
 }
 
 // Laid out the way biome formats it, so the generated file passes the format check.
-export function renderModule(rows) {
+function renderModule(rows) {
   const entries = rows.map(({ text, colors }) => {
     const inline = `    colors: ${JSON.stringify(colors)},`;
     const value = inline.length > 100 ? `    colors:\n      ${JSON.stringify(colors)},` : inline;
