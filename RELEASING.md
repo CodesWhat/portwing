@@ -416,6 +416,7 @@ the Git-backed deployment or update its GitHub status.
 
 - GitHub Actions: the `release.yml` run is green
 - The `promote` job ran and the release is no longer a draft
+- `gh api repos/CodesWhat/portwing/releases/tags/v<version> --jq .immutable` prints `true`, and `gh release verify v<version> -R CodesWhat/portwing` passes
 - GHCR image exists: `docker pull ghcr.io/codeswhat/portwing:<version>`
 - The release page has archives and native packages for every supported platform, each package has a `.bundle`, and `checksums.txt` lists them and has both `checksums.txt.bundle` and `checksums.txt.sigstore.json`
 - `portwing version` (or `GET /api/v1/version`) on the new image reports the tagged version, not `0.1.0` — this catches ldflags injection regressions
@@ -425,6 +426,8 @@ the Git-backed deployment or update its GitHub status.
 ---
 
 ## If something goes wrong
+
+Releases are immutable from v1.12.0 on. Once one is published, its files and tag can't be changed, so a missing or broken file needs a new version. The release notes can still be edited. Don't turn the setting off to repair a release.
 
 Do not delete the bad release or the tag — that breaks `go install` version pinning and any existing image digests. Instead:
 
