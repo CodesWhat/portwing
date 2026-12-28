@@ -206,6 +206,15 @@ export function Footer({ full = false }: { full?: boolean }) {
             />
             A CodesWhat project
           </TrackedLink>
+          <p>
+            This site uses PostHog analytics, with no cookies, to record page views, when you leave
+            a page, page speed, clicks on some docs, GitHub and Discord links, install tab switches
+            and install commands you select and copy. Each one carries the page path, referring
+            domain and any utm campaign labels. To count daily visitors, PostHog hashes your IP
+            address and browser's user agent with a salt that changes every day, and doesn't keep
+            either one with the event. Nothing's sent if you have Do Not Track or Global Privacy
+            Control on.
+          </p>
         </div>
       </div>
     </footer>
