@@ -676,7 +676,7 @@ jobs:
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de  # v7.3.0
         with:
           # Kept equal to the version release.yml runs.
-          version: "v2.20.5"
+          version: "v2.20.6"
           args: release --snapshot --clean --skip=docker,sbom,sign,publish
 
   # Runs scripts/install-package.sh on clean Ubuntu and Fedora containers
@@ -742,7 +742,7 @@ jobs:
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de  # v7.3.0
         with:
           # Kept equal to the version release.yml runs.
-          version: "v2.20.5"
+          version: "v2.20.6"
           args: release --snapshot --clean --skip=docker,sbom,sign,publish
 
       - name: Install on Ubuntu
