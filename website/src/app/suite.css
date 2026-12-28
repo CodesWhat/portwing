@@ -471,6 +471,13 @@ html[data-product="drydock"] .modetog,html:not([data-product="drydock"]) details
 .term-body:focus-visible{outline:2px solid var(--term-prompt);outline-offset:-2px}
 .tl{white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.55em}
 .tl.art{white-space:pre;overflow-wrap:normal;font-family:Menlo,"DejaVu Sans Mono","Courier New",monospace;line-height:1.05}
+/* the startup logo: centered like the binary does it, two square pixels to a cell */
+.tl.art.logo{width:max-content;margin-inline:auto;min-height:0;line-height:2ch}
+.art-cell{display:inline-block;width:1ch;height:2ch;overflow:hidden;vertical-align:top;color:transparent}
+/* small enough for the whole logo to fit a 375px phone */
+@media (max-width:480px){.tl.art.logo{font-size:10px}}
+/* forced colors drops to the one-color silhouette, at the text art's row height so it isn't striped */
+@media (forced-colors:active){.tl.art.logo{line-height:1.05}.art-cell{height:auto;background-image:none!important;color:CanvasText}}
 .tl.cmd{margin-top:8px}
 .tl.cmd:first-child{margin-top:0}
 .tl .ps{color:var(--term-prompt);font-weight:700;margin-right:8px;user-select:none}
