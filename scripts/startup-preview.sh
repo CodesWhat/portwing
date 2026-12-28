@@ -17,23 +17,23 @@ stub_pid=""
 agent_pid=""
 timer_pid=""
 
-# shellcheck disable=SC2329 # run by the EXIT trap
+# shellcheck disable=SC2317,SC2329 # run by the EXIT trap
 cleanup() {
-  for pid in "$timer_pid" "$agent_pid" "$stub_pid"; do
-    if [ -n "$pid" ]; then
-      kill "$pid" 2>/dev/null || true
-      wait "$pid" 2>/dev/null || true
-    fi
-  done
-  rm -rf "$work"
+	for pid in "$timer_pid" "$agent_pid" "$stub_pid"; do
+		if [ -n "$pid" ]; then
+			kill "$pid" 2>/dev/null || true
+			wait "$pid" 2>/dev/null || true
+		fi
+	done
+	rm -rf "$work"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 version="$(git -C "$root" describe --tags --always 2>/dev/null | sed 's/^v//')"
 (cd "$root" && go build \
-  -ldflags "-X github.com/codeswhat/portwing/internal/protocol.AgentVersion=${version:-dev}" \
-  -o "$work/portwing" ./cmd/portwing)
+	-ldflags "-X github.com/codeswhat/portwing/internal/protocol.AgentVersion=${version:-dev}" \
+	-o "$work/portwing" ./cmd/portwing)
 
 python3 -I - "$work/docker.sock" 2>/dev/null <<'PY' &
 import http.server, json, socketserver, sys, time
@@ -72,12 +72,12 @@ stub_pid=$!
 
 tries=0
 while [ ! -S "$work/docker.sock" ]; do
-  tries=$((tries + 1))
-  if [ "$tries" -gt 100 ]; then
-    echo "startup-preview: the Docker stub didn't start" >&2
-    exit 1
-  fi
-  sleep 0.1
+	tries=$((tries + 1))
+	if [ "$tries" -gt 100 ]; then
+		echo "startup-preview: the Docker stub didn't start" >&2
+		exit 1
+	fi
+	sleep 0.1
 done
 
 port="$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
@@ -86,20 +86,20 @@ grep '^ed25519 ' "$work/keygen.txt" >"$work/authorized_keys"
 
 # env -i keeps settings from this shell, such as DRYDOCK_URL, out of the preview.
 env -i PATH="$PATH" HOME="$work" TERM="${TERM:-}" \
-  ${NO_COLOR:+NO_COLOR="$NO_COLOR"} ${FORCE_COLOR:+FORCE_COLOR="$FORCE_COLOR"} \
-  DOCKER_SOCKET="$work/docker.sock" AUTHORIZED_KEYS="$work/authorized_keys" \
-  STATE_DIR="$work/state" STACKS_DIR="$work/stacks" \
-  BIND_ADDRESS=127.0.0.1 PORT="$port" "$work/portwing" &
+	${NO_COLOR:+NO_COLOR="$NO_COLOR"} ${FORCE_COLOR:+FORCE_COLOR="$FORCE_COLOR"} \
+	DOCKER_SOCKET="$work/docker.sock" AUTHORIZED_KEYS="$work/authorized_keys" \
+	STATE_DIR="$work/state" STACKS_DIR="$work/stacks" \
+	BIND_ADDRESS=127.0.0.1 PORT="$port" "$work/portwing" &
 agent_pid=$!
 
 # The marker records that this script, not something else, asked the agent to stop.
 (
-  sleep "${PREVIEW_SECONDS:-4}" &
-  sleeper=$!
-  trap 'kill "$sleeper" 2>/dev/null; exit 0' TERM
-  wait "$sleeper"
-  : >"$work/timed-stop"
-  kill "$agent_pid" 2>/dev/null
+	sleep "${PREVIEW_SECONDS:-4}" &
+	sleeper=$!
+	trap 'kill "$sleeper" 2>/dev/null; exit 0' TERM
+	wait "$sleeper"
+	: >"$work/timed-stop"
+	kill "$agent_pid" 2>/dev/null
 ) &
 timer_pid=$!
 
@@ -108,6 +108,6 @@ wait "$agent_pid" || status=$?
 agent_pid=""
 # 143 is death by SIGTERM, in case it lands before the agent handles signals.
 if [ -f "$work/timed-stop" ] && [ "$status" -eq 143 ]; then
-  status=0
+	status=0
 fi
 exit "$status"
