@@ -184,6 +184,16 @@ components:
           schema:
             type: string
             example: request body too large
+    DockerProxyBodyTooLarge:
+      description: >
+        Signature verification rejects bodies over 1 MiB. The proxy also
+        rejects exec and attach upgrade bodies over 10 MiB, including
+        requests that use shared credentials.
+      content:
+        text/plain:
+          schema:
+            type: string
+            example: request body too large
     AuthBusy:
       description: >
         The request timed out waiting for an authentication slot for this
@@ -1698,7 +1708,7 @@ paths:
         "429":
           description: Rate limit exceeded.
         "403":
-          $ref: '#/components/responses/ProtectedForbidden'
+          $ref: '#/components/responses/ForbiddenOrigin'
         "408":
           $ref: '#/components/responses/SignedBodyTimeout'
         "413":
@@ -2661,7 +2671,7 @@ paths:
         "408":
           $ref: '#/components/responses/SignedBodyTimeout'
         "413":
-          $ref: '#/components/responses/SignedBodyTooLarge'
+          $ref: '#/components/responses/DockerProxyBodyTooLarge'
         "503":
           $ref: '#/components/responses/DockerProxyUnavailable'
 

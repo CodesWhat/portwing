@@ -50,7 +50,8 @@ func TestOpenAPIProtectedResponses(t *testing.T) {
 			if err := node.Decode(&op); err != nil {
 				t.Fatalf("%s %s: %v", method, path, err)
 			}
-			if len(op.Security) == 0 {
+			switch path {
+			case "/health", "/ready", "/_portwing/health", "/api/portwing/enroll":
 				continue
 			}
 			protected++
@@ -71,12 +72,20 @@ func TestOpenAPIProtectedResponses(t *testing.T) {
 				switch code {
 				case "403":
 					_, jsonBody := component.Content["application/json"]
-					if !readonlyAllowed(strings.ToUpper(method), path) && !jsonBody {
-						t.Errorf("%s %s: 403 omits readonly role rejection", method, path)
+					if readonlyAllowed(strings.ToUpper(method), path) == jsonBody {
+						t.Errorf("%s %s: 403 JSON response does not match readonly policy", method, path)
 					}
-				case "408", "413":
-					if (code == "408" && name != "SignedBodyTimeout") || (code == "413" && name != "SignedBodyTooLarge") {
-						t.Errorf("%s %s: %s omits signed body errors", method, path, code)
+				case "408":
+					if name != "SignedBodyTimeout" {
+						t.Errorf("%s %s: 408 omits signed body timeout", method, path)
+					}
+				case "413":
+					want := "SignedBodyTooLarge"
+					if path == "/v1.44/{path}" {
+						want = "DockerProxyBodyTooLarge"
+					}
+					if name != want {
+						t.Errorf("%s %s: 413 references %q, want %q", method, path, name, want)
 					}
 				case "503":
 					if _, ok := component.Headers["Retry-After"]; !ok {
