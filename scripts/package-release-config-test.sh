@@ -1440,7 +1440,7 @@ STUB
 			echo "FAIL: the publish step must fail when verify-native-packages exported no release id" >&2
 			failures=$((failures + 1))
 		fi
-		for edit in 'replaced:.assets[0].id = 3' 'resized:.assets[1].size = 21' \
+		for edit in 'replaced:.assets[0].id = 3' 'resized:.assets[1].size = 21' 'unfinished:.assets[0].state = "starter"' \
 			'added:.assets += [{"id":3,"name":"c","state":"uploaded","size":30}]' 'removed:del(.assets[1])'; do
 			if run_publish_step 42 "$(edited_draft "${edit#*:}")" || grep -q '^PATCH ' "${publish_fixture}/log"; then
 				echo "FAIL: the publish step must refuse a draft with a ${edit%%:*} asset without a PATCH" >&2

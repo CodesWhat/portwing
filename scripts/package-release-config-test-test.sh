@@ -129,6 +129,9 @@ restore_release_workflows
 restore_grype_workflow
 cp .goreleaser.yml "${fixture}/"
 git -C "${fixture}" init -q
+# Background maintenance could still be writing while the exit trap deletes this.
+git -C "${fixture}" config gc.auto 0
+git -C "${fixture}" config maintenance.auto false
 git -C "${fixture}" add .
 git -C "${fixture}" -c user.email=test@example.com -c user.name=test commit -q -m 'fixture commit'
 
