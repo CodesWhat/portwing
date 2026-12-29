@@ -41,12 +41,21 @@ Portwing is self-hosted software with no software license fee. Operators provide
 - Releases: https://github.com/CodesWhat/portwing/releases
 - Documentation: https://portwing.codeswhat.com/docs
 - Getting started: https://portwing.codeswhat.com/docs/getting-started
+- Installation: https://portwing.codeswhat.com/docs/installation
 - Connection modes: https://portwing.codeswhat.com/docs/connection-modes
 - Authentication: https://portwing.codeswhat.com/docs/authentication
-- MCP server and credential authority: https://portwing.codeswhat.com/docs/mcp-server
-- Audit logging: https://portwing.codeswhat.com/docs/audit-logging
 - Configuration: https://portwing.codeswhat.com/docs/configuration
+- Stability policy: https://portwing.codeswhat.com/docs/stability-policy
+- Security model: https://portwing.codeswhat.com/docs/security-model
+- Drydock integration: https://portwing.codeswhat.com/docs/drydock-integration
+- Standalone mode: https://portwing.codeswhat.com/docs/standalone-mode
+- MCP server and credential authority: https://portwing.codeswhat.com/docs/mcp-server
+- Observability: https://portwing.codeswhat.com/docs/observability
+- Audit logging: https://portwing.codeswhat.com/docs/audit-logging
+- API reference: https://portwing.codeswhat.com/docs/api-reference
+- Verifying releases: https://portwing.codeswhat.com/docs/verification
 - Competitive landscape: https://portwing.codeswhat.com/docs/competitive-landscape
+- Migrating from Watchtower: https://portwing.codeswhat.com/docs/migrating-from-watchtower
 - Compare to alternatives: https://portwing.codeswhat.com/compare
 - vs Portainer: https://portwing.codeswhat.com/compare/portainer
 - vs Komodo: https://portwing.codeswhat.com/compare/komodo
@@ -54,3 +63,4 @@ Portwing is self-hosted software with no software license fee. Operators provide
 - vs Hawser: https://portwing.codeswhat.com/compare/hawser
 - vs Watchtower: https://portwing.codeswhat.com/compare/watchtower
 - vs Diun: https://portwing.codeswhat.com/compare/diun
+- Full documentation text: https://portwing.codeswhat.com/llms-full.txt
