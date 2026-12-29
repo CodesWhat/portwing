@@ -612,6 +612,8 @@ type VolumeInfo struct {
 }
 ```
 
+The Drydock adapter sends its own `details` shape: `ports`, `volumes`, `env`, `startedAt`, `networks` and `networkParent`. `networks` is the sorted list of network names. It is `[]` when the container has none and omitted when the daemon did not report network data. `networkParent` is the id or name from a `container:<ref>` network mode and is omitted for every other mode. Addresses and gateways are not sent to Drydock. Attaching or detaching a network is reported as a container update at the next poll.
+
 `env` is parsed from Docker's `Config.Env` (matching Drydock's `ContainerRuntimeEnv` shape); redacting sensitive values is the Drydock controller's responsibility.
 
 ### 10.2 Label Parsing
