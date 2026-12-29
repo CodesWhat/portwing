@@ -393,4 +393,4 @@ These variables mirror Drydock agent configuration names for deployments managed
 |---|---|---|
 | `DD_AGENT_SECRET` | — | Fallback plaintext shared secret when `TOKEN` is unset. See credential source precedence above for file overrides. |
 | `DD_AGENT_SECRET_FILE` | — | File containing the Drydock agent secret token. |
-| `DD_POLL_INTERVAL` | `300` | Container inventory refresh interval in seconds (Drydock-compatible polling mode). Range: `1..4611686018` seconds. |
+| `DD_POLL_INTERVAL` | `300` | Container inventory refresh interval in seconds (Drydock-compatible polling mode). Health changes are sent promptly from Docker health events and don't wait for this interval. Range: `1..4611686018` seconds. |

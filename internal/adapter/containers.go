@@ -19,6 +19,9 @@ import (
 type cachedContainer struct {
 	container Container
 	signal    string
+	// healthMark is the container's health mark as read before the inspect
+	// that built this entry started.
+	healthMark uint64
 }
 
 // ContainerManager maintains an inventory of Docker containers and computes
@@ -38,6 +41,12 @@ type ContainerManager struct {
 	containers   map[string]Container // keyed by container ID
 	cacheMu      sync.Mutex
 	inspectCache map[string]cachedContainer // keyed by container ID
+	// hintMu is a leaf lock: it may be taken while cacheMu is held, and
+	// nothing is taken while it is held. cacheMu is held across inspects, so
+	// NoteHealthEvent must never take it.
+	hintMu      sync.Mutex
+	healthSeq   uint64
+	healthMarks map[string]uint64 // keyed by container ID
 }
 
 // NewContainerManager creates a ContainerManager. If labelParser is nil, a
@@ -55,6 +64,7 @@ func NewContainerManager(dockerClient *docker.Client, agentName string, labelPar
 		opSem:        make(chan struct{}, 1),
 		containers:   make(map[string]Container),
 		inspectCache: make(map[string]cachedContainer),
+		healthMarks:  make(map[string]uint64),
 	}
 }
 
@@ -70,6 +80,45 @@ func (m *ContainerManager) acquireOp(ctx context.Context) error {
 }
 
 func (m *ContainerManager) releaseOp() { <-m.opSem }
+
+// NoteHealthEvent records a Docker health event and reports whether the
+// inventory is worth refreshing early. It never waits on Docker or on an
+// inventory operation, so the event loop can call it.
+//
+// A health event always marks the container's cached inspect stale: the list
+// Status text that otherwise invalidates the cache doesn't carry health on
+// every engine. The refresh is skipped only when the event names the health
+// the inventory already holds and no inventory operation is running. One that
+// is running may have inspected the container before this change and not have
+// committed yet, so comparing against the old inventory would lose the second
+// half of a quick unhealthy-healthy flap.
+func (m *ContainerManager) NoteHealthEvent(event docker.DockerEvent) bool {
+	health, ok := event.Health()
+	id := event.ContainerID()
+	if !ok || id == "" {
+		return false
+	}
+
+	m.hintMu.Lock()
+	m.healthSeq++
+	m.healthMarks[id] = m.healthSeq
+	m.hintMu.Unlock()
+
+	// The slot is checked before the inventory is read: an operation holds it
+	// until it has committed, so a free slot means the read below sees the
+	// result of every inspect made before this event.
+	if health == "" || len(m.opSem) != 0 {
+		return true
+	}
+	current, known := m.GetContainer(id)
+	return !known || containerHealth(*current) != health
+}
+
+func (m *ContainerManager) healthMark(id string) uint64 {
+	m.hintMu.Lock()
+	defer m.hintMu.Unlock()
+	return m.healthMarks[id]
+}
 
 // BuildInventory lists all containers, inspects each one, builds Container
 // structs, and stores them for later diffing.
@@ -186,7 +235,11 @@ func (m *ContainerManager) refreshLocked(ctx context.Context) (added, updated, r
 	for _, entry := range listed {
 		signal := containerChangeSignal(&entry)
 
-		if cached, hit := m.inspectCache[entry.ID]; hit && cached.signal == signal {
+		// Read before the inspect, so an event that lands while the inspect
+		// is running leaves the entry it produces stale.
+		mark := m.healthMark(entry.ID)
+
+		if cached, hit := m.inspectCache[entry.ID]; hit && cached.signal == signal && cached.healthMark == mark {
 			c := cached.container
 			newMap[c.ID] = c
 			continue
@@ -216,7 +269,7 @@ func (m *ContainerManager) refreshLocked(ctx context.Context) (added, updated, r
 		}
 
 		c := m.toContainer(inspect, &entry)
-		m.inspectCache[entry.ID] = cachedContainer{container: c, signal: signal}
+		m.inspectCache[entry.ID] = cachedContainer{container: c, signal: signal, healthMark: mark}
 		newMap[c.ID] = c
 	}
 
@@ -226,6 +279,13 @@ func (m *ContainerManager) refreshLocked(ctx context.Context) (added, updated, r
 			delete(m.inspectCache, id)
 		}
 	}
+	m.hintMu.Lock()
+	for id := range m.healthMarks {
+		if _, ok := newMap[id]; !ok {
+			delete(m.healthMarks, id)
+		}
+	}
+	m.hintMu.Unlock()
 	m.cacheMu.Unlock()
 
 	for id, c := range newMap {

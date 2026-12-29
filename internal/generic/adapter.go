@@ -36,7 +36,10 @@ func New(dockerClient *docker.Client, agentName string) *Adapter {
 	}
 }
 
-var _ adapter.ContainerEventAdapter = (*Adapter)(nil)
+var (
+	_ adapter.ContainerEventAdapter = (*Adapter)(nil)
+	_ adapter.HealthEventAdapter    = (*Adapter)(nil)
+)
 
 // OnDockerEvent feeds the SSE fan-out from the process-wide Docker event
 // stream. It never blocks.
@@ -63,6 +66,12 @@ func (a *Adapter) OnConnect(_ context.Context, _ adapter.MessageSender) error { 
 
 func (a *Adapter) RefreshContainers(ctx context.Context) (added, updated, removed []adapter.Container, err error) {
 	return a.containers.Refresh(ctx)
+}
+
+// NoteHealthEvent marks the container's inventory entry stale and reports
+// whether it is worth refreshing early.
+func (a *Adapter) NoteHealthEvent(event docker.DockerEvent) bool {
+	return a.containers.NoteHealthEvent(event)
 }
 
 // RefreshContainersThen refreshes the inventory and calls notify with the diff

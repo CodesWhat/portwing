@@ -540,6 +540,14 @@ Subscribes to Docker `/events?type=container` API.
 | `start` (known container) | Status update in inventory |
 | `die` / `stop` | Status update in inventory |
 | `destroy` | `dd:container_removed` |
+| `health_status` | Early inventory refresh, then `dd:container_updated` if health changed |
+
+The inventory is refreshed every `DD_POLL_INTERVAL` seconds. A health event
+starts an extra refresh so health changes are sent promptly. These extra
+refreshes run at most about once a second, with a last one after a burst, and a
+failed one is retried up to three times before the next poll takes over. The
+event is only a hint: the reported health always comes from inspecting the
+container. Health events are not forwarded as `dd:container_event`.
 
 ### 9.3 Reconnection
 
@@ -682,7 +690,8 @@ when `timeNano` is 0). `name` has no leading slash. A user stop emits `kill`,
 never dedupes a `stop` that follows a `die`. Events are sent as they happen
 and, with the `event-replay` capability (always advertised by the Drydock
 adapter), replayed after a gap; see below. The inventory poll still reports
-final state. Older controllers ignore the unknown type.
+final state, and sends health changes promptly (see 9.2). Older controllers
+ignore the unknown type.
 
 **Event replay (`event-replay`).** Every `dd:container_event` and
 `dd:container-event`, live or replayed, carries `timeNano` (Docker's `timeNano`

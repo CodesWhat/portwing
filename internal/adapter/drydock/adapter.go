@@ -211,6 +211,12 @@ func (a *Adapter) RefreshContainers(ctx context.Context) (added, updated, remove
 	return a.containers.Refresh(ctx)
 }
 
+// NoteHealthEvent marks the container's inventory entry stale and reports
+// whether it is worth refreshing early.
+func (a *Adapter) NoteHealthEvent(event docker.DockerEvent) bool {
+	return a.containers.NoteHealthEvent(event)
+}
+
 // RefreshContainersThen refreshes the inventory and calls notify with the diff
 // while the inventory operation slot is still held.
 func (a *Adapter) RefreshContainersThen(ctx context.Context, notify func(added, updated, removed []adapter.Container)) error {

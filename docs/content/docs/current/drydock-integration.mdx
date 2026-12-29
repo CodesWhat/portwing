@@ -260,7 +260,11 @@ define the integration contract:
 3. Portwing reports inventory, reads `dd.*` labels, and emits container
    inventory events. In Drydock mode these are poll-diffed: Portwing refreshes
    the container list every `DD_POLL_INTERVAL` and emits added, updated and
-   removed events when a container's name, status or health changes. In Edge
+   removed events when a container's name, status or health changes. Health
+   changes don't wait for the poll: a Docker health event starts a refresh
+   right away, at most about once a second, and the new health goes out in the
+   usual updated message. The value always comes from inspecting the container.
+   In Edge
    Mode a positive `pollInterval` in the controller's welcome frame overrides
    `DD_POLL_INTERVAL`. In Standard Mode each cycle also broadcasts a full
    snapshot over SSE. In Edge Mode the added, updated and removed events go over
