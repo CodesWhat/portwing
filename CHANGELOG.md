@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Examples and integration CI now pin Sockguard 3.5.15, which has security fixes. The bundled presets match that release.
 - The website and docs footers now say what PostHog analytics records.
+- The website serves the current docs as one plain Markdown file at `/llms-full.txt`, for AI agents that can't load the HTML pages. `llms.txt` now lists every docs page.
 
 ### Fixed
 
