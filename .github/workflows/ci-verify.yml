@@ -285,7 +285,7 @@ jobs:
       actions: read
       contents: read
       security-events: write
-    uses: CodesWhat/.github/.github/workflows/go-ci.yml@684a6b931e7802f1985e2cb4f6ea0c95861988e3  # main, 2026-11-26
+    uses: CodesWhat/.github/.github/workflows/go-ci.yml@7853b81d76c7842439b907d0eb17fddc596e2cc4  # main, 2026-12-28
     with:
       go-version-file: go.mod
       go-cache-dependency-path: go.sum
@@ -417,7 +417,7 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.push_covered != 'true' }}
     permissions:
       contents: read
-    uses: CodesWhat/.github/.github/workflows/node-ci.yml@684a6b931e7802f1985e2cb4f6ea0c95861988e3  # main, 2026-11-26
+    uses: CodesWhat/.github/.github/workflows/node-ci.yml@7853b81d76c7842439b907d0eb17fddc596e2cc4  # main, 2026-12-28
     with:
       node-version: 26
       lockfile-path: package-lock.json

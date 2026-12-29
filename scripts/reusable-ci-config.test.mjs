@@ -10,7 +10,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WORKFLOW = path.join(ROOT, ".github", "workflows", "ci-verify.yml");
 const LEFTHOOK = path.join(ROOT, "lefthook.yml");
 const COVERAGE = path.join(ROOT, "COVERAGE.md");
-const SHARED_SHA = "684a6b931e7802f1985e2cb4f6ea0c95861988e3";
+const SHARED_SHA = "7853b81d76c7842439b907d0eb17fddc596e2cc4";
 
 const FIXED_SCRIPTS = new Map([
   ["go-test.sh", ["go mod verify", "go test -race", "-benchtime=1x", "COVERAGE_MIN"]],
