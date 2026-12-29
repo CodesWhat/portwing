@@ -94,6 +94,10 @@ export function convertBody(source, pageUrl) {
     );
   const component = /(?<!\\)<(?!https?:\/\/[^\s<>]*>)[A-Za-z/!>][^\n]{0,40}/u.exec(converted);
   if (component) throw new Error(`unhandled JSX or HTML outside code: ${restore(component[0])}`);
+  // These would point at the wrong place from /llms-full.txt.
+  const relative =
+    /(?:\]\(\s*<?|^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*<?)(?![a-z][a-z\d+.-]*:|[/#])[^\s)>]+/imu.exec(converted);
+  if (relative) throw new Error(`relative link, write it as /page: ${restore(relative[0])}`);
   const linked = converted
     .replace(
       /(\]\(\s*<?)((?:\/(?!\/)|#)[^\s)>]*)/gu,
@@ -114,6 +118,7 @@ export function parsePage(source) {
   const field = (name) => {
     const value = new RegExp(`^${name}:[ \\t]*(.+?)[ \\t]*$`, "mu").exec(match[1])?.[1];
     if (!value) throw new Error(`frontmatter has no ${name}`);
+    if (/^[>|]/u.test(value)) throw new Error(`frontmatter ${name} must be on one line`);
     return value.replace(/^(["'])(.*)\1$/u, "$2");
   };
   return {
@@ -129,8 +134,9 @@ export function orderedSlugs(docsDir) {
   const { pages } = JSON.parse(fs.readFileSync(path.join(docsDir, "meta.json"), "utf8"));
   const files = fs
     .readdirSync(docsDir, { recursive: true })
-    .filter((name) => name.endsWith(".mdx"))
-    .map((name) => name.slice(0, -".mdx".length));
+    .filter((name) => /\.mdx?$/u.test(name))
+    // The site also serves .md pages. Keeping that extension makes them fail as unlisted.
+    .map((name) => name.replace(/\.mdx$/u, ""));
   const unlisted = files.filter((slug) => !pages.includes(slug)).sort();
   if (unlisted.length > 0) throw new Error(`not listed in meta.json: ${unlisted.join(", ")}`);
   const missing = pages.filter((slug) => !files.includes(slug));

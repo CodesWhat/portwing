@@ -126,6 +126,27 @@ test("links become absolute in prose", () => {
   );
 });
 
+test("relative links fail, outside code", () => {
+  for (const link of ["[a](./x)", "[a](x#y)", "[a](../x)", "[a]: x"]) {
+    assert.throws(() => convertBody(link, URL), /relative link/, link);
+  }
+  for (const text of ["[a](https://a.example/x)", "[a](mailto:a@b.example)", "`[a](./x)`"]) {
+    assert.equal(convertBody(text, URL), text);
+  }
+});
+
+test("frontmatter that spans lines fails", () => {
+  assert.throws(
+    () => parsePage("---\ntitle: T\ndescription: >-\n  Text.\n---\n\nbody\n"),
+    /description must be on one line/,
+  );
+});
+
+test("an .md page fails instead of being left out", () => {
+  const root = docs(["index"], { "index.mdx": "", "extra.md": "" });
+  assert.throws(() => orderedSlugs(root), /not listed in meta\.json: extra\.md/);
+});
+
 test("any other component or HTML outside code fails", () => {
   for (const source of ["<Tabs>\nx\n</Tabs>", "a <br/> b", '<Callout icon={x}>\ny\n</Callout>']) {
     assert.throws(() => convertBody(source, URL), /unhandled JSX or HTML/);
