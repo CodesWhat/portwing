@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes
 
 - **Delete no longer removes containers.** Delete in Drydock used to force-remove the running container on a Portwing host. `DELETE /api/containers/{id}` and `dd:container_delete_request` now check the ID and succeed without calling Docker. A script that used them to remove containers still gets a success, but the container keeps running, and the HTTP route doesn't return 404, 409 or 500 anymore. Both calls were documented as removal, so this is an exception to the stability policy. It's made because the old behavior destroyed running containers. If you relied on removal, send `DELETE /containers/{id}?force=true` through the Docker API proxy instead (a `request` frame in Edge mode).
+- **The bundled Sockguard presets are stricter.** They now refuse to create a container that uses `systempaths=unconfined` or its own list of masked or read-only paths, so Drydock can't update one through them.
 
 ### Added
 
@@ -19,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Examples and integration CI now pin Sockguard 3.6.1, which has security fixes, and the bundled presets match that release. Sockguard has retired the 3.5.x line. The presets now refuse to create a container that uses `systempaths=unconfined` or its own list of masked or read-only paths, so Drydock can't update one through them. If you run your own Sockguard config, read the [v3.6 upgrade notes](https://getsockguard.com/docs/migration#upgrading-to-v36) before you upgrade.
+- Examples and integration CI now pin Sockguard 3.6.1, which has security fixes, and the bundled presets match that release. Sockguard has retired the 3.5.x line. If you run your own Sockguard config, read the [v3.6 upgrade notes](https://getsockguard.com/docs/migration#upgrading-to-v36) before you upgrade.
 - The website and docs footers now say what PostHog analytics records.
 - The website serves the current docs as one plain Markdown file at `/llms-full.txt`, for AI agents that can't load the HTML pages. `llms.txt` now lists every docs page.
 

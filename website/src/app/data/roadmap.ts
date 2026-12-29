@@ -275,7 +275,7 @@ export const roadmap: Milestone[] = [
       "The Standard HTTPS listener offers the X25519MLKEM768 hybrid key exchange to TLS 1.3 clients that support it",
       "Certificates and request signatures don't change",
       "Delete in Drydock no longer removes the running container on a Portwing host",
-      "Examples pin Sockguard 3.5.15",
+      "Examples pin Sockguard 3.6.1",
     ],
   },
   {

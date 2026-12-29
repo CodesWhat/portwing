@@ -245,7 +245,7 @@ name, are refused. Read the upgrade notes in [CHANGELOG.md](CHANGELOG.md).
 listener offers `X25519MLKEM768` alongside X25519 and P-256. It needs TLS 1.3
 and a client that supports it, and certificates and request signatures don't
 change. Delete in Drydock no longer removes the running container on a
-Portwing host. The examples pin Sockguard 3.5.15.
+Portwing host. The examples pin Sockguard 3.6.1.
 
 **Next.** Drydock v1.9.0-rc.3 (prerelease) and later send the request-timeout
 hint and cancel.
