@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v1.12.0] - 2026-12-30
 
+### Upgrade notes
+
+- **Delete no longer removes containers.** Delete in Drydock used to force-remove the running container on a Portwing host. `DELETE /api/containers/{id}` and `dd:container_delete_request` now check the ID and succeed without calling Docker. A script that used them to remove containers still gets a success, but the container keeps running, and the HTTP route doesn't return 404, 409 or 500 anymore. Both calls were documented as removal, so this is an exception to the stability policy. It's made because the old behavior destroyed running containers. If you relied on removal, send `DELETE /containers/{id}?force=true` through the Docker API proxy instead (a `request` frame in Edge mode).
+
 ### Added
 
 - The Standard HTTPS listener now offers the `X25519MLKEM768` hybrid post-quantum key exchange, alongside X25519 and P-256. It helps protect recorded traffic from being decrypted later by a quantum computer. It needs TLS 1.3 and a client that supports it, and it doesn't change the certificate or request signature algorithms.
@@ -21,7 +25,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Delete in Drydock no longer removes the running Docker container on a Portwing host. `DELETE /api/containers/{id}` and `dd:container_delete_request` used to force-remove it, and now they check the ID and succeed without calling Docker, so the HTTP route doesn't return 404, 409 or 500 anymore. Both calls were documented as removal, so this is an exception to the stability policy. It's made because the old behavior destroyed running containers. If you relied on removal, send `DELETE /containers/{id}?force=true` through the Docker API proxy instead (a `request` frame in Edge mode).
 - In Edge mode, the startup errors for a leftover `TOKEN_HASH` and for a missing key now say what to set. They used to ask for `TOKEN` or `AUTHORIZED_KEYS`, which Edge mode doesn't use. The same configurations are accepted and refused as before.
 - The docs, README and website are corrected. Some commands didn't work as written (the audit export and secret file examples), and several claims about authentication, Edge enrollment, MCP credentials, compatibility and competitor support were wrong or out of date.
 - When recovery can't start restoring an interrupted update, the error that says why now includes the operation ID (`op=`). Portwing doesn't follow it with a "partly rolled back" line anymore, since it didn't roll anything back.

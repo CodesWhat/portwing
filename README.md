@@ -483,7 +483,7 @@ flowchart LR
 
 [ROADMAP.md](ROADMAP.md) has the direction and non-goals, and [CHANGELOG.md](CHANGELOG.md) has per-release detail. The last three releases:
 
-- **v1.12:** The Standard HTTPS listener offers the `X25519MLKEM768` hybrid post-quantum key exchange, and the Sockguard examples move to 3.5.15.
+- **v1.12:** The Standard HTTPS listener offers the `X25519MLKEM768` hybrid post-quantum key exchange, Delete in Drydock no longer removes the running container, and the Sockguard examples move to 3.5.15.
 - **v1.11:** Recovery of interrupted stack updates checks the files before keeping them and keeps a file saved during an undo, backups are pruned per stack, and compose file keys that collide or use the agent's temp names are refused. See the upgrade notes in the changelog.
 - **v1.10:** Compose file reference checks, a Landlock sandbox for Compose, a journal that recovers interrupted stack updates, teardown of refused stacks by project label, Podman socket detection and a proxy that serves only the Docker-compatible API. See the upgrade notes in the changelog.
 

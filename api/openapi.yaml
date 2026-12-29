@@ -1796,7 +1796,7 @@ paths:
         Docker. The container isn't removed and stays in
         `GET /api/containers`.
         To remove it, send `DELETE /containers/{id}` through the Docker API
-        proxy.
+        proxy, with `?force=true` if it's running.
       tags: [Drydock Compat]
       security:
         - bearerToken: []

@@ -40,7 +40,7 @@ DRYDOCK_URL set + PRIVATE_KEY_FILE set  ->  Edge Mode (outbound WebSocket)
 DRYDOCK_URL unset                       ->  Standard Mode (inbound HTTP server)
 ```
 
-`PRIVATE_KEY_FILE` is mandatory whenever `DRYDOCK_URL` is set, unless first-start enrollment supplies the key (see below): the controller's edge endpoint is Ed25519-only and rejects token-only agents. `TOKEN` or `AUTHORIZED_KEYS` may also be set, but neither satisfies the edge-mode requirement on its own, and the checks are ordered: `TOKEN_HASH` set without `TOKEN` or `AUTHORIZED_KEYS` fails first with a `TOKEN_HASH`-specific error (`edge mode (DRYDOCK_URL) doesn't use TOKEN_HASH`), even if `PRIVATE_KEY_FILE` is also set. Past that check, `DRYDOCK_URL` without `PRIVATE_KEY_FILE` is a fatal startup error (`edge mode (DRYDOCK_URL) requires PRIVATE_KEY_FILE for Ed25519 authentication; drydock rejects token-only agents`), not a silent fallback to Standard Mode.
+`PRIVATE_KEY_FILE` is mandatory whenever `DRYDOCK_URL` is set, unless first-start enrollment supplies the key (see below): the controller's edge endpoint is Ed25519-only and rejects token-only agents. `TOKEN` or `AUTHORIZED_KEYS` may also be set, but neither satisfies the edge-mode requirement on its own, and the checks are ordered: `TOKEN_HASH` set without `TOKEN` or `AUTHORIZED_KEYS` fails first with a `TOKEN_HASH`-specific error (`edge mode (DRYDOCK_URL) doesn't use TOKEN_HASH`), even if `PRIVATE_KEY_FILE` is also set. Past that check, `DRYDOCK_URL` without `PRIVATE_KEY_FILE` is a fatal startup error (`edge mode (DRYDOCK_URL) requires PRIVATE_KEY_FILE for Ed25519 authentication, or ENROLL_CODE to enroll a new key on first start; drydock rejects token-only agents`), not a silent fallback to Standard Mode.
 
 **First-start enrollment (`dd:enroll`).** With `DRYDOCK_URL` set, no `PRIVATE_KEY_FILE`, and `ENROLL_CODE` (or `ENROLL_CODE_FILE`) set, the agent resolves its key from `<STATE_DIR>/enrolled-edge-key.pem`:
 
@@ -257,7 +257,8 @@ anything. Drydock's Delete means "stop tracking until rediscovered", and
 Portwing's inventory mirrors Docker, so there's no tracking to turn off: both
 only check the ID, and the container stays in `GET /api/containers`. To remove a
 container, send `DELETE /containers/{id}` through the Docker API proxy: over
-HTTP in Standard mode, or as a `request` frame in Edge mode.
+HTTP in Standard mode, or as a `request` frame in Edge mode. Add `?force=true`
+if it's running, since Docker refuses otherwise.
 
 The `dd:container_log_*` and `dd:container_delete_*` pairs each carry an
 optional `requestId` that the agent echoes back on the response, so a controller
