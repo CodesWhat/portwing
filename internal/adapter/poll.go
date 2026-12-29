@@ -162,17 +162,11 @@ func (p *InventoryPoller) Run(ctx context.Context) {
 		case <-ready:
 			ready, hints = nil, p.Hints
 		case <-tick:
-			if ctx.Err() != nil {
-				return
-			}
 			// A successful poll started after every hint taken so far.
 			if p.Refresh(ctx) == nil {
 				due, retries = nil, 0
 			}
 		case <-hints:
-			if ctx.Err() != nil {
-				return
-			}
 			retries = 0
 			if due != nil {
 				continue
@@ -183,9 +177,6 @@ func (p *InventoryPoller) Run(ctx context.Context) {
 			}
 			hinted()
 		case <-due:
-			if ctx.Err() != nil {
-				return
-			}
 			hinted()
 		}
 	}

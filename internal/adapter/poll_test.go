@@ -7,6 +7,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/codeswhat/portwing/internal/docker"
 )
 
 // pollHarness drives an InventoryPoller on a fake clock. Every channel it
@@ -228,5 +230,226 @@ func TestHealthHintsSignalNeverBlocks(t *testing.T) {
 	hints.Drain()
 	if n := len(hints.C()); n != 0 {
 		t.Fatalf("%d hints pending after Drain, want 0", n)
+	}
+}
+
+func TestHealthHintsZeroValueDrainsAndSignalsAgain(t *testing.T) {
+	t.Parallel()
+	var hints HealthHints
+
+	// Draining an untouched or empty value returns at once.
+	hints.Drain()
+
+	hints.Signal()
+	hints.Signal()
+	select {
+	case <-hints.C():
+	default:
+		t.Fatal("no hint after Signal")
+	}
+	select {
+	case <-hints.C():
+		t.Fatal("two signals did not collapse into one hint")
+	default:
+	}
+
+	hints.Signal()
+	hints.Drain()
+	select {
+	case <-hints.C():
+		t.Fatal("Drain kept the hint")
+	default:
+	}
+}
+
+type healthNoter struct{ report bool }
+
+func (n healthNoter) NoteHealthEvent(docker.DockerEvent) bool { return n.report }
+
+func TestHealthHintsWatch(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		adapter any
+		want    int
+	}{
+		{"no health support", struct{}{}, 0},
+		{"nothing to refresh", healthNoter{report: false}, 0},
+		{"worth a refresh", healthNoter{report: true}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var hints HealthHints
+			var handled []string
+			watched := hints.Watch(tc.adapter, func(ev docker.DockerEvent) {
+				handled = append(handled, ev.ID)
+			})
+
+			watched(docker.DockerEvent{ID: "c1"})
+
+			if len(handled) != 1 || handled[0] != "c1" {
+				t.Fatalf("handled = %v, want [c1]", handled)
+			}
+			if got := len(hints.C()); got != tc.want {
+				t.Fatalf("%d hints pending, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// refreshStub is an adapter without an inventory slot. It records what it was
+// asked to notify.
+type refreshStub struct {
+	ContainerSyncAdapter
+
+	refreshErr error
+	notifyErr  error
+	onRefresh  func()
+	onNotify   func()
+	notified   [][3][]Container
+}
+
+func (s *refreshStub) RefreshContainers(context.Context) (added, updated, removed []Container, err error) {
+	if s.onRefresh != nil {
+		s.onRefresh()
+	}
+	if s.refreshErr != nil {
+		return nil, nil, nil, s.refreshErr
+	}
+	return []Container{{ID: "added"}}, []Container{{ID: "updated"}}, []Container{{ID: "removed"}}, nil
+}
+
+func (s *refreshStub) OnContainerRefresh(_ context.Context, _ MessageSender, added, updated, removed []Container) error {
+	s.notified = append(s.notified, [3][]Container{added, updated, removed})
+	if s.onNotify != nil {
+		s.onNotify()
+	}
+	return s.notifyErr
+}
+
+// slotRefreshStub also refreshes under an inventory slot.
+type slotRefreshStub struct{ refreshStub }
+
+func (s *slotRefreshStub) RefreshContainers(context.Context) (added, updated, removed []Container, err error) {
+	return nil, nil, nil, errors.New("refreshed outside the inventory slot")
+}
+
+func (s *slotRefreshStub) RefreshContainersThen(ctx context.Context, notify func(added, updated, removed []Container)) error {
+	added, updated, removed, err := s.refreshStub.RefreshContainers(ctx)
+	if err != nil {
+		return err
+	}
+	notify(added, updated, removed)
+	return nil
+}
+
+func TestRefreshAndNotify(t *testing.T) {
+	t.Parallel()
+	refreshFailed := errors.New("refresh failed")
+	notifyBroke := errors.New("notify failed")
+
+	for _, path := range []struct {
+		name string
+		make func() (ContainerSyncAdapter, *refreshStub)
+	}{
+		{"plain", func() (ContainerSyncAdapter, *refreshStub) {
+			s := &refreshStub{}
+			return s, s
+		}},
+		{"slot", func() (ContainerSyncAdapter, *refreshStub) {
+			s := &slotRefreshStub{}
+			return s, &s.refreshStub
+		}},
+	} {
+		for _, tc := range []struct {
+			name          string
+			refreshErr    error
+			notifyErr     error
+			cancelRefresh bool
+			cancelNotify  bool
+			wantErr       error
+			wantNotified  int
+			wantFailed    error
+		}{
+			{name: "delivers the diff", wantNotified: 1},
+			{name: "refresh error", refreshErr: refreshFailed, wantErr: refreshFailed},
+			{name: "notify error", notifyErr: notifyBroke, wantNotified: 1, wantFailed: notifyBroke},
+			{name: "cancelled during refresh", notifyErr: notifyBroke, cancelRefresh: true},
+			{name: "cancelled during notify", notifyErr: notifyBroke, cancelNotify: true, wantNotified: 1},
+		} {
+			t.Run(path.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				a, stub := path.make()
+				stub.refreshErr, stub.notifyErr = tc.refreshErr, tc.notifyErr
+				if tc.cancelRefresh {
+					stub.onRefresh = cancel
+				}
+				if tc.cancelNotify {
+					stub.onNotify = cancel
+				}
+				var failed []error
+
+				err := RefreshAndNotify(ctx, a, nil, func(err error) { failed = append(failed, err) })
+
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+				if len(stub.notified) != tc.wantNotified {
+					t.Fatalf("notified %d times, want %d", len(stub.notified), tc.wantNotified)
+				}
+				for _, diff := range stub.notified {
+					for i, want := range []string{"added", "updated", "removed"} {
+						if len(diff[i]) != 1 || diff[i][0].ID != want {
+							t.Fatalf("diff[%d] = %v, want %s", i, diff[i], want)
+						}
+					}
+				}
+				switch {
+				case tc.wantFailed == nil && len(failed) != 0:
+					t.Fatalf("notifyFailed got %v, want nothing", failed)
+				case tc.wantFailed != nil && (len(failed) != 1 || !errors.Is(failed[0], tc.wantFailed)):
+					t.Fatalf("notifyFailed got %v, want %v", failed, tc.wantFailed)
+				}
+			})
+		}
+	}
+}
+
+func TestInventoryPollerRunsOnTheRealClock(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	refreshed := make(chan struct{})
+	p := &InventoryPoller{
+		Interval: time.Millisecond,
+		Refresh: func(ctx context.Context) error {
+			select {
+			case refreshed <- struct{}{}:
+			case <-ctx.Done():
+			}
+			return ctx.Err()
+		},
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.Run(ctx)
+	}()
+
+	for range 2 {
+		select {
+		case <-refreshed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the interval did not start a refresh")
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("poller did not stop after cancellation")
 	}
 }
