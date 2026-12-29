@@ -1757,6 +1757,23 @@ paths:
           description: >
             Prefix each log line with Docker's RFC3339Nano timestamp when
             `timestamps=1` or `timestamps=true`.
+        - name: stdout
+          in: query
+          schema:
+            type: string
+            enum: ["0", "1", "true", "false"]
+          description: >
+            `false` or `0` leaves stdout out. Any other value, or no value,
+            keeps it. A TTY container has one combined stream, which Docker
+            records as stdout.
+        - name: stderr
+          in: query
+          schema:
+            type: string
+            enum: ["0", "1", "true", "false"]
+          description: >
+            `false` or `0` leaves stderr out. Any other value, or no value,
+            keeps it.
       responses:
         "200":
           description: Log output (plain text, demuxed).
@@ -1765,7 +1782,8 @@ paths:
               schema:
                 type: string
         "400":
-          description: Invalid `tail` value.
+          description: >
+            Invalid `tail` value, or `stdout` and `stderr` both turned off.
         "401":
           description: Missing or invalid token.
         "404":
@@ -2209,6 +2227,23 @@ paths:
             type: string
             enum: ["0", "1", "true", "false"]
           description: Stream logs in real time with chunked transfer encoding.
+        - name: stdout
+          in: query
+          schema:
+            type: string
+            enum: ["0", "1", "true", "false"]
+          description: >
+            `false` or `0` leaves stdout out. Any other value, or no value,
+            keeps it. A TTY container has one combined stream, which Docker
+            records as stdout.
+        - name: stderr
+          in: query
+          schema:
+            type: string
+            enum: ["0", "1", "true", "false"]
+          description: >
+            `false` or `0` leaves stderr out. Any other value, or no value,
+            keeps it.
       responses:
         "200":
           description: Log output (plain text, demuxed).
@@ -2217,7 +2252,8 @@ paths:
               schema:
                 type: string
         "400":
-          description: Invalid `tail` value.
+          description: >
+            Invalid `tail` value, or `stdout` and `stderr` both turned off.
         "401":
           description: Missing or invalid token.
         "404":

@@ -335,7 +335,7 @@ These endpoints are used by the Drydock controller when Portwing runs in Standar
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `GET` | `/api/containers` | Required | Full container inventory with `dd.*` label metadata applied. |
-| `GET` | `/api/containers/{id}/logs` | Required | Demuxed container logs. Supports `tail`, `since`, `until`, `follow` query params. |
+| `GET` | `/api/containers/{id}/logs` | Required | Demuxed container logs. Supports `tail`, `since`, `until`, `follow`, `stdout`, `stderr` query params. |
 | `DELETE` | `/api/containers/{id}` | Required | Drydock's Delete. Returns HTTP 204 and doesn't remove the container. |
 | `GET` | `/api/events` | Required | SSE stream of container lifecycle events in Drydock envelope format. |
 | `GET` | `/api/watchers` | Required | Watcher component descriptors registered with this agent. |
@@ -361,6 +361,10 @@ Registry checks (`/api/watchers/.../container/...`) are performed by the Drydock
 | `since` | string | Show logs since this RFC 3339 timestamp or relative duration (e.g. `1h`). |
 | `until` | string | Show logs before this timestamp or duration. |
 | `follow` | string | `1` or `true` to stream logs in real time (chunked transfer encoding). |
+| `stdout` | string | `false` or `0` leaves stdout out. Anything else keeps it. |
+| `stderr` | string | `false` or `0` leaves stderr out. Anything else keeps it. |
+
+Turning both `stdout` and `stderr` off returns HTTP 400. A TTY container has a single combined stream, which Docker records as stdout, so `stderr=false` leaves nothing out and `stdout=false` returns no log lines.
 
 ### SSE event types (`/api/events`)
 

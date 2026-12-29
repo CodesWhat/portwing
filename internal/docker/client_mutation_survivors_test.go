@@ -21,7 +21,7 @@ func TestGetContainerLogs_FollowDockerErrorHasNoIdleWatchdog(t *testing.T) {
 	defer srv.Close()
 
 	c := newTestClient(srv)
-	rc, err := c.GetContainerLogs(context.Background(), "abc123", "", "", "", true, false)
+	rc, err := c.GetContainerLogs(context.Background(), "abc123", LogOptions{Follow: true})
 	if err == nil {
 		_ = rc.Close()
 		t.Fatal("expected error on 404, got nil")

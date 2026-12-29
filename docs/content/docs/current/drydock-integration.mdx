@@ -534,7 +534,7 @@ Sockguard only includes the detailed reason in its `reason` field when the prese
 | `dd:watch_container_response` | Agent → Controller | Reserved legacy single-container watcher response |
 | `dd:trigger_request` | Controller → Agent | Reserved legacy remote-trigger message; no Portwing trigger is advertised |
 | `dd:trigger_response` | Agent → Controller | Reserved legacy remote-trigger response |
-| `dd:container_log_request` | Controller → Agent | Request container logs (`requestId`, `stream`, `tail`, `since`, `until`, `follow`, `timestamps`) |
+| `dd:container_log_request` | Controller → Agent | Request container logs (`requestId`, `stream`, `tail`, `since`, `until`, `follow`, `timestamps`, `stdout`, `stderr`) |
 | `dd:container_log_chunk` | Agent → Controller | Continuous stdout/stderr chunk for a streaming request |
 | `dd:container_log_end` | Agent → Controller | Streaming request completed or was canceled |
 | `dd:container_log_error` | Agent → Controller | Streaming request failed |
@@ -542,6 +542,8 @@ Sockguard only includes the detailed reason in its `reason` field when the prese
 | `dd:container_log_response` | Agent → Controller | Legacy bounded, one-shot container log data |
 | `dd:container_delete_request` | Controller → Agent | Drydock's Delete; nothing is removed |
 | `dd:container_delete_response` | Agent → Controller | Delete result (`success`/`error`, correlated by `requestId`) |
+
+In `dd:container_log_request`, `stdout` and `stderr` are optional booleans. An absent field keeps that stream. Setting both to `false` is answered with an error (`dd:container_log_response`, or `dd:container_log_error` for a streaming request). A TTY container has a single combined stream, which Docker records as stdout, so `"stderr": false` leaves nothing out and `"stdout": false` returns no log lines.
 
 Delete in Drydock means "stop tracking this container until it's rediscovered". Portwing's inventory mirrors Docker and has no tracking to turn off, so neither this frame nor `DELETE /api/containers/{id}` removes anything, and the container stays in `GET /api/containers`. To remove a container, use `DELETE /containers/{id}` through the Docker API proxy.
 

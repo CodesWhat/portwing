@@ -44,7 +44,7 @@ func TestGetContainerLogsNonFollowStallIsBoundedAndReleased(t *testing.T) {
 	baseline := runtime.NumGoroutine()
 
 	start := time.Now()
-	rc, err := c.GetContainerLogs(t.Context(), "stall", "", "", "", false, false)
+	rc, err := c.GetContainerLogs(t.Context(), "stall", LogOptions{})
 	if err != nil {
 		t.Fatalf("GetContainerLogs: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestGetContainerLogsNonFollowBoundsWaitForHeaders(t *testing.T) {
 		<-r.Context().Done()
 	})
 	start := time.Now()
-	_, err := c.GetContainerLogs(t.Context(), "stall", "", "", "", false, false)
+	_, err := c.GetContainerLogs(t.Context(), "stall", LogOptions{})
 	if err == nil {
 		t.Fatal("GetContainerLogs returned no error for a daemon that never answers")
 	}
@@ -104,7 +104,7 @@ func TestGetContainerLogsNonFollowKeepsReadingWhileBytesArrive(t *testing.T) {
 			time.Sleep(550 * time.Millisecond)
 		}
 	})
-	rc, err := c.GetContainerLogs(t.Context(), "slow", "", "", "", false, false)
+	rc, err := c.GetContainerLogs(t.Context(), "slow", LogOptions{})
 	if err != nil {
 		t.Fatalf("GetContainerLogs: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestGetContainerLogsFollowIdleIsNotBounded(t *testing.T) {
 		time.Sleep(1500 * time.Millisecond) // idle longer than REQUEST_TIMEOUT
 		_, _ = io.WriteString(w, "b\n")
 	})
-	rc, err := c.GetContainerLogs(t.Context(), "follow", "", "", "", true, false)
+	rc, err := c.GetContainerLogs(t.Context(), "follow", LogOptions{Follow: true})
 	if err != nil {
 		t.Fatalf("GetContainerLogs: %v", err)
 	}

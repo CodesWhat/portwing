@@ -131,9 +131,15 @@ func (lw *logResponseWriter) close() error {
 	return err
 }
 
+// streamLeftOut reports whether a `stdout` or `stderr` query value turns that
+// stream off. Anything else, including an absent value, keeps it.
+func streamLeftOut(value string) bool {
+	return value == "false" || value == "0"
+}
+
 // ServeContainerLogs serves an adapter's GET .../containers/{id}/logs. It
-// validates `tail`, gates follow-mode requests on the shared stream limit,
-// then streams the daemon's response through docker.DecodeContainerLogStream,
+// validates `tail` and the `stdout`/`stderr` selection, gates follow-mode
+// requests on the shared stream limit, then streams the daemon's response through docker.DecodeContainerLogStream,
 // batching payloads into 32 KiB writes. A non-follow dump is written out when
 // the buffer fills and once at the end. A follow stream is also flushed every
 // 25 ms, so a follower sees a line from a quiet container promptly.
@@ -155,6 +161,12 @@ func ServeContainerLogs(w http.ResponseWriter, r *http.Request, opts ContainerLo
 		}
 		tail = strconv.Itoa(n)
 	}
+	omitStdout := streamLeftOut(r.URL.Query().Get("stdout"))
+	omitStderr := streamLeftOut(r.URL.Query().Get("stderr"))
+	if omitStdout && omitStderr {
+		http.Error(w, "invalid stream selection: stdout and stderr cannot both be false", http.StatusBadRequest)
+		return
+	}
 
 	// Bound concurrent follow-mode log streams against the shared stream
 	// limit (SPEC 7.3), before the daemon call so a rejected follow request
@@ -170,7 +182,15 @@ func ServeContainerLogs(w http.ResponseWriter, r *http.Request, opts ContainerLo
 		defer release()
 	}
 
-	body, err := opts.Client.GetContainerLogs(r.Context(), containerID, tail, since, until, follow, opts.Timestamps)
+	body, err := opts.Client.GetContainerLogs(r.Context(), containerID, docker.LogOptions{
+		Tail:       tail,
+		Since:      since,
+		Until:      until,
+		Follow:     follow,
+		Timestamps: opts.Timestamps,
+		OmitStdout: omitStdout,
+		OmitStderr: omitStderr,
+	})
 	if err != nil {
 		http.Error(w, fmt.Sprintf("getting logs: %v", err), docker.StatusCodeForError(err))
 		return
