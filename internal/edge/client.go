@@ -655,6 +655,26 @@ func (c *Client) checkProxyAuth(proxyURL *url.URL) error {
 	return fmt.Errorf("refusing to send proxy credentials over a plaintext %s:// proxy connection to %s: use an https:// proxy URL, drop the credentials, or set ALLOW_INSECURE_PROXY_AUTH=true if the hop to the proxy is protected another way", proxyURL.Scheme, proxyURL.Host)
 }
 
+// upgradeFailureHint says what to check after the WebSocket upgrade was
+// answered with status. It takes the status code alone, so nothing else from
+// the response (Location, body, cookies) can reach the error or the logs.
+// Drydock itself never answers this upgrade with 401, and answers 403 only to
+// a mismatched Origin header, which Portwing does not send.
+func upgradeFailureHint(status int) string {
+	switch {
+	case status >= 300 && status < 400:
+		return "something in front of Drydock is redirecting, usually a login page or http-to-https: let /api/portwing/ws through without a login, or fix the scheme in DRYDOCK_URL"
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return "refused before the WebSocket opened: let /api/portwing/ws through anything in front of Drydock without a login, and make sure it adds no Origin header"
+	case status == http.StatusTooManyRequests:
+		return "rate limited by Drydock or something in front of it: check for many agents or retries sharing one address"
+	case status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout:
+		return "the proxy can't reach Drydock, or Drydock is starting or shutting down: check that Drydock is up and reachable from the proxy"
+	default:
+		return "the connection was not upgraded: check that anything in front of Drydock passes WebSocket upgrades on /api/portwing/ws"
+	}
+}
+
 // connect dials the WebSocket, performs the hello/welcome handshake, syncs
 // state, and runs the read and write pumps.
 func (c *Client) connect(ctx context.Context) (bool, error) {
@@ -701,6 +721,9 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	if err != nil {
 		if errors.Is(err, websocket.ErrBadHandshake) && resp != nil && resp.StatusCode == http.StatusNotFound {
 			return false, fmt.Errorf("%w: controller returned 404 on WebSocket upgrade — the /api/portwing/ws route is absent or has been disabled", errFatal)
+		}
+		if errors.Is(err, websocket.ErrBadHandshake) && resp != nil {
+			return false, fmt.Errorf("websocket dial: controller returned %d on WebSocket upgrade — %s: %w", resp.StatusCode, upgradeFailureHint(resp.StatusCode), err)
 		}
 		return false, fmt.Errorf("websocket dial: %w", err)
 	}

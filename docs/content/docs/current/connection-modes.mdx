@@ -219,6 +219,23 @@ ingress, public service, or host port without an authenticating proxy.
 
 On `SIGINT` or `SIGTERM` the agent closes all active exec sessions and sends a WebSocket close frame (code 1000, reason `shutdown`) before exiting.
 
+### Troubleshooting the connection
+
+When Drydock, or something in front of it, answers the WebSocket upgrade with an
+HTTP status, the agent's error names that status. Reverse proxies and login
+portals such as Authelia, Pangolin or Cloudflare Access are a common cause.
+
+| Status | What to check |
+|---|---|
+| `301`, `302`, `307`, `308` and other `3xx` | Something in front of Drydock is redirecting, usually to a login page or from http to https. Let `/api/portwing/ws` through without a login, or fix the scheme in `DRYDOCK_URL`. |
+| `401`, `403` | The request was refused before the WebSocket opened. Let `/api/portwing/ws` through without a login, and make sure the proxy adds no `Origin` header. |
+| `404` | The `/api/portwing/ws` route is absent or disabled. Check `DRYDOCK_URL` and the Drydock version. The agent exits instead of retrying. |
+| `429` | Drydock or the proxy is rate limiting. Check for many agents or retries sharing one address. |
+| `502`, `503`, `504` | The proxy can't reach Drydock, or Drydock is starting or shutting down. Check that Drydock is up and reachable from the proxy. |
+| `200` and any other status | The connection was not upgraded. Check that the proxy passes WebSocket upgrades on `/api/portwing/ws`. |
+
+The agent never follows a redirect. It retries every status except `404`.
+
 ### Compose snippet
 
 ```yaml
