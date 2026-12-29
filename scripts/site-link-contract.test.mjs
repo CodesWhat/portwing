@@ -12,6 +12,7 @@ import {
   checkCtas,
   checkExternal,
   checkLinks,
+  checkLlmsFullTxt,
   checkSite,
   checkSitemap,
   extractLinks,
@@ -273,4 +274,41 @@ test("llms.txt own-origin URLs must resolve", () => {
     checkSite(root).filter((p) => p.startsWith("llms.txt")),
     [`llms.txt: ${CANONICAL_ORIGIN}/docs/gone 404s`],
   );
+});
+
+test("llms.txt URLs end before backticks, emphasis and unbalanced parentheses", () => {
+  const root = site({
+    "docs/index.html": "",
+    "docs/a_(b).html": "",
+    "llms.txt":
+      `\`${CANONICAL_ORIGIN}/docs\` **${CANONICAL_ORIGIN}/docs** (${CANONICAL_ORIGIN}/docs) ` +
+      `[x](${CANONICAL_ORIGIN}/docs/a_(b)) ${CANONICAL_ORIGIN}.example/nope`,
+    "llms-full.txt": "",
+  });
+  assert.deepEqual(
+    checkSite(root).filter((p) => p.startsWith("llms")),
+    [],
+  );
+});
+
+test("a missing llms-full.txt fails the contract", () => {
+  assert.ok(checkSite(site({})).includes("llms-full.txt was not exported"));
+});
+
+test("llms-full.txt URLs and fragments must resolve, outside code samples", () => {
+  const root = site({
+    "docs/index.html": page(`<h2 id="here">Here</h2>`),
+    "llms-full.txt": [
+      `[ok](${CANONICAL_ORIGIN}/docs#here) [bad](${CANONICAL_ORIGIN}/docs#gone)`,
+      `${CANONICAL_ORIGIN}/docs/missing and \`${CANONICAL_ORIGIN}/inline-example\``,
+      "",
+      "```bash",
+      `curl ${CANONICAL_ORIGIN}/fenced-example`,
+      "```",
+    ].join("\n"),
+  });
+  assert.deepEqual(checkLlmsFullTxt(root), [
+    `llms-full.txt: ${CANONICAL_ORIGIN}/docs#gone has no element with id "gone"`,
+    `llms-full.txt: ${CANONICAL_ORIGIN}/docs/missing 404s`,
+  ]);
 });
