@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Examples and integration CI now pin Sockguard 3.5.15, which has security fixes. The bundled presets match that release.
+- Examples and integration CI now pin Sockguard 3.6.1, which has security fixes, and the bundled presets match that release. Sockguard has retired the 3.5.x line. The presets now refuse to create a container that uses `systempaths=unconfined` or its own list of masked or read-only paths, so Drydock can't update one through them. If you run your own Sockguard config, read the [v3.6 upgrade notes](https://getsockguard.com/docs/migration#upgrading-to-v36) before you upgrade.
 - The website and docs footers now say what PostHog analytics records.
 - The website serves the current docs as one plain Markdown file at `/llms-full.txt`, for AI agents that can't load the HTML pages. `llms.txt` now lists every docs page.
 
