@@ -554,6 +554,8 @@ jobs:
       # The draft whose packages passed verification. `promote` publishes this
       # exact release by id, never whichever release the tag resolves to later.
       release-id: ${{ steps.draft.outputs.release-id }}
+      # What that draft held, so `promote` can refuse one edited since.
+      assets-fingerprint: ${{ steps.draft.outputs.assets-fingerprint }}
     permissions:
       # write, not read: the release is still a draft here, and GitHub lists
       # and serves draft releases and their assets only to a token with push
@@ -584,10 +586,10 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
 
       # The release is a draft until `promote`, and the tag API does not serve
-      # drafts, so find the one draft for this tag and fetch assets by id. All
-      # six packages (deb and rpm for amd64, arm64 and armv7) and their six
-      # Sigstore bundles must be there: a draft missing an arm package would
-      # otherwise pass and arm users would find out after publication.
+      # drafts, so find the one draft for this tag and fetch assets by id. A
+      # published release is immutable, so a missing or corrupt file can't be
+      # fixed afterwards. The draft must hold exactly the full asset set, each
+      # one fully uploaded, and every file is downloaded and verified here.
       - name: Download native packages and signatures
         id: draft
         env:
@@ -604,36 +606,28 @@ jobs:
           echo "release-id=${release_ids}" >> "$GITHUB_OUTPUT"
           release="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${release_ids}")"
           VERSION="${GITHUB_REF_NAME#v}"
-          expected=("checksums.txt.bundle")
-          for format in deb rpm; do
-            for arch in amd64 arm64 armv7; do
-              expected+=("portwing_${VERSION}_linux_${arch}.${format}" "portwing_${VERSION}_linux_${arch}.${format}.bundle")
+          expected=(checksums.txt checksums.txt.bundle checksums.txt.sigstore.json install-package.sh install-package.sh.bundle)
+          for arch in amd64 arm64 armv7; do
+            for suffix in deb deb.bundle rpm rpm.bundle tar.gz tar.gz.cyclonedx.json; do
+              expected+=("portwing_${VERSION}_linux_${arch}.${suffix}")
             done
           done
-          # install-package.sh.bundle is the keyless signature for the install
-          # script (scripts/install-package.sh), signed by goreleaser's
-          # `install-script` entry. Without it the documented verify-then-run
-          # install has nothing to verify, so the draft must carry it.
-          expected+=("install-package.sh.bundle")
-          # Publishing exposes every asset on the draft, so the signed set must
-          # be the whole set: an extra package or bundle would ship unverified.
-          # checksums.txt.bundle and install-package.sh.bundle are the expected
-          # bundles that are not a native package's.
+          # Publishing exposes every asset on the draft, so the verified set
+          # must be the whole set: anything else would ship unverified.
           extra="$(jq -r --argjson expected "$(printf '%s\n' "${expected[@]}" | jq -R . | jq -sc .)" '
             .assets[].name
-            | select(test("\\.(deb|rpm|apk|ipk|archlinux|bundle)$|\\.pkg\\.tar\\.|\\.(msi|pkg|dmg|snap|flatpak|appimage)$"; "i"))
             | select(. as $name | $expected | index($name) | not)' <<<"${release}")"
           if [ -n "${extra}" ]; then
-            echo "::error::Draft release ${GITHUB_REF_NAME} has package or bundle assets outside the expected set: ${extra//$'\n'/, }"
+            echo "::error::Draft release ${GITHUB_REF_NAME} has assets outside the expected set: ${extra//$'\n'/, }"
             exit 1
           fi
-          # The installer's own inputs ride along: the script, plus the signed
-          # checksums.txt it checks the package against. checksums.txt.bundle
-          # is index 0 of expected, which the slice below skips, so it is
-          # named again here.
-          downloads=("${expected[@]:1}" "checksums.txt.bundle" "checksums.txt" "install-package.sh")
+          pending="$(jq -r '.assets[] | select(.state != "uploaded") | .name' <<<"${release}")"
+          if [ -n "${pending}" ]; then
+            echo "::error::Draft release ${GITHUB_REF_NAME} has assets that are not fully uploaded: ${pending//$'\n'/, }"
+            exit 1
+          fi
           missing=0
-          for name in "${downloads[@]}"; do
+          for name in "${expected[@]}"; do
             asset_id="$(jq -r --arg name "${name}" '[.assets[] | select(.name == $name) | .id] | if length == 1 then .[0] else empty end' <<<"${release}")"
             if [ -z "${asset_id}" ]; then
               echo "::error::Draft release ${GITHUB_REF_NAME} has no unique asset named ${name}."
@@ -644,6 +638,10 @@ jobs:
               "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" >"packages/${name}"
           done
           [ "${missing}" -eq 0 ]
+          # No digest, which GitHub may fill in late: an asset's bytes cannot
+          # change under the same id. `promote` computes this the same way.
+          fingerprint="$(jq -r '.assets | sort_by(.id) | .[] | [.id, .name, .state, .size] | @tsv' <<<"${release}" | sha256sum | cut -d' ' -f1)"
+          echo "assets-fingerprint=${fingerprint}" >> "$GITHUB_OUTPUT"
 
       - name: Verify native package signatures
         run: |
@@ -659,11 +657,13 @@ jobs:
       # The installer is the documented way to install these packages, so it
       # gets the same keyless check as the packages: the script, and the
       # checksums.txt it trusts, each against their bundle and the pinned
-      # release.yml signer for this tag. checksums.txt must also list the
-      # script's own hash. Verifying here, on the host, is what lets the
-      # container steps below pass --skip-signature: they mount these same
-      # bytes read-only, and the stock ubuntu image has no CA bundle for
-      # cosign's TUF fetch.
+      # release.yml signer for this tag. checksums.txt.sigstore.json is a second
+      # Sigstore bundle of checksums.txt and gets the same check. Only then is
+      # checksums.txt trusted: every file it lists must match, and it must list
+      # every package, archive, SBOM and the install script. Verifying here, on
+      # the host, is what lets the container steps below pass --skip-signature:
+      # they mount these same bytes read-only, and the stock ubuntu image has no
+      # CA bundle for cosign's TUF fetch.
       - name: Verify install script and checksums signatures
         run: |
           set -euo pipefail
@@ -674,7 +674,28 @@ jobs:
               --bundle="packages/${file}.bundle" \
               "packages/${file}"
           done
-          (cd packages && grep -E '[[:space:]]\*?install-package\.sh$' checksums.txt | sha256sum -c -)
+          cosign verify-blob \
+            --certificate-identity="https://github.com/CodesWhat/portwing/.github/workflows/release.yml@refs/tags/${GITHUB_REF_NAME}" \
+            --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+            --bundle="packages/checksums.txt.sigstore.json" \
+            "packages/checksums.txt"
+          VERSION="${GITHUB_REF_NAME#v}"
+          listed=(install-package.sh)
+          for arch in amd64 arm64 armv7; do
+            for suffix in deb rpm tar.gz tar.gz.cyclonedx.json; do
+              listed+=("portwing_${VERSION}_linux_${arch}.${suffix}")
+            done
+          done
+          cd packages
+          sha256sum --check --strict checksums.txt
+          unlisted=0
+          for name in "${listed[@]}"; do
+            if ! awk -v name="${name}" '$2 == name || $2 == "*" name { found = 1 } END { exit !found }' checksums.txt; then
+              echo "::error::checksums.txt does not list ${name}."
+              unlisted=1
+            fi
+          done
+          [ "${unlisted}" -eq 0 ]
 
       # release.yml's "Attest checksummed release assets" step already attests
       # every entry in dist/checksums.txt (archives, native packages, and
@@ -837,11 +858,13 @@ jobs:
       # of an older line. A prerelease needs no override. Safe to rerun: if an
       # earlier attempt's PATCH landed but its read-back failed, the release is
       # already published under the same id and tag, which is success, not a
-      # missing draft.
+      # missing draft. A draft whose assets differ from the verified ones is
+      # not published.
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.verify-native-packages.outputs.release-id }}
+          ASSETS_FINGERPRINT: ${{ needs.verify-native-packages.outputs.assets-fingerprint }}
         run: |
           set -euo pipefail
           [[ "${RELEASE_ID}" =~ ^[0-9]+$ ]] || { echo "::error::No verified release id (got '${RELEASE_ID}')."; exit 1; }
@@ -861,6 +884,12 @@ jobs:
             *-*) ;;
             *) patch_args+=(-f make_latest=false) ;;
           esac
+          [[ "${ASSETS_FINGERPRINT}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::No verified asset fingerprint (got '${ASSETS_FINGERPRINT}')."; exit 1; }
+          fingerprint="$(jq -r '.assets | sort_by(.id) | .[] | [.id, .name, .state, .size] | @tsv' <<<"${release}" | sha256sum | cut -d' ' -f1)"
+          if [ "${fingerprint}" != "${ASSETS_FINGERPRINT}" ]; then
+            echo "::error::The files on draft release ${RELEASE_ID} (${GITHUB_REF_NAME}) changed after they were verified. Re-run the Verify Native Packages job itself, which re-runs this job after it, or re-run all jobs. Re-running only failed jobs keeps the old check."
+            exit 1
+          fi
           gh api --method PATCH "${endpoint}" "${patch_args[@]}" >/dev/null
           release="$(gh api "${endpoint}")"
           if [ "$(jq -r '.draft' <<<"${release}")" != "false" ] || [ "$(jq -r '.tag_name' <<<"${release}")" != "${GITHUB_REF_NAME}" ]; then

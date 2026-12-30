@@ -13,6 +13,8 @@ bash scripts/package-release-config-self-test-test.sh
 bash scripts/package-release-config-self-test-cleanup-test.sh
 bash scripts/package-release-config-test-test.sh
 bash scripts/package-release-config-test.sh
+bash scripts/release-native-packages-test-test.sh
+bash scripts/release-native-packages-test.sh
 bash scripts/release-cut-version-test.sh
 bash scripts/verify-ci-success-test.sh
 bash scripts/go-direct-deps-test.sh

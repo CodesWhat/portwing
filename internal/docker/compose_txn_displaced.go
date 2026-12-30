@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	applog "github.com/codeswhat/portwing/internal/log"
 	"golang.org/x/sys/unix"
 )
 
@@ -412,11 +413,12 @@ func (d *displacer) readDisplaced(f *os.File) (names []string, skipped int, err 
 // which would bring back the applied copy the operator or workload deleted.
 // What is left is the two system calls between the link and the unlink.
 func (d *displacer) restoreStranded() bool {
+	op := applog.Sanitize(d.opID)
 	ok := true
 	for _, dirRel := range d.changeDirs() {
 		names, _, err := d.listDisplaced(dirRel)
 		if err != nil {
-			slog.Error("listing displaced compose stack files failed, the journal stays pending", "stack", boundLog(d.j.Own, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
+			slog.Error("listing displaced compose stack files failed, the journal stays pending", "op", op, "stack", boundLog(d.j.Own, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 			return false
 		}
 		// Of the copies of one file's name, the newest moved the live entry.
@@ -439,7 +441,7 @@ func (d *displacer) restoreStranded() bool {
 			}
 			placed, err := d.restoreTempGone(c)
 			if err != nil {
-				slog.Error("checking a compose restore temp file failed, the journal stays pending", "file", boundLog(c.Rel, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
+				slog.Error("checking a compose restore temp file failed, the journal stays pending", "op", op, "file", boundLog(c.Rel, logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 				ok = false
 				continue
 			}
@@ -478,7 +480,7 @@ func (d *displacer) restoreTempGone(c stackChange) (bool, error) {
 func (d *displacer) putBack(dirRel, dname, name string) bool {
 	ref, err := walkDir(d.pin, dirRel, false)
 	if err != nil {
-		slog.Error("reaching a displaced compose stack file failed, the journal stays pending", "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
+		slog.Error("reaching a displaced compose stack file failed, the journal stays pending", "op", applog.Sanitize(d.opID), "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 		return false
 	}
 	defer ref.close()
@@ -488,12 +490,12 @@ func (d *displacer) putBack(dirRel, dname, name string) bool {
 		return true
 	}
 	if !errors.Is(err, unix.ENOENT) {
-		slog.Error("checking a compose stack file failed, the journal stays pending", "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
+		slog.Error("checking a compose stack file failed, the journal stays pending", "op", applog.Sanitize(d.opID), "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 		return false
 	}
 	if err := undisplace(ref, dname, name); err != nil {
 		slog.Error("putting a displaced compose stack file back failed, the journal stays pending: if this repeats, move the displaced file to its file name by hand",
-			"stack", boundLog(d.j.Own, logNameBytes), "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "displaced", boundLog(filepath.Join(dirRel, dname), logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
+			"op", applog.Sanitize(d.opID), "stack", boundLog(d.j.Own, logNameBytes), "file", boundLog(filepath.Join(dirRel, name), logNameBytes), "displaced", boundLog(filepath.Join(dirRel, dname), logNameBytes), "error", boundLog(err.Error(), logSampleBytes))
 		return false
 	}
 	return true

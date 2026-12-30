@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // Recovery restores the previous files only on a verdict about the stack's
@@ -175,6 +177,32 @@ func TestRecoveryDoesNotRestoreWhenTheGuardCouldNotRead(t *testing.T) {
 			requireStackFile(t, stacks, "conf/keep.txt", "new keep\n")
 			requireRetired(t, state, logs, "kept as they are")
 		})
+	}
+}
+
+// A restore cut off after its move aside leaves the file absent. When recovery
+// can't put it back, it restores nothing and says why once.
+func TestRecoveryThatCantPutBackAStrandedFileSaysWhyOnce(t *testing.T) {
+	_, stacks, state := crashAppliedCompose(t, guardNewCompose, false)
+	opDir, j := readTxnJournal(t, state)
+	op := filepath.Base(opDir)
+	i := slices.IndexFunc(j.Changes, func(c stackChange) bool { return c.Rel == "conf/keep.txt" })
+	if i < 0 {
+		t.Fatalf("changes = %v, want conf/keep.txt", j.Changes)
+	}
+	app := filepath.Join(stacks, "app")
+	covWrite(t, filepath.Join(app, j.Changes[i].Restore), "old keep\n")
+	if err := os.Rename(filepath.Join(app, "conf", "keep.txt"), filepath.Join(app, "conf", displacedName(op, i))); err != nil {
+		t.Fatal(err)
+	}
+	setLinkat(t, func(int, string, int, string, int) error { return unix.EIO })
+	logs := captureWarnings(t)
+
+	cm := recoverGuardStacks(stacks, state)
+
+	requireOneBlockedError(t, state, logs.String(), "putting a displaced compose stack file back failed")
+	if err := cm.checkTxnPending(pwKey(t, cm, "app")); err == nil {
+		t.Fatal("the stack takes operations over an update nothing has decided")
 	}
 }
 

@@ -1824,7 +1824,7 @@ func undoTxnKeep(pin *os.File, opDir string, j *txnJournal, verify bool, gate fu
 			// absent with its entry beside it: put it back, so the stack is
 			// classified as it was.
 			if !d.restoreStranded() {
-				return false, undoOutcome{}
+				return false, undoOutcome{blocked: true}
 			}
 			var err error
 			if plan, err = planRecovery(pin, opDir, j); err != nil {

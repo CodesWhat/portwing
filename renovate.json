@@ -122,6 +122,25 @@
       "allowedVersions": "!/^13\\.6\\.0$/"
     },
     {
+      "description": "compose-go must match the bundled Compose (2.17 series), so keep its patches separate from newer minors.",
+      "matchPackageNames": [
+        "github.com/compose-spec/compose-go/v2"
+      ],
+      "separateMinorPatch": true
+    },
+    {
+      "description": "Hold compose-go minors until the bundled Compose moves; approval rather than allowedVersions, which would also filter out security fixes.",
+      "matchPackageNames": [
+        "github.com/compose-spec/compose-go/v2"
+      ],
+      "matchUpdateTypes": [
+        "major",
+        "minor"
+      ],
+      "dependencyDashboardApproval": true,
+      "groupName": null
+    },
+    {
       "description": "The workflows and scripts/ci/go-release-check.sh must name one GoReleaser version, so bump them in one PR.",
       "matchPackageNames": [
         "goreleaser/goreleaser"

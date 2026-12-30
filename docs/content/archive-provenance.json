@@ -1,4 +1,10 @@
 {
+  "v1.11": {
+    "sourceTag": "v1.11.0",
+    "sourceCommit": "7ed27565375415ff2f464453004965b54fef69a7",
+    "sourcePath": "docs/content/docs/current",
+    "sourceTree": "320042d60a25521470a93b05ae534e556458c861"
+  },
   "v1.10": {
     "sourceTag": "v1.10.0",
     "sourceCommit": "d598e3ffa90b1236c0664eb739940aec38c88e82",
