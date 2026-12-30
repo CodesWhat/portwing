@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Drydock now gets each container's network names, and which container's network it shares if it uses `network_mode: container:`. Attaching or detaching a network shows up at the next poll.
+
+### Changed
+
+- When a container turns unhealthy or recovers, Drydock now hears about it within a few seconds instead of at the next poll, which could be 5 minutes away. This works in Standard and Edge mode.
+
+### Fixed
+
+- Container log requests can now leave out stdout or stderr. Set `stdout=false` or `stderr=false` on the HTTP log routes, or `stdout` or `stderr` to `false` in `dd:container_log_request`. Both streams always came back before.
+- A follow request for container logs now gets its response headers right away. It used to wait for the first log line.
+- When Edge mode can't open its WebSocket, the error now names the HTTP status and says what to check, such as a login page or proxy in front of Drydock.
+- When recovery can't put back a file that a cut-off restore had moved aside, the error that says why now includes the operation ID (`op=`), and Portwing no longer follows it with a "partly rolled back" line.
+
 ## [v1.12.0] - 2026-12-30
 
 ### Upgrade notes

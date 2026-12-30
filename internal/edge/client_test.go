@@ -184,12 +184,19 @@ func TestHealthServerCutsAuditExportToAStalledReader(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	if err := conn.(*net.TCPConn).SetReadBuffer(64 << 10); err != nil {
+		t.Fatalf("set receive buffer: %v", err)
+	}
 	if _, err := io.WriteString(conn, "GET /_portwing/audit/export HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
-	// Stop reading long enough for the socket buffers to fill and the write
-	// deadline to expire, then drain what is left.
-	time.Sleep(time.Second)
+	// The export handler records an error when a response write fails.
+	// Keep the socket stalled until that happens, then drain what is left.
+	waitFor30(t, "audit export write failure", func() bool {
+		var output strings.Builder
+		c.metrics.WritePrometheus(&output, metrics.EscapeLabelValue)
+		return strings.Contains(output.String(), "portwing_audit_exports_total{outcome=\"error\"} 1\n")
+	})
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {
