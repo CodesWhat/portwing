@@ -164,7 +164,7 @@ func TestServeContainerLogsDecodesAndFlushesPayloads(t *testing.T) {
 	if rec.flushes != 0 {
 		t.Fatalf("flushes = %d, want 0 for a non-follow dump", rec.flushes)
 	}
-	// Follow streams flush what they have buffered once the stream ends.
+	// Follow streams flush headers and buffered payloads.
 	rec = &flushRecorder{ResponseRecorder: httptest.NewRecorder()}
 	ServeContainerLogs(rec, logRequest("/logs?tail=5&follow=1"), ContainerLogOptions{Client: client})
 
@@ -174,8 +174,8 @@ func TestServeContainerLogsDecodesAndFlushesPayloads(t *testing.T) {
 	if got := rec.Body.String(); got != "out\nerr\n" {
 		t.Fatalf("body = %q, want %q", got, "out\nerr\n")
 	}
-	if rec.flushes < 1 {
-		t.Fatalf("flushes = %d, want the buffered payloads flushed", rec.flushes)
+	if rec.flushes < 2 {
+		t.Fatalf("flushes = %d, want headers and buffered payloads flushed", rec.flushes)
 	}
 	if got := rec.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
 		t.Fatalf("content-type = %q", got)
@@ -312,7 +312,7 @@ func TestServeContainerLogsStopsAfterWriteFailure(t *testing.T) {
 	if w.attempts != 1 {
 		t.Fatalf("write attempts = %d, want the decoder to stop after the first failure", w.attempts)
 	}
-	if w.flushes != 0 {
-		t.Fatalf("flushes = %d, want 0 after a failed write", w.flushes)
+	if w.flushes != 1 {
+		t.Fatalf("flushes = %d, want only the initial header flush", w.flushes)
 	}
 }

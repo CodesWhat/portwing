@@ -844,7 +844,7 @@ func (h *Handler) toolContainerLogs(ctx context.Context, args json.RawMessage) m
 	tail = min(tail, maxLogLines)
 
 	tailStr := fmt.Sprintf("%d", tail)
-	rc, err := h.docker.GetContainerLogs(ctx, p.ID, tailStr, "", "", false, false)
+	rc, err := h.docker.GetContainerLogs(ctx, p.ID, docker.LogOptions{Tail: tailStr})
 	if err != nil {
 		return toolError(fmt.Sprintf("container logs: %v", err))
 	}

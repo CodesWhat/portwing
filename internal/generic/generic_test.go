@@ -635,8 +635,8 @@ func TestHandleContainerLogsStopsAfterResponseWriteFailure(t *testing.T) {
 	if w.attempts != 1 {
 		t.Fatalf("response write attempts = %d, want decoder to stop after first failure", w.attempts)
 	}
-	if w.flushes != 0 {
-		t.Fatalf("flushes = %d, want 0 after failed write", w.flushes)
+	if w.flushes != 1 {
+		t.Fatalf("flushes = %d, want only the header flush before the failed write", w.flushes)
 	}
 }
 

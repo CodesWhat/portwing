@@ -247,7 +247,7 @@ The Drydock `/api/portwing/ws` endpoint requires the Ed25519 fields (`pubKeyId`,
 | `dd:watch_container_response` | Agent -> Server | Reserved legacy single-container watcher response |
 | `dd:trigger_request` | Server -> Agent | Reserved legacy remote-trigger message; Portwing advertises no trigger |
 | `dd:trigger_response` | Agent -> Server | Reserved legacy remote-trigger response |
-| `dd:container_log_request` | Server -> Agent | Request container logs (`tail`, `since`, `until`, `follow`, `timestamps`) |
+| `dd:container_log_request` | Server -> Agent | Request container logs (`tail`, `since`, `until`, `follow`, `timestamps`, `stdout`, `stderr`). `stdout` and `stderr` are optional booleans; absent keeps the stream, and both `false` is answered with an error |
 | `dd:container_log_response` | Agent -> Server | Container log data (correlated by `requestId`) |
 | `dd:container_delete_request` | Server -> Agent | Drydock's Delete; nothing is removed |
 | `dd:container_delete_response` | Agent -> Server | Delete result (`success`/`error`, correlated by `requestId`) |
