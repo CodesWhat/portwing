@@ -1646,7 +1646,7 @@ func (s *Server) pollContainers(ctx context.Context) {
 			err := adapter.RefreshAndNotify(ctx, s.adapter, nil, func(err error) {
 				slog.Error("container refresh notify failed", "error", err)
 			})
-			if err != nil && err != adapter.ErrHealthInspectPending && ctx.Err() == nil {
+			if err != nil && !errors.Is(err, adapter.ErrHealthInspectPending) && ctx.Err() == nil {
 				slog.Error("container refresh failed", "error", err)
 			}
 			return err
