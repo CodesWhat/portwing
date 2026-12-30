@@ -228,17 +228,33 @@ func (a *Adapter) RefreshContainersThen(ctx context.Context, notify func(added, 
 func (a *Adapter) OnContainerRefresh(ctx context.Context, sender adapter.MessageSender, added, updated, removed []adapter.Container) error {
 	// Edge-mode events (sender may be nil in standard mode).
 	if sender != nil {
+		bulk, supportsBulk := sender.(adapter.BulkMessageSender)
+		sendContainer := func(msgType string, c adapter.Container) error {
+			if !supportsBulk {
+				a.sendContainerEvent(sender, msgType, c)
+				return nil
+			}
+			return sendBulkInventory(ctx, bulk, msgType, inventoryContainerEvent{Container: toDrydockContainer(c)})
+		}
 		for _, c := range added {
-			a.sendContainerEvent(sender, protocol.TypeDDContainerAdded, c)
+			if err := sendContainer(protocol.TypeDDContainerAdded, c); err != nil {
+				return fmt.Errorf("sending added container: %w", err)
+			}
 		}
 		for _, c := range updated {
-			a.sendContainerEvent(sender, protocol.TypeDDContainerUpdated, c)
+			if err := sendContainer(protocol.TypeDDContainerUpdated, c); err != nil {
+				return fmt.Errorf("sending updated container: %w", err)
+			}
 		}
 		for _, c := range removed {
-			a.sendTypedMessage(sender, protocol.TypeDDContainerRemoved, protocol.DDContainerRemovedMessage{
-				ID:   c.ID,
-				Name: c.Name,
-			})
+			data := protocol.DDContainerRemovedMessage{ID: c.ID, Name: c.Name}
+			if !supportsBulk {
+				a.sendTypedMessage(sender, protocol.TypeDDContainerRemoved, data)
+				continue
+			}
+			if err := sendBulkInventory(ctx, bulk, protocol.TypeDDContainerRemoved, data); err != nil {
+				return fmt.Errorf("sending removed container: %w", err)
+			}
 		}
 	}
 
@@ -986,22 +1002,21 @@ func (a *Adapter) sendComponentSync(sender adapter.MessageSender) {
 	})
 }
 
-func (a *Adapter) sendContainerEvent(sender adapter.MessageSender, msgType string, container adapter.Container) {
-	data, err := json.Marshal(toDrydockContainer(container))
-	if err != nil {
-		slog.Warn("failed to marshal container event", "id", container.ID, "error", err)
-		return
-	}
+type inventoryContainerEvent struct {
+	Container drydockContainer `json:"container"`
+}
 
+func sendBulkInventory(ctx context.Context, bulk adapter.BulkMessageSender, msgType string, data any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return bulk.SendBulkTypedMessage(ctx, msgType, data)
+}
+
+func (a *Adapter) sendContainerEvent(sender adapter.MessageSender, msgType string, container adapter.Container) {
 	switch msgType {
-	case protocol.TypeDDContainerAdded:
-		a.sendTypedMessage(sender, msgType, protocol.DDContainerAddedMessage{
-			Container: json.RawMessage(data),
-		})
-	case protocol.TypeDDContainerUpdated:
-		a.sendTypedMessage(sender, msgType, protocol.DDContainerUpdatedMessage{
-			Container: json.RawMessage(data),
-		})
+	case protocol.TypeDDContainerAdded, protocol.TypeDDContainerUpdated:
+		a.sendTypedMessage(sender, msgType, inventoryContainerEvent{Container: toDrydockContainer(container)})
 	}
 }
 

@@ -29,7 +29,7 @@ var ErrMessageDropped = errors.New("message dropped")
 // high-volume frames. SendBulkTypedMessage blocks until the transport has room
 // (or ctx ends, or the transport stalls) instead of failing the whole
 // connection when it is momentarily full. Producers that loop over a source
-// (log lines, stream chunks) use it when available and stop on error.
+// (inventory diffs, log lines, stream chunks) use it when available and stop on error.
 type BulkMessageSender interface {
 	MessageSender
 	SendBulkTypedMessage(ctx context.Context, msgType string, data any) error
@@ -58,8 +58,8 @@ type HelloExtension struct {
 
 // SlotRefresher is implemented by adapters that can run a container refresh
 // and hand its diff to notify while still holding the inventory operation
-// slot, so the diff can't be delivered after a newer initial sync. notify must
-// not block.
+// slot, so the diff can't be delivered after a newer initial sync. Any wait
+// in notify must end when ctx is cancelled and must not depend on the slot.
 type SlotRefresher interface {
 	RefreshContainersThen(ctx context.Context, notify func(added, updated, removed []Container)) error
 }

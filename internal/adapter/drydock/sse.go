@@ -3,6 +3,7 @@
 package drydock
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -26,9 +27,15 @@ import (
 // quiet stream.
 const sseHeartbeatInterval = 15 * time.Second
 
+const maxSSEMissedRemovals = 512
+
 type SSEClient struct {
 	id     string
 	events chan sseFrame
+
+	// Protected by the broadcaster's mu, together with queue admission.
+	needsResync    bool
+	missedRemovals []sseFrame
 
 	// replaying is true from registration until the catch-up of missed
 	// container events has drained the ring; live container events skip a
@@ -49,8 +56,9 @@ type containerEventFrame struct {
 // event, or 0 for any other frame; it lets ServeHTTP advance the replay
 // watermark once the frame is actually written.
 type sseFrame struct {
-	data []byte
-	seq  uint64
+	data    []byte
+	seq     uint64
+	removal *protocol.DDContainerRemovedMessage
 }
 
 // ContainerProvider supplies the current container inventory for SSE payloads.
@@ -163,6 +171,10 @@ func (b *SSEBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer heartbeat.Stop()
 
 	for {
+		if !b.resyncClient(ctx, w, rc, client) {
+			b.removeClient(client.id)
+			return
+		}
 		select {
 		case <-ctx.Done():
 			slog.Info("SSE client disconnected", "clientId", client.id)
@@ -178,12 +190,7 @@ func (b *SSEBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			event := fmt.Sprintf("data: %s\n\n", frame.data)
-			if _, err := w.Write([]byte(event)); err != nil {
-				b.removeClient(client.id)
-				return
-			}
-			if err := rc.Flush(); err != nil {
+			if !writeSSEFrame(w, rc, frame.data) {
 				b.removeClient(client.id)
 				return
 			}
@@ -192,6 +199,54 @@ func (b *SSEBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func writeSSEFrame(w http.ResponseWriter, rc *http.ResponseController, data []byte) bool {
+	_, err := fmt.Fprintf(w, "data: %s\n\n", data)
+	return err == nil && rc.Flush() == nil
+}
+
+func (b *SSEBroadcaster) resyncClient(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, client *SSEClient) bool {
+	if len(client.events) != 0 {
+		return true
+	}
+	// Check under the same lock that records drops. If a broadcast finds
+	// the buffer full just as this reader drains it, either this check sees
+	// the drop or there is still a frame to receive before checking again.
+	b.mu.RLock()
+	ready := client.needsResync && len(client.events) == 0
+	b.mu.RUnlock()
+	if !ready {
+		return true
+	}
+
+	containers := b.manager.GetContainers()
+	b.mu.Lock()
+	// Broadcast can refill the queue during the inventory read. Those frames
+	// must flush before the snapshot. Never hold mu while reading or writing.
+	if !client.needsResync || len(client.events) != 0 {
+		b.mu.Unlock()
+		return true
+	}
+	removals := client.missedRemovals
+	client.missedRemovals = nil
+	client.needsResync = false
+	b.mu.Unlock()
+
+	present := make(map[string]struct{}, len(containers))
+	for _, c := range containers {
+		present[c.ID] = struct{}{}
+	}
+	for _, frame := range removals {
+		if _, ok := present[frame.removal.ID]; ok {
+			continue
+		}
+		if ctx.Err() != nil || !writeSSEFrame(w, rc, frame.data) {
+			return false
+		}
+	}
+	snapshot, err := marshalWatcherSnapshot(containers)
+	return err == nil && ctx.Err() == nil && writeSSEFrame(w, rc, snapshot)
 }
 
 // replayMissedEvents writes every held container event past the client's cursor,
@@ -312,15 +367,13 @@ func (b *SSEBroadcaster) buildAckPayload() []byte {
 
 // buildWatcherSnapshotPayload builds the dd:watcher-snapshot event carrying
 // the watcher descriptor and the full authoritative container inventory.
-// Drydock prunes containers absent from this snapshot (AgentClient.ts
-// handleWatcherSnapshotEvent), so it must always contain the complete
-// current inventory.
+// Drydock prunes containers absent from a nonempty snapshot (AgentClient.ts
+// handleWatcherSnapshotEvent).
 func (b *SSEBroadcaster) buildWatcherSnapshotPayload() ([]byte, error) {
-	containers := b.manager.GetContainers()
-	if containers == nil {
-		containers = []adapter.Container{}
-	}
+	return marshalWatcherSnapshot(b.manager.GetContainers())
+}
 
+func marshalWatcherSnapshot(containers []adapter.Container) ([]byte, error) {
 	event := map[string]any{
 		"type": "dd:watcher-snapshot",
 		"data": map[string]any{
@@ -339,7 +392,7 @@ func (b *SSEBroadcaster) BroadcastWatcherSnapshot() {
 		slog.Error("failed to marshal watcher-snapshot event", "error", err)
 		return
 	}
-	b.broadcast(data)
+	b.broadcastFrame(data, 0)
 }
 
 // BroadcastContainerAdded sends a dd:container-added event to all clients.
@@ -353,7 +406,7 @@ func (b *SSEBroadcaster) BroadcastContainerAdded(c adapter.Container) {
 		slog.Error("failed to marshal container-added event", "error", err)
 		return
 	}
-	b.broadcast(data)
+	b.broadcastFrame(data, 0)
 }
 
 // BroadcastContainerUpdated sends a dd:container-updated event to all clients.
@@ -367,30 +420,25 @@ func (b *SSEBroadcaster) BroadcastContainerUpdated(c adapter.Container) {
 		slog.Error("failed to marshal container-updated event", "error", err)
 		return
 	}
-	b.broadcast(data)
+	b.broadcastFrame(data, 0)
 }
 
 // BroadcastContainerRemoved sends a dd:container-removed event to all clients.
 func (b *SSEBroadcaster) BroadcastContainerRemoved(id, name string) {
+	removal := &protocol.DDContainerRemovedMessage{ID: id, Name: name}
 	event := map[string]any{
 		"type": "dd:container-removed",
-		"data": map[string]string{
-			"id":   id,
-			"name": name,
-		},
+		"data": removal,
 	}
-	data, err := json.Marshal(event)
-	if err != nil {
-		slog.Error("failed to marshal container-removed event", "error", err)
-		return
-	}
-	b.broadcast(data)
+	// The payload holds only strings, so Marshal can't fail.
+	data, _ := json.Marshal(event)
+	b.broadcast(sseFrame{data: data, removal: removal})
 }
 
 // BroadcastContainerEvent sends a dd:container-event event to all clients. With
 // no connected client the event is dropped with a debug log; a client whose
-// buffer is full drops it too (see broadcast), so the Docker event reader never
-// blocks.
+// buffer is full drops it and schedules an inventory snapshot. The Docker
+// event reader never waits for clients.
 func (b *SSEBroadcaster) BroadcastContainerEvent(msg protocol.DDContainerEventMessage) {
 	b.broadcastContainerEvent(0, msg)
 }
@@ -413,41 +461,48 @@ func (b *SSEBroadcaster) broadcastContainerEvent(seq uint64, msg protocol.DDCont
 	b.broadcastFrame(data, seq)
 }
 
-// broadcast sends raw data to all connected SSE clients.
-func (b *SSEBroadcaster) broadcast(data []byte) {
-	b.broadcastFrame(data, 0)
+func (b *SSEBroadcaster) broadcastFrame(data []byte, seq uint64) {
+	b.broadcast(sseFrame{data: data, seq: seq})
 }
 
-// broadcastFrame is broadcast for a frame that may carry a replay seq. A
+// broadcast sends a frame to all connected clients. A
 // replaying client, or one whose cursor is already at or past seq, skips a
 // sequenced frame. A client whose buffer is full is dropped for a sequenced
 // frame instead of skipping it: a later event that flushed would move the
 // delivery watermark past the one it missed, so the client is closed and
 // reconnects, and the replay resends from the watermark.
-func (b *SSEBroadcaster) broadcastFrame(data []byte, seq uint64) {
-	var evict []string
-	b.mu.RLock()
+func (b *SSEBroadcaster) broadcast(frame sseFrame) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	for _, client := range b.clients {
-		if seq != 0 && (client.replaying.Load() || seq <= client.cursor.Load()) {
+		if frame.seq != 0 && (client.replaying.Load() || frame.seq <= client.cursor.Load()) {
 			continue
 		}
 		select {
-		case client.events <- sseFrame{data: data, seq: seq}:
-			if seq != 0 {
-				client.cursor.Store(seq)
+		case client.events <- frame:
+			if frame.seq != 0 {
+				client.cursor.Store(frame.seq)
 			}
 		default:
-			if seq != 0 {
+			if frame.seq != 0 {
 				slog.Warn("SSE client buffer full, closing it so it replays on reconnect", "clientId", client.id)
-				evict = append(evict, client.id)
+				b.removeClientLocked(client)
 				continue
 			}
-			slog.Warn("SSE client buffer full, dropping event", "clientId", client.id)
+			if !client.needsResync {
+				slog.Warn("SSE client buffer full, will resync inventory", "clientId", client.id)
+				client.needsResync = true
+			}
+			if frame.removal != nil {
+				client.missedRemovals = append(client.missedRemovals, frame)
+				if len(client.missedRemovals) == maxSSEMissedRemovals {
+					// Drydock ignores an empty snapshot. Reconnect for a full
+					// handshake rather than silently forgetting more removals.
+					slog.Warn("SSE missed removal limit reached, closing client", "clientId", client.id)
+					b.removeClientLocked(client)
+				}
+			}
 		}
-	}
-	b.mu.RUnlock()
-	for _, id := range evict {
-		b.removeClient(id)
 	}
 }
 
@@ -460,8 +515,13 @@ func (b *SSEBroadcaster) removeClient(id string) {
 	if !ok {
 		return
 	}
+	b.removeClientLocked(client)
+}
 
+func (b *SSEBroadcaster) removeClientLocked(client *SSEClient) {
+	client.needsResync = false
+	client.missedRemovals = nil
 	close(client.events)
-	delete(b.clients, id)
-	slog.Info("SSE client removed", "clientId", id)
+	delete(b.clients, client.id)
+	slog.Info("SSE client removed", "clientId", client.id)
 }

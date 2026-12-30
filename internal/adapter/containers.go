@@ -34,8 +34,8 @@ type ContainerManager struct {
 	agentName    string
 	labelParser  LabelParser
 	// opSem serializes whole inventory operations (BuildInventory and
-	// Refresh), each from its snapshot through its commit. Without it a slow
-	// initial build could commit older state over a newer refresh. Readers
+	// Refresh), each from its snapshot through its commit and notification.
+	// Without it a slow initial build could overwrite a newer refresh. Readers
 	// (GetContainers, GetContainer) never take it, so requests are still served
 	// from the last committed inventory while an operation runs.
 	opSem        chan struct{}
@@ -212,8 +212,10 @@ func (m *ContainerManager) Refresh(ctx context.Context) (added, updated, removed
 // inventory operation slot is released, the same way BuildInventoryThen does
 // for the initial sync. A build waiting for the slot can't commit and send its
 // newer snapshot until then returns, so a diff computed against the older
-// inventory never lands after that snapshot. then must not block. It may be
-// nil and is not called on error.
+// inventory never lands after that snapshot. then may wait for an independent
+// transport writer as long as cancellation of ctx releases the wait. It must
+// never acquire the slot again or wait on another operation that needs it.
+// then may be nil and is not called on error.
 func (m *ContainerManager) RefreshThen(ctx context.Context, then func(added, updated, removed []Container)) (added, updated, removed []Container, err error) {
 	added, updated, removed, _, err = m.refreshThen(ctx, then)
 	return added, updated, removed, err

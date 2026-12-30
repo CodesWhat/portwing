@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Large container inventory updates now wait for space on the Edge connection. In Standard mode, a slow SSE client catches up with missed removals and a fresh snapshot as soon as its queue drains.
 - Container log requests can now leave out stdout or stderr. Set `stdout=false` or `stderr=false` on the HTTP log routes, or `stdout` or `stderr` to `false` in `dd:container_log_request`. Both streams always came back before.
 - A follow request for container logs now gets its response headers right away. It used to wait for the first log line.
 - When Edge mode can't open its WebSocket, the error now names the HTTP status and says what to check, such as a login page or proxy in front of Drydock.
