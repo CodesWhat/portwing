@@ -216,7 +216,14 @@ func (m *ContainerManager) refreshLocked(ctx context.Context) (added, updated, r
 		}
 
 		c := m.toContainer(inspect, &entry)
-		m.inspectCache[entry.ID] = cachedContainer{container: c, signal: signal}
+		listedSettings := entry.NetworkSettings
+		if listedSettings != nil && listedSettings.Networks != nil &&
+			networkSignal(listedSettings) != networkSignal(inspect.NetworkSettings) {
+			// An unchanged list on the next poll still needs a fresh inspect.
+			delete(m.inspectCache, entry.ID)
+		} else {
+			m.inspectCache[entry.ID] = cachedContainer{container: c, signal: signal}
+		}
 		newMap[c.ID] = c
 	}
 

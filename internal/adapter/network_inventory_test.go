@@ -141,6 +141,68 @@ func TestRefreshReportsNetworkAttachAndDetachOnce(t *testing.T) {
 	}
 }
 
+func TestRefreshNetworkInspectCache(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		firstNetworks []string
+		omitList      bool
+		wantInspects  int64
+		wantUpdates   int
+	}{
+		{name: "mismatched networks", firstNetworks: []string{"backend", "bridge"}, wantInspects: 2, wantUpdates: 1},
+		{name: "matching networks", firstNetworks: []string{"bridge"}, wantInspects: 1},
+		{name: "nil list networks", firstNetworks: []string{"backend", "bridge"}, omitList: true, wantInspects: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			client, fixture, shutdown := newDynamicDockerClient(t)
+			defer shutdown()
+			var inspects atomic.Int64
+			fixture.SetOnInspect(func() { inspects.Add(1) })
+
+			first := networkSnapshot(tt.firstNetworks...)
+			second := networkSnapshot("bridge")
+			if tt.omitList {
+				second.listed[0].NetworkSettings = &docker.NetworkSettings{}
+			}
+			first.listed[0].NetworkSettings = second.listed[0].NetworkSettings
+			fixture.Set(first)
+
+			manager := NewContainerManager(client, "test-agent", nil)
+			added, updated, removed, err := manager.Refresh(t.Context())
+			if err != nil || len(added) != 1 || len(updated) != 0 || len(removed) != 0 {
+				t.Fatalf("first refresh: added=%v updated=%v removed=%v err=%v", added, updated, removed, err)
+			}
+			if details := added[0].Details; details == nil || !slices.EqualFunc(details.Network, tt.firstNetworks,
+				func(network NetworkInfo, name string) bool { return network.Name == name }) {
+				t.Fatalf("first refresh details = %+v, want networks %v", details, tt.firstNetworks)
+			}
+			if got := inspects.Load(); got != 1 {
+				t.Fatalf("first refresh inspect count = %d, want 1", got)
+			}
+
+			fixture.Set(second)
+			added, updated, removed, err = manager.Refresh(t.Context())
+			if got := inspects.Load(); got != tt.wantInspects {
+				t.Errorf("second refresh inspect count = %d, want %d", got, tt.wantInspects)
+			}
+			if err != nil || len(added) != 0 || len(removed) != 0 || len(updated) != tt.wantUpdates {
+				t.Fatalf("second refresh: added=%v updated=%v removed=%v err=%v, want %d updated", added, updated, removed, err, tt.wantUpdates)
+			}
+			if tt.wantUpdates != 0 {
+				c := updated[0]
+				if c.ID != "c1" || c.Details == nil || !slices.Equal(c.Details.Network, []NetworkInfo{{Name: "bridge"}}) {
+					t.Fatalf("second refresh updated %q with details %+v, want c1 with only bridge", c.ID, c.Details)
+				}
+			}
+		})
+	}
+}
+
 func TestSameNetworking(t *testing.T) {
 	t.Parallel()
 
