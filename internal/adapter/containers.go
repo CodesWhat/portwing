@@ -15,10 +15,15 @@ import (
 	"github.com/codeswhat/portwing/internal/docker"
 )
 
+const maxHealthMarks = 4096
+
 // cachedContainer pairs a built Container with the signal that produced it.
 type cachedContainer struct {
 	container Container
 	signal    string
+	// healthMark captures the container's health mark and the reset floor
+	// before the inspect that built this entry started.
+	healthMark uint64
 }
 
 // ContainerManager maintains an inventory of Docker containers and computes
@@ -38,6 +43,13 @@ type ContainerManager struct {
 	containers   map[string]Container // keyed by container ID
 	cacheMu      sync.Mutex
 	inspectCache map[string]cachedContainer // keyed by container ID
+	// hintMu is a leaf lock: it may be taken while cacheMu is held, and
+	// nothing is taken while it is held. cacheMu is held across inspects, so
+	// NoteHealthEvent must never take it.
+	hintMu      sync.Mutex
+	healthSeq   uint64
+	healthReset uint64            // minimum cache mark after an overflow
+	healthMarks map[string]uint64 // keyed by container ID
 }
 
 // NewContainerManager creates a ContainerManager. If labelParser is nil, a
@@ -55,6 +67,7 @@ func NewContainerManager(dockerClient *docker.Client, agentName string, labelPar
 		opSem:        make(chan struct{}, 1),
 		containers:   make(map[string]Container),
 		inspectCache: make(map[string]cachedContainer),
+		healthMarks:  make(map[string]uint64),
 	}
 }
 
@@ -70,6 +83,49 @@ func (m *ContainerManager) acquireOp(ctx context.Context) error {
 }
 
 func (m *ContainerManager) releaseOp() { <-m.opSem }
+
+// NoteHealthEvent records a Docker health event and reports whether the
+// inventory is worth refreshing early. It never waits on Docker or on an
+// inventory operation, so the event loop can call it.
+//
+// A health event always marks the container's cached inspect stale: the list
+// Status text that otherwise invalidates the cache doesn't carry health on
+// every engine. The refresh is skipped only when the event names the health
+// the inventory already holds and no inventory operation is running. One that
+// is running may have inspected the container before this change and not have
+// committed yet, so comparing against the old inventory would lose the second
+// half of a quick unhealthy-healthy flap.
+func (m *ContainerManager) NoteHealthEvent(event docker.DockerEvent) bool {
+	health, ok := event.Health()
+	id := event.ContainerID()
+	if !ok || id == "" {
+		return false
+	}
+
+	m.hintMu.Lock()
+	m.healthSeq++
+	if len(m.healthMarks) == maxHealthMarks && m.healthMarks[id] == 0 {
+		clear(m.healthMarks)
+		m.healthReset = m.healthSeq
+	}
+	m.healthMarks[id] = m.healthSeq
+	m.hintMu.Unlock()
+
+	// The slot is checked before the inventory is read: an operation holds it
+	// until it has committed, so a free slot means the read below sees the
+	// result of every inspect made before this event.
+	if health == "" || len(m.opSem) != 0 {
+		return true
+	}
+	current, known := m.GetContainer(id)
+	return !known || containerHealth(*current) != health
+}
+
+func (m *ContainerManager) healthMark(id string) uint64 {
+	m.hintMu.Lock()
+	defer m.hintMu.Unlock()
+	return max(m.healthMarks[id], m.healthReset)
+}
 
 // BuildInventory lists all containers, inspects each one, builds Container
 // structs, and stores them for later diffing.
@@ -159,34 +215,55 @@ func (m *ContainerManager) Refresh(ctx context.Context) (added, updated, removed
 // inventory never lands after that snapshot. then must not block. It may be
 // nil and is not called on error.
 func (m *ContainerManager) RefreshThen(ctx context.Context, then func(added, updated, removed []Container)) (added, updated, removed []Container, err error) {
-	if err := m.acquireOp(ctx); err != nil {
-		return nil, nil, nil, fmt.Errorf("waiting for inventory: %w", err)
-	}
-	defer m.releaseOp()
-
-	added, updated, removed, err = m.refreshLocked(ctx)
-	if err == nil && then != nil {
-		then(added, updated, removed)
-	}
+	added, updated, removed, _, err = m.refreshThen(ctx, then)
 	return added, updated, removed, err
 }
 
-func (m *ContainerManager) refreshLocked(ctx context.Context) (added, updated, removed []Container, err error) {
+// RefreshForPoll publishes the committed diff before asking the poller to
+// retry any failed inspect for which a health mark is still pending.
+func (m *ContainerManager) RefreshForPoll(ctx context.Context, notify func(added, updated, removed []Container)) error {
+	_, _, _, retry, err := m.refreshThen(ctx, notify)
+	if retry {
+		return ErrHealthInspectPending
+	}
+	return err
+}
+
+func (m *ContainerManager) refreshThen(ctx context.Context, then func(added, updated, removed []Container)) (added, updated, removed []Container, retry bool, err error) {
+	if err := m.acquireOp(ctx); err != nil {
+		return nil, nil, nil, false, fmt.Errorf("waiting for inventory: %w", err)
+	}
+	defer m.releaseOp()
+
+	added, updated, removed, retry, err = m.refreshLocked(ctx)
+	if err == nil && then != nil {
+		then(added, updated, removed)
+	}
+	return added, updated, removed, retry, err
+}
+
+func (m *ContainerManager) refreshLocked(ctx context.Context) (added, updated, removed []Container, retry bool, err error) {
 
 	oldMap := m.snapshotContainers()
 
 	listed, err := m.dockerClient.ListContainers(ctx, true)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("listing containers: %w", err)
+		return nil, nil, nil, false, fmt.Errorf("listing containers: %w", err)
 	}
 
 	newMap := make(map[string]Container, len(listed))
+	var uninspected map[string]struct{}
 
 	m.cacheMu.Lock()
 	for _, entry := range listed {
 		signal := containerChangeSignal(&entry)
 
-		if cached, hit := m.inspectCache[entry.ID]; hit && cached.signal == signal {
+		// Read before the inspect, so an event that lands while the inspect
+		// is running leaves the entry it produces stale.
+		mark := m.healthMark(entry.ID)
+		cached, hit := m.inspectCache[entry.ID]
+
+		if hit && cached.signal == signal && cached.healthMark == mark {
 			c := cached.container
 			newMap[c.ID] = c
 			continue
@@ -194,6 +271,7 @@ func (m *ContainerManager) refreshLocked(ctx context.Context) (added, updated, r
 
 		inspect, err := m.dockerClient.InspectContainer(ctx, entry.ID)
 		if err != nil {
+			retry = retry || mark > cached.healthMark
 			// The daemon still listed this container, so a failed inspect
 			// is a failure to re-read it, not evidence that it is gone.
 			// Dropping it here would report it removed and pull it out of
@@ -203,6 +281,12 @@ func (m *ContainerManager) refreshLocked(ctx context.Context) (added, updated, r
 			// poll then misses again and retries the inspect.
 			last, known := m.lastKnownContainer(entry.ID, oldMap)
 			if !known {
+				// Keep marks for listed containers even when there is
+				// no prior inventory entry to carry forward.
+				if uninspected == nil {
+					uninspected = make(map[string]struct{})
+				}
+				uninspected[entry.ID] = struct{}{}
 				slog.Warn("failed to inspect container during refresh", "id", entry.ID, "error", err)
 				continue
 			}
@@ -222,7 +306,7 @@ func (m *ContainerManager) refreshLocked(ctx context.Context) (added, updated, r
 			// An unchanged list on the next poll still needs a fresh inspect.
 			delete(m.inspectCache, entry.ID)
 		} else {
-			m.inspectCache[entry.ID] = cachedContainer{container: c, signal: signal}
+			m.inspectCache[entry.ID] = cachedContainer{container: c, signal: signal, healthMark: mark}
 		}
 		newMap[c.ID] = c
 	}
@@ -233,6 +317,15 @@ func (m *ContainerManager) refreshLocked(ctx context.Context) (added, updated, r
 			delete(m.inspectCache, id)
 		}
 	}
+	m.hintMu.Lock()
+	for id := range m.healthMarks {
+		_, known := newMap[id]
+		_, failed := uninspected[id]
+		if !known && !failed {
+			delete(m.healthMarks, id)
+		}
+	}
+	m.hintMu.Unlock()
 	m.cacheMu.Unlock()
 
 	for id, c := range newMap {
@@ -255,7 +348,7 @@ func (m *ContainerManager) refreshLocked(ctx context.Context) (added, updated, r
 	m.containersMu.Lock()
 	m.containers = newMap
 	m.containersMu.Unlock()
-	return added, updated, removed, nil
+	return added, updated, removed, retry, nil
 }
 
 // containerChangeSignal fingerprints a listed container so Refresh can tell

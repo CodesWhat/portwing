@@ -45,6 +45,11 @@ type DockerEvent struct {
 	Time     int64  `json:"time"`
 	TimeNano int64  `json:"timeNano"`
 
+	// HealthStatus is Podman's health value. Its Docker-compatible stream
+	// sends the bare action "health_status" and puts the value here, where
+	// Docker puts it in the action ("health_status: healthy").
+	HealthStatus string `json:"HealthStatus,omitempty"`
+
 	// Replayed marks an event fetched through the since= backfill after the
 	// stream reconnected, rather than one that arrived live. It is set by
 	// EventStream, never decoded from Docker.
@@ -66,6 +71,26 @@ func (e DockerEvent) ContainerID() string {
 		return e.Actor.ID
 	}
 	return e.ID
+}
+
+// Health reports whether e is a health_status event, and the health it names:
+// "healthy", "unhealthy" or "starting", or "" when the event carries no value
+// this agent recognizes.
+func (e DockerEvent) Health() (status string, ok bool) {
+	rest, ok := strings.CutPrefix(e.Action, "health_status")
+	if !ok {
+		return "", false
+	}
+	if rest == "" {
+		rest = e.HealthStatus
+	} else if rest, ok = strings.CutPrefix(rest, ": "); !ok {
+		return "", false
+	}
+	switch rest {
+	case "healthy", "unhealthy", "starting":
+		return rest, true
+	}
+	return "", true
 }
 
 // DedupeKey returns "<id>:<timeNano>:<action>" with timeNano as a decimal

@@ -283,6 +283,12 @@ type Client struct {
 	// connection before writePump starts; writePump reads it without a lock.
 	welcomePollInterval int
 
+	// healthHints wakes the poll loop early. initialSync is closed once the
+	// current connection's OnConnect has returned; like welcomePollInterval it
+	// is set per connection before writePump starts.
+	healthHints adapter.HealthHints
+	initialSync <-chan struct{}
+
 	// controllerCaps holds the capability tokens the controller advertised in
 	// its welcome frame (nil/empty for a controller that predates
 	// capabilities, or one with none to advertise). Set once per connection
@@ -524,7 +530,7 @@ func (c *Client) forwardContainerEvents(ctx context.Context) {
 			fw.OnDockerEvent(ctx, sender, ev)
 		}
 	}
-	adapter.RunContainerEvents(ctx, subscribe, handle)
+	adapter.RunContainerEvents(ctx, subscribe, c.healthHints.Watch(c.adapter, handle))
 }
 
 // connectedMessageSender returns a lossy sender bound to one captured outbound
@@ -933,14 +939,7 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	// outlives the connection can only write to a queue that is already closed,
 	// never to the next connection's. The task runs on pumpCtx and is joined
 	// after the pumps stop, so teardown cancels it and waits for it.
-	sender := c.currentMessageSender()
-	syncDone := make(chan struct{})
-	go func() {
-		defer close(syncDone)
-		if err := c.adapter.OnConnect(pumpCtx, sender); err != nil {
-			slog.Warn("adapter OnConnect failed", "error", err)
-		}
-	}()
+	syncDone := c.startInitialInventory(pumpCtx)
 
 	// Send initial metrics.
 	c.sendMetrics()
@@ -998,6 +997,21 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	// Reaching here means the welcome handshake succeeded, so the connection
 	// counts as established even if the read pump later returned an error.
 	return true, readErr
+}
+
+func (c *Client) startInitialInventory(ctx context.Context) <-chan struct{} {
+	sender := c.currentMessageSender()
+	syncDone := make(chan struct{})
+	// Keep queued hints for the poller. It refreshes once after the initial
+	// sync finishes, even if the sync already picked up the change.
+	c.initialSync = syncDone
+	go func() {
+		defer close(syncDone)
+		if err := c.adapter.OnConnect(ctx, sender); err != nil {
+			slog.Warn("adapter OnConnect failed", "error", err)
+		}
+	}()
+	return syncDone
 }
 
 // clock returns the current time from the injectable clock.
@@ -1814,50 +1828,23 @@ func (c *Client) writePump(ctx context.Context) {
 
 	sender := c.currentMessageSender()
 	pollDone := make(chan struct{})
+	poller := adapter.InventoryPoller{
+		Interval: pollDuration,
+		Hints:    c.healthHints.C(),
+		Ready:    c.initialSync,
+		Refresh: func(ctx context.Context) error {
+			err := adapter.RefreshAndNotify(ctx, c.adapter, sender, func(err error) {
+				slog.Warn("container refresh notify failed", "error", err)
+			})
+			if err != nil && err != adapter.ErrHealthInspectPending && ctx.Err() == nil {
+				slog.Warn("container refresh failed", "error", err)
+			}
+			return err
+		},
+	}
 	go func() {
 		defer close(pollDone)
-		pollTicker := time.NewTicker(pollDuration)
-		defer pollTicker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-pollTicker.C:
-				if ctx.Err() != nil {
-					return
-				}
-				notify := func(added, updated, removed []adapter.Container) {
-					if ctx.Err() != nil {
-						return
-					}
-					if err := c.adapter.OnContainerRefresh(ctx, sender, added, updated, removed); err != nil {
-						slog.Warn("container refresh notify failed", "error", err)
-					}
-				}
-				// An adapter that can notify under its inventory slot does,
-				// so the diff is enqueued before a waiting initial build
-				// can send its newer sync.
-				if r, ok := c.adapter.(adapter.SlotRefresher); ok {
-					err := r.RefreshContainersThen(ctx, notify)
-					if ctx.Err() != nil {
-						return
-					}
-					if err != nil {
-						slog.Warn("container refresh failed", "error", err)
-					}
-					continue
-				}
-				added, updated, removed, err := c.adapter.RefreshContainers(ctx)
-				if ctx.Err() != nil {
-					return
-				}
-				if err != nil {
-					slog.Warn("container refresh failed", "error", err)
-					continue
-				}
-				notify(added, updated, removed)
-			}
-		}
+		poller.Run(ctx)
 	}()
 	defer func() { <-pollDone }()
 

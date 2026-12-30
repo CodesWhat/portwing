@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Portwing Agent API
-  version: 1.11.0
+  version: 1.12.0
   description: |
     Portwing is a lightweight remote Docker agent for the Drydock container
     monitoring platform. This specification covers the **Standard Mode** HTTP API
@@ -93,15 +93,145 @@ components:
         The request carried a browser `Origin` header that is not listed in
         `ALLOWED_ORIGINS` (or it was malformed, `null`, or repeated), or the
         server has authentication off and the `Host` header is not an IP
-        address, `localhost`, a single-label name or listed in `ALLOWED_HOSTS`.
+        address, `localhost`, a single-label name or listed in `ALLOWED_HOSTS`,
+        or the source is outside `ALLOWED_CIDRS`.
         Checked before authentication on every route, so it is returned
-        instead of 401. The body is the same for both causes. Requests with no
+        instead of 401. The body is the same for all three causes. Requests with no
         `Origin` header are never rejected by the Origin check.
       content:
         text/plain:
           schema:
             type: string
             example: forbidden origin
+    ProtectedForbidden:
+      description: >
+        The source, Origin or Host was refused (plain text, see
+        `ForbiddenOrigin`), or the signing key's readonly role does not
+        allow this request (JSON with code `role_forbidden`).
+      content:
+        text/plain:
+          schema:
+            type: string
+            example: forbidden origin
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RoleForbiddenError'
+    ComposeForbidden:
+      description: >
+        The source, Origin or Host was refused (plain text, see
+        `ForbiddenOrigin`). A readonly key is refused with JSON code
+        `role_forbidden`, and disabled Compose support is refused with
+        JSON code `capability_disabled`.
+      content:
+        text/plain:
+          schema:
+            type: string
+            example: forbidden origin
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/RoleForbiddenError'
+              - $ref: '#/components/schemas/CapabilityDisabledError'
+    DockerProxyForbidden:
+      description: >
+        The source, Origin or Host was refused (plain text, see
+        `ForbiddenOrigin`). Portwing returns JSON when a readonly role
+        disallows the request, exec or attach is disabled, or the request
+        targets Podman's native libpod API. A proxied daemon response can
+        have its own format.
+      content:
+        text/plain:
+          schema:
+            type: string
+            example: forbidden origin
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/RoleForbiddenError'
+              - $ref: '#/components/schemas/CapabilityDisabledError'
+              - type: object
+                required: [message, code]
+                properties:
+                  message: { type: string }
+                  code: { const: unsupported_api }
+    ManagedRotationForbidden:
+      description: >
+        The source, Origin or Host was refused, authentication was
+        non-Ed25519, or the signer cannot perform this rotation action
+        (plain text). A signing key with the readonly role receives JSON
+        with code `role_forbidden`.
+      content:
+        text/plain:
+          schema:
+            type: string
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RoleForbiddenError'
+    SignedBodyTimeout:
+      description: The body of a signed request was not read before the authentication deadline.
+      content:
+        text/plain:
+          schema:
+            type: string
+            example: request body read timed out
+    SignedBodyTooLarge:
+      description: >
+        The body exceeded the signed request limit of 1 MiB. For signed
+        Compose requests that declare a larger or unknown length, the
+        limit is 32 MiB.
+      content:
+        text/plain:
+          schema:
+            type: string
+            example: request body too large
+    DockerProxyBodyTooLarge:
+      description: >
+        Signature verification rejects bodies over 1 MiB. The proxy also
+        rejects exec and attach upgrade bodies over 10 MiB, including
+        requests that use shared credentials.
+      content:
+        text/plain:
+          schema:
+            type: string
+            example: request body too large
+    AuthBusy:
+      description: >
+        The request timed out waiting for an authentication slot for this
+        source. On the Compose route, this also covers a signed
+        upload that needs a large-body slot when none is available.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/AuthRetryAfter'
+      content:
+        text/plain:
+          schema:
+            type: string
+            example: too many concurrent requests from this source
+    AdapterStreamUnavailable:
+      description: >
+        The request timed out waiting for an authentication slot for this
+        source, or the concurrent stream limit
+        (`MAX_STREAM_SESSIONS`) was reached. On log routes, only follow
+        mode needs a stream slot.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/AuthRetryAfter'
+      content:
+        text/plain:
+          schema:
+            type: string
+    DockerProxyUnavailable:
+      description: >
+        The request timed out waiting for an authentication slot for this
+        source, or the proxy ran out of stream or exec session slots.
+        A proxied daemon response can have its own format.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/AuthRetryAfter'
+      content:
+        text/plain:
+          schema:
+            type: string
     ManagedRotationStatus:
       description: Public IDs of the current and optional pending signer. No private material.
       content:
@@ -120,6 +250,12 @@ components:
               pending_key_id:
                 type: string
                 pattern: '^[0-9a-f]{16}$'
+  headers:
+    AuthRetryAfter:
+      description: Seconds to wait before retrying. Set for authentication admission refusals.
+      schema:
+        type: integer
+        example: 1
   securitySchemes:
     bearerToken:
       type: http
@@ -181,6 +317,20 @@ components:
         always gets `invalid-signature`.
 
   schemas:
+    RoleForbiddenError:
+      type: object
+      required: [message, code, role]
+      properties:
+        message: { type: string }
+        code: { const: role_forbidden }
+        role: { const: readonly }
+    CapabilityDisabledError:
+      type: object
+      required: [message, code, capability]
+      properties:
+        message: { type: string }
+        code: { const: capability_disabled }
+        capability: { type: string }
     HealthResponse:
       type: object
       required: [status, live, ready, mode, version, uptimeSeconds, docker, controller]
@@ -201,7 +351,7 @@ components:
         version:
           type: string
           description: Portwing agent version.
-          example: "1.11.0"
+          example: "1.12.0"
         uptimeSeconds:
           type: number
           minimum: 0
@@ -222,7 +372,7 @@ components:
         version:
           type: string
           description: Portwing agent version
-          example: "1.11.0"
+          example: "1.12.0"
         dockerVersion:
           type: string
           description: Docker Engine version string
@@ -819,7 +969,7 @@ components:
       properties:
         agentVersion:
           type: string
-          example: "1.11.0"
+          example: "1.12.0"
         protocolName:
           type: string
           example: "portwing"
@@ -1075,7 +1225,7 @@ paths:
                 live: true
                 ready: true
                 mode: standard
-                version: "1.11.0"
+                version: "1.12.0"
                 uptimeSeconds: 120
                 docker: connected
                 controller: not_applicable
@@ -1090,7 +1240,7 @@ paths:
                 live: true
                 ready: false
                 mode: standard
-                version: "1.11.0"
+                version: "1.12.0"
                 uptimeSeconds: 120
                 docker: disconnected
                 controller: not_applicable
@@ -1117,7 +1267,11 @@ paths:
         "401":
           description: Authentication failed. X-Portwing-Reason identifies Ed25519 failures.
         "403":
-          description: Origin denied, non-Ed25519 identity or signer cannot perform this action.
+          $ref: '#/components/responses/ManagedRotationForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
         "404":
           description: Managed rotation is disabled.
         "409":
@@ -1126,6 +1280,8 @@ paths:
           description: Authentication failure rate limit exceeded.
         "500":
           description: Managed state could not be persisted. Check status before retrying.
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /_portwing/auth/rotation/prepare:
     post:
@@ -1160,7 +1316,11 @@ paths:
         "401":
           description: Authentication failed. X-Portwing-Reason identifies Ed25519 failures.
         "403":
-          description: Origin denied, non-Ed25519 identity or signer cannot perform this action.
+          $ref: '#/components/responses/ManagedRotationForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
         "404":
           description: Managed rotation is disabled.
         "409":
@@ -1169,6 +1329,8 @@ paths:
           description: Authentication failure rate limit exceeded.
         "500":
           description: Managed state could not be persisted. Check status before retrying.
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /_portwing/auth/rotation/commit:
     post:
@@ -1197,7 +1359,11 @@ paths:
         "401":
           description: Authentication failed. X-Portwing-Reason identifies Ed25519 failures.
         "403":
-          description: Origin denied, non-Ed25519 identity or signer cannot perform this action.
+          $ref: '#/components/responses/ManagedRotationForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
         "404":
           description: Managed rotation is disabled.
         "409":
@@ -1206,6 +1372,8 @@ paths:
           description: Authentication failure rate limit exceeded.
         "500":
           description: Managed state could not be persisted. Check status before retrying.
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /_portwing/auth/rotation/abort:
     post:
@@ -1234,7 +1402,11 @@ paths:
         "401":
           description: Authentication failed. X-Portwing-Reason identifies Ed25519 failures.
         "403":
-          description: Origin denied, non-Ed25519 identity or signer cannot perform this action.
+          $ref: '#/components/responses/ManagedRotationForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
         "404":
           description: Managed rotation is disabled.
         "409":
@@ -1243,6 +1415,8 @@ paths:
           description: Authentication failure rate limit exceeded.
         "500":
           description: Managed state could not be persisted. Check status before retrying.
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /_portwing/info:
     get:
@@ -1266,11 +1440,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/InfoResponse'
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded (10 failures/min/IP).
         "403":
           $ref: '#/components/responses/ForbiddenOrigin'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /_portwing/metrics:
     get:
@@ -1280,7 +1460,7 @@ paths:
         Exposes Portwing agent metrics in Prometheus text exposition format
         (version 0.0.4), including HTTP, host, container, audit, and edge
         connection/backpressure series. Metrics are prefixed with `portwing_`
-        or `container_`. Bearer auth is required in standard mode.
+        or `container_`. Shared credentials or Ed25519 signatures are required in standard mode.
 
         Scrape this endpoint rather than `/metrics` when you want only
         agent-specific metrics without Docker daemon metrics.
@@ -1288,6 +1468,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       responses:
         "200":
           description: Prometheus text format metrics.
@@ -1303,11 +1484,17 @@ paths:
                 # TYPE portwing_memory_used_bytes gauge
                 portwing_memory_used_bytes 4294967296
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "403":
           $ref: '#/components/responses/ForbiddenOrigin'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /metrics:
     get:
@@ -1315,7 +1502,7 @@ paths:
       summary: Prometheus metrics (root)
       description: >
         Alias for `/_portwing/metrics`. Exposes Portwing agent metrics in
-        Prometheus text exposition format (version 0.0.4). Bearer auth
+        Prometheus text exposition format (version 0.0.4). Shared credentials or Ed25519 signatures
         required. In standard mode, `GET` and `HEAD` on this route also accept
         the separate read-only credential from `PORTWING_METRICS_AUTH_FILE`,
         sent the same way as the standard credential. No other route accepts
@@ -1328,6 +1515,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       responses:
         "200":
           description: Prometheus text format metrics.
@@ -1336,11 +1524,17 @@ paths:
               schema:
                 type: string
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "403":
           $ref: '#/components/responses/ForbiddenOrigin'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /_portwing/compose:
     post:
@@ -1350,8 +1544,9 @@ paths:
         Executes a Docker Compose sub-command within the managed stacks
         directory (`STACKS_DIR`, default `/data/stacks`). The request body
         specifies the operation, stack, optional files to write, and optional
-        env vars. The request body is capped at 32 MiB; a larger body is
-        rejected with 400 before anything is written.
+        env vars. The Compose handler returns 400 if it cannot decode
+        the request within 32 MiB. Signature verification can return
+        408 or 413 before the handler reads the body.
 
         **Security controls applied before execution:**
         - Stack path resolved to absolute and verified within `STACKS_DIR`
@@ -1383,6 +1578,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       requestBody:
         required: true
         content:
@@ -1432,13 +1628,19 @@ paths:
         "400":
           description: Invalid or malformed request body.
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "500":
           description: Internal server error.
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/ComposeForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /_portwing/audit:
     get:
@@ -1446,11 +1648,12 @@ paths:
       summary: Recent audit records
       description: >
         Returns recent structured audit records from the in-memory ring
-        buffer, newest-first. Bearer auth required.
+        buffer, newest-first. Shared credentials or Ed25519 signatures required.
       tags: [Agent]
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       parameters:
         - name: limit
           in: query
@@ -1468,11 +1671,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuditResponse'
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "403":
           $ref: '#/components/responses/ForbiddenOrigin'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /_portwing/audit/export:
     get:
@@ -1484,7 +1693,7 @@ paths:
         retained record. Persist `X-Portwing-Next-Cursor` and provide it on the
         next request. A 409 response detects overwritten history or an agent
         restart instead of silently skipping records. Standard mode requires
-        Bearer or Portwing-token authentication. Edge mode exposes this route
+        a shared credential or an Ed25519 signature. Edge mode exposes this route
         without inbound authentication on its private operations listener;
         restrict listener access because records may contain sensitive
         operational metadata.
@@ -1492,6 +1701,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       parameters:
         - name: cursor
           in: query
@@ -1537,11 +1747,17 @@ paths:
             Cursor is outside the current retained window. Reset to the
             `X-Portwing-Next-Cursor` response header and surface the gap.
         "401":
-          description: Missing or invalid token (Standard mode only).
+          description: Missing or invalid credentials (Standard mode only).
         "429":
           description: Rate limit exceeded.
         "403":
           $ref: '#/components/responses/ForbiddenOrigin'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /_portwing/mcp:
     post:
@@ -1552,7 +1768,7 @@ paths:
         protocol revisions `2026-07-28` and `2025-11-25`. Each POST carries a
         single JSON-RPC 2.0 request and returns one JSON-RPC 2.0 response
         (`application/json`); the server is stateless and assigns no
-        `Mcp-Session-Id`. Bearer auth required.
+        `Mcp-Session-Id`. Shared credentials or Ed25519 signatures required.
 
         A request whose `params._meta` carries
         `io.modelcontextprotocol/protocolVersion`, or whose
@@ -1570,6 +1786,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       parameters:
         - name: MCP-Protocol-Version
           in: header
@@ -1641,7 +1858,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/MCPResponse'
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "404":
           description: >
             Returned only for 2026-07-28 requests naming a method that
@@ -1657,6 +1874,12 @@ paths:
           description: Rate limit exceeded.
         "403":
           $ref: '#/components/responses/ForbiddenOrigin'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /api/events:
     get:
@@ -1687,7 +1910,7 @@ paths:
 
         **Example stream:**
         ```
-        data: {"type":"dd:ack","data":{"version":"1.11.0","os":"linux","arch":"amd64","cpus":4,"memoryGb":0,"uptimeSeconds":3600,"lastSeen":"2024-07-23T10:00:00Z","containers":{"total":5,"running":4,"stopped":1},"images":3,"capabilities":["dd:container-sync","dd:container-event","dd:logs","dd:request-timeout"]}}
+        data: {"type":"dd:ack","data":{"version":"1.12.0","os":"linux","arch":"amd64","cpus":4,"memoryGb":0,"uptimeSeconds":3600,"lastSeen":"2024-07-23T10:00:00Z","containers":{"total":5,"running":4,"stopped":1},"images":3,"capabilities":["dd:container-sync","dd:container-event","dd:logs","dd:request-timeout"]}}
 
         data: {"type":"dd:watcher-snapshot","data":{"watcher":{...WatcherComponent...},"containers":[{...Container...}]}}
 
@@ -1699,6 +1922,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       responses:
         "200":
           description: SSE stream opened.
@@ -1708,13 +1932,19 @@ paths:
                 type: string
                 description: Newline-delimited SSE frames.
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "500":
           description: Streaming not supported by server.
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/ProtectedForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AdapterStreamUnavailable'
 
   /api/containers:
     get:
@@ -1728,6 +1958,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       responses:
         "200":
           description: Array of containers.
@@ -1738,11 +1969,17 @@ paths:
                 items:
                   $ref: '#/components/schemas/Container'
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/ProtectedForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /api/containers/{id}/logs:
     get:
@@ -1756,6 +1993,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       parameters:
         - name: id
           in: path
@@ -1810,7 +2048,7 @@ paths:
         "400":
           description: Invalid `tail` value.
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "404":
           description: Container not found (Docker reported status 404).
         "409":
@@ -1822,11 +2060,13 @@ paths:
         "500":
           description: Error retrieving logs from Docker.
         "503":
-          description: >
-            Concurrent stream limit reached (follow mode only; see
-            MAX_STREAM_SESSIONS).
+          $ref: '#/components/responses/AdapterStreamUnavailable'
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/ProtectedForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
 
   /api/containers/{id}:
     delete:
@@ -1839,11 +2079,12 @@ paths:
         Docker. The container isn't removed and stays in
         `GET /api/containers`.
         To remove it, send `DELETE /containers/{id}` through the Docker API
-        proxy.
+        proxy, with `?force=true` if it's running.
       tags: [Drydock Compat]
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       parameters:
         - name: id
           in: path
@@ -1857,27 +2098,17 @@ paths:
         "400":
           description: Malformed container ID or name.
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "403":
-          description: >
-            The key's role doesn't allow this request (JSON body), or the
-            `Origin` or `Host` header was refused (see `ForbiddenOrigin`).
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  message: { type: string }
-                  code: { type: string, example: role_forbidden }
-                  role: { type: string, example: readonly }
-            text/plain:
-              schema:
-                type: string
-                example: forbidden origin
+          $ref: '#/components/responses/ProtectedForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
         "503":
-          description: Too many concurrent signed requests from this source. Retry after `Retry-After` seconds.
+          $ref: '#/components/responses/AuthBusy'
 
   /api/watchers:
     get:
@@ -1893,6 +2124,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       responses:
         "200":
           description: Array of watcher components.
@@ -1903,11 +2135,17 @@ paths:
                 items:
                   $ref: '#/components/schemas/WatcherComponent'
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/ProtectedForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /api/triggers:
     get:
@@ -1921,6 +2159,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       responses:
         "200":
           description: Array of trigger components.
@@ -1931,11 +2170,17 @@ paths:
                 items:
                   $ref: '#/components/schemas/TriggerComponent'
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/ProtectedForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /api/watchers/{type}/{name}:
     get:
@@ -1948,6 +2193,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       parameters:
         - name: type
           in: path
@@ -1969,13 +2215,20 @@ paths:
               schema:
                 $ref: '#/components/schemas/WatcherComponent'
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "404":
           description: No watcher matches the given type/name.
         "429":
           description: Rate limit exceeded.
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/ProtectedForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
+
     post:
       operationId: postApiWatcherPoll
       summary: Trigger watcher poll
@@ -1986,6 +2239,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       parameters:
         - name: type
           in: path
@@ -2007,11 +2261,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/NotImplementedResponse'
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/ProtectedForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /api/watchers/{type}/{name}/container/{id}:
     post:
@@ -2024,6 +2284,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       parameters:
         - name: type
           in: path
@@ -2048,11 +2309,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/NotImplementedResponse'
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/ProtectedForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /api/triggers/{type}/{name}:
     post:
@@ -2064,6 +2331,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       parameters:
         - name: type
           in: path
@@ -2083,11 +2351,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/NotImplementedResponse'
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/ProtectedForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /api/triggers/{type}/{name}/batch:
     post:
@@ -2099,6 +2373,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       parameters:
         - name: type
           in: path
@@ -2118,11 +2393,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/NotImplementedResponse'
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/ProtectedForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /api/log/entries:
     get:
@@ -2136,6 +2417,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       responses:
         "200":
           description: Always an empty array.
@@ -2146,11 +2428,17 @@ paths:
                 items: {}
                 example: []
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/ProtectedForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /api/v1/version:
     get:
@@ -2163,6 +2451,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       responses:
         "200":
           description: Version metadata.
@@ -2171,11 +2460,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/GenericVersionResponse'
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/ProtectedForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /api/v1/containers:
     get:
@@ -2192,6 +2487,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       responses:
         "200":
           description: Array of containers.
@@ -2202,11 +2498,17 @@ paths:
                 items:
                   $ref: '#/components/schemas/GenericContainer'
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/ProtectedForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AuthBusy'
 
   /api/v1/containers/{id}/logs:
     get:
@@ -2220,6 +2522,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       parameters:
         - name: id
           in: path
@@ -2262,7 +2565,7 @@ paths:
         "400":
           description: Invalid `tail` value.
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "404":
           description: Container not found (Docker reported status 404).
         "409":
@@ -2274,11 +2577,13 @@ paths:
         "500":
           description: Error retrieving logs from Docker.
         "503":
-          description: >
-            Concurrent stream limit reached (follow mode only; see
-            MAX_STREAM_SESSIONS).
+          $ref: '#/components/responses/AdapterStreamUnavailable'
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/ProtectedForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
 
   /api/v1/events:
     get:
@@ -2311,6 +2616,7 @@ paths:
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       responses:
         "200":
           description: SSE stream opened.
@@ -2322,13 +2628,19 @@ paths:
                   Newline-delimited SSE frames. Each `data:` frame contains a
                   `GenericEvent` JSON object.
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "500":
           description: Streaming not supported by server.
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/ProtectedForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/SignedBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/AdapterStreamUnavailable'
 
   /v1.44/{path}:
     x-docker-proxy: true
@@ -2350,11 +2662,12 @@ paths:
         `/build`, `/images/create`, `/images/{name}/push`, `/containers/{id}/stats` (streaming is disabled only when `stream` is present and every `stream` value, in any letter case of the key, is empty, `0`, `no`, `false`, or `none`; an empty value on a container named `libpod` still streams), and Podman's `/containers/{id}/top` when `stream` has any other value) are detected by path and
         forwarded with flush-on-read streaming. Interactive exec sessions
         using `Upgrade: tcp` or `Upgrade: websocket` are handled via HTTP
-        hijacking. Bearer auth is required for all proxy paths.
+        hijacking. Shared credentials or Ed25519 signatures are required for all proxy paths.
       tags: [Docker Proxy]
       security:
         - bearerToken: []
         - portwingToken: []
+        - ed25519Signature: []
       parameters:
         - name: path
           in: path
@@ -2379,7 +2692,7 @@ paths:
         "200":
           description: Response from Docker daemon (format varies by endpoint).
         "401":
-          description: Missing or invalid token.
+          description: Missing or invalid credentials.
         "429":
           description: Rate limit exceeded.
         "502":
@@ -2397,7 +2710,13 @@ paths:
                 type: string
                 enum: [request_timeout]
         "403":
-          $ref: '#/components/responses/ForbiddenOrigin'
+          $ref: '#/components/responses/DockerProxyForbidden'
+        "408":
+          $ref: '#/components/responses/SignedBodyTimeout'
+        "413":
+          $ref: '#/components/responses/DockerProxyBodyTooLarge'
+        "503":
+          $ref: '#/components/responses/DockerProxyUnavailable'
 
   /api/portwing/enroll:
     post:
@@ -2464,6 +2783,8 @@ paths:
           description: Invalid request body, bad base64, or wrong key length.
         "401":
           description: Wrong enrollment token, or token already burned.
+        "408":
+          description: The enrollment body did not arrive before the read deadline.
         "413":
           description: Request body exceeds the 64 KiB enrollment limit.
         "405":

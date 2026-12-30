@@ -311,7 +311,7 @@ export function Terminal() {
         <summary>Provenance and redactions</summary>
         <div>
           Real output from portwing built from the v{TERM_RECORDING_VERSION} release code (commit
-          a831c328) before the tag, so it isn't the published binary. Recorded 2026-12-25 on Ubuntu
+          699b9a2e) before the tag, so it isn't the published binary. Recorded 2026-12-28 on Ubuntu
           24.04, standard mode, with the Docker Compose 5.8.1 client, against a local stub on a unix
           socket instead of a Docker daemon, so the Docker version shown is the stub's. Requests are
           signed by <code>dswsign</code>, a small Go program that isn't shipped with portwing. It

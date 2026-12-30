@@ -40,7 +40,7 @@ DRYDOCK_URL set + PRIVATE_KEY_FILE set  ->  Edge Mode (outbound WebSocket)
 DRYDOCK_URL unset                       ->  Standard Mode (inbound HTTP server)
 ```
 
-`PRIVATE_KEY_FILE` is mandatory whenever `DRYDOCK_URL` is set, unless first-start enrollment supplies the key (see below): the controller's edge endpoint is Ed25519-only and rejects token-only agents. `TOKEN` or `AUTHORIZED_KEYS` may also be set, but neither satisfies the edge-mode requirement on its own, and the checks are ordered: `TOKEN_HASH` set without `TOKEN` or `AUTHORIZED_KEYS` fails first with a `TOKEN_HASH`-specific error (`edge mode (DRYDOCK_URL) doesn't use TOKEN_HASH`), even if `PRIVATE_KEY_FILE` is also set. Past that check, `DRYDOCK_URL` without `PRIVATE_KEY_FILE` is a fatal startup error (`edge mode (DRYDOCK_URL) requires PRIVATE_KEY_FILE for Ed25519 authentication; drydock rejects token-only agents`), not a silent fallback to Standard Mode.
+`PRIVATE_KEY_FILE` is mandatory whenever `DRYDOCK_URL` is set, unless first-start enrollment supplies the key (see below): the controller's edge endpoint is Ed25519-only and rejects token-only agents. `TOKEN` or `AUTHORIZED_KEYS` may also be set, but neither satisfies the edge-mode requirement on its own, and the checks are ordered: `TOKEN_HASH` set without `TOKEN` or `AUTHORIZED_KEYS` fails first with a `TOKEN_HASH`-specific error (`edge mode (DRYDOCK_URL) doesn't use TOKEN_HASH`), even if `PRIVATE_KEY_FILE` is also set. Past that check, `DRYDOCK_URL` without `PRIVATE_KEY_FILE` is a fatal startup error (`edge mode (DRYDOCK_URL) requires PRIVATE_KEY_FILE for Ed25519 authentication, or ENROLL_CODE to enroll a new key on first start; drydock rejects token-only agents`), not a silent fallback to Standard Mode.
 
 **First-start enrollment (`dd:enroll`).** With `DRYDOCK_URL` set, no `PRIVATE_KEY_FILE`, and `ENROLL_CODE` (or `ENROLL_CODE_FILE`) set, the agent resolves its key from `<STATE_DIR>/enrolled-edge-key.pem`:
 
@@ -95,7 +95,7 @@ sequenceDiagram
 {
   "type": "hello",
   "data": {
-    "version": "1.11.0",
+    "version": "1.12.0",
     "protocol": "portwing/1.0",
     "agentId": "uuid",
     "agentName": "my-server",
@@ -257,7 +257,8 @@ anything. Drydock's Delete means "stop tracking until rediscovered", and
 Portwing's inventory mirrors Docker, so there's no tracking to turn off: both
 only check the ID, and the container stays in `GET /api/containers`. To remove a
 container, send `DELETE /containers/{id}` through the Docker API proxy: over
-HTTP in Standard mode, or as a `request` frame in Edge mode.
+HTTP in Standard mode, or as a `request` frame in Edge mode. Add `?force=true`
+if it's running, since Docker refuses otherwise.
 
 The `dd:container_log_*` and `dd:container_delete_*` pairs each carry an
 optional `requestId` that the agent echoes back on the response, so a controller
@@ -540,6 +541,14 @@ Subscribes to Docker `/events?type=container` API.
 | `start` (known container) | Status update in inventory |
 | `die` / `stop` | Status update in inventory |
 | `destroy` | `dd:container_removed` |
+| `health_status` | Early inventory refresh, then `dd:container_updated` if health changed |
+
+The inventory is refreshed every `DD_POLL_INTERVAL` seconds. A health event
+starts an extra refresh so health changes are sent promptly. These extra
+refreshes run at most about once a second, with a last one after a burst, and a
+failed one is retried up to three times before the next poll takes over. The
+event is only a hint: the reported health always comes from inspecting the
+container. Health events are not forwarded as `dd:container_event`.
 
 ### 9.3 Reconnection
 
@@ -684,7 +693,8 @@ when `timeNano` is 0). `name` has no leading slash. A user stop emits `kill`,
 never dedupes a `stop` that follows a `die`. Events are sent as they happen
 and, with the `event-replay` capability (always advertised by the Drydock
 adapter), replayed after a gap; see below. The inventory poll still reports
-final state. Older controllers ignore the unknown type.
+final state, and sends health changes promptly (see 9.2). Older controllers
+ignore the unknown type.
 
 **Event replay (`event-replay`).** Every `dd:container_event` and
 `dd:container-event`, live or replayed, carries `timeNano` (Docker's `timeNano`
