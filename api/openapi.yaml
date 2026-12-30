@@ -681,7 +681,7 @@ components:
           additionalProperties:
             type: string
         details:
-          $ref: '#/components/schemas/RuntimeDetails'
+          $ref: '#/components/schemas/DrydockRuntimeDetails'
 
     GenericContainer:
       type: object
@@ -869,6 +869,49 @@ components:
       type: object
       description: Runtime container details (ports, mounts, environment, etc.).
       additionalProperties: true
+
+    DrydockRuntimeDetails:
+      type: object
+      description: Runtime container details in Drydock's wire shape.
+      required: [ports, volumes, env]
+      properties:
+        ports:
+          type: array
+          items:
+            type: string
+          example: ["0.0.0.0:8080->80/tcp", "443/tcp"]
+        volumes:
+          type: array
+          items:
+            type: string
+          example: ["/srv/data:/data:ro"]
+        env:
+          type: array
+          items:
+            type: object
+            required: [key, value]
+            properties:
+              key:
+                type: string
+              value:
+                type: string
+        startedAt:
+          type: string
+        networks:
+          type: array
+          description: >
+            Sorted names of the networks the container is attached to. An empty
+            array means none. Omitted when the daemon did not report network
+            data.
+          items:
+            type: string
+          example: ["backend", "frontend"]
+        networkParent:
+          type: string
+          description: >
+            Id or name of the container whose network namespace this one uses
+            (network_mode container:<ref>). Omitted for every other network
+            mode.
 
     WatcherComponent:
       type: object

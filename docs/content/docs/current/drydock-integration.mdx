@@ -204,6 +204,8 @@ Portwing's `GET /api/containers` and all container events return objects in this
 | `updateKind` | object | Always `{"kind":"unknown"}` |
 | `labels` | object? | All Docker labels |
 | `details` | object? | Runtime details; ports and volumes use Drydock's string-array wire representation |
+| `details.networks` | string[]? | Sorted network names. `[]` means none; omitted when the daemon did not report network data |
+| `details.networkParent` | string? | Id or name of the container whose network namespace this one uses (`network_mode: container:<ref>`); omitted otherwise |
 
 ---
 

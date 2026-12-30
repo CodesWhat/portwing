@@ -70,6 +70,9 @@ type RuntimeDetails struct {
 	Created  string        `json:"created,omitempty"`
 	Started  string        `json:"started,omitempty"`
 	Health   string        `json:"health,omitempty"`
+	// NetworkParent is the id or name of the container whose network namespace
+	// this one uses (network_mode container:<ref>). Only the Drydock wire sends it.
+	NetworkParent string `json:"-"`
 }
 
 type EnvVar struct {

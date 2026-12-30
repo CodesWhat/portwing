@@ -78,6 +78,7 @@ type ContainerConfig struct {
 
 type HostConfig struct {
 	RestartPolicy RestartPolicy `json:"RestartPolicy"`
+	NetworkMode   string        `json:"NetworkMode"`
 }
 
 type RestartPolicy struct {

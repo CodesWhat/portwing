@@ -300,7 +300,14 @@ func (m *ContainerManager) refreshLocked(ctx context.Context) (added, updated, r
 		}
 
 		c := m.toContainer(inspect, &entry)
-		m.inspectCache[entry.ID] = cachedContainer{container: c, signal: signal, healthMark: mark}
+		listedSettings := entry.NetworkSettings
+		if listedSettings != nil && listedSettings.Networks != nil &&
+			networkSignal(listedSettings) != networkSignal(inspect.NetworkSettings) {
+			// An unchanged list on the next poll still needs a fresh inspect.
+			delete(m.inspectCache, entry.ID)
+		} else {
+			m.inspectCache[entry.ID] = cachedContainer{container: c, signal: signal, healthMark: mark}
+		}
 		newMap[c.ID] = c
 	}
 
@@ -323,7 +330,8 @@ func (m *ContainerManager) refreshLocked(ctx context.Context) (added, updated, r
 
 	for id, c := range newMap {
 		if old, exists := oldMap[id]; exists {
-			if old.Name != c.Name || old.Status != c.Status || containerHealth(old) != containerHealth(c) {
+			if old.Name != c.Name || old.Status != c.Status || containerHealth(old) != containerHealth(c) ||
+				!sameNetworking(old.Details, c.Details) {
 				updated = append(updated, c)
 			}
 		} else {
@@ -353,11 +361,39 @@ func (m *ContainerManager) refreshLocked(ctx context.Context) (added, updated, r
 // A rename would otherwise keep serving the old name until something
 // unrelated happened to invalidate the entry. Container names cannot contain
 // "|" or ",", so joining them can't collide with a different name set.
+//
+// Network names are in there because `docker network connect` and `disconnect`
+// change nothing else. They are quoted, so no name can collide with another set,
+// and a list entry without the field stays distinct from one with no networks.
 func containerChangeSignal(entry *docker.ContainerJSON) string {
 	names := slices.Clone(entry.Names)
 	slices.Sort(names)
 	return entry.State + "|" + entry.Status + "|" + entry.ImageID + "|" +
-		strings.Join(names, ",")
+		strings.Join(names, ",") + "|" + networkSignal(entry.NetworkSettings)
+}
+
+func networkSignal(settings *docker.NetworkSettings) string {
+	if settings == nil || settings.Networks == nil {
+		return "?"
+	}
+	names := make([]string, 0, len(settings.Networks))
+	for name := range settings.Networks {
+		names = append(names, strconv.Quote(name))
+	}
+	slices.Sort(names)
+	return strings.Join(names, ",")
+}
+
+// sameNetworking reports whether two builds of a container have the same network
+// names and namespace parent. Addresses are not compared. An unknown network
+// list (nil) differs from an empty one.
+func sameNetworking(a, b *RuntimeDetails) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.NetworkParent == b.NetworkParent &&
+		(a.Network == nil) == (b.Network == nil) &&
+		slices.EqualFunc(a.Network, b.Network, func(x, y NetworkInfo) bool { return x.Name == y.Name })
 }
 
 // lastKnownContainer returns the most recent successful build of a container:
@@ -558,8 +594,19 @@ func BuildRuntimeDetails(inspect *docker.ContainerInspect) *RuntimeDetails {
 		details.Health = inspect.State.Health.Status
 	}
 
-	// Networks.
+	// Namespace sharing.
+	if inspect.HostConfig != nil {
+		if ref, ok := strings.CutPrefix(inspect.HostConfig.NetworkMode, "container:"); ok {
+			details.NetworkParent = ref
+		}
+	}
+
+	// Networks. An empty but present map yields an empty, non-nil slice, so
+	// "no networks" stays distinct from missing data.
 	if inspect.NetworkSettings != nil {
+		if inspect.NetworkSettings.Networks != nil {
+			details.Network = make([]NetworkInfo, 0, len(inspect.NetworkSettings.Networks))
+		}
 		for netName, ep := range inspect.NetworkSettings.Networks {
 			details.Network = append(details.Network, NetworkInfo{
 				Name:      netName,
@@ -567,6 +614,9 @@ func BuildRuntimeDetails(inspect *docker.ContainerInspect) *RuntimeDetails {
 				Gateway:   ep.Gateway,
 			})
 		}
+		slices.SortFunc(details.Network, func(a, b NetworkInfo) int {
+			return strings.Compare(a.Name, b.Name)
+		})
 		details.Ports = buildPortMappings(inspect.NetworkSettings.Ports)
 	}
 
