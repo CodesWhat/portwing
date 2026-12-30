@@ -74,6 +74,89 @@ func TestComposeGoInRange(t *testing.T) {
 	}
 }
 
+// goModComposeGo returns the compose-go version a go.mod builds with, after any
+// replace. It errors when the require line is missing.
+func goModComposeGo(gomod string) (string, error) {
+	var required, block string
+	var replaces [][]string
+	for line := range strings.Lines(gomod) {
+		line, _, _ = strings.Cut(line, "//")
+		f := strings.Fields(line)
+		switch {
+		case len(f) == 0:
+			continue
+		case f[0] == ")":
+			block = ""
+			continue
+		case len(f) == 2 && f[1] == "(":
+			block = f[0]
+			continue
+		}
+		verb := block
+		if verb == "" {
+			verb, f = f[0], f[1:]
+		}
+		if len(f) < 2 || f[0] != composeGoModule {
+			continue
+		}
+		switch verb {
+		case "require":
+			required = f[1]
+		case "replace":
+			replaces = append(replaces, f)
+		}
+	}
+	if required == "" {
+		return "", fmt.Errorf("go.mod has no require line for %s", composeGoModule)
+	}
+	version := required
+	for _, f := range replaces {
+		old, target, found := strings.Cut(strings.Join(f[1:], " "), "=>")
+		if v := strings.TrimSpace(old); !found || (v != "" && v != required) {
+			continue
+		}
+		t := strings.Fields(target)
+		if len(t) != 2 {
+			return "", fmt.Errorf("%s is replaced by %q, which names no version", composeGoModule, strings.TrimSpace(target))
+		}
+		version = t[1]
+	}
+	return version, nil
+}
+
+func TestGoModComposeGoIsTested(t *testing.T) {
+	gomod, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := goModComposeGo(string(gomod))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !composeGoInRange(v) {
+		t.Errorf("go.mod builds compose-go %s, outside the tested range %s: move the bundled Compose, the tested range and the parity tests together", v, testedComposeGoRange)
+	}
+}
+
+func TestGoModComposeGo(t *testing.T) {
+	req := "require (\n\t" + composeGoModule + " v2.17.0 // indirect\n)\n"
+	repl := "replace " + composeGoModule
+	for in, want := range map[string]string{
+		req: "v2.17.0",
+		"require " + composeGoModule + " v2.18.0\n":           "v2.18.0",
+		req + repl + " => example.com/fork v2.18.0\n":         "v2.18.0",
+		req + repl + " v2.17.0 => example.com/fork v2.19.0\n": "v2.19.0",
+		req + repl + " v2.16.0 => example.com/fork v2.19.0\n": "v2.17.0",
+		req + repl + " => ../compose-go\n":                    "",
+		"exclude " + composeGoModule + " v2.17.0\n":           "",
+	} {
+		got, err := goModComposeGo(in)
+		if got != want || (err == nil) != (want != "") {
+			t.Errorf("goModComposeGo(%q) = %q, %v, want %q", in, got, err, want)
+		}
+	}
+}
+
 func TestParseComposeVersion(t *testing.T) {
 	for in, want := range map[string]string{
 		"Docker Compose version v5.8.1\n":  "5.8.1",
