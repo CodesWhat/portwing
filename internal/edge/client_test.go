@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,6 +37,7 @@ import (
 	"github.com/codeswhat/portwing/internal/audit"
 	"github.com/codeswhat/portwing/internal/config"
 	"github.com/codeswhat/portwing/internal/docker"
+	applog "github.com/codeswhat/portwing/internal/log"
 	"github.com/codeswhat/portwing/internal/metrics"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
@@ -581,37 +583,113 @@ func TestConnectWithoutCACertRejectsUntrustedServer(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// connect — non-404 dial error (line 246)
+// connect — failed WebSocket upgrade
 // ---------------------------------------------------------------------------
 
-// TestConnectNonFatalDialError confirms that a plain non-404 connection error
-// does not wrap errFatal (the retry loop should kick in). We use a server
-// that immediately rejects the HTTP upgrade with a 500 status.
-func TestConnectNonFatalDialError(t *testing.T) {
-	t.Parallel()
+// TestConnectUpgradeFailureStatuses checks, per upgrade response status, that
+// the error says what to check, that only 404 is fatal, that a redirect is not
+// followed, and that nothing from the response or the DRYDOCK_URL query reaches
+// the error or the logs.
+func TestConnectUpgradeFailureStatuses(t *testing.T) {
+	const (
+		redirect = "something in front of Drydock is redirecting, usually a login page or http-to-https: let /api/portwing/ws through without a login, or fix the scheme in DRYDOCK_URL"
+		refused  = "refused before the WebSocket opened: let /api/portwing/ws through anything in front of Drydock without a login, and make sure it adds no Origin header"
+		limited  = "rate limited by Drydock or something in front of it: check for many agents or retries sharing one address"
+		upstream = "the proxy can't reach Drydock, or Drydock is starting or shutting down: check that Drydock is up and reachable from the proxy"
+		upgrade  = "the connection was not upgraded: check that anything in front of Drydock passes WebSocket upgrades on /api/portwing/ws"
+		absent   = "the /api/portwing/ws route is absent or has been disabled"
+	)
+	for _, tc := range []struct {
+		status int
+		hint   string
+		fatal  bool
+	}{
+		{status: http.StatusFound, hint: redirect},
+		{status: http.StatusTemporaryRedirect, hint: redirect},
+		{status: http.StatusPermanentRedirect, hint: redirect},
+		{status: http.StatusUnauthorized, hint: refused},
+		{status: http.StatusForbidden, hint: refused},
+		{status: http.StatusNotFound, hint: absent, fatal: true},
+		{status: http.StatusOK, hint: upgrade},
+		{status: http.StatusTooManyRequests, hint: limited},
+		{status: http.StatusInternalServerError, hint: upgrade},
+		{status: http.StatusBadGateway, hint: upstream},
+		{status: http.StatusServiceUnavailable, hint: upstream},
+		{status: http.StatusGatewayTimeout, hint: upstream},
+	} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			var followed atomic.Int32
+			target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				followed.Add(1)
+			}))
+			t.Cleanup(target.Close)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Location", target.URL+"/login-secret-location?rd=secret-location-query")
+				w.Header().Set("Set-Cookie", "session=secret-cookie")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte("secret-body"))
+			}))
+			t.Cleanup(srv.Close)
 
-	// Server returns 500, not 404 — so this is a bad handshake but not the
-	// fatal-404 path. The error wraps websocket.ErrBadHandshake but with a
-	// non-404 status code, so it falls through to the plain "websocket dial: ..."
-	// error branch (non-fatal).
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
-	}))
-	t.Cleanup(srv.Close)
+			logs := &bytes.Buffer{}
+			oldLogger := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			defer slog.SetDefault(oldLogger)
 
-	cfg := &config.Config{
-		DrydockURL:        srv.URL,
+			c := newWireClient(t, &config.Config{
+				DrydockURL:        srv.URL + "?key=secret-query",
+				HeartbeatInterval: 30,
+				WelcomeTimeout:    5,
+			})
+
+			_, err := c.connect(context.Background())
+			if err == nil {
+				t.Fatal("connect succeeded, want error")
+			}
+			want := "controller returned " + strconv.Itoa(tc.status) + " on WebSocket upgrade — " + tc.hint
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %q, want it to contain %q", err, want)
+			}
+			if got := errors.Is(err, errFatal); got != tc.fatal {
+				t.Errorf("errors.Is(err, errFatal) = %v, want %v", got, tc.fatal)
+			}
+			if !tc.fatal && !errors.Is(err, websocket.ErrBadHandshake) {
+				t.Errorf("error %q does not wrap websocket.ErrBadHandshake", err)
+			}
+			for _, out := range []string{err.Error(), applog.SanitizeURLError(err), logs.String()} {
+				if strings.Contains(out, "secret") || strings.Contains(out, target.URL) {
+					t.Errorf("output leaks response or URL data: %q", out)
+				}
+			}
+			if n := followed.Load(); n != 0 {
+				t.Errorf("redirect target got %d requests, want 0", n)
+			}
+		})
+	}
+}
+
+// gorilla rejects userinfo in a WebSocket URL before it sends anything. That
+// error and the logs around it must not repeat the credentials.
+func TestConnectURLUserinfoNotLogged(t *testing.T) {
+	logs := &bytes.Buffer{}
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(oldLogger)
+
+	c := newWireClient(t, &config.Config{
+		DrydockURL:        "http://secret-user:secret-pass@127.0.0.1:1?key=secret-query",
 		HeartbeatInterval: 30,
 		WelcomeTimeout:    5,
-	}
-	c := newWireClient(t, cfg)
+	})
 
 	_, err := c.connect(context.Background())
 	if err == nil {
-		t.Fatal("connect succeeded against a 503 server, want error")
+		t.Fatal("connect succeeded, want error")
 	}
-	if errors.Is(err, errFatal) {
-		t.Errorf("503 error should NOT wrap errFatal: %v", err)
+	for _, out := range []string{err.Error(), applog.SanitizeURLError(err), logs.String()} {
+		if strings.Contains(out, "secret") {
+			t.Errorf("output leaks DRYDOCK_URL data: %q", out)
+		}
 	}
 }
 
