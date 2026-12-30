@@ -200,6 +200,10 @@ func ServeContainerLogs(w http.ResponseWriter, r *http.Request, opts ContainerLo
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	if follow {
 		w.Header().Set("Transfer-Encoding", "chunked")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
 	}
 
 	lw := newLogResponseWriter(w, follow)
