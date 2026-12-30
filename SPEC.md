@@ -252,6 +252,8 @@ The Drydock `/api/portwing/ws` endpoint requires the Ed25519 fields (`pubKeyId`,
 | `dd:container_delete_request` | Server -> Agent | Drydock's Delete; nothing is removed |
 | `dd:container_delete_response` | Agent -> Server | Delete result (`success`/`error`, correlated by `requestId`) |
 
+Edge inventory changes wait for outbound queue space and leave room for control frames. If the writer stalls, Portwing closes the connection and the next session sends a full inventory sync.
+
 `dd:container_delete_request` and `DELETE /api/containers/:id` don't remove
 anything. Drydock's Delete means "stop tracking until rediscovered", and
 Portwing's inventory mirrors Docker, so there's no tracking to turn off: both
@@ -721,9 +723,14 @@ Two gaps are covered:
   resume. Until that catch-up finishes new events are only recorded, so an event
   is sent at most once per session. Standard mode tracks one watermark for all
   SSE clients: a second controller connecting later is not sent what the first
-  already took. An SSE client whose buffer is full when a container event
+  already took. An SSE client whose buffer is full when a replayable Docker event
   arrives is closed rather than skipped, so it reconnects and the replay resends
-  what it missed.
+  what it missed. If the buffer fills during an inventory update, the client
+  gets a fresh snapshot after its queue drains. Portwing sends any missed
+  removals for still-absent containers before that snapshot. At 512 missed
+  removals, Portwing closes the stream so the client reconnects and gets the full
+  inventory. If no containers are left by then, Drydock keeps the missed ones
+  until the next non-empty snapshot.
 - *Docker socket.* When the Docker event stream reconnects it asks
   `/events?since=<seconds>.<nanoseconds>` from the last event it processed (or
   from when it last connected, if none). Events from the outage are delivered

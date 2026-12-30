@@ -921,9 +921,8 @@ func TestSSEBroadcast_AllEventTypes(t *testing.T) {
 	}
 }
 
-// TestSSEBroadcast_DropsBroadcastWhenBufferFull verifies that a full client
-// channel causes the event to be silently dropped (no panic, no block).
-func TestSSEBroadcast_DropsBroadcastWhenBufferFull(t *testing.T) {
+// A full client channel drops the frame and marks the client for resync.
+func TestSSEBroadcast_MarksClientForResyncWhenBufferFull(t *testing.T) {
 	t.Parallel()
 
 	provider := fakeContainerProvider{}
@@ -932,8 +931,9 @@ func TestSSEBroadcast_DropsBroadcastWhenBufferFull(t *testing.T) {
 	// Unbuffered channel with no receiver, so any non-blocking broadcast is
 	// immediately dropped.
 	ch := make(chan sseFrame)
+	slow := &SSEClient{id: "slow-client", events: ch}
 	b.mu.Lock()
-	b.clients["slow-client"] = &SSEClient{id: "slow-client", events: ch}
+	b.clients[slow.id] = slow
 	b.mu.Unlock()
 
 	c := adapterpkg.Container{ID: "c1", Status: "running"}
@@ -948,6 +948,11 @@ func TestSSEBroadcast_DropsBroadcastWhenBufferFull(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("BroadcastContainerAdded blocked on full client buffer")
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if !slow.needsResync {
+		t.Fatal("full client was not marked for resync")
 	}
 }
 
