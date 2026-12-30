@@ -97,8 +97,8 @@ jobs:
         # The version tracks examples/sockguard-provenance.json's imageTag, and
         # scripts/sockguard-contract.test.mjs fails when the two drift.
         env:
-          SOCKGUARD_VERSION: '3.5.15'
-          SOCKGUARD_LINUX_AMD64_SHA256: '40138530f76ed29d2a2cade9270f3432c16cd78f450d509ba3c352aaee4d7834'
+          SOCKGUARD_VERSION: '3.6.1'
+          SOCKGUARD_LINUX_AMD64_SHA256: 'c862a9960c86b6f6784a48c9dcf6d73d251956a951aaab7bd84a0d1bc06e060e'
         run: |
           set -euo pipefail
 

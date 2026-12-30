@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 // Captured output from portwing, standard mode, against a local stub on a unix socket (see
-// the provenance note rendered under the terminal). Built from the v1.11.0 release code
-// before the tag (commit a831c328) and recorded on Linux, 2026-12-25. Version placeholders
+// the provenance note rendered under the terminal). Built from the v1.12.0 release code
+// before the tag (commit 699b9a2e) and recorded on Linux, 2026-12-28. Version placeholders
 // render the recording's version, including the info reply.
 
-export const TERM_RECORDING_VERSION = "1.11.0";
+export const TERM_RECORDING_VERSION = "1.12.0";
 //
 // k: "cmd" is a typed command, "out" is an output line, "note" is a caption line.
 
@@ -56,7 +56,7 @@ export const TERM_SCENES: TermScene[] = [
       },
       {
         k: "out",
-        s: "ed25519 g1GodYhbw7C5qSqBtzdjfwBIBqjxuLtIz10vwEujlUs= edge-host-01",
+        s: "ed25519 jTlaY7N5xzD6tRQkPUj3gvnxBNGu5iw5WWiVCJdWukM= edge-host-01",
       },
     ],
   },
@@ -170,31 +170,31 @@ export const TERM_SCENES: TermScene[] = [
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:26.226380886Z","level":"INFO","msg":"starting portwing","version":"{{version}}","mode":"standard"}',
+        s: '{"time":"2026-12-28T21:15:03.540108601Z","level":"INFO","msg":"starting portwing","version":"{{version}}","mode":"standard"}',
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:26.228125109Z","level":"INFO","msg":"connected to docker","version":"29.1.3"}',
+        s: '{"time":"2026-12-28T21:15:03.541171159Z","level":"INFO","msg":"connected to docker","version":"29.1.3"}',
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:26.228205019Z","level":"INFO","msg":"adapter selected","adapter":"drydock"}',
+        s: '{"time":"2026-12-28T21:15:03.541444351Z","level":"INFO","msg":"adapter selected","adapter":"drydock"}',
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:26.228339546Z","level":"INFO","msg":"starting in standard mode","address":"127.0.0.1:18080"}',
+        s: '{"time":"2026-12-28T21:15:03.541619871Z","level":"INFO","msg":"starting in standard mode","address":"127.0.0.1:18080"}',
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:26.228413116Z","level":"INFO","msg":"ed25519 key added","key_id":"8ff7fb205f159ad1","comment":"edge-host-01"}',
+        s: '{"time":"2026-12-28T21:15:03.541706552Z","level":"INFO","msg":"ed25519 key added","key_id":"dba8b2e2c03c2da5","comment":"edge-host-01"}',
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:27.250892813Z","level":"INFO","msg":"host compose version","compose":"5.8.1","compose_go":"v2.17.0","tested":"v2.17.x","check":"warn"}',
+        s: '{"time":"2026-12-28T21:15:03.618266566Z","level":"INFO","msg":"host compose version","compose":"5.8.1","compose_go":"v2.17.0","tested":"v2.17.x","check":"warn"}',
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:27.304900298Z","level":"INFO","msg":"compose sandbox active: Compose runs under a Landlock filesystem sandbox","mode":"auto","landlock_abi":8}',
+        s: '{"time":"2026-12-28T21:15:03.767363832Z","level":"INFO","msg":"compose sandbox active: Compose runs under a Landlock filesystem sandbox","mode":"auto","landlock_abi":8}',
       },
     ],
   },
@@ -212,19 +212,19 @@ export const TERM_SCENES: TermScene[] = [
       },
       {
         k: "out",
-        s: "> X-Portwing-Key-ID: 8ff7fb205f159ad1",
+        s: "> X-Portwing-Key-ID: dba8b2e2c03c2da5",
       },
       {
         k: "out",
-        s: "> X-Portwing-Timestamp: 1798179148",
+        s: "> X-Portwing-Timestamp: 1798492505",
       },
       {
         k: "out",
-        s: "> X-Portwing-Nonce: d22232d94c4127f7f9080c60bd6179ba",
+        s: "> X-Portwing-Nonce: 6be2de2b74c4bff6777503a3b53e492d",
       },
       {
         k: "out",
-        s: "> X-Portwing-Signature: pPCzRUC_jv6SXcCWc-a_xAPuZyrRE9qWWVvgtrLixpfxixQreP9z3rgpgvyDoLdIOQFb5GbQPmZXYKZ_3cVSAQ",
+        s: "> X-Portwing-Signature: Nk_qhgT_ZLn5lceYuBfG6oKzhO14PSTalag3E4Q-AJByAKjLFeqd1yh6_EF1LtPq8Tg9yKEvtD--o6-zJ3lyDg",
       },
       {
         k: "out",
@@ -236,11 +236,11 @@ export const TERM_SCENES: TermScene[] = [
       },
       {
         k: "out",
-        s: '< {"agentId":"f7c14c719ccdcc428749c70ca380fab7","agentName":"<hostname>","capabilities":["compose","exec","metrics","events","dd:request-timeout","dd:container-sync","dd:container-event","dd:logs","event-replay"],"compose":{"version":"5.8.1","composeGo":"v2.17.0","sandbox":{"mode":"auto","active":true,"abi":8}},"dockerVersion":"29.1.3","hostname":"<hostname>","mode":"standard","uptime":"880.963032ms","v3":true,"version":"{{version}}"}',
+        s: '< {"agentId":"dcd43579ae65fdd9f7cda0c6c2727171","agentName":"<hostname>","capabilities":["compose","exec","metrics","events","dd:request-timeout","dd:container-sync","dd:container-event","dd:logs","event-replay"],"compose":{"version":"5.8.1","composeGo":"v2.17.0","sandbox":{"mode":"auto","active":true,"abi":8}},"dockerVersion":"29.1.3","hostname":"<hostname>","mode":"standard","uptime":"1.730174677s","v3":true,"version":"{{version}}"}',
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:28.186088559Z","level":"INFO","msg":"","event":"api_request","actor":"127.0.0.1","method":"GET","path":"/_portwing/info","outcome":"allowed","status":200,"duration_ms":0.832406,"role":"full","key_id":"8ff7fb205f159ad1"}',
+        s: '{"time":"2026-12-28T21:15:05.497756017Z","level":"INFO","msg":"","event":"api_request","actor":"127.0.0.1","method":"GET","path":"/_portwing/info","outcome":"allowed","status":200,"duration_ms":0.819151,"role":"full","key_id":"dba8b2e2c03c2da5"}',
       },
     ],
   },
@@ -258,19 +258,19 @@ export const TERM_SCENES: TermScene[] = [
       },
       {
         k: "out",
-        s: "> X-Portwing-Key-ID: 8ff7fb205f159ad1",
+        s: "> X-Portwing-Key-ID: dba8b2e2c03c2da5",
       },
       {
         k: "out",
-        s: "> X-Portwing-Timestamp: 1798179148",
+        s: "> X-Portwing-Timestamp: 1798492505",
       },
       {
         k: "out",
-        s: "> X-Portwing-Nonce: 90aac924dab52cde2856f12bccb54a40",
+        s: "> X-Portwing-Nonce: dc947a4d6354b4a408286e6b0bdc5fcc",
       },
       {
         k: "out",
-        s: "> X-Portwing-Signature: Ens9cTA-8vPJXtubzVs82DaTVAZI-VV0I9l3dTjeqe4KVjBWXtr1rGdxJh4DtoZQ-gAyjIxkyBZKJ8xEHb42Bg",
+        s: "> X-Portwing-Signature: X6JRJXHoLf1xxSLBMd0TiW79PQeJQgoI-WpZkgAGxBJaFZqW3akVKmKGBjQPQ5U420hgVWrDuxC_Ngt5Q5vADw",
       },
       {
         k: "out",
@@ -290,11 +290,11 @@ export const TERM_SCENES: TermScene[] = [
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:28.493930176Z","level":"WARN","msg":"ed25519 authentication failed","ip":"127.0.0.1","reason":"invalid-signature"}',
+        s: '{"time":"2026-12-28T21:15:05.804907662Z","level":"WARN","msg":"ed25519 authentication failed","ip":"127.0.0.1","reason":"invalid-signature"}',
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:28.493951298Z","level":"INFO","msg":"","event":"auth_failure","actor":"127.0.0.1","method":"GET","path":"/api/containers","outcome":"denied"}',
+        s: '{"time":"2026-12-28T21:15:05.804925659Z","level":"INFO","msg":"","event":"auth_failure","actor":"127.0.0.1","method":"GET","path":"/api/containers","outcome":"denied"}',
       },
     ],
   },
@@ -312,19 +312,19 @@ export const TERM_SCENES: TermScene[] = [
       },
       {
         k: "out",
-        s: "> X-Portwing-Key-ID: 8ff7fb205f159ad1",
+        s: "> X-Portwing-Key-ID: dba8b2e2c03c2da5",
       },
       {
         k: "out",
-        s: "> X-Portwing-Timestamp: 1798179148",
+        s: "> X-Portwing-Timestamp: 1798492506",
       },
       {
         k: "out",
-        s: "> X-Portwing-Nonce: 86c095350cdcf7cde05219eda225dc1a",
+        s: "> X-Portwing-Nonce: 2c1a3f902ae57e57c124eb3b281f6cd6",
       },
       {
         k: "out",
-        s: "> X-Portwing-Signature: Ka_O-lox4IutEnmC4qZrBjiQR53cHvM0um7wBCXwBJnaM6hUa0jmaIwh9XwFU3ifEEE7Z6M6nOh9bxSKHfuBBA",
+        s: "> X-Portwing-Signature: iNVh_HowGJoMOGzrgjVfFI9Vy4GzM8a7G7WFld1PAqjB7DN7wOtWi1CLB-sE4eUdjla2YlPOBCKPkSIizLAhBQ",
       },
       {
         k: "out",
@@ -336,7 +336,7 @@ export const TERM_SCENES: TermScene[] = [
       },
       {
         k: "out",
-        s: '< {"agentId":"f7c14c719ccdcc428749c70ca380fab7","agentName":"<hostname>","capabilities":["compose","exec","metrics","events","dd:request-timeout","dd:container-sync","dd:container-event","dd:logs","event-replay"],"compose":{"version":"5.8.1","composeGo":"v2.17.0","sandbox":{"mode":"auto","active":true,"abi":8}},"dockerVersion":"29.1.3","hostname":"<hostname>","mode":"standard","uptime":"1.49739714s","v3":true,"version":"{{version}}"}',
+        s: '< {"agentId":"dcd43579ae65fdd9f7cda0c6c2727171","agentName":"<hostname>","capabilities":["compose","exec","metrics","events","dd:request-timeout","dd:container-sync","dd:container-event","dd:logs","event-replay"],"compose":{"version":"5.8.1","composeGo":"v2.17.0","sandbox":{"mode":"auto","active":true,"abi":8}},"dockerVersion":"29.1.3","hostname":"<hostname>","mode":"standard","uptime":"2.344630662s","v3":true,"version":"{{version}}"}',
       },
       {
         k: "out",
@@ -356,15 +356,15 @@ export const TERM_SCENES: TermScene[] = [
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:28.802492502Z","level":"INFO","msg":"","event":"api_request","actor":"127.0.0.1","method":"GET","path":"/_portwing/info","outcome":"allowed","status":200,"duration_ms":0.635217,"role":"full","key_id":"8ff7fb205f159ad1"}',
+        s: '{"time":"2026-12-28T21:15:06.112163089Z","level":"INFO","msg":"","event":"api_request","actor":"127.0.0.1","method":"GET","path":"/_portwing/info","outcome":"allowed","status":200,"duration_ms":0.486243,"role":"full","key_id":"dba8b2e2c03c2da5"}',
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:28.802779825Z","level":"WARN","msg":"ed25519 authentication failed","ip":"127.0.0.1","reason":"replay"}',
+        s: '{"time":"2026-12-28T21:15:06.112445084Z","level":"WARN","msg":"ed25519 authentication failed","ip":"127.0.0.1","reason":"replay"}',
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:28.802797242Z","level":"INFO","msg":"","event":"auth_failure","actor":"127.0.0.1","method":"GET","path":"/_portwing/info","outcome":"denied"}',
+        s: '{"time":"2026-12-28T21:15:06.112464253Z","level":"INFO","msg":"","event":"auth_failure","actor":"127.0.0.1","method":"GET","path":"/_portwing/info","outcome":"denied"}',
       },
     ],
   },
@@ -382,19 +382,19 @@ export const TERM_SCENES: TermScene[] = [
       },
       {
         k: "out",
-        s: "> X-Portwing-Key-ID: 8ff7fb205f159ad1",
+        s: "> X-Portwing-Key-ID: dba8b2e2c03c2da5",
       },
       {
         k: "out",
-        s: "> X-Portwing-Timestamp: 1798178549",
+        s: "> X-Portwing-Timestamp: 1798491906",
       },
       {
         k: "out",
-        s: "> X-Portwing-Nonce: faf2a14bad8e633fad77ec3d94adc960",
+        s: "> X-Portwing-Nonce: 5f10ae44f37af1c1a390daa7cc998293",
       },
       {
         k: "out",
-        s: "> X-Portwing-Signature: LtVjZH8a5rPXBUZvy29KKWiBcJLcBQBit2PxJY7E65UT5SRX-dloTQPCFD0fFq-5kD1WP1k8mk5ypeDF6zb4DQ",
+        s: "> X-Portwing-Signature: fMuo3Atu3HeC7CyjfJVVXhR89PlhPBxxHaIXdGQwQlLHoQfCr5JSA11S2Gn3jrOAr4gpA18T2zDr2wfeuHz1Ag",
       },
       {
         k: "out",
@@ -414,11 +414,11 @@ export const TERM_SCENES: TermScene[] = [
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:29.110846089Z","level":"WARN","msg":"ed25519 authentication failed","ip":"127.0.0.1","reason":"timestamp-skew"}',
+        s: '{"time":"2026-12-28T21:15:06.419220967Z","level":"WARN","msg":"ed25519 authentication failed","ip":"127.0.0.1","reason":"timestamp-skew"}',
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:29.110867582Z","level":"INFO","msg":"","event":"auth_failure","actor":"127.0.0.1","method":"GET","path":"/_portwing/info","outcome":"denied"}',
+        s: '{"time":"2026-12-28T21:15:06.419231162Z","level":"INFO","msg":"","event":"auth_failure","actor":"127.0.0.1","method":"GET","path":"/_portwing/info","outcome":"denied"}',
       },
     ],
   },
@@ -436,19 +436,19 @@ export const TERM_SCENES: TermScene[] = [
       },
       {
         k: "out",
-        s: "> X-Portwing-Key-ID: 62a33fa2070dca3c",
+        s: "> X-Portwing-Key-ID: 5fc72f07d0742f83",
       },
       {
         k: "out",
-        s: "> X-Portwing-Timestamp: 1798179149",
+        s: "> X-Portwing-Timestamp: 1798492506",
       },
       {
         k: "out",
-        s: "> X-Portwing-Nonce: 812b6c9acb9e35e0d19589def4928f51",
+        s: "> X-Portwing-Nonce: 9d03309593c5c4c12bf36f879949d139",
       },
       {
         k: "out",
-        s: "> X-Portwing-Signature: RwfQEXsyEL54sZ80T5VZ3wzU0e_8vR3twr6L7Q2xbbWiZeE2HGCWOfy9-fc84ZDCB3k9ESuCizpFHiPL9G4UCg",
+        s: "> X-Portwing-Signature: xSMAkwUiUTN7faScSQe7uiNwWIwHAJSv9EYyvYdrFwz_2cLLgXxiyOuL5q_Uvf2pZ-IxQPbdzXUvBKid1emeBw",
       },
       {
         k: "out",
@@ -468,11 +468,11 @@ export const TERM_SCENES: TermScene[] = [
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:29.418785026Z","level":"WARN","msg":"ed25519 authentication failed","ip":"127.0.0.1","reason":"unknown-key"}',
+        s: '{"time":"2026-12-28T21:15:06.726001637Z","level":"WARN","msg":"ed25519 authentication failed","ip":"127.0.0.1","reason":"unknown-key"}',
       },
       {
         k: "out",
-        s: '{"time":"2026-12-25T06:12:29.418808762Z","level":"INFO","msg":"","event":"auth_failure","actor":"127.0.0.1","method":"GET","path":"/_portwing/info","outcome":"denied"}',
+        s: '{"time":"2026-12-28T21:15:06.726015738Z","level":"INFO","msg":"","event":"auth_failure","actor":"127.0.0.1","method":"GET","path":"/_portwing/info","outcome":"denied"}',
       },
     ],
   },

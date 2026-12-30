@@ -63,7 +63,7 @@ No authentication is required for the health endpoints. Use them for Docker `HEA
   "live": true,
   "ready": false,
   "mode": "standard",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "uptimeSeconds": 3842.7,
   "docker": "unknown",
   "controller": "not_applicable"
@@ -78,7 +78,7 @@ No authentication is required for the health endpoints. Use them for Docker `HEA
   "live": true,
   "ready": true,
   "mode": "standard",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "uptimeSeconds": 3842.7,
   "docker": "connected",
   "controller": "not_applicable"
@@ -92,7 +92,7 @@ edge mode, when the controller WebSocket is disconnected.
 
 ```json
 {
-  "version": "1.11.0",
+  "version": "1.12.0",
   "dockerVersion": "27.0.3",
   "mode": "standard",
   "uptime": "2h34m56.789s",
@@ -414,7 +414,7 @@ Available when `ADAPTER=generic`. These endpoints expose container management wi
 
 ```json
 {
-  "agentVersion": "1.11.0",
+  "agentVersion": "1.12.0",
   "protocolName": "portwing",
   "protocolVersion": "1.0",
   "adapter": "generic"
@@ -730,14 +730,15 @@ curl -s -X POST \
 | `202` | Accepted, no body (MCP notifications and response messages) |
 | `204` | Success, no body (Drydock's Delete, which removes nothing) |
 | `400` | Bad request: invalid body or parameters |
-| `401` | Missing, invalid, or burned token |
-| `403` | Refused: disabled capability, readonly role, rejected Origin or Host, source outside `ALLOWED_CIDRS`, or an unsupported API path |
+| `401` | Missing or invalid credentials, or an enrollment token that has already been used |
+| `403` | Refused: disabled capability, rejected Origin or Host, source outside `ALLOWED_CIDRS`, unsupported API path, or a signing key whose readonly role disallows the request (JSON code `role_forbidden`) |
 | `405` | Method not allowed |
+| `408` | The signed request or enrollment body did not arrive before the read deadline |
 | `409` | Conflict: audit export cursor is outside the retained buffer, or a Docker conflict response passed through on container log routes |
-| `413` | Payload too large: request body exceeds its limit (64 KiB enrollment, 1 MiB signed request or 32 MiB signed compose request, 10 MB exec/attach upgrade) |
+| `413` | Payload too large: request body exceeds its limit (64 KiB enrollment, 1 MiB signed request or 32 MiB signed compose request, 10 MiB exec/attach upgrade) |
 | `429` | Rate limit exceeded (10 failures/min per IPv4 address or IPv6 /64) |
 | `500` | Internal error |
 | `501` | Not implemented (stub Drydock endpoints) |
 | `502` | Docker daemon unreachable or returned an error (proxy) |
-| `503` | Docker daemon unreachable (health check) |
+| `503` | A readiness check failed, all stream or exec slots are in use, or the agent is busy verifying other requests. If the agent sends `Retry-After`, wait that many seconds before retrying. |
 | `504` | Deadline overrun on a proxied Docker request that carried the timeout hint or hit an auto-deadline route, with `X-Portwing-Code: request_timeout`. The daemon may still finish the operation. See [Drydock integration](/drydock-integration) |

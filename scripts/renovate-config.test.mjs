@@ -246,3 +246,21 @@ test("checksum-pinned bundled dependencies never automerge and carry a human-upd
   assert.ok(rule.addLabels.includes("needs-checksum-update"));
   assert.match(rule.prBodyNotes.join(" "), /checksum/iu);
 });
+
+test("compose-go minors wait for approval without blocking security fixes", () => {
+  const config = readConfig();
+  const rules = config.packageRules.filter((r) =>
+    r.matchPackageNames?.includes("github.com/compose-spec/compose-go/v2"),
+  );
+  assert.ok(rules.some((r) => r.separateMinorPatch === true));
+  const hold = rules.find((r) => r.dependencyDashboardApproval === true);
+  assert.ok(hold, "compose-go approval rule is missing");
+  assert.deepEqual(hold.matchUpdateTypes, ["major", "minor"]);
+  assert.equal(hold.groupName, null);
+  // allowedVersions and enabled also apply to vulnerability fixes.
+  for (const rule of rules) {
+    assert.equal(rule.allowedVersions, undefined);
+    assert.equal(rule.enabled, undefined);
+  }
+  assert.equal(config.vulnerabilityAlerts?.dependencyDashboardApproval, undefined);
+});

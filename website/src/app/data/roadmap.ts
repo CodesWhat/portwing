@@ -268,6 +268,17 @@ export const roadmap: Milestone[] = [
     ],
   },
   {
+    version: "v1.12",
+    title: "Hybrid post-quantum key exchange",
+    status: "released",
+    items: [
+      "The Standard HTTPS listener offers the X25519MLKEM768 hybrid key exchange to TLS 1.3 clients that support it",
+      "Certificates and request signatures don't change",
+      "Delete in Drydock no longer removes the running container on a Portwing host",
+      "Examples pin Sockguard 3.6.1",
+    ],
+  },
+  {
     version: "Post-v1",
     title: "Demand-driven",
     status: "planned",
