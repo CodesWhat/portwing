@@ -77,8 +77,7 @@ func (a *Adapter) NoteHealthEvent(event docker.DockerEvent) bool {
 // RefreshContainersThen refreshes the inventory and calls notify with the diff
 // while the inventory operation slot is still held.
 func (a *Adapter) RefreshContainersThen(ctx context.Context, notify func(added, updated, removed []adapter.Container)) error {
-	_, _, _, err := a.containers.RefreshThen(ctx, notify)
-	return err
+	return a.containers.RefreshForPoll(ctx, notify)
 }
 
 func (a *Adapter) OnContainerRefresh(_ context.Context, _ adapter.MessageSender, _, _, _ []adapter.Container) error {

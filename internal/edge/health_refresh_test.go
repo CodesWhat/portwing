@@ -5,6 +5,7 @@ package edge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -12,10 +13,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
 
+	"github.com/codeswhat/portwing/internal/adapter"
 	"github.com/codeswhat/portwing/internal/adapter/drydock"
 	"github.com/codeswhat/portwing/internal/config"
 	"github.com/codeswhat/portwing/internal/docker"
@@ -23,7 +26,8 @@ import (
 )
 
 type healthDaemon struct {
-	health atomic.Value
+	health       atomic.Value
+	failNextList atomic.Bool
 	// onInspect, when set, runs after an inspect has read the health and
 	// before it answers.
 	onInspect atomic.Pointer[func()]
@@ -49,6 +53,10 @@ func newHealthDaemon(t *testing.T) (*healthDaemon, *docker.Client) {
 		_ = json.NewEncoder(w).Encode(docker.VersionResponse{Version: "26.0.0", APIVersion: "1.44"})
 	})
 	mux.HandleFunc("/v1.44/containers/json", func(w http.ResponseWriter, _ *http.Request) {
+		if d.failNextList.Swap(false) {
+			http.Error(w, "inventory list failed", http.StatusInternalServerError)
+			return
+		}
 		_ = json.NewEncoder(w).Encode([]docker.ContainerJSON{{
 			ID: "c1", Names: []string{"/web"}, State: "running", Status: "Up 1 second",
 		}})
@@ -77,8 +85,8 @@ func newHealthDaemon(t *testing.T) (*healthDaemon, *docker.Client) {
 	return d, client
 }
 
-// nextInventoryFrame returns the next component sync, container sync or
-// container update, skipping metrics, pings and the rest.
+// nextInventoryFrame returns the next component sync, container sync,
+// container addition or update, skipping metrics, pings and the rest.
 func nextInventoryFrame(t *testing.T, ctrl *websocket.Conn) (kind, health string) {
 	t.Helper()
 	if err := ctrl.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -92,7 +100,7 @@ func nextInventoryFrame(t *testing.T, ctrl *websocket.Conn) (kind, health string
 		switch env.Type {
 		case protocol.TypeDDContainerSync, protocol.TypeDDComponentSync:
 			return env.Type, ""
-		case protocol.TypeDDContainerUpdated:
+		case protocol.TypeDDContainerAdded, protocol.TypeDDContainerUpdated:
 			var update struct {
 				Container struct {
 					Health string `json:"health"`
@@ -210,7 +218,7 @@ func TestEdgeModeSendsHealthChangesBeforeThePoll(t *testing.T) {
 		t.Fatal("connect did not return after the controller dropped")
 	}
 
-	// A change while disconnected is covered by the next session's sync.
+	// The next session's sync sees the change made while disconnected.
 	daemon.health.Store("unhealthy")
 	emit("unhealthy")
 	ctrl, done = connect()
@@ -226,5 +234,106 @@ func TestEdgeModeSendsHealthChangesBeforeThePoll(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("connect did not return after cancellation")
+	}
+}
+
+func TestEdgeModeRefreshesPendingHintAfterFailedInitialSync(t *testing.T) {
+	t.Parallel()
+	daemon, dockerClient := newHealthDaemon(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sessions := make(chan *websocket.Conn, 1)
+	url := newControllerServer(t, func(ctrl *websocket.Conn) {
+		readAndAckHello(t, ctrl)
+		sendWelcomeMsg(t, ctrl, protocol.WelcomeMessage{})
+		sessions <- ctrl
+		<-ctx.Done()
+	})
+	c := newWireClient(t, syncTestConfig(url))
+	c.adapter = drydock.NewAdapter(dockerClient, "agent", drydock.AgentInfo{})
+
+	// Queue the only hint before connecting, then fail the initial list once.
+	c.healthHints.Signal()
+	daemon.failNextList.Store(true)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = c.connect(ctx)
+	}()
+	defer func() { cancel(); <-done }()
+
+	select {
+	case ctrl := <-sessions:
+		expectFrame(t, ctrl, protocol.TypeDDComponentSync, "")
+		expectFrame(t, ctrl, protocol.TypeDDContainerAdded, "healthy")
+	case <-done:
+		t.Fatal("connection ended before the health refresh")
+	case <-time.After(5 * time.Second):
+		t.Fatal("agent did not connect")
+	}
+}
+
+type initialHealthSyncAdapter struct {
+	fakeAdapter
+	finishSync <-chan struct{}
+	refreshes  int
+}
+
+func (a *initialHealthSyncAdapter) OnConnect(ctx context.Context, sender adapter.MessageSender) error {
+	select {
+	case <-a.finishSync:
+		return a.fakeAdapter.OnConnect(ctx, sender)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (a *initialHealthSyncAdapter) RefreshContainers(context.Context) (added, updated, removed []adapter.Container, err error) {
+	a.refreshes++
+	return nil, nil, nil, nil
+}
+
+func TestInitialHealthSyncRefresh(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		pendingHint   bool
+		wantRefreshes int
+	}{
+		{name: "pending hint", pendingHint: true, wantRefreshes: 1},
+		{name: "no pending hint"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				finishSync := make(chan struct{})
+				a := &initialHealthSyncAdapter{
+					fakeAdapter: fakeAdapter{onConnectErr: errors.New("inventory list failed")},
+					finishSync:  finishSync,
+				}
+				cfg := syncTestConfig("")
+				cfg.HeartbeatInterval = cfg.DDPollInterval + 1
+				c := &Client{cfg: cfg, adapter: a}
+				if tc.pendingHint {
+					c.healthHints.Signal()
+				}
+				syncDone := c.startInitialInventory(ctx)
+				go c.writePump(ctx)
+
+				synctest.Wait()
+				if a.refreshes != 0 {
+					t.Errorf("refreshes before initial sync finished = %d, want 0", a.refreshes)
+				}
+				close(finishSync)
+				<-syncDone
+				time.Sleep(time.Duration(cfg.DDPollInterval)*time.Second - time.Nanosecond)
+				synctest.Wait()
+				if a.refreshes != tc.wantRefreshes {
+					t.Errorf("refreshes after initial sync and before first poll = %d, want %d", a.refreshes, tc.wantRefreshes)
+				}
+			})
+		})
 	}
 }

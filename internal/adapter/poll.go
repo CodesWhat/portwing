@@ -4,11 +4,16 @@ package adapter
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
 	"github.com/codeswhat/portwing/internal/docker"
 )
+
+// ErrHealthInspectPending asks the poller to retry a failed health inspect.
+// The successful part of the diff has already been committed and notified.
+var ErrHealthInspectPending = errors.New("container health inspect pending")
 
 const (
 	// healthRefreshGap is the least time between two refreshes started by
@@ -52,14 +57,6 @@ func (h *HealthHints) Signal() {
 	}
 }
 
-// Drain discards a hint nothing has taken yet.
-func (h *HealthHints) Drain() {
-	select {
-	case <-h.channel():
-	default:
-	}
-}
-
 // Watch returns handle preceded by the health hint for adapter a, or handle
 // unchanged when a doesn't take health events.
 func (h *HealthHints) Watch(a any, handle func(docker.DockerEvent)) func(docker.DockerEvent) {
@@ -78,8 +75,9 @@ func (h *HealthHints) Watch(a any, handle func(docker.DockerEvent)) func(docker.
 // RefreshAndNotify runs one inventory refresh and hands its diff to the
 // adapter. An adapter that can notify under its inventory slot does, so the
 // diff is delivered before a waiting initial build can send its newer sync.
-// It returns the refresh error. A notify error goes to notifyFailed, since the
-// refresh has committed by then and running it again would find no diff.
+// It returns the refresh error or ErrHealthInspectPending. A notify error goes
+// to notifyFailed, since the refresh has committed by then and running it
+// again would find no diff.
 func RefreshAndNotify(ctx context.Context, a ContainerSyncAdapter, sender MessageSender, notifyFailed func(error)) error {
 	notify := func(added, updated, removed []Container) {
 		if ctx.Err() != nil {

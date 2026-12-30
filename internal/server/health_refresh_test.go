@@ -113,6 +113,10 @@ func TestStandardModeSendsHealthChangesBeforeThePoll(t *testing.T) {
 		}
 	}
 
+	// The handler flushes headers before registering the subscriber. The
+	// ack confirms registration before the poller's one startup broadcast.
+	next("dd:ack")
+
 	events := make(chan docker.DockerEvent)
 	s := &Server{
 		cfg:            &config.Config{DDPollInterval: 300},

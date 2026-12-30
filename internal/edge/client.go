@@ -939,18 +939,7 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	// outlives the connection can only write to a queue that is already closed,
 	// never to the next connection's. The task runs on pumpCtx and is joined
 	// after the pumps stop, so teardown cancels it and waits for it.
-	sender := c.currentMessageSender()
-	syncDone := make(chan struct{})
-	// A hint left over from before this connection is covered by the sync
-	// below, and one that arrives from here on waits for it.
-	c.healthHints.Drain()
-	c.initialSync = syncDone
-	go func() {
-		defer close(syncDone)
-		if err := c.adapter.OnConnect(pumpCtx, sender); err != nil {
-			slog.Warn("adapter OnConnect failed", "error", err)
-		}
-	}()
+	syncDone := c.startInitialInventory(pumpCtx)
 
 	// Send initial metrics.
 	c.sendMetrics()
@@ -1008,6 +997,21 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	// Reaching here means the welcome handshake succeeded, so the connection
 	// counts as established even if the read pump later returned an error.
 	return true, readErr
+}
+
+func (c *Client) startInitialInventory(ctx context.Context) <-chan struct{} {
+	sender := c.currentMessageSender()
+	syncDone := make(chan struct{})
+	// Keep queued hints for the poller. It refreshes once after the initial
+	// sync finishes, even if the sync already picked up the change.
+	c.initialSync = syncDone
+	go func() {
+		defer close(syncDone)
+		if err := c.adapter.OnConnect(ctx, sender); err != nil {
+			slog.Warn("adapter OnConnect failed", "error", err)
+		}
+	}()
+	return syncDone
 }
 
 // clock returns the current time from the injectable clock.
@@ -1832,7 +1836,7 @@ func (c *Client) writePump(ctx context.Context) {
 			err := adapter.RefreshAndNotify(ctx, c.adapter, sender, func(err error) {
 				slog.Warn("container refresh notify failed", "error", err)
 			})
-			if err != nil && ctx.Err() == nil {
+			if err != nil && err != adapter.ErrHealthInspectPending && ctx.Err() == nil {
 				slog.Warn("container refresh failed", "error", err)
 			}
 			return err

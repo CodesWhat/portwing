@@ -226,19 +226,11 @@ func TestHealthHintsSignalNeverBlocks(t *testing.T) {
 	if n := len(hints.C()); n != 1 {
 		t.Fatalf("%d hints pending, want 1", n)
 	}
-	hints.Drain()
-	hints.Drain()
-	if n := len(hints.C()); n != 0 {
-		t.Fatalf("%d hints pending after Drain, want 0", n)
-	}
 }
 
-func TestHealthHintsZeroValueDrainsAndSignalsAgain(t *testing.T) {
+func TestHealthHintsZeroValueSignalsAgainAfterReceive(t *testing.T) {
 	t.Parallel()
 	var hints HealthHints
-
-	// Draining an untouched or empty value returns at once.
-	hints.Drain()
 
 	hints.Signal()
 	hints.Signal()
@@ -254,11 +246,10 @@ func TestHealthHintsZeroValueDrainsAndSignalsAgain(t *testing.T) {
 	}
 
 	hints.Signal()
-	hints.Drain()
 	select {
 	case <-hints.C():
-		t.Fatal("Drain kept the hint")
 	default:
+		t.Fatal("no hint after signaling again")
 	}
 }
 
