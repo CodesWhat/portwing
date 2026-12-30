@@ -700,6 +700,10 @@ require_text "website/src/lib/site-config.ts" "version: \"${release_version}\"" 
 require_text "website/src/components/get-started.tsx" 'portwing_${SITE_CONFIG.version}_linux_amd64.deb' "website package examples must use the current release"
 require_text "docs/content/docs/current/installation.mdx" "VERSION=${release_version}" "installation examples must use the current release"
 require_text "docs/content/docs/current/verification.mdx" "TAG=${release_version}" "verification examples must use the current release"
+# shellcheck disable=SC2016 # Match the literal release tag variable in the docs.
+require_text "docs/content/docs/current/verification.mdx" 'gh release verify "v${TAG}" -R CodesWhat/portwing' "immutable release verification must use the selected release tag"
+# shellcheck disable=SC2016 # Match the literal release tag and asset variables in the docs.
+require_text "docs/content/docs/current/verification.mdx" 'gh release verify-asset "v${TAG}" "${ASSET}" -R CodesWhat/portwing' "immutable asset verification must use the selected release tag and asset"
 # The docs version switcher labels the live tree with the minor it documents.
 # A minor release that forgets to bump the title would publish v0.9 docs
 # under a v0.10 binary.
@@ -854,6 +858,9 @@ stale_previous_version_matches="$(git grep -n -F -- "$previous_version" -- \
 if [ -n "${stale_previous_version_matches}" ]; then
 	stale_previous_version_matches="$(awk -v exempt="since v${previous_version}" -v previous="${previous_version}" '
 		index($0, "README.md:") == 1 && index($0, exempt) { next }
+		# Keep the first immutable release and the release whose attestation was verified.
+		/^docs\/content\/docs\/current\/verification[.]mdx:[0-9]+:Portwing uses GitHub immutable releases starting with v1[.]12[.]0[.]$/ { next }
+		/^docs\/content\/docs\/current\/competitive-landscape[.]mdx:[0-9]+:GitHub immutable-release attestation verification passed for Portwing v1[.]12[.]0[.]$/ { next }
 		index($0, "COMPATIBILITY.md:") == 1 && (index($0, ":The exact v" previous " artifacts passed the hosted matrix on ") ||
 			index($0, ":| v" previous " | v") || index($0, ":The exact v" previous "-rc.") ||
 			index($0, ":| v" previous "-rc.")) { next }

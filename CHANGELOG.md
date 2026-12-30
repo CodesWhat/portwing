@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - When a container turns unhealthy or recovers, Drydock now hears about it within a few seconds instead of at the next poll, which could be 5 minutes away. This works in Standard and Edge mode.
+- The verification guide now shows how to check immutable GitHub releases and downloaded files.
 
 ### Fixed
 

@@ -34,7 +34,7 @@ hierarchy.
 
 ## Prerequisites
 
-Install `cosign` v2+ and the GitHub CLI (`gh`) v2.49+:
+Install `cosign` v2+ and the GitHub CLI (`gh`) v2.81+:
 
 ```bash
 # cosign — via the official installer script or your package manager
@@ -131,6 +131,23 @@ On macOS, use `shasum -a 256 --check --ignore-missing checksums.txt`.
 gh attestation verify portwing_1.12.0_linux_amd64.tar.gz \
   --repo CodesWhat/portwing
 ```
+
+### Verify the immutable GitHub release
+
+Portwing uses GitHub immutable releases starting with v1.12.0.
+Their files and tag can't be changed after publishing. Older releases don't have this protection.
+Set `ASSET` to the path of the file you downloaded.
+
+```bash
+TAG=1.12.0
+ASSET="portwing_${TAG}_linux_amd64.tar.gz"
+
+gh release verify "v${TAG}" -R CodesWhat/portwing
+gh release verify-asset "v${TAG}" "${ASSET}" -R CodesWhat/portwing
+```
+
+These commands confirm that the tag and downloaded file match what GitHub published.
+Use them alongside the cosign and build provenance checks. Those checks verify which workflow built the assets.
 
 ---
 

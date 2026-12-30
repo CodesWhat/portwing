@@ -46,7 +46,7 @@ Docker's native SSH/TLS access and local socket proxies are security baselines. 
 | Controller-managed agent upgrades | Not shipped | Portainer's built-in update/rollback is Business Edition beta for Edge Agents on Docker Standalone environments. Arcane provides self-upgrade workflows for Docker deployments. Dockmesh has server-driven agent upgrades (manual, auto or staged). Since [v0.6.0](https://github.com/Dockmesh/dockmesh/releases/tag/v0.6.0), a managed agent's root updater checks the release signature and puts the old version back if the new one doesn't connect within 180 seconds; a legacy agent checks only a SHA-256 the server sends. Portwing rollout policy belongs in Drydock plus packaging. |
 | Builds behind the hardened socket profile | Denied by default; explicit opt-in presets | Portwing's base and Compose presets deny builds. `portwing-with-build.yaml` allows classic `/build`; `portwing-with-mediated-build.yaml` allows BuildKit through Sockguard inspection. Arcane's recommended proxy allowlist includes builds, sessions and gRPC for its broader manager scope. |
 | Host shell, file browser, and Swarm | Not supported | These remain agent non-goals even though broader platforms provide them. |
-| Verifiable release artifacts | Cosign signatures, CycloneDX SBOMs, and SLSA Build L2 provenance | Several peers also publish signatures, SBOMs or provenance. See the exact evidence and limits below. |
+| Verifiable release artifacts | Cosign signatures, CycloneDX SBOMs, SLSA Build L2 provenance, and verified GitHub immutable-release attestation | Several peers also publish signatures, SBOMs or provenance. See the exact evidence and limits below. |
 | Credential rotation | Multiple keys with file updates and SIGHUP. Opt-in [controller-assisted rotation](/authentication#controller-assisted-rotation) shipped in v1.0 and works with Drydock v1.8.0-rc.1+ | Komodo has a Core rotation procedure for connected eligible servers; fresh installs create a daily procedure. Arcane renews certificates automatically, and re-enrollment issues a new agent key. Portainer rotates tunnel/session credentials, which is different from automated CA rotation. Hawser uses manual credential replacement. |
 
 Portwing's standard mode can also use configured shared-secret authentication. Request-bound Ed25519 behavior describes its signature path, not every possible deployment.
@@ -69,6 +69,8 @@ Portwing uses classical Ed25519 signatures and has no post-quantum signature opt
 Peer caveats are not evidence that Portwing's own reconnect or streaming path passed. Its operational gates remain separate.
 
 ## Release evidence
+
+GitHub immutable-release attestation verification passed for Portwing v1.12.0.
 
 These observations cover the listed release assets, image indexes/platform attestations, OCI referrer discovery and fallback/legacy attachment tags. A missing attachment in those paths is not proof that no alternate signing service or registry exists. SBOM formats and SLSA predicate versions are not build assurance levels.
 
