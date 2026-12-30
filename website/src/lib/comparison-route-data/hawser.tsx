@@ -15,7 +15,7 @@ Edge listener bind address|Health-only HTTP listener defaults to 0.0.0.0:2376; B
 Docker socket policy|Documented deployment mounts the raw socket|Recommended Sockguard path-and-method policy|self
 Host metrics|Forwarded to Dockhand every 30 seconds in edge mode|Prometheus scrape endpoint and edge metrics|tie
 Request audit|Debug request logging|Structured audit records with cursor export|self
-Supply-chain evidence|Checksums and verified GitHub immutable-release attestation; image SBOM/build provenance not found in inspected evidence (checked on v0.2.52, not re-verified for v0.2.54)|Cosign signatures + archive/image CycloneDX SBOMs + SLSA provenance|self
+Supply-chain evidence|Checksums and verified GitHub immutable-release attestation; image SBOM/build provenance not found in inspected evidence (checked on v0.2.52, not re-verified for v0.2.54)|Cosign signatures, archive/image CycloneDX SBOMs, SLSA provenance, and verified GitHub immutable-release attestation|self
 Documented read-only MCP endpoint|Not documented|Yes|self
 License|MIT|MIT|tie
 `,
