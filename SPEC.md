@@ -728,7 +728,9 @@ Two gaps are covered:
   what it missed. If the buffer fills during an inventory update, the client
   gets a fresh snapshot after its queue drains. Portwing sends any missed
   removals for still-absent containers before that snapshot. At 512 missed
-  removals, Portwing closes the stream so the client reconnects.
+  removals, Portwing closes the stream so the client reconnects and gets the full
+  inventory. If no containers are left by then, Drydock keeps the missed ones
+  until the next non-empty snapshot.
 - *Docker socket.* When the Docker event stream reconnects it asks
   `/events?since=<seconds>.<nanoseconds>` from the last event it processed (or
   from when it last connected, if none). Events from the outage are delivered

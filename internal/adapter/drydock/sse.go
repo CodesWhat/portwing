@@ -496,8 +496,9 @@ func (b *SSEBroadcaster) broadcast(frame sseFrame) {
 			if frame.removal != nil {
 				client.missedRemovals = append(client.missedRemovals, frame)
 				if len(client.missedRemovals) == maxSSEMissedRemovals {
-					// Drydock ignores an empty snapshot. Reconnect for a full
-					// handshake rather than silently forgetting more removals.
+					// Bound the memory a stalled client can hold. The reconnect
+					// sends a full inventory, which prunes what was missed
+					// unless it is empty: Drydock ignores an empty one.
 					slog.Warn("SSE missed removal limit reached, closing client", "clientId", client.id)
 					b.removeClientLocked(client)
 				}

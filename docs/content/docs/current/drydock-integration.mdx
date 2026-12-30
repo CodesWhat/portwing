@@ -166,7 +166,7 @@ A replayed event can overlap one the controller already has, so dedupe on `dedup
 
 ### `dd:watcher-snapshot`
 
-Sent after every container poll cycle and immediately after `dd:ack` to each newly connected SSE client. Drydock prunes containers absent from a nonempty snapshot. If an inventory frame misses a client because its buffer is full, Portwing sends a fresh snapshot when the queue drains. It first sends any missed removals for containers still absent, including when the inventory is empty. Portwing closes the stream at 512 missed removals so the client reconnects.
+Sent after every container poll cycle and immediately after `dd:ack` to each newly connected SSE client. Drydock prunes containers absent from a nonempty snapshot. If an inventory frame misses a client because its buffer is full, Portwing sends a fresh snapshot when the queue drains. It first sends any missed removals for containers still absent, including when the inventory is empty. Portwing closes the stream at 512 missed removals so the client reconnects and gets the full inventory. If no containers are left by then, Drydock keeps the missed ones until the next nonempty snapshot.
 
 ```json
 {
