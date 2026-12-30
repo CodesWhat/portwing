@@ -99,6 +99,38 @@ expect_mutation 's/for suffix in deb rpm tar\.gz tar\.gz\.cyclonedx\.json; do/fo
 expect_mutation 's#--bundle="packages/checksums\.txt\.sigstore\.json"#--bundle="packages/checksums.txt.bundle"#' \
 	"FAIL: the install script verification must run cosign verify-blob on checksums.txt with checksums.txt.sigstore.json" \
 	"a gate that does not verify checksums.txt.sigstore.json must fail"
+# shellcheck disable=SC2016 # sed pattern for the literal workflow expansion.
+expect_mutation '/echo "assets-fingerprint=\${fingerprint}"/d' \
+	"FAIL: the native-package download must export a sha256 fingerprint" \
+	"a download step that exports no asset fingerprint must fail"
+expect_mutation 's/sort_by(\.id) | //' \
+	"FAIL: the asset fingerprint must not depend on asset order or digest" \
+	"an unsorted asset fingerprint must fail"
+expect_mutation 's/\[\.id, \.name, /[.name, /' \
+	"FAIL: the asset fingerprint must change when an asset's id changes" \
+	"an asset fingerprint without ids must fail"
+expect_mutation 's/\[\.id, \.name, /[.id, /' \
+	"FAIL: the asset fingerprint must change when an asset's name changes" \
+	"an asset fingerprint without names must fail"
+expect_mutation 's/\.state, \.size\]/.state]/' \
+	"FAIL: the asset fingerprint must change when an asset's size changes" \
+	"an asset fingerprint without sizes must fail"
+expect_mutation 's/- name: Verify native package signatures$/- name: Verify packages/' \
+	'FAIL: verify-native-packages must have a "Verify native package signatures" step' \
+	"a missing package signature step must fail"
+package_step='/- name: Verify native package signatures$/,/- name: Verify install script/'
+expect_mutation "${package_step} s# packages/\*\.rpm; do#; do#" \
+	"FAIL: the package signature verification must run cosign verify-blob on portwing_9.9.9_linux_amd64.rpm" \
+	"a gate that skips rpm signatures must fail"
+expect_mutation "${package_step} s#--bundle=\"\\\${package}\\.bundle\"#--bundle=\"packages/checksums.txt.bundle\"#" \
+	"FAIL: the package signature verification must run cosign verify-blob on portwing_9.9.9_linux_arm64.deb with its own bundle" \
+	"a gate that checks packages against another bundle must fail"
+expect_mutation "${package_step} s#refs/tags/\\\${GITHUB_REF_NAME}#refs/heads/main#" \
+	"FAIL: the package signature verification must run cosign verify-blob on portwing_9.9.9_linux_armv7.deb with its own bundle and the tag-pinned signer" \
+	"a gate with an unpinned package signer must fail"
+expect_mutation "${package_step} s#^              \"\\\${package}\"\$#& || true#" \
+	"FAIL: the package signature verification must fail when cosign rejects portwing_9.9.9_linux_armv7.rpm" \
+	"a gate that ignores a rejected package signature must fail"
 
 wait_for_cases
 if [ "${failed}" -ne 0 ]; then

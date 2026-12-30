@@ -554,6 +554,8 @@ jobs:
       # The draft whose packages passed verification. `promote` publishes this
       # exact release by id, never whichever release the tag resolves to later.
       release-id: ${{ steps.draft.outputs.release-id }}
+      # What that draft held, so `promote` can refuse one edited since.
+      assets-fingerprint: ${{ steps.draft.outputs.assets-fingerprint }}
     permissions:
       # write, not read: the release is still a draft here, and GitHub lists
       # and serves draft releases and their assets only to a token with push
@@ -636,6 +638,10 @@ jobs:
               "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" >"packages/${name}"
           done
           [ "${missing}" -eq 0 ]
+          # No digest, which GitHub may fill in late: an asset's bytes cannot
+          # change under the same id. `promote` computes this the same way.
+          fingerprint="$(jq -r '.assets | sort_by(.id) | .[] | [.id, .name, .state, .size] | @tsv' <<<"${release}" | sha256sum | cut -d' ' -f1)"
+          echo "assets-fingerprint=${fingerprint}" >> "$GITHUB_OUTPUT"
 
       - name: Verify native package signatures
         run: |
@@ -852,11 +858,13 @@ jobs:
       # of an older line. A prerelease needs no override. Safe to rerun: if an
       # earlier attempt's PATCH landed but its read-back failed, the release is
       # already published under the same id and tag, which is success, not a
-      # missing draft.
+      # missing draft. A draft whose assets differ from the verified ones is
+      # not published.
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.verify-native-packages.outputs.release-id }}
+          ASSETS_FINGERPRINT: ${{ needs.verify-native-packages.outputs.assets-fingerprint }}
         run: |
           set -euo pipefail
           [[ "${RELEASE_ID}" =~ ^[0-9]+$ ]] || { echo "::error::No verified release id (got '${RELEASE_ID}')."; exit 1; }
@@ -876,6 +884,12 @@ jobs:
             *-*) ;;
             *) patch_args+=(-f make_latest=false) ;;
           esac
+          [[ "${ASSETS_FINGERPRINT}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::No verified asset fingerprint (got '${ASSETS_FINGERPRINT}')."; exit 1; }
+          fingerprint="$(jq -r '.assets | sort_by(.id) | .[] | [.id, .name, .state, .size] | @tsv' <<<"${release}" | sha256sum | cut -d' ' -f1)"
+          if [ "${fingerprint}" != "${ASSETS_FINGERPRINT}" ]; then
+            echo "::error::The files on draft release ${RELEASE_ID} (${GITHUB_REF_NAME}) changed after they were verified. Re-run the Verify Native Packages job itself, which re-runs this job after it, or re-run all jobs. Re-running only failed jobs keeps the old check."
+            exit 1
+          fi
           gh api --method PATCH "${endpoint}" "${patch_args[@]}" >/dev/null
           release="$(gh api "${endpoint}")"
           if [ "$(jq -r '.draft' <<<"${release}")" != "false" ] || [ "$(jq -r '.tag_name' <<<"${release}")" != "${GITHUB_REF_NAME}" ]; then

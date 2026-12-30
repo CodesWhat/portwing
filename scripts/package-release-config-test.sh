@@ -1199,6 +1199,12 @@ else
 		"the promote job must publish the release id that verify-native-packages verified"
 	require_block_text "$(workflow_job_block ".github/workflows/release.yml" "verify-native-packages")" 'release-id=' \
 		"verify-native-packages must export the id of the draft whose packages it verified"
+	# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+	require_block_text "${promote_job}" 'ASSETS_FINGERPRINT: ${{ needs.verify-native-packages.outputs.assets-fingerprint }}' \
+		"the promote job must compare the draft with the asset fingerprint verify-native-packages exported"
+	# shellcheck disable=SC2016 # Asserting the literal text of the workflow.
+	require_block_text "$(workflow_job_block ".github/workflows/release.yml" "verify-native-packages")" 'assets-fingerprint: ${{ steps.draft.outputs.assets-fingerprint }}' \
+		"verify-native-packages must export the fingerprint of the draft's verified assets"
 	promote_needs="$(job_needs "${promote_job}")"
 	while IFS= read -r job; do
 		[ -n "${job}" ] || continue
@@ -1377,15 +1383,34 @@ fi
 cat "${STUB_STATE}"
 STUB
 		chmod +x "${publish_fixture}/bin/gh"
-		# run_publish_step <release id given to the step> <state json>
+		if ! command -v sha256sum >/dev/null 2>&1; then
+			printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' >"${publish_fixture}/bin/sha256sum"
+			chmod +x "${publish_fixture}/bin/sha256sum"
+		fi
+		# Both jobs must fingerprint the assets with the same line, and the
+		# fixture's value comes from the verify job's copy of it.
+		verify_run="$(workflow_step_run "$(workflow_job_block ".github/workflows/release.yml" "verify-native-packages")" "Download native packages and signatures")"
+		verify_line="$(grep '^fingerprint=' <<<"${verify_run}" || true)"
+		if [ -z "${verify_line}" ] || [ "$(grep '^fingerprint=' <<<"${publish_run}" || true)" != "${verify_line}" ]; then
+			echo "FAIL: the publish step must fingerprint the draft's assets with the same line as verify-native-packages" >&2
+			failures=$((failures + 1))
+		fi
+		draft_state='{"id":42,"tag_name":"v9.9.9","draft":true,"assets":[{"id":1,"name":"a","state":"uploaded","size":10},{"id":2,"name":"b","state":"uploaded","size":20}]}'
+		# shellcheck disable=SC2016 # Written literally; it expands when it runs.
+		printf 'set -euo pipefail\n%s\nprintf %%s "${fingerprint}"\n' "${verify_line}" >"${publish_fixture}/fingerprint.sh"
+		publish_fingerprint="$(release="${draft_state}" PATH="${publish_fixture}/bin:${PATH}" bash "${publish_fixture}/fingerprint.sh" || true)"
+		# edited_draft <jq filter>: the verified draft after that edit.
+		edited_draft() {
+			jq -c "$1" <<<"${draft_state}"
+		}
+		# run_publish_step <release id given to the step> <state json> [<fingerprint>]
 		run_publish_step() {
 			printf '%s\n' "$2" >"${publish_fixture}/state.json"
 			: >"${publish_fixture}/log"
 			(cd "${publish_fixture}" && PATH="${publish_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
-				GITHUB_REF_NAME="${PUBLISH_REF:-v9.9.9}" RELEASE_ID="$1" STUB_ID=42 STUB_STATE="${publish_fixture}/state.json" \
+				GITHUB_REF_NAME="${PUBLISH_REF:-v9.9.9}" RELEASE_ID="$1" ASSETS_FINGERPRINT="${3-${publish_fingerprint}}" STUB_ID=42 STUB_STATE="${publish_fixture}/state.json" \
 				STUB_LOG="${publish_fixture}/log" bash step.sh >/dev/null 2>&1)
 		}
-		draft_state='{"id":42,"tag_name":"v9.9.9","draft":true}'
 		if ! run_publish_step 42 "${draft_state}" ||
 			[ "$(jq -r .draft "${publish_fixture}/state.json")" != "false" ] ||
 			[ "$(grep -c '^PATCH ' "${publish_fixture}/log")" -ne 1 ]; then
@@ -1397,17 +1422,17 @@ STUB
 			echo "FAIL: the publish step must PATCH a stable release with make_latest=false, since promote-latest decides which release is latest" >&2
 			failures=$((failures + 1))
 		fi
-		if ! PUBLISH_REF=v9.9.9-rc.1 run_publish_step 42 '{"id":42,"tag_name":"v9.9.9-rc.1","draft":true}' ||
+		if ! PUBLISH_REF=v9.9.9-rc.1 run_publish_step 42 "$(edited_draft '.tag_name = "v9.9.9-rc.1"')" ||
 			! grep -qx 'PATCH repos/CodesWhat/portwing/releases/42 draft=false' "${publish_fixture}/log"; then
 			echo "FAIL: the publish step must PATCH a prerelease with draft=false and no make_latest override" >&2
 			failures=$((failures + 1))
 		fi
-		if ! run_publish_step 42 '{"id":42,"tag_name":"v9.9.9","draft":false}' ||
+		if ! run_publish_step 42 "$(edited_draft '.draft = false | .assets = []')" ||
 			grep -q '^PATCH ' "${publish_fixture}/log"; then
 			echo "FAIL: the publish step must treat an already-published release with the same id and tag as success, without another PATCH" >&2
 			failures=$((failures + 1))
 		fi
-		if run_publish_step 42 '{"id":42,"tag_name":"v9.9.8","draft":true}'; then
+		if run_publish_step 42 "$(edited_draft '.tag_name = "v9.9.8"')"; then
 			echo "FAIL: the publish step must fail when the verified release id belongs to a different tag" >&2
 			failures=$((failures + 1))
 		fi
@@ -1415,6 +1440,21 @@ STUB
 			echo "FAIL: the publish step must fail when verify-native-packages exported no release id" >&2
 			failures=$((failures + 1))
 		fi
+		for edit in 'replaced:.assets[0].id = 3' 'resized:.assets[1].size = 21' 'unfinished:.assets[0].state = "starter"' \
+			'added:.assets += [{"id":3,"name":"c","state":"uploaded","size":30}]' 'removed:del(.assets[1])'; do
+			if run_publish_step 42 "$(edited_draft "${edit#*:}")" || grep -q '^PATCH ' "${publish_fixture}/log"; then
+				echo "FAIL: the publish step must refuse a draft with a ${edit%%:*} asset without a PATCH" >&2
+				failures=$((failures + 1))
+			fi
+		done
+		# The last one is well formed but belongs to no draft, the others are not
+		# fingerprints at all.
+		for bad in "" "not-a-fingerprint" "${publish_fingerprint}0" "${publish_fingerprint//[0-9a-f]/0}"; do
+			if run_publish_step 42 "${draft_state}" "${bad}" || grep -q '^PATCH ' "${publish_fixture}/log"; then
+				echo "FAIL: the publish step must fail without a PATCH on a missing, malformed or different asset fingerprint (got '${bad}')" >&2
+				failures=$((failures + 1))
+			fi
+		done
 		rm -rf "${publish_fixture}"
 	fi
 fi
