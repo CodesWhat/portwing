@@ -48,6 +48,7 @@ func (rt *fuzzEventsTransport) RoundTrip(req *http.Request) (*http.Response, err
 //     other than a clean end of stream;
 //   - delivers only events of type container (or an untyped one) with an
 //     allowed action, in order, each at most once per dedupe key;
+//   - reads only a known health, or none, out of a health_status event;
 //   - marks an event Replayed only on a since-backfill, and only when it
 //     predates the request;
 //   - leaves the resume cursor at the newest event time it saw, positive, and
@@ -77,6 +78,8 @@ func FuzzEventStreamDecode(f *testing.F) {
 	f.Add([]byte(`null`), false)
 	f.Add([]byte(`{}`), true)
 	f.Add([]byte(" \n\n "), false)
+	f.Add([]byte(`{"Type":"container","Action":"health_status","HealthStatus":"unhealthy","Actor":{"ID":"c1"},"timeNano":9}`+"\n"), false)
+	f.Add([]byte(`{"Type":"container","Action":"health_status: wobbly","Actor":{"ID":"c1"},"timeNano":9}`+"\n"), false)
 	f.Add([]byte(nil), false)
 
 	f.Fuzz(func(t *testing.T, body []byte, retry bool) {
@@ -179,12 +182,21 @@ func FuzzEventStreamDecode(f *testing.F) {
 			}
 			for i := range got {
 				if got[i].DedupeKey() != want[i].DedupeKey() || got[i].Action != want[i].Action ||
-					got[i].Replayed != want[i].Replayed {
+					got[i].Replayed != want[i].Replayed || got[i].HealthStatus != want[i].HealthStatus {
 					t.Fatalf("event %d = %+v, want %+v", i, got[i], want[i])
 				}
 			}
 		}
 		for _, ev := range got {
+			health, ok := ev.Health()
+			if ok != strings.HasPrefix(ev.Action, "health_status") {
+				t.Fatalf("Health() ok = %v for action %q", ok, ev.Action)
+			}
+			switch health {
+			case "", "healthy", "unhealthy", "starting":
+			default:
+				t.Fatalf("Health() = %q for %+v", health, ev)
+			}
 			if ev.Replayed && !retry {
 				t.Fatalf("live event marked Replayed: %+v", ev)
 			}
