@@ -407,7 +407,7 @@ func TestGetContainerLogs_Success(t *testing.T) {
 	defer srv.Close()
 
 	c := newTestClient(srv)
-	rc, err := c.GetContainerLogs(context.Background(), "abc123", "100", "", "", false, false)
+	rc, err := c.GetContainerLogs(context.Background(), "abc123", LogOptions{Tail: "100"})
 	if err != nil {
 		t.Fatalf("GetContainerLogs: %v", err)
 	}
@@ -423,7 +423,7 @@ func TestGetContainerLogs_InvalidRef(t *testing.T) {
 	t.Parallel()
 
 	c := &Client{apiVersion: "v1.44"}
-	_, err := c.GetContainerLogs(context.Background(), "../evil", "", "", "", false, false)
+	_, err := c.GetContainerLogs(context.Background(), "../evil", LogOptions{})
 	if err == nil {
 		t.Fatal("expected error for invalid ref, got nil")
 	}
@@ -438,7 +438,7 @@ func TestGetContainerLogs_DockerError(t *testing.T) {
 	defer srv.Close()
 
 	c := newTestClient(srv)
-	_, err := c.GetContainerLogs(context.Background(), "abc123", "", "", "", false, false)
+	_, err := c.GetContainerLogs(context.Background(), "abc123", LogOptions{})
 	if err == nil {
 		t.Fatal("expected error on 404, got nil")
 	}
@@ -464,7 +464,7 @@ func TestDockerError_NoCloseLogOnCleanClose(t *testing.T) {
 			status:     http.StatusNotFound,
 			errMessage: "no such container",
 			call: func(c *Client) error {
-				_, err := c.GetContainerLogs(context.Background(), "abc123", "", "", "", false, false)
+				_, err := c.GetContainerLogs(context.Background(), "abc123", LogOptions{})
 				return err
 			},
 		},
@@ -513,7 +513,7 @@ func TestGetContainerLogs_WithTimestampsAndSince(t *testing.T) {
 	defer srv.Close()
 
 	c := newTestClient(srv)
-	rc, err := c.GetContainerLogs(context.Background(), "abc123", "50", "2024-01-01", "2024-12-31", false, true)
+	rc, err := c.GetContainerLogs(context.Background(), "abc123", LogOptions{Tail: "50", Since: "2024-01-01", Until: "2024-12-31", Timestamps: true})
 	if err != nil {
 		t.Fatalf("GetContainerLogs: %v", err)
 	}
@@ -548,7 +548,7 @@ func TestGetContainerLogs_Follow(t *testing.T) {
 	defer srv.Close()
 
 	c := newTestClient(srv)
-	rc, err := c.GetContainerLogs(context.Background(), "abc123", "", "", "", true, false)
+	rc, err := c.GetContainerLogs(context.Background(), "abc123", LogOptions{Follow: true})
 	if err != nil {
 		t.Fatalf("GetContainerLogs(follow): %v", err)
 	}
@@ -1193,7 +1193,7 @@ func TestInspectContainer_RequestError(t *testing.T) {
 func TestGetContainerLogs_RequestError_NoFollow(t *testing.T) {
 	t.Parallel()
 	c := newErrClient()
-	_, err := c.GetContainerLogs(context.Background(), "abc123", "", "", "", false, false)
+	_, err := c.GetContainerLogs(context.Background(), "abc123", LogOptions{})
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -1202,7 +1202,7 @@ func TestGetContainerLogs_RequestError_NoFollow(t *testing.T) {
 func TestGetContainerLogs_RequestError_Follow(t *testing.T) {
 	t.Parallel()
 	c := newErrClient()
-	_, err := c.GetContainerLogs(context.Background(), "abc123", "", "", "", true, false)
+	_, err := c.GetContainerLogs(context.Background(), "abc123", LogOptions{Follow: true})
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -1558,7 +1558,7 @@ func TestGetContainerLogs_DockerError_MessageBody(t *testing.T) {
 	defer srv.Close()
 
 	c := newTestClient(srv)
-	_, err := c.GetContainerLogs(context.Background(), "abc123", "", "", "", false, false)
+	_, err := c.GetContainerLogs(context.Background(), "abc123", LogOptions{})
 	if err == nil {
 		t.Fatal("expected error on 403, got nil")
 	}

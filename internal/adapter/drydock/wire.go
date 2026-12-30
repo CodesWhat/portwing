@@ -75,6 +75,9 @@ type drydockRuntimeDetails struct {
 	Volumes   []string         `json:"volumes"`
 	Env       []adapter.EnvVar `json:"env"`
 	StartedAt string           `json:"startedAt,omitempty"`
+	// Networks is omitted when unknown (nil) and sent as [] when there are none.
+	Networks      []string `json:"networks,omitzero"`
+	NetworkParent string   `json:"networkParent,omitempty"`
 }
 
 func toDrydockContainers(containers []adapter.Container) []drydockContainer {
@@ -158,6 +161,14 @@ func toDrydockRuntimeDetails(details *adapter.RuntimeDetails) *drydockRuntimeDet
 		Volumes:   make([]string, 0, len(details.Volumes)),
 		Env:       details.Env,
 		StartedAt: details.Started,
+
+		NetworkParent: details.NetworkParent,
+	}
+	if details.Network != nil {
+		wireDetails.Networks = make([]string, 0, len(details.Network))
+		for _, network := range details.Network {
+			wireDetails.Networks = append(wireDetails.Networks, network.Name)
+		}
 	}
 	if wireDetails.Env == nil {
 		wireDetails.Env = []adapter.EnvVar{}

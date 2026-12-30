@@ -101,6 +101,10 @@ Query parameters:
 | `since` | string | Show logs since timestamp (RFC3339) or relative duration (e.g. `1h`) |
 | `until` | string | Show logs before timestamp or duration |
 | `follow` | `1` or `true` | Stream logs in real time with chunked transfer encoding |
+| `stdout` | `false` or `0` | Leave stdout out. Anything else keeps it |
+| `stderr` | `false` or `0` | Leave stderr out. Anything else keeps it |
+
+Turning both `stdout` and `stderr` off returns HTTP 400. A TTY container has a single combined stream, which Docker records as stdout, so `stderr=false` leaves nothing out and `stdout=false` returns no log lines.
 
 ```bash
 # Last 50 lines

@@ -211,11 +211,16 @@ func (a *Adapter) RefreshContainers(ctx context.Context) (added, updated, remove
 	return a.containers.Refresh(ctx)
 }
 
+// NoteHealthEvent marks the container's inventory entry stale and reports
+// whether it is worth refreshing early.
+func (a *Adapter) NoteHealthEvent(event docker.DockerEvent) bool {
+	return a.containers.NoteHealthEvent(event)
+}
+
 // RefreshContainersThen refreshes the inventory and calls notify with the diff
 // while the inventory operation slot is still held.
 func (a *Adapter) RefreshContainersThen(ctx context.Context, notify func(added, updated, removed []adapter.Container)) error {
-	_, _, _, err := a.containers.RefreshThen(ctx, notify)
-	return err
+	return a.containers.RefreshForPoll(ctx, notify)
 }
 
 // OnContainerRefresh sends container events over the edge WebSocket when
@@ -482,7 +487,26 @@ func logLogDecodeError(containerID string, err error) {
 		"error", applog.SanitizeField(err.Error(), maxLoggedFieldRunes))
 }
 
+// noLogStreamError answers a log request that turns both streams off.
+const noLogStreamError = "stdout and stderr cannot both be false"
+
+// streamLeftOut reports whether a log request turns a stream off. Nil keeps it.
+func streamLeftOut(want *bool) bool {
+	return want != nil && !*want
+}
+
 func (a *Adapter) handleContainerLogRequest(ctx context.Context, sender adapter.MessageSender, msg protocol.DDContainerLogRequestMessage) {
+	omitStdout, omitStderr := streamLeftOut(msg.Stdout), streamLeftOut(msg.Stderr)
+	if omitStdout && omitStderr {
+		a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditError, time.Now())
+		a.sendTypedMessage(sender, protocol.TypeDDContainerLogResponse, protocol.DDContainerLogResponseMessage{
+			RequestID:   msg.RequestID,
+			ContainerID: msg.ContainerID,
+			Logs:        "error: " + noLogStreamError,
+		})
+		return
+	}
+
 	tail := ""
 	if msg.Tail > 0 {
 		tail = fmt.Sprintf("%d", msg.Tail)
@@ -508,7 +532,15 @@ func (a *Adapter) handleContainerLogRequest(ctx context.Context, sender adapter.
 	}
 
 	start := time.Now()
-	body, err := a.dockerClient.GetContainerLogs(ctx, msg.ContainerID, tail, msg.Since, until, msg.Follow, msg.Timestamps)
+	body, err := a.dockerClient.GetContainerLogs(ctx, msg.ContainerID, docker.LogOptions{
+		Tail:       tail,
+		Since:      msg.Since,
+		Until:      until,
+		Follow:     msg.Follow,
+		Timestamps: msg.Timestamps,
+		OmitStdout: omitStdout,
+		OmitStderr: omitStderr,
+	})
 	if err != nil {
 		a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditError, start)
 		slog.Warn("failed to get container logs", "container", applog.Sanitize(msg.ContainerID), "error", applog.Sanitize(err.Error()))
@@ -570,6 +602,11 @@ func (a *Adapter) startContainerLogStream(ctx context.Context, sender adapter.Me
 	if msg.RequestID == "" || msg.ContainerID == "" {
 		a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditDenied, time.Now())
 		a.sendContainerLogStreamError(sender, msg, "requestId and containerId are required")
+		return
+	}
+	if streamLeftOut(msg.Stdout) && streamLeftOut(msg.Stderr) {
+		a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditError, time.Now())
+		a.sendContainerLogStreamError(sender, msg, noLogStreamError)
 		return
 	}
 
@@ -636,15 +673,15 @@ func (a *Adapter) runContainerLogStream(ctx context.Context, cancel context.Canc
 		tail = strconv.Itoa(msg.Tail)
 	}
 	start := time.Now()
-	body, err := a.dockerClient.GetContainerLogs(
-		ctx,
-		msg.ContainerID,
-		tail,
-		msg.Since,
-		msg.Until,
-		msg.Follow,
-		msg.Timestamps,
-	)
+	body, err := a.dockerClient.GetContainerLogs(ctx, msg.ContainerID, docker.LogOptions{
+		Tail:       tail,
+		Since:      msg.Since,
+		Until:      msg.Until,
+		Follow:     msg.Follow,
+		Timestamps: msg.Timestamps,
+		OmitStdout: streamLeftOut(msg.Stdout),
+		OmitStderr: streamLeftOut(msg.Stderr),
+	})
 	if err != nil {
 		a.audit(ctx, protocol.TypeDDContainerLogRequest, msg.ContainerID, auditError, start)
 		if ctx.Err() != nil {

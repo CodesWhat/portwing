@@ -681,7 +681,7 @@ components:
           additionalProperties:
             type: string
         details:
-          $ref: '#/components/schemas/RuntimeDetails'
+          $ref: '#/components/schemas/DrydockRuntimeDetails'
 
     GenericContainer:
       type: object
@@ -869,6 +869,49 @@ components:
       type: object
       description: Runtime container details (ports, mounts, environment, etc.).
       additionalProperties: true
+
+    DrydockRuntimeDetails:
+      type: object
+      description: Runtime container details in Drydock's wire shape.
+      required: [ports, volumes, env]
+      properties:
+        ports:
+          type: array
+          items:
+            type: string
+          example: ["0.0.0.0:8080->80/tcp", "443/tcp"]
+        volumes:
+          type: array
+          items:
+            type: string
+          example: ["/srv/data:/data:ro"]
+        env:
+          type: array
+          items:
+            type: object
+            required: [key, value]
+            properties:
+              key:
+                type: string
+              value:
+                type: string
+        startedAt:
+          type: string
+        networks:
+          type: array
+          description: >
+            Sorted names of the networks the container is attached to. An empty
+            array means none. Omitted when the daemon did not report network
+            data.
+          items:
+            type: string
+          example: ["backend", "frontend"]
+        networkParent:
+          type: string
+          description: >
+            Id or name of the container whose network namespace this one uses
+            (network_mode container:<ref>). Omitted for every other network
+            mode.
 
     WatcherComponent:
       type: object
@@ -1995,6 +2038,21 @@ paths:
           description: >
             Prefix each log line with Docker's RFC3339Nano timestamp when
             `timestamps=1` or `timestamps=true`.
+        - name: stdout
+          in: query
+          schema:
+            type: string
+          description: >
+            `false` or `0` leaves stdout out. Any other value, or no value,
+            keeps it. A TTY container has one combined stream, which Docker
+            records as stdout.
+        - name: stderr
+          in: query
+          schema:
+            type: string
+          description: >
+            `false` or `0` leaves stderr out. Any other value, or no value,
+            keeps it.
       responses:
         "200":
           description: Log output (plain text, demuxed).
@@ -2003,7 +2061,8 @@ paths:
               schema:
                 type: string
         "400":
-          description: Invalid `tail` value.
+          description: >
+            Invalid `tail` value, or `stdout` and `stderr` both turned off.
         "401":
           description: Missing or invalid credentials.
         "404":
@@ -2512,6 +2571,21 @@ paths:
             type: string
             enum: ["0", "1", "true", "false"]
           description: Stream logs in real time with chunked transfer encoding.
+        - name: stdout
+          in: query
+          schema:
+            type: string
+          description: >
+            `false` or `0` leaves stdout out. Any other value, or no value,
+            keeps it. A TTY container has one combined stream, which Docker
+            records as stdout.
+        - name: stderr
+          in: query
+          schema:
+            type: string
+          description: >
+            `false` or `0` leaves stderr out. Any other value, or no value,
+            keeps it.
       responses:
         "200":
           description: Log output (plain text, demuxed).
@@ -2520,7 +2594,8 @@ paths:
               schema:
                 type: string
         "400":
-          description: Invalid `tail` value.
+          description: >
+            Invalid `tail` value, or `stdout` and `stderr` both turned off.
         "401":
           description: Missing or invalid credentials.
         "404":

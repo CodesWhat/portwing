@@ -29,7 +29,7 @@ func TestGetContainerLogsRequestFailureMessage(t *testing.T) {
 			<-r.Context().Done()
 		})
 		c.dialTimeout = 60 * time.Millisecond
-		_, err := c.GetContainerLogs(t.Context(), "stall", "", "", "", false, false)
+		_, err := c.GetContainerLogs(t.Context(), "stall", LogOptions{})
 		if err == nil || !strings.Contains(err.Error(), "no response from docker") {
 			t.Fatalf("error = %v, want it to say there was no response from docker", err)
 		}
@@ -40,7 +40,7 @@ func TestGetContainerLogsRequestFailureMessage(t *testing.T) {
 		c, _ := newStallLogDaemon(t, 1, func(http.ResponseWriter, *http.Request) {})
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		_, err := c.GetContainerLogs(ctx, "gone", "", "", "", true, false)
+		_, err := c.GetContainerLogs(ctx, "gone", LogOptions{Follow: true})
 		if err == nil || !errors.Is(err, context.Canceled) {
 			t.Fatalf("error = %v, want a canceled-context failure", err)
 		}

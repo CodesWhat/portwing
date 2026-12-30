@@ -200,6 +200,8 @@ type Server struct {
 	// one in streamSem. Nil when unbounded.
 	readonlyStreamSem *concurrencyLimiter
 
+	// healthHints wakes pollContainers early.
+	healthHints adapter.HealthHints
 	// pollCtx bounds the pollContainers goroutine started by ListenAndServe;
 	// pollCancel stops it on Shutdown. Both are set at construction so a
 	// Shutdown racing server startup never sees a half-written field.
@@ -1605,11 +1607,12 @@ func (s *Server) forwardContainerEvents(ctx context.Context) {
 	if fw, ok := s.adapter.(adapter.ContainerEventAdapter); ok {
 		handle = func(ev docker.DockerEvent) { fw.OnDockerEvent(ctx, nil, ev) }
 	}
-	adapter.RunContainerEvents(ctx, subscribe, handle)
+	adapter.RunContainerEvents(ctx, subscribe, s.healthHints.Watch(s.adapter, handle))
 }
 
 // pollContainers periodically refreshes the container inventory via the
-// adapter and lets the adapter broadcast changes. It exits when ctx is cancelled.
+// adapter, and early when a container's health changes, and lets the adapter
+// broadcast changes. It exits when ctx is cancelled.
 func (s *Server) pollContainers(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
@@ -1635,25 +1638,21 @@ func (s *Server) pollContainers(ctx context.Context) {
 		interval = s.cfg.DDPollInterval
 	}
 
-	ticker := time.NewTicker(time.Duration(interval) * time.Second)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			added, updated, removed, err := s.adapter.RefreshContainers(ctx)
-			if err != nil {
-				slog.Error("container refresh failed", "error", err)
-				continue
-			}
+	poller := adapter.InventoryPoller{
+		Interval: time.Duration(interval) * time.Second,
+		Hints:    s.healthHints.C(),
+		Refresh: func(ctx context.Context) error {
 			// In standard mode, sender is nil — adapter handles SSE internally.
-			if err := s.adapter.OnContainerRefresh(ctx, nil, added, updated, removed); err != nil {
+			err := adapter.RefreshAndNotify(ctx, s.adapter, nil, func(err error) {
 				slog.Error("container refresh notify failed", "error", err)
+			})
+			if err != nil && !errors.Is(err, adapter.ErrHealthInspectPending) && ctx.Err() == nil {
+				slog.Error("container refresh failed", "error", err)
 			}
-		}
+			return err
+		},
 	}
+	poller.Run(ctx)
 }
 
 // signatureV3Remedy names the fix that matches why v3 is unavailable, so the

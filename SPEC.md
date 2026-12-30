@@ -247,7 +247,7 @@ The Drydock `/api/portwing/ws` endpoint requires the Ed25519 fields (`pubKeyId`,
 | `dd:watch_container_response` | Agent -> Server | Reserved legacy single-container watcher response |
 | `dd:trigger_request` | Server -> Agent | Reserved legacy remote-trigger message; Portwing advertises no trigger |
 | `dd:trigger_response` | Agent -> Server | Reserved legacy remote-trigger response |
-| `dd:container_log_request` | Server -> Agent | Request container logs (`tail`, `since`, `until`, `follow`, `timestamps`) |
+| `dd:container_log_request` | Server -> Agent | Request container logs (`tail`, `since`, `until`, `follow`, `timestamps`, `stdout`, `stderr`). `stdout` and `stderr` are optional booleans; absent keeps the stream, and both `false` is answered with an error |
 | `dd:container_log_response` | Agent -> Server | Container log data (correlated by `requestId`) |
 | `dd:container_delete_request` | Server -> Agent | Drydock's Delete; nothing is removed |
 | `dd:container_delete_response` | Agent -> Server | Delete result (`success`/`error`, correlated by `requestId`) |
@@ -541,6 +541,14 @@ Subscribes to Docker `/events?type=container` API.
 | `start` (known container) | Status update in inventory |
 | `die` / `stop` | Status update in inventory |
 | `destroy` | `dd:container_removed` |
+| `health_status` | Early inventory refresh, then `dd:container_updated` if health changed |
+
+The inventory is refreshed every `DD_POLL_INTERVAL` seconds. A health event
+starts an extra refresh so health changes are sent promptly. These extra
+refreshes run at most about once a second, with a last one after a burst, and a
+failed one is retried up to three times before the next poll takes over. The
+event is only a hint: the reported health always comes from inspecting the
+container. Health events are not forwarded as `dd:container_event`.
 
 ### 9.3 Reconnection
 
@@ -613,6 +621,8 @@ type VolumeInfo struct {
 }
 ```
 
+The Drydock adapter sends its own `details` shape: `ports`, `volumes`, `env`, `startedAt`, `networks` and `networkParent`. `networks` is the sorted list of network names. It is `[]` when the container has none and omitted when the daemon did not report network data. `networkParent` is the id or name from a `container:<ref>` network mode and is omitted for every other mode. Addresses and gateways are not sent to Drydock. Attaching or detaching a network is reported as a container update at the next poll.
+
 `env` is parsed from Docker's `Config.Env` (matching Drydock's `ContainerRuntimeEnv` shape); redacting sensitive values is the Drydock controller's responsibility.
 
 ### 10.2 Label Parsing
@@ -683,7 +693,8 @@ when `timeNano` is 0). `name` has no leading slash. A user stop emits `kill`,
 never dedupes a `stop` that follows a `die`. Events are sent as they happen
 and, with the `event-replay` capability (always advertised by the Drydock
 adapter), replayed after a gap; see below. The inventory poll still reports
-final state. Older controllers ignore the unknown type.
+final state, and sends health changes promptly (see 9.2). Older controllers
+ignore the unknown type.
 
 **Event replay (`event-replay`).** Every `dd:container_event` and
 `dd:container-event`, live or replayed, carries `timeNano` (Docker's `timeNano`
