@@ -1836,7 +1836,7 @@ func (c *Client) writePump(ctx context.Context) {
 			err := adapter.RefreshAndNotify(ctx, c.adapter, sender, func(err error) {
 				slog.Warn("container refresh notify failed", "error", err)
 			})
-			if err != nil && err != adapter.ErrHealthInspectPending && ctx.Err() == nil {
+			if err != nil && !errors.Is(err, adapter.ErrHealthInspectPending) && ctx.Err() == nil {
 				slog.Warn("container refresh failed", "error", err)
 			}
 			return err
