@@ -227,6 +227,9 @@ jobs:
       - name: Verify the package release contract against the tag
         run: bash scripts/package-release-config-test.sh
 
+      - name: Verify the native package gate against the tag
+        run: bash scripts/release-native-packages-test.sh
+
       # A cut that moves current/ to a new line must already carry the archive
       # of the line it leaves, built from that line's last tag.
       - name: Verify the docs archive contract against the tag

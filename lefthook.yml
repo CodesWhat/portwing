@@ -80,6 +80,13 @@ pre-push:
       priority: 1
       timeout: 30s
 
+    # release.yml's verify-native-packages steps, run against stubs.
+    release-native-packages:
+      run: bash scripts/release-native-packages-test.sh
+      fail_text: "Native package gate broken — see the FAIL lines above"
+      priority: 1
+      timeout: 60s
+
     # The docs must name the Go versions go.mod and Dockerfile.release use.
     # Plain grep, no toolchain.
     docs-version-drift:

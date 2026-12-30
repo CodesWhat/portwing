@@ -1636,161 +1636,10 @@ STUB
 	fi
 fi
 
-# The native-package check must see all six packages and their six bundles
-# before it verifies anything. Run the download step against a gh stub that
-# serves a draft with a configurable asset list.
+# The download and signature steps of verify-native-packages are run against
+# stubs by scripts/release-native-packages-test.sh, kept apart so their
+# mutations don't each rerun this whole script.
 native_job="$(workflow_job_block ".github/workflows/release.yml" "verify-native-packages")"
-native_run="$(workflow_step_run "${native_job}" "Download native packages and signatures")"
-if [ -z "${native_run}" ]; then
-	echo 'FAIL: verify-native-packages must have a "Download native packages and signatures" step with a run script' >&2
-	failures=$((failures + 1))
-else
-	native_fixture="$(mktemp -d)"
-	mkdir -p "${native_fixture}/bin"
-	printf '%s\n' "${native_run}" >"${native_fixture}/step.sh"
-	cat >"${native_fixture}/bin/gh" <<'STUB'
-#!/usr/bin/env bash
-# `gh api` stub: one draft release (id 42) whose asset names come from $STUB_ASSETS.
-[ "$1" = "api" ] || exit 98
-expr=
-args=("$@")
-for ((i = 0; i < ${#args[@]}; i++)); do
-	[ "${args[i]}" = "--jq" ] && expr="${args[i + 1]}"
-done
-path=
-for arg in "${args[@]}"; do
-	case "${arg}" in repos/*) path="${arg}" ;; esac
-done
-case "${path}" in
-*"/releases?per_page=100") echo '[{"id":42,"tag_name":"v9.9.9","draft":true}]' ;;
-*"/releases/42")
-	release="$(jq -Rn '[inputs | select(length > 0)] | to_entries | {id: 42, assets: map({id: (.key + 100), name: .value})}' <"${STUB_ASSETS}")"
-	if [ -n "${expr}" ]; then jq -r "${expr}" <<<"${release}"; else echo "${release}"; fi ;;
-*"/releases/assets/"*) echo "asset ${path##*/}" ;;
-*) exit 97 ;;
-esac
-STUB
-	chmod +x "${native_fixture}/bin/gh"
-	# run_native_step <names to omit, space separated> [<extra asset names>]:
-	# serves the full asset list minus the omitted names, plus the extras.
-	run_native_step() {
-		local omit=" $1 " format arch name extra
-		: >"${native_fixture}/assets"
-		for format in deb rpm; do
-			for arch in amd64 arm64 armv7; do
-				for name in "portwing_9.9.9_linux_${arch}.${format}" "portwing_9.9.9_linux_${arch}.${format}.bundle"; do
-					case "${omit}" in *" ${name} "*) continue ;; esac
-					echo "${name}" >>"${native_fixture}/assets"
-				done
-			done
-		done
-		for name in checksums.txt checksums.txt.bundle install-package.sh; do
-			case "${omit}" in *" ${name} "*) continue ;; esac
-			echo "${name}" >>"${native_fixture}/assets"
-		done
-		case "${omit}" in *" install-package.sh.bundle "*) ;; *) echo "install-package.sh.bundle" >>"${native_fixture}/assets" ;; esac
-		for extra in ${2:-}; do echo "${extra}" >>"${native_fixture}/assets"; done
-		rm -rf "${native_fixture}/packages"
-		: >"${native_fixture}/out"
-		(cd "${native_fixture}" && PATH="${native_fixture}/bin:${PATH}" GITHUB_REPOSITORY="CodesWhat/portwing" \
-			GITHUB_REF_NAME="v9.9.9" GITHUB_OUTPUT="${native_fixture}/out" STUB_ASSETS="${native_fixture}/assets" \
-			bash step.sh >/dev/null 2>&1)
-	}
-	if ! run_native_step "" ||
-		[ "$(find "${native_fixture}/packages" -type f | wc -l | tr -d ' ')" -ne 16 ] ||
-		[ ! -s "${native_fixture}/packages/install-package.sh" ] ||
-		[ ! -s "${native_fixture}/packages/checksums.txt" ] ||
-		[ ! -s "${native_fixture}/packages/checksums.txt.bundle" ] ||
-		[ "$(cat "${native_fixture}/out")" != "release-id=42" ]; then
-		echo "FAIL: the native-package download must fetch all twelve packages and bundles, the install script and its bundle, and checksums.txt and its bundle, and export the release id" >&2
-		failures=$((failures + 1))
-	fi
-	if run_native_step "portwing_9.9.9_linux_arm64.deb"; then
-		echo "FAIL: the native-package download must fail when the arm64 deb is missing" >&2
-		failures=$((failures + 1))
-	fi
-	if run_native_step "portwing_9.9.9_linux_armv7.rpm.bundle"; then
-		echo "FAIL: the native-package download must fail when a package's .bundle is missing" >&2
-		failures=$((failures + 1))
-	fi
-	if run_native_step "install-package.sh.bundle"; then
-		echo "FAIL: the native-package download must fail when the install script's .bundle is missing" >&2
-		failures=$((failures + 1))
-	fi
-	for required_asset in install-package.sh checksums.txt checksums.txt.bundle; do
-		if run_native_step "${required_asset}"; then
-			echo "FAIL: the native-package download must fail when ${required_asset} is missing from the draft" >&2
-			failures=$((failures + 1))
-		fi
-	done
-	for extra_asset in portwing_9.9.9_linux_riscv64.deb extra.rpm portwing_9.9.9_linux_ppc64le.rpm.bundle portwing_9.9.9_linux_amd64.apk unrelated.bundle; do
-		if run_native_step "" "${extra_asset}"; then
-			echo "FAIL: the native-package download must fail when the draft carries an extra package or bundle asset (${extra_asset})" >&2
-			failures=$((failures + 1))
-		fi
-	done
-	if ! run_native_step "" "portwing_9.9.9_linux_amd64.tar.gz portwing_9.9.9_linux_amd64.tar.gz.cyclonedx.json checksums.txt.sigstore.json"; then
-		echo "FAIL: the native-package download must ignore archives, SBOMs and the checksum signatures" >&2
-		failures=$((failures + 1))
-	fi
-	rm -rf "${native_fixture}"
-fi
-
-# The installer is what users run, so the gate must verify it and run it. The
-# verify step runs against a cosign stub that records its calls: the script and
-# checksums.txt must each be checked against their own bundle with the exact
-# tag-pinned signer, and a cosign failure must fail the step.
-installer_verify_run="$(workflow_step_run "${native_job}" "Verify install script and checksums signatures")"
-if [ -z "${installer_verify_run}" ]; then
-	echo 'FAIL: verify-native-packages must have a "Verify install script and checksums signatures" step with a run script' >&2
-	failures=$((failures + 1))
-else
-	installer_fixture="$(mktemp -d)"
-	mkdir -p "${installer_fixture}/bin" "${installer_fixture}/packages"
-	printf '%s\n' "${installer_verify_run}" >"${installer_fixture}/step.sh"
-	# shellcheck disable=SC2016 # The stub body is written literally; it expands when it runs.
-	printf '#!/bin/sh\necho "$*" >>"${COSIGN_LOG}"\n[ -z "${COSIGN_FAIL:-}" ]\n' >"${installer_fixture}/bin/cosign"
-	chmod +x "${installer_fixture}/bin/cosign"
-	# The step runs sha256sum on the Linux runner; macOS hosts only have shasum.
-	if ! command -v sha256sum >/dev/null 2>&1; then
-		printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' >"${installer_fixture}/bin/sha256sum"
-		chmod +x "${installer_fixture}/bin/sha256sum"
-	fi
-	printf '#!/bin/sh\necho "echo hi"\n' >"${installer_fixture}/packages/install-package.sh"
-	installer_hash="$(shasum -a 256 "${installer_fixture}/packages/install-package.sh" | cut -d' ' -f1)"
-	printf '%s  install-package.sh\n' "${installer_hash}" >"${installer_fixture}/packages/checksums.txt"
-	run_installer_verify() {
-		: >"${installer_fixture}/cosign.log"
-		(cd "${installer_fixture}" && PATH="${installer_fixture}/bin:${PATH}" GITHUB_REF_NAME="v9.9.9" \
-			COSIGN_LOG="${installer_fixture}/cosign.log" COSIGN_FAIL="${1:-}" bash step.sh >/dev/null 2>&1)
-	}
-	if ! run_installer_verify; then
-		echo "FAIL: the install script verification must pass when cosign and the checksum line both pass" >&2
-		failures=$((failures + 1))
-	fi
-	for verified_file in install-package.sh checksums.txt; do
-		if ! grep -Fq -- "--bundle=packages/${verified_file}.bundle packages/${verified_file}" "${installer_fixture}/cosign.log" ||
-			! grep -Fq -- "release.yml@refs/tags/v9.9.9" "${installer_fixture}/cosign.log"; then
-			echo "FAIL: the install script verification must run cosign verify-blob on ${verified_file} with its bundle and the tag-pinned signer" >&2
-			failures=$((failures + 1))
-		fi
-	done
-	if run_installer_verify 1; then
-		echo "FAIL: the install script verification must fail when cosign rejects a signature" >&2
-		failures=$((failures + 1))
-	fi
-	printf '%s  install-package.sh\n' "$(printf 'a%.0s' {1..64})" >"${installer_fixture}/packages/checksums.txt"
-	if run_installer_verify; then
-		echo "FAIL: the install script verification must fail when checksums.txt has the wrong hash for install-package.sh" >&2
-		failures=$((failures + 1))
-	fi
-	printf '%s  other-file\n' "${installer_hash}" >"${installer_fixture}/packages/checksums.txt"
-	if run_installer_verify; then
-		echo "FAIL: the install script verification must fail when checksums.txt does not list install-package.sh" >&2
-		failures=$((failures + 1))
-	fi
-	rm -rf "${installer_fixture}"
-fi
 
 # The verified installer then runs in the same digest-pinned images as the
 # direct package installs, with the verified script and packages mounted.
@@ -2024,6 +1873,8 @@ if [ -z "${release_goreleaser_versions}" ] || [ -z "${ci_goreleaser_versions}" ]
 fi
 
 require_text "scripts/ci/go-release-check.sh" "bash scripts/package-release-config-test.sh" "CI release adapter must enforce the package release contract"
+require_text "scripts/ci/go-release-check.sh" "bash scripts/release-native-packages-test.sh" "CI release adapter must enforce the native package gate"
+require_text "scripts/ci/go-release-check.sh" "bash scripts/release-native-packages-test-test.sh" "CI release adapter must run the native package gate's mutations"
 require_text "scripts/ci/go-release-check.sh" "bash scripts/install-config-permissions-test.sh" "CI release adapter must enforce installer config permissions"
 require_text "scripts/ci/go-release-check.sh" "bash scripts/standard-mode-bind-config-test.sh" "CI release adapter must enforce safe standard-mode publication"
 

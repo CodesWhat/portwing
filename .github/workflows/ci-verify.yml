@@ -1096,6 +1096,10 @@ jobs:
       - name: Verify the package release contract
         run: bash scripts/package-release-config-test.sh
 
+      # Runs verify-native-packages' download and checksum steps against stubs.
+      - name: Verify the native package gate
+        run: bash scripts/release-native-packages-test.sh
+
       # Archives under docs/content/docs/vX.Y/ must still be byte copies of the
       # docs at their recorded release tag. Needs the full-depth checkout above
       # for the tags; with no archives it only checks the rules that need none.
