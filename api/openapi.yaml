@@ -1999,7 +1999,6 @@ paths:
           in: query
           schema:
             type: string
-            enum: ["0", "1", "true", "false"]
           description: >
             `false` or `0` leaves stdout out. Any other value, or no value,
             keeps it. A TTY container has one combined stream, which Docker
@@ -2008,7 +2007,6 @@ paths:
           in: query
           schema:
             type: string
-            enum: ["0", "1", "true", "false"]
           description: >
             `false` or `0` leaves stderr out. Any other value, or no value,
             keeps it.
@@ -2534,7 +2532,6 @@ paths:
           in: query
           schema:
             type: string
-            enum: ["0", "1", "true", "false"]
           description: >
             `false` or `0` leaves stdout out. Any other value, or no value,
             keeps it. A TTY container has one combined stream, which Docker
@@ -2543,7 +2540,6 @@ paths:
           in: query
           schema:
             type: string
-            enum: ["0", "1", "true", "false"]
           description: >
             `false` or `0` leaves stderr out. Any other value, or no value,
             keeps it.
