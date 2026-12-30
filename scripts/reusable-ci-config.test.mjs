@@ -13,7 +13,7 @@ const COVERAGE = path.join(ROOT, "COVERAGE.md");
 const SHARED_SHA = "684a6b931e7802f1985e2cb4f6ea0c95861988e3";
 
 const FIXED_SCRIPTS = new Map([
-  ["go-test.sh", ["go mod verify", "go test -race", "COVERAGE_MIN"]],
+  ["go-test.sh", ["go mod verify", "go test -race", "-benchtime=1x", "COVERAGE_MIN"]],
   [
     "go-lint.sh",
     ["golangci-lint/v2/cmd/golangci-lint@v2.14.0", "GOLANGCI_LINT_CACHE", "mktemp -d"],

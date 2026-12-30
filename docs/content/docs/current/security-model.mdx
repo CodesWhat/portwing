@@ -32,7 +32,7 @@ Portwing's security design layers independent controls so that a failure in any 
 
 ## Control 1: Proxy-first architecture [#control-1--proxy-first-architecture]
 
-Every byte that would reach the Docker socket passes through Portwing's HTTP server, which applies authentication before forwarding. There is no path by which an unauthenticated caller can reach the Docker daemon directly.
+Every byte that would reach the Docker socket passes through Portwing's HTTP server, which applies authentication before forwarding. Unless you opt out of authentication (see below), no unauthenticated caller can reach the Docker daemon through Portwing.
 
 The catch-all mux entry is registered last and is wrapped with the same auth middleware as every named route:
 
@@ -40,7 +40,7 @@ The catch-all mux entry is registered last and is wrapped with the same auth mid
 mux.Handle("/", auth(s.handleDockerProxy))
 ```
 
-A missing or misconfigured auth middleware causes a build-time or startup-time failure rather than a silent security gap. There is no per-path allowlist to misconfigure by omission.
+There is no per-path auth allowlist to misconfigure by omission.
 
 Standard mode refuses to start when no raw token, Argon2id token hash, or
 authorized-keys registry is configured. Local unauthenticated development is
@@ -64,7 +64,7 @@ The hardened compose file (`examples/docker-compose.with-sockguard.yml`) demonst
 ```yaml
 services:
   sockguard:
-    image: ghcr.io/codeswhat/sockguard:3.5.12
+    image: ghcr.io/codeswhat/sockguard:3.6.1
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -81,7 +81,7 @@ services:
       - SOCKGUARD_LISTEN_SOCKET=/var/run/sockguard/sockguard.sock
 
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.11.0
+    image: ghcr.io/codeswhat/portwing:1.12.0
     restart: unless-stopped
     depends_on:
       - sockguard
@@ -124,7 +124,7 @@ front.
 
 The baseline preset denies exec. The optional exec bundle requires
 [Sockguard 2.4.10 or newer](https://github.com/CodesWhat/sockguard/releases/tag/v2.4.10)
-in enforce mode (the examples pin 3.5.12, which is the recommended version; 2.4.10 is only the floor for this rule): exec create and start are refused when the target container
+in enforce mode (the examples pin 3.6.1; 2.4.10 is only the floor for this rule): exec create and start are refused when the target container
 has `com.sockguard.exec=deny`. The official Sockguard image carries this label,
 and the exec Compose bundle also sets it explicitly so custom image overrides
 retain the protection. Preserve it on the proxy and add it to other protected
@@ -254,9 +254,11 @@ startup error. When configured, Portwing presents TLS with:
 |---------|-------|
 | Minimum version | TLS 1.2 |
 | Cipher suites (TLS 1.2) | ECDHE-ECDSA-AES256-GCM-SHA384, ECDHE-RSA-AES256-GCM-SHA384, ECDHE-ECDSA-AES128-GCM-SHA256, ECDHE-RSA-AES128-GCM-SHA256, ECDHE-ECDSA-CHACHA20-POLY1305, ECDHE-RSA-CHACHA20-POLY1305 |
-| Curves | X25519, P-256 |
+| Key exchange | X25519MLKEM768, X25519, P-256 |
 
 All TLS 1.2 suites are AEAD modes; CBC and RC4 suites are excluded. TLS 1.3 cipher suites are managed by Go's TLS stack, which selects only AEAD suites by design.
+
+The `X25519MLKEM768` hybrid helps protect recorded traffic from being decrypted later by a quantum computer. It needs TLS 1.3 and a client that supports it, and it doesn't change the certificate or request signature algorithms.
 
 Since v1.3, optional `TLS_CLIENT_CA` requires a trusted client certificate
 on the entire native Standard HTTPS listener, including health endpoints. It is
@@ -277,18 +279,12 @@ In production, run Portwing in standard mode behind a TLS reverse proxy. This ke
 
 ## Control 8: Compose input guards [#control-8--compose-input-guards]
 
-Four independent validation steps protect the Compose code path:
+Portwing validates the Compose code path in several ways:
 
 **Root-confined file writes.** Compose upload paths are checked lexically, then
 opened through Go's directory-scoped `os.Root` API. Each directory component
 and destination is inspected without following symlinks; the rooted open keeps
 the write beneath `STACKS_DIR` even if a path is swapped concurrently.
-
-```go
-if !strings.HasPrefix(resolved, absBase+string(filepath.Separator)) && resolved != absBase {
-    return "", fmt.Errorf("path %q escapes stacks directory", path)
-}
-```
 
 A caller supplying `../../etc/passwd`, a symlinked directory, or a symlinked
 destination receives a validation error; no uploaded data is written outside
@@ -426,13 +422,17 @@ Set `AUDIT_LOG` to `stdout`, `stderr`, or a file path to enable structured JSON 
 | `rate_limited` | An IP is blocked by the rate limiter |
 | `compose_op` | A Docker Compose operation runs |
 | `exec_start` | An interactive exec tunnel opens |
+| `enrollment` | An Ed25519 enrollment result from `/api/portwing/enroll`: `allowed` on success; `denied` when the enrollment credential is rejected or transport is refused. Failures during method checking, JSON decoding, public-key validation or storage writes emit no enrollment record |
+| `tls_reload` | A `SIGHUP` reloaded the TLS certificate and client CA (`outcome` `allowed`) or refused invalid material and kept the old (`outcome` `error`, with a `reason`) |
+| `key_rotation` | A key rotation step runs: the controller prepares, commits or aborts a replacement key (standalone), prepares, activates or aborts it (edge), or the edge agent confirms it after the controller accepts the replacement |
+| `signature_lock` | A key is locked to signature version 3 after its first v3 request (`operation` `lock`), or an operator clears locks with `portwing signature-lock clear` (`operation` `clear` or `clear_all`). `key_id` is the locked key and is empty for `clear_all`. To record a clear, set `AUDIT_LOG` for the CLI process. Its records are written to that destination outside the agent’s ring buffer. |
 
 Example lines:
 
 ```json
 {"time":"2026-01-15T10:23:45.123Z","level":"INFO","event":"api_request","actor":"203.0.113.42","method":"POST","path":"/_portwing/compose","outcome":"allowed","status":200,"duration_ms":3.14}
 {"time":"2026-01-15T10:23:45.200Z","level":"INFO","event":"compose_op","actor":"203.0.113.42","operation":"up","stack":"nginx-stack","outcome":"allowed"}
-{"time":"2026-01-15T10:24:01.500Z","level":"INFO","event":"exec_start","actor":"203.0.113.42","container":"abc123def456","exec_id":"e7f8a9b1","outcome":"allowed"}
+{"time":"2026-01-15T10:24:01.500Z","level":"INFO","event":"exec_start","actor":"203.0.113.42","container":"/exec/e7f8a9b1/start","exec_id":"e7f8a9b1","outcome":"allowed"}
 ```
 
 The persistent audit sink is disabled by default (`AUDIT_LOG` unset), while the
@@ -457,7 +457,7 @@ Every release is built in GitHub Actions with reproducible flags (`CGO_ENABLED=0
 Verify a release before running it:
 
 ```bash
-VERSION=1.11.0
+VERSION=1.12.0
 
 # Verify the checksums file
 cosign verify-blob \
@@ -534,13 +534,13 @@ Startup validates both settings. `ALLOWED_ORIGINS` entries must be `http` or `ht
 
 ## CVE mapping
 
-The table below maps publicly known vulnerability classes to the Portwing controls that structurally prevent them. "Structurally prevents" means the architecture makes exploitation impossible regardless of token or config values, not merely that a patch has been applied.
+The table below maps publicly known vulnerability classes to the Portwing controls that structurally prevent them. "Structurally prevents" means the architecture blocks exploitation while authentication is on, not merely that a patch has been applied.
 
 | CVE / Advisory | Vulnerability class | Portwing control | Why it cannot apply |
 |----------------|---------------------|-----------------|----------------------|
 | CVE-2024-41110 | Docker AuthZ plugin bypass via zero-length `Content-Length` body (CVSS 9.9) | Control 1: proxy-first | Portwing does not use Docker's AuthZ plugin mechanism; authentication is at the Portwing HTTP layer before the request reaches Docker |
 | Docker AuthZ plugin bypass via oversized body | Oversized request body silently dropped before the AuthZ plugin sees it while the daemon still executes the request (incomplete fix for the zero-length-body class above) | Control 1: proxy-first | Same as CVE-2024-41110; the body-stripping behaviour in Docker's plugin dispatch path is irrelevant because Portwing's auth decision is enforced upstream of it |
-| Unauthenticated Docker socket exposure | Proxy forwards to remote agent before verifying the original request is authenticated | Control 1: proxy-first | Portwing's auth middleware wraps the handler, not the other way around; it cannot be bypassed by ordering |
+| Unauthenticated Docker socket exposure | A Docker API reachable over the network without authentication | Control 1: proxy-first | Standard mode refuses to start without credentials unless you explicitly opt in. |
 | Registry-credential exfiltration / request smuggling | Plugin API paths absent from the proxy authorization map, allowing unauthorized users to call privileged endpoints | Control 1: proxy-first | Portwing's catch-all handler authenticates all paths; there is no per-path allowlist to misconfigure by omission |
 | CVE-2025-64419 / CVE-2025-66209–66213 | Coolify: command injection via docker-compose.yaml content allowing root RCE (CVSS up to 10.0) | Control 8: Compose input guards | Path-traversal protection, env-var key/denylist validation, and service-name flag-injection filter cover this attack surface |
 

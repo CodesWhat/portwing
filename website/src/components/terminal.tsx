@@ -3,6 +3,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { STARTUP_ART } from "@/components/startup-art";
 import {
   TERM_AUTOPLAY,
   TERM_RECORDING_VERSION,
@@ -66,11 +67,46 @@ function highlight(raw: string) {
   return h;
 }
 
+// The recording has no color, so the logo's rows are painted from the banner file. Several rows
+// share the same text, so each scene is matched against the art in order.
+const artRows = new Map<TermEvent, (typeof STARTUP_ART)[number]>();
+for (const scene of TERM_SCENES) {
+  let next = 0;
+  for (const ev of scene.events) {
+    if (ev.k === "out" && ev.s === STARTUP_ART[next]?.text) artRows.set(ev, STARTUP_ART[next++]);
+  }
+}
+
+// One span per cell, a top and a bottom half each. The glyph stays in the DOM so copying works.
+function paint(line: HTMLElement, { text, colors }: (typeof STARTUP_ART)[number]) {
+  const halves = (colors.match(/[0-9a-f]{6}|-/g) ?? []).map((c) =>
+    c === "-" ? "transparent" : `#${c}`,
+  );
+  let half = 0;
+  for (const part of text.match(/ +|[^ ]/g) ?? []) {
+    if (part.startsWith(" ")) {
+      line.append(part);
+      continue;
+    }
+    const cell = document.createElement("span");
+    cell.className = "art-cell";
+    cell.textContent = part;
+    cell.style.backgroundImage = `linear-gradient(${halves[half++]} 50%, ${halves[half++]} 50%)`;
+    line.append(cell);
+  }
+}
+
 function lineEl(ev: TermEvent) {
   const d = document.createElement("div");
   if (ev.k === "cmd") {
     d.className = `tl cmd${ev.p === "client" ? " client" : ""}`;
     d.innerHTML = '<span class="ps" aria-hidden="true">$</span><span class="cx"></span>';
+    return d;
+  }
+  const row = artRows.get(ev);
+  if (row) {
+    d.className = "tl art logo";
+    paint(d, row);
     return d;
   }
   const text = withVersion(ev.s);
@@ -275,14 +311,17 @@ export function Terminal() {
         <summary>Provenance and redactions</summary>
         <div>
           Real output from portwing built from the v{TERM_RECORDING_VERSION} release code (commit
-          a831c328) before the tag, so it isn't the published binary. Recorded 2026-12-25 on Ubuntu
+          699b9a2e) before the tag, so it isn't the published binary. Recorded 2026-12-28 on Ubuntu
           24.04, standard mode, with the Docker Compose 5.8.1 client, against a local stub on a unix
           socket instead of a Docker daemon, so the Docker version shown is the stub's. Requests are
           signed by <code>dswsign</code>, a small Go program that isn't shipped with portwing. It
           calls portwing's own <code>internal/auth</code> (CanonicalMessage, BodyHashHex, NewNonce),
           the same calls the repo's <code>signRequest</code> test helper makes. Redacted: the
           private key body in the keygen output, and the machine hostname in the agent's info reply.
-          The displayed version identifies this recording.
+          The displayed version identifies this recording. The recording was captured without color,
+          so the logo's colors come from the banner file the binary embeds, and it's centered the
+          way the binary does it in a wide terminal. The colors on the log lines are added by this
+          page.
         </div>
       </details>
       <p className="sr" id="term-live" ref={liveRef} aria-live="polite" />

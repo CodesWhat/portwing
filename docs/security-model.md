@@ -257,15 +257,16 @@ presents TLS with:
   ECDHE-RSA-AES128-GCM-SHA256, ECDHE-ECDSA-CHACHA20-POLY1305,
   ECDHE-RSA-CHACHA20-POLY1305. All are AEAD modes; CBC and RC4 suites are
   not in the list.
-- **Curves:** X25519, P-256.
+- **Key exchange:** X25519MLKEM768, X25519, P-256. The `X25519MLKEM768` hybrid helps protect recorded traffic from being decrypted later
+  by a quantum computer. It needs TLS 1.3 and a client that supports it, and it doesn't change the certificate or request signature algorithms.
 
 TLS 1.3 cipher suites are controlled by Go's TLS stack, which selects only
 AEAD suites by design.
 
 Since v1.3, optional `TLS_CLIENT_CA` requires a trusted client certificate
 on the entire native Standard HTTPS listener, including health endpoints. It is
-rejected without native TLS or in Edge mode. Trust loads at startup; rotation
-requires a restart. Existing HTTP credential/Ed25519 policies remain in force;
+rejected without native TLS or in Edge mode. Trust loads at startup, and
+`SIGHUP` reloads it with the certificate and key. Existing HTTP credential/Ed25519 policies remain in force;
 certificates are not mapped to principals or narrower Docker permissions. The
 built-in probe uses separate `HEALTHCHECK_TLS_CERT`/`HEALTHCHECK_TLS_KEY` client
 credentials while retaining its exact server-leaf pin. Certificate headers from

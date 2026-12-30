@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { maskCode } from "../website/scripts/llms-full.mjs";
 
 export const CANONICAL_ORIGIN = "https://portwing.codeswhat.com";
 
@@ -288,25 +289,39 @@ export function checkLinks(outputRoot) {
   return problems;
 }
 
-// llms.txt is read by crawlers that never see the HTML, so its own-origin URLs
-// have to resolve too.
-export function checkLlmsTxt(outputRoot) {
-  const file = path.join(outputRoot, "llms.txt");
-  if (!isFile(file)) return [];
+// llms.txt and llms-full.txt are read by crawlers that never see the HTML, so
+// their own-origin URLs have to resolve too. A URL may hold balanced
+// parentheses, and the punctuation or emphasis after it is not part of it.
+const TEXT_URL =
+  /https:\/\/portwing\.codeswhat\.com(?![\w.-]*[\w-])(?:\([^\s()<>[\]"'`\uE000]*\)|[^\s()<>[\]"'`\uE000])*/gu;
+
+function checkTextUrls(outputRoot, name, text) {
   const problems = [];
-  const text = fs.readFileSync(file, "utf8");
-  for (const match of text.matchAll(/https:\/\/portwing\.codeswhat\.com[^\s)>\]"']*/gu)) {
-    const url = new URL(match[0].replace(/[.,;:]+$/u, ""));
+  for (const match of text.matchAll(TEXT_URL)) {
+    const url = new URL(match[0].replace(/[.,;:*]+$/u, ""));
     const target = routeFile(outputRoot, url.pathname);
-    if (!target) problems.push(`llms.txt: ${url.href} 404s`);
+    if (!target) problems.push(`${name}: ${url.href} 404s`);
     else if (url.hash && target.endsWith(".html")) {
       const fragment = decodeURIComponent(url.hash.slice(1));
       if (!ids(fs.readFileSync(target, "utf8")).has(fragment)) {
-        problems.push(`llms.txt: ${url.href} has no element with id "${fragment}"`);
+        problems.push(`${name}: ${url.href} has no element with id "${fragment}"`);
       }
     }
   }
   return problems;
+}
+
+export function checkLlmsTxt(outputRoot) {
+  const file = path.join(outputRoot, "llms.txt");
+  if (!isFile(file)) return [];
+  return checkTextUrls(outputRoot, "llms.txt", fs.readFileSync(file, "utf8"));
+}
+
+// URLs in code samples are examples, not links, so they are not resolved.
+export function checkLlmsFullTxt(outputRoot) {
+  const file = path.join(outputRoot, "llms-full.txt");
+  if (!isFile(file)) return ["llms-full.txt was not exported"];
+  return checkTextUrls(outputRoot, "llms-full.txt", maskCode(fs.readFileSync(file, "utf8")).text);
 }
 
 // Where each tracked CTA in analytics/src/contract.ts is expected to point.
@@ -366,6 +381,7 @@ export function checkSite(outputRoot) {
     ...checkSitemap(outputRoot),
     ...checkLinks(outputRoot),
     ...checkLlmsTxt(outputRoot),
+    ...checkLlmsFullTxt(outputRoot),
     ...checkCtas(outputRoot),
   ];
 }

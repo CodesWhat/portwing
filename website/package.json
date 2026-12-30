@@ -6,7 +6,7 @@
     "dev": "next dev --port 3001",
     "prebuild": "npm run build:docs-content",
     "build": "next build",
-    "postbuild": "node scripts/security-headers.mjs",
+    "postbuild": "node scripts/llms-full.mjs && node scripts/security-headers.mjs",
     "build:docs-content": "(cd ../docs && npm run build) && rm -rf public/docs && mkdir -p public/docs && cp -R ../docs/out/. public/docs/",
     "lint": "tsc --noEmit",
     "start": "next start --port 3001",
@@ -20,11 +20,11 @@
     "react-dom": "^19.2.8"
   },
   "devDependencies": {
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "typescript": "7.0.2",
-    "postcss": "8.5.34"
+    "postcss": "8.5.35"
   },
   "overrides": {
     "next": {

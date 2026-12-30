@@ -25,7 +25,7 @@ keyround|Signed edge authentication|Hawser authenticates with a shared token ove
 shieldcheck|Default-deny socket boundary|Hawser's documented deployment mounts the Docker socket directly. Portwing's production path uses a separate Sockguard process with method-and-path allowlist rules. Hawser also starts an unauthenticated health-only listener, defaulting to 0.0.0.0:2376; BIND_ADDRESS=127.0.0.1 restricts it to loopback. That container listener is not necessarily published on the host, and management still connects outbound. Portwing's edge health listener defaults to loopback and requires an explicit opt-out for a non-loopback bind.
 activity|Structured agent audit|Hawser can log Docker requests at debug level. Portwing emits stable structured events for API access, auth failures, enrollment, Compose, and exec, with cursor-based NDJSON export.
 gauge|Different metrics surfaces|Hawser sends host metrics to Dockhand in edge mode. Portwing supports controller metrics and a Prometheus endpoint that can be scraped independently.
-bot|Read-Only MCP|Portwing exposes list_containers, inspect_container, container_logs, host_metrics, and container_stats. Hawser does not document an MCP endpoint.
+bot|Read-only MCP|Portwing exposes list_containers, inspect_container, container_logs, host_metrics, and container_stats. Hawser does not document an MCP endpoint.
 `,
   highlightIconMap: {
     network: "plugs-connected",
@@ -59,7 +59,7 @@ bot|Read-Only MCP|Portwing exposes list_containers, inspect_container, container
         signed-key authentication, Sockguard containment, structured audit export, Prometheus, and
         read-only MCP
       </strong>
-      . Hawser integrates with Dockhand; Portwing integrates with Drydock. Reviewed December 2,
+      . Hawser integrates with Dockhand; Portwing integrates with Drydock. Reviewed December 25,
       2026.
     </p>
   ),

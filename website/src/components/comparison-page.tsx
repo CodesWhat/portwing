@@ -42,18 +42,60 @@ function JsonLdScript({ data }: { data: Record<string, unknown> }) {
   );
 }
 
-type Verdict = { cls: string; icon: string; prefix: string };
+type Verdict = {
+  cls: string;
+  /** Null draws no mark: a tie has nothing to flag. */
+  icon: string | null;
+  prefix: string;
+  legend: string;
+  /** Color class from the compare marks, for the legend entry. */
+  tone: string;
+};
 
-const GOOD: Verdict = { cls: "good", icon: "check", prefix: "Stronger: " };
-const GAP: Verdict = { cls: "gap", icon: "warning", prefix: "Weaker: " };
-const TIE: Verdict = { cls: "tie", icon: "minus", prefix: "On par: " };
-const NONE: Verdict = { cls: "no", icon: "x", prefix: "Not available: " };
+const GOOD: Verdict = {
+  cls: "good",
+  icon: "check",
+  prefix: "Stronger: ",
+  legend: "Stronger here",
+  tone: "yes",
+};
+const GAP: Verdict = {
+  cls: "gap",
+  icon: "warning",
+  prefix: "Weaker: ",
+  legend: "Weaker or missing",
+  tone: "part",
+};
+const NONE: Verdict = {
+  cls: "no",
+  icon: "x",
+  prefix: "Not available: ",
+  legend: "Not available",
+  tone: "no",
+};
+// No prefix: the cell text already starts with "Not documented".
+const UNKNOWN: Verdict = {
+  cls: "unk",
+  icon: "question",
+  prefix: "",
+  legend: "Not documented",
+  tone: "nd",
+};
+const TIE: Verdict = {
+  cls: "tie",
+  icon: null,
+  prefix: "On par: ",
+  legend: "No mark: about even",
+  tone: "nd",
+};
+
+const LEGEND = [GOOD, GAP, NONE, UNKNOWN, TIE];
 
 function Cell({ verdict, text }: { verdict: Verdict; text: string }) {
   return (
     <td>
       <span className={`v ${verdict.cls}`}>
-        <Ic name={verdict.icon} />
+        {verdict.icon ? <Ic name={verdict.icon} /> : null}
         <span className="sr">{verdict.prefix}</span>
         <span>{text}</span>
       </span>
@@ -63,6 +105,7 @@ function Cell({ verdict, text }: { verdict: Verdict; text: string }) {
 
 function competitorVerdict(row: ComparisonRow): Verdict {
   if (row.competitor === "No" || row.competitor === "None") return NONE;
+  if (row.competitor.startsWith("Not documented")) return UNKNOWN;
   if (row.verdict === "self") return GAP;
   if (row.verdict === "competitor") return GOOD;
   return TIE;
@@ -100,6 +143,7 @@ export function ComparisonPage({
   jsonLd,
 }: Props) {
   const name = SITE_CONFIG.name;
+  const used = new Set(comparisonData.flatMap((row) => [competitorVerdict(row), selfVerdict(row)]));
   return (
     <>
       <JsonLdScript data={jsonLd} />
@@ -130,7 +174,6 @@ export function ComparisonPage({
               <h2 className="title" id="vs-ft">
                 Feature comparison
               </h2>
-              <p className="sub">Here's how we compare on the features that matter most.</p>
             </div>
             <div className="mx">
               <div
@@ -163,6 +206,14 @@ export function ComparisonPage({
                   </tbody>
                 </table>
               </div>
+              <div className="leg" role="group" aria-label="Legend">
+                {LEGEND.filter((verdict) => used.has(verdict)).map((verdict) => (
+                  <span key={verdict.cls} className={verdict.tone}>
+                    {verdict.icon ? <Ic name={verdict.icon} /> : null}
+                    {verdict.legend}
+                  </span>
+                ))}
+              </div>
             </div>
           </div>
         </section>
@@ -171,7 +222,7 @@ export function ComparisonPage({
           <div className="wrap">
             <div className="sec-h">
               <h2 className="title" id="vs-d">
-                Comparison Details
+                Comparison details
               </h2>
               <p className="sub">
                 Authentication, socket policy, telemetry, release evidence, and controller scope.

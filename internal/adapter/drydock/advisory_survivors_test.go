@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
 	"testing"
 	"time"
 
@@ -68,9 +67,7 @@ func TestContainerDeleteBusyResponseOnlyWhenRefusedOnLiveContext(t *testing.T) {
 	t.Run("admitted request is not told busy", func(t *testing.T) {
 		t.Parallel()
 
-		client, _, shutdown := newDeleteTestDockerClient(t, http.StatusNoContent)
-		defer shutdown()
-		a := &Adapter{dockerClient: client}
+		a := &Adapter{}
 		sender := &logStreamTestSender{events: make(chan logStreamTestEvent, 16)}
 
 		if !a.HandleMessage(context.Background(), sender, protocol.TypeDDContainerDeleteRequest, deleteMsg) {

@@ -149,6 +149,7 @@ func TestRecoveryLeavesTheJournalPendingWhenTheRollingBackMarkerCantBeWritten(t 
 	if !strings.Contains(logs.String(), "could not be marked rolling back") || !strings.Contains(logs.String(), "stays pending") {
 		t.Fatalf("no pending notice:\n%s", logs)
 	}
+	requireOneBlockedError(t, state, logs.String(), "could not be marked rolling back")
 	if err := cm.checkTxnPending(pwKey(t, cm, "app")); err == nil {
 		t.Fatal("the stack takes operations while its journal is pending")
 	}

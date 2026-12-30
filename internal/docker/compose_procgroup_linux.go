@@ -158,7 +158,7 @@ func waitLeaderExit(pid int) {
 	}
 }
 
-// liveGroupMembers counts processes in group pgid that are not zombies.
+// liveGroupMembers counts processes in group pgid that have not exited.
 func liveGroupMembers(pgid int) int {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -173,7 +173,7 @@ func liveGroupMembers(pgid int) int {
 		if err != nil {
 			continue // exited between the listing and the read
 		}
-		if state, grp, ok := parseProcStat(b); ok && grp == pgid && state != 'Z' {
+		if state, grp, ok := parseProcStat(b); ok && grp == pgid && !deadProcState(state) {
 			n++
 		}
 	}

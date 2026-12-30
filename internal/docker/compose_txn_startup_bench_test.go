@@ -45,19 +45,22 @@ func startupLoad(b *testing.B, template, state string) []startupFile {
 	return files
 }
 
-// startupSetState returns a journal's bytes with its state replaced.
+// startupSetState returns a journal file with its state replaced.
 func startupSetState(b *testing.B, data []byte, state string) []byte {
 	b.Helper()
-	var j txnJournal
-	if err := json.Unmarshal(data, &j); err != nil {
-		b.Fatal(err)
-	}
-	j.State = state
-	out, err := json.Marshal(j)
+	body, err := openJournal(data)
 	if err != nil {
 		b.Fatal(err)
 	}
-	return out
+	var j txnJournal
+	if err := json.Unmarshal(body, &j); err != nil {
+		b.Fatal(err)
+	}
+	j.State = state
+	if body, err = json.Marshal(j); err != nil {
+		b.Fatal(err)
+	}
+	return sealJournal(body)
 }
 
 // startupWrite makes operation directory number idx under the transaction
@@ -125,14 +128,6 @@ func BenchmarkStartupRecovery(b *testing.B) {
 			b.Run(fmt.Sprintf("stacks=%d/%s", stacks, c.name), func(b *testing.B) {
 				r := newTxnBenchRig(b, txnBenchCase{name: "startup", n: files}, benchSyncModes[0].set)
 				benchRealGuard(b)
-				orig := map[string][]byte{}
-				for rel, data := range r.data {
-					orig[rel] = data
-					r.data[rel] = append(append([]byte{}, data...), "# applied\n"...)
-				}
-				for i := range r.files {
-					r.files[i].data = r.data[r.files[i].rel]
-				}
 				names := make([]string, stacks)
 				loaded := make([][]startupFile, stacks)
 				for i := range names {
@@ -145,8 +140,8 @@ func BenchmarkStartupRecovery(b *testing.B) {
 				}
 				reset := func(applied bool) {
 					for _, name := range names {
-						for rel := range orig {
-							content := orig[rel]
+						for rel := range r.orig {
+							content := r.orig[rel]
 							if applied {
 								content = r.data[rel]
 							}
@@ -173,8 +168,8 @@ func BenchmarkStartupRecovery(b *testing.B) {
 						b.Fatalf("%d entries left in the transaction directory", len(left))
 					}
 					for _, name := range names {
-						for rel := range orig {
-							want := orig[rel]
+						for rel := range r.orig {
+							want := r.orig[rel]
 							if c.after(0) {
 								want = r.data[rel]
 							}

@@ -67,6 +67,29 @@ func lockPath(t *testing.T, path string) (unlock func()) {
 	return unlock
 }
 
+// requireOneBlockedError checks that a recovery that restored nothing logged
+// one error, the one that says why, with the operation id, and did not call it
+// a partial rollback.
+func requireOneBlockedError(t *testing.T, state, logs, why string) {
+	t.Helper()
+	ops := opDirs(t, state)
+	if len(ops) != 1 {
+		t.Fatalf("op dirs = %v, want the pending one", ops)
+	}
+	var errs []string
+	for _, line := range strings.Split(logs, "\n") {
+		if strings.Contains(line, "level=ERROR") {
+			errs = append(errs, line)
+		}
+	}
+	if len(errs) != 1 || !strings.Contains(errs[0], why) || !strings.Contains(errs[0], "op="+filepath.Base(ops[0])) {
+		t.Fatalf("want one error line with %q and op=%s:\n%s", why, filepath.Base(ops[0]), logs)
+	}
+	if strings.Contains(logs, "partly rolled back") {
+		t.Fatalf("nothing was restored, but it was reported as partly rolled back:\n%s", logs)
+	}
+}
+
 const (
 	readFailService   = "services:\n  b:\n    image: b\n"
 	readFailIncluding = "name: app\ninclude:\n  - inc/other.yaml\nservices:\n  a:\n    image: new\n"
@@ -143,6 +166,7 @@ func TestRecoveryDoesNotRestoreWhenTheGuardCouldNotRead(t *testing.T) {
 			if err := cm.checkTxnPending(pwKey(t, cm, "app")); err == nil {
 				t.Fatal("the stack takes operations over an update nothing has decided")
 			}
+			requireOneBlockedError(t, state, logs.String(), "the compose input guard could not check")
 
 			unlock()
 			logs.Reset()

@@ -202,3 +202,11 @@ func TestRunInProcessGroupCancelOnVanishedGroup(t *testing.T) {
 		t.Fatalf("runInProcessGroup = %v", err)
 	}
 }
+
+func TestDeadProcState(t *testing.T) {
+	for state, dead := range map[byte]bool{'Z': true, 'X': true, 'x': true, 'R': false, 'S': false, 'D': false, 'T': false, 't': false, 'I': false} {
+		if got := deadProcState(state); got != dead {
+			t.Errorf("deadProcState(%q) = %v, want %v", state, got, dead)
+		}
+	}
+}

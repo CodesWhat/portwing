@@ -285,8 +285,9 @@ Source: the first run of the three `./internal/docker` legs (`docker`,
 `*_mutation_test.go` file in `internal/docker`, and a few of those files are
 Linux-only. Line numbers are from that run; match by code.
 
-Three rows from this run have been removed since, because tests now kill their
-mutants: `lock != nil` in `newComposeOp`
+Four rows from this run have been removed since, because tests now kill their
+mutants: `len(top) < guardMaxLstatPath` in `dotDotAfterSymlink` (see run
+51753536248), `lock != nil` in `newComposeOp`
 (`TestNewComposeOpClosesTheDirectoryItCannotLock`), `own == ""` in
 `recoverOwned` (`TestRecoverOwnedEdges` and
 `TestRetryTxnsStopsWhenTheStackCannotBeLocked`) and the `len(...) > 0`
@@ -304,7 +305,6 @@ their mutants are rows recorded above include these.
 | compose_host.go:277, 280; compose_load.go:105, 250, 252; compose_sandbox_run.go:142, 211; compose_sandbox.go:841; compose_txn.go:784, 1823, 1893, 1895, 1929; compose.go:1367, 1369 | CONDITIONALS_NEGATION, CONDITIONALS_BOUNDARY | `case` expressions (NC) |
 | compose_sandbox.go:814 | ARITHMETIC_BASE | The `sandbox.DebugEnv+"="` operand of a `case` expression (NC) |
 | compose_sandbox_run.go:525 | ARITHMETIC_BASE | `"its status pipe could not be read: " + err.Error()` is string concatenation. `-` does not compile on strings, so there is no mutant to run |
-| compose_guard.go:738 | CONDITIONALS_BOUNDARY | `len(top) < guardMaxLstatPath` against `<=`. A path of 4096 bytes is past PATH_MAX, so the `Lstat` the mutant adds fails and the result is the same |
 | compose.go:1211 | ARITHMETIC_BASE | `make(map, len(relPaths)+1)` capacity hint |
 | compose_registry_config.go:151; events.go:181, 235; health_probe.go:48 | CONDITIONALS_BOUNDARY | Already recorded in the docker table and the run 48475118635 table above (`registryHostSpellings` `from < len(lower)`, `time.Since(connectedAt) > 30s`, `n > es.cursor`, `time.Since(p.at) < ttl`) |
 
@@ -492,3 +492,25 @@ loop condition and `end > 0` in `cleanPrefixLen`.
 | ring.go:512 | CONDITIONALS_BOUNDARY, CONDITIONALS_NEGATION | `len(s) > swarMaxLen` against `>=` and `<=` in `indexLineBreak`. It only chooses between two searches that return the same index at any length |
 | ring.go:523, 526 | CONDITIONALS_BOUNDARY | `n < 8` against `<=` and `n <= 32` against `<`. The next search up or down returns the same index |
 | ring.go:529 | CONDITIONALS_BOUNDARY | `n > 16` and `n > 24` against `>=`. At equality the extra word read is in range and is the same word as the one at `n-8`, so the answer does not change |
+
+## Run 51753536248 (dev/v1.0 at 05c487a2)
+
+Source: the 2026-12-25 [Gremlins run](https://github.com/CodesWhat/portwing/actions/runs/51753536248).
+This section covers `compose_guard.go` and `compose_load.go` only, and records
+no equivalent mutant. Line numbers are from that run; match by code.
+
+Two mutants lived and tests now kill both. `err != nil` in `evalSymlinks` is
+killed by `TestGuardAcceptsTheRealPathOfAStackUnderALinkedStacksDir`, and
+`len(top) < guardMaxLstatPath` in `dotDotAfterSymlink` by
+`TestDotDotAfterSymlinkStopsLookingAtThePathLimit`. The second was recorded as
+unkillable under run 49140069713 on the grounds that the extra `Lstat` fails.
+It doesn't: `g.lstat` walks the stack's `os.Root` one component at a time, so it
+can report a link at a 4096-byte path. The skip is still safe because the kernel
+refuses to open the whole path.
+
+The NOT COVERED mutants are all `case` expressions. Each was flipped by hand and
+an existing test failed. Some are rows recorded above that moved; these are not:
+
+| Location | Mutant | Why |
+| --- | --- | --- |
+| compose_guard.go:99, 102, 232; compose_load.go:215 | CONDITIONALS_NEGATION | `case` expressions in `markUnread`, `guardComposeInputsPinned` and `guardConfined` (NC). `TestRecoveryDoesNotRestoreWhenTheGuardCouldNotRead`, `TestGuardConfinedPassesTheDrydockEnvFileAndNameError` and `TestExecuteEnvironmentWithoutComposeFiles` fail on them |

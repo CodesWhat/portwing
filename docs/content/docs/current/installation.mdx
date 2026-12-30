@@ -40,8 +40,11 @@ release workflow for the tag you selected, which is what catches an asset that
 was replaced or uploaded outside that workflow.
 
 To check the checksum manifest as well, follow
-[Release verification](/verification). The release workflow also installs the
-published `amd64` deb and rpm in clean distribution containers.
+[Release verification](/verification). Before it publishes a release, the
+workflow also installs the `amd64` deb on Ubuntu 24.04 and the `amd64` rpm on
+Fedora 42, both with the package manager and with the install script. The
+`arm64` and `armv7` packages have their signatures checked but aren't
+install-tested.
 
 ## Debian and Ubuntu
 
@@ -50,7 +53,7 @@ Download the package for your architecture and its signature bundle from the
 install it only if the check passes. For example:
 
 ```bash
-VERSION=1.11.0
+VERSION=1.12.0
 PKG="portwing_${VERSION}_linux_amd64.deb"
 gh release download "v${VERSION}" \
   --repo CodesWhat/portwing \
@@ -74,7 +77,7 @@ Download the matching package and its signature bundle, then verify and install
 it the same way:
 
 ```bash
-VERSION=1.11.0
+VERSION=1.12.0
 PKG="portwing_${VERSION}_linux_amd64.rpm"
 gh release download "v${VERSION}" \
   --repo CodesWhat/portwing \
@@ -100,7 +103,7 @@ host. For an older version, check its [release assets](https://github.com/CodesW
 and use the instructions for the package or archive it provides.
 
 ```bash
-VERSION=1.11.0
+VERSION=1.12.0
 BASE="https://github.com/CodesWhat/portwing/releases/download/v${VERSION}"
 curl -fsSLO "${BASE}/install-package.sh"
 curl -fsSLO "${BASE}/install-package.sh.bundle"
@@ -271,7 +274,7 @@ Verify the new package before installing it, the same as a first install. Set
 Debian or Ubuntu:
 
 ```bash
-VERSION=1.11.0
+VERSION=1.12.0
 PKG="portwing_${VERSION}_linux_amd64.deb"
 gh release download "v${VERSION}" \
   --repo CodesWhat/portwing \
@@ -290,7 +293,7 @@ cosign verify-blob \
 Fedora, RHEL, or compatible distributions:
 
 ```bash
-VERSION=1.11.0
+VERSION=1.12.0
 PKG="portwing_${VERSION}_linux_amd64.rpm"
 gh release download "v${VERSION}" \
   --repo CodesWhat/portwing \
@@ -312,7 +315,7 @@ releases.
 
 Coming from v1.10, `files` keys that differ only in case or Unicode
 normalization, or that have a `.portwing-` path segment, are now refused, and an
-interrupted update stays held until it can be checked. See the v1.11.0 upgrade
+interrupted update stays held until it can be checked. See the v1.11 upgrade
 notes in the changelog.
 
 Coming from v1.9 or earlier, check your Compose stacks first. `up` and `pull` refuse a stack

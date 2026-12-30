@@ -40,7 +40,7 @@ DRYDOCK_URL set + PRIVATE_KEY_FILE set  ->  Edge Mode (outbound WebSocket)
 DRYDOCK_URL unset                       ->  Standard Mode (inbound HTTP server)
 ```
 
-`PRIVATE_KEY_FILE` is mandatory whenever `DRYDOCK_URL` is set, unless first-start enrollment supplies the key (see below): the controller's edge endpoint is Ed25519-only and rejects token-only agents. `TOKEN` or `AUTHORIZED_KEYS` may also be set, but neither satisfies the edge-mode requirement on its own, and the checks are ordered: `TOKEN_HASH` set without `TOKEN` or `AUTHORIZED_KEYS` fails first with a `TOKEN_HASH`-specific error (`requires TOKEN or AUTHORIZED_KEYS, not TOKEN_HASH alone`), even if `PRIVATE_KEY_FILE` is also set. Past that check, `DRYDOCK_URL` without `PRIVATE_KEY_FILE` is a fatal startup error (`edge mode (DRYDOCK_URL) requires PRIVATE_KEY_FILE for Ed25519 authentication; drydock rejects token-only agents`), not a silent fallback to Standard Mode.
+`PRIVATE_KEY_FILE` is mandatory whenever `DRYDOCK_URL` is set, unless first-start enrollment supplies the key (see below): the controller's edge endpoint is Ed25519-only and rejects token-only agents. `TOKEN` or `AUTHORIZED_KEYS` may also be set, but neither satisfies the edge-mode requirement on its own, and the checks are ordered: `TOKEN_HASH` set without `TOKEN` or `AUTHORIZED_KEYS` fails first with a `TOKEN_HASH`-specific error (`edge mode (DRYDOCK_URL) doesn't use TOKEN_HASH`), even if `PRIVATE_KEY_FILE` is also set. Past that check, `DRYDOCK_URL` without `PRIVATE_KEY_FILE` is a fatal startup error (`edge mode (DRYDOCK_URL) requires PRIVATE_KEY_FILE for Ed25519 authentication, or ENROLL_CODE to enroll a new key on first start; drydock rejects token-only agents`), not a silent fallback to Standard Mode.
 
 **First-start enrollment (`dd:enroll`).** With `DRYDOCK_URL` set, no `PRIVATE_KEY_FILE`, and `ENROLL_CODE` (or `ENROLL_CODE_FILE`) set, the agent resolves its key from `<STATE_DIR>/enrolled-edge-key.pem`:
 
@@ -62,7 +62,7 @@ Portwing runs an HTTP(S) server. The Drydock controller connects inbound.
 
 ### 2.3 Edge Mode
 
-Portwing initiates an outbound WebSocket connection to the Drydock controller's edge endpoint (`/api/portwing/ws`). All communication is multiplexed over this single connection. The endpoint is Ed25519-only and uses the stable `portwing/1.0` protocol. Drydock `v1.6.0-rc.11+` provides the complete Portwing v0.9.0 controller-owned watcher/update contract; older compatible controllers may still establish the wire connection without those additive feature semantics. Portwing itself remains pre-`v1.0`.
+Portwing initiates an outbound WebSocket connection to the Drydock controller's edge endpoint (`/api/portwing/ws`). All communication is multiplexed over this single connection. The endpoint is Ed25519-only and uses the stable `portwing/1.0` protocol. Full watcher/update support requires Drydock `v1.6.0-rc.11+`; older compatible controllers may still establish the wire connection without those additive feature semantics.
 
 - Works behind NAT, firewalls, dynamic IPs
 - Auto-reconnect with exponential backoff + jitter
@@ -95,7 +95,7 @@ sequenceDiagram
 {
   "type": "hello",
   "data": {
-    "version": "1.11.0",
+    "version": "1.12.0",
     "protocol": "portwing/1.0",
     "agentId": "uuid",
     "agentName": "my-server",
@@ -249,8 +249,16 @@ The Drydock `/api/portwing/ws` endpoint requires the Ed25519 fields (`pubKeyId`,
 | `dd:trigger_response` | Agent -> Server | Reserved legacy remote-trigger response |
 | `dd:container_log_request` | Server -> Agent | Request container logs (`tail`, `since`, `until`, `follow`, `timestamps`) |
 | `dd:container_log_response` | Agent -> Server | Container log data (correlated by `requestId`) |
-| `dd:container_delete_request` | Server -> Agent | Request container removal |
-| `dd:container_delete_response` | Agent -> Server | Removal result (`success`/`error`, correlated by `requestId`) |
+| `dd:container_delete_request` | Server -> Agent | Drydock's Delete; nothing is removed |
+| `dd:container_delete_response` | Agent -> Server | Delete result (`success`/`error`, correlated by `requestId`) |
+
+`dd:container_delete_request` and `DELETE /api/containers/:id` don't remove
+anything. Drydock's Delete means "stop tracking until rediscovered", and
+Portwing's inventory mirrors Docker, so there's no tracking to turn off: both
+only check the ID, and the container stays in `GET /api/containers`. To remove a
+container, send `DELETE /containers/{id}` through the Docker API proxy: over
+HTTP in Standard mode, or as a `request` frame in Edge mode. Add `?force=true`
+if it's running, since Docker refuses otherwise.
 
 The `dd:container_log_*` and `dd:container_delete_*` pairs each carry an
 optional `requestId` that the agent echoes back on the response, so a controller
@@ -369,7 +377,7 @@ and container identifiers.
 | `/api/events` | GET | Yes | SSE stream (`dd:ack`, `dd:container-added/updated/removed`) |
 | `/api/containers` | GET | Yes | Full container inventory JSON |
 | `/api/containers/:id/logs` | GET | Yes | Container logs (demuxed) |
-| `/api/containers/:id` | DELETE | Yes | Remove container |
+| `/api/containers/:id` | DELETE | Yes | Drydock's Delete: checks the ID, returns 204, removes nothing |
 | `/api/watchers` | GET | Yes | Watcher component descriptors |
 | `/api/watchers/:type/:name` | GET | Yes | Single watcher descriptor (404 if unknown) |
 | `/api/triggers` | GET | Yes | Trigger component descriptors |
@@ -622,7 +630,7 @@ type VolumeInfo struct {
 
 ### 10.3 Controller-Owned Watcher and Update Model
 
-Portwing v0.9.0's `docker` watcher descriptor declares
+Portwing's `docker` watcher descriptor declares
 `transport=docker-api`, `execution=controller`, and `events=portwing`.
 
 1. Drydock `v1.6.0-rc.11+` runs its native watcher and update trigger through
@@ -639,7 +647,7 @@ Portwing v0.9.0's `docker` watcher descriptor declares
    inventory after its controller-owned registry check and owns update state.
 
 These fields are additive, so `DrydockCompat` remains `1.4.0`; older controllers
-can be wire-compatible without providing the full v0.9.0 feature contract.
+can be wire-compatible without providing full watcher/update support.
 
 ### 10.4 SSE Backward Compatibility
 
@@ -735,8 +743,10 @@ or beyond the bounds are not replayed.
 |---------|-------|
 | Minimum version | TLS 1.2 |
 | Cipher suites (1.2) | ECDHE+AES-256-GCM, ECDHE+AES-128-GCM, ECDHE+ChaCha20-Poly1305 |
-| Curves | X25519, P-256 |
+| Key exchange | X25519MLKEM768, X25519, P-256 |
 | Reload | `SIGHUP` re-reads `TLS_CERT`, `TLS_KEY` and `TLS_CLIENT_CA` in Standard mode. Invalid material is refused and the old material keeps serving; open connections keep what they negotiated |
+
+The `X25519MLKEM768` hybrid helps protect recorded traffic from being decrypted later by a quantum computer. It needs TLS 1.3 and a client that supports it, and it doesn't change the certificate or request signature algorithms.
 
 ### 11.3 Resource Limits
 
@@ -849,6 +859,6 @@ or TLS, according to the agent configuration.
 ## 15. Migration Strategy
 
 1. **Phase 1: Drop-in Standard Mode** -- Replace existing Node.js agent with Portwing binary
-2. **Phase 2: Edge Mode** -- Complete; the stable `portwing/1.0` endpoint is production supported, and Drydock `v1.6.0-rc.11+` implements the full v0.9.0 controller-owned watcher/update contract
+2. **Phase 2: Edge Mode** -- Complete; the stable `portwing/1.0` endpoint is production supported, and Drydock `v1.6.0-rc.11+` implements the full controller-owned watcher/update contract
 3. **Phase 3: Native WebSocket in Drydock** -- Replace AgentClient SSE with WebSocket
 4. **Phase 4: Deprecate SSE** -- Remove SSE endpoints after one release cycle

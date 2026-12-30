@@ -23,7 +23,7 @@ Drydock supports two agent connectivity patterns. Portwing implements both.
 **Edge Mode** (stable `portwing/1.0`): Portwing dials outbound to the Drydock controller's `/api/portwing/ws` WebSocket endpoint. All communication is multiplexed over the single connection. This works behind NAT and dynamic IPs.
 
 <Callout type="info">
-Edge Mode is implemented on both sides. Drydock's cross-repo `quality-portwing-fleet-soak.yml` workflow covers it with real Portwing processes under multi-agent reconnect, exec, continuous-log, and controller-backpressure load; Portwing's separate weekly soak covers Standard/generic HTTP and SSE RSS growth. Drydock `v1.6.0-rc.11+` is the minimum for Portwing v0.9.0's complete controller-owned watcher/update behavior. Older 1.6 prereleases and Drydock 1.5 may remain wire-compatible, but do not provide that full feature contract.
+Edge Mode is implemented on both sides. Drydock's cross-repo `quality-portwing-fleet-soak.yml` workflow covers it with real Portwing processes under multi-agent reconnect, exec, continuous-log, and controller-backpressure load; Portwing's separate weekly soak covers Standard/generic HTTP and SSE RSS growth. Full watcher/update support requires Drydock `v1.6.0-rc.11+`. Older 1.6 prereleases and Drydock 1.5 may remain wire-compatible, but don't provide that full feature contract.
 </Callout>
 
 ---
@@ -54,7 +54,7 @@ All authenticated `/api/*` endpoints accept an `Authorization: Bearer`, `X-Dd-Ag
 | `AgentClient._doHandshake()` | `GET /api/triggers` | GET | Returns `[]ComponentDescriptor` (empty) |
 | `AgentClient.getWatcher()` | `GET /api/watchers/{type}/{name}` | GET | Single watcher descriptor |
 | `AgentClient.getContainerLogs()` | `GET /api/containers/{id}/logs` | GET | Plain text or `{"logs":"..."}` |
-| `AgentClient.deleteContainer()` | `DELETE /api/containers/{id}` | DELETE | 204 on success |
+| `AgentClient.deleteContainer()` | `DELETE /api/containers/{id}` | DELETE | 204; the container isn't removed |
 | `AgentClient.watch()` | `POST /api/watchers/{type}/{name}` | POST | 501: legacy route; controller runs the watcher through the Docker proxy |
 | `AgentClient.watchContainer()` | `POST /api/watchers/{type}/{name}/container/{id}` | POST | 501: same controller-owned path |
 | `AgentClient.runRemoteTrigger()` | `POST /api/triggers/{type}/{name}` | POST | 501: Portwing advertises no remote trigger |
@@ -92,7 +92,7 @@ Sent on every new SSE connection. Drydock reads `version`, `os`, `arch`, `cpus`,
 {
   "type": "dd:ack",
   "data": {
-    "version": "0.9.0",
+    "version": "1.12.0",
     "os": "linux",
     "arch": "amd64",
     "cpus": 4,
@@ -299,7 +299,7 @@ The sequence below is the production handshake, implemented on the agent side in
 </Callout>
 
 <Callout type="info">
-Drydock `v1.6.0-rc.11+` supplies the complete v0.9 watcher/update contract. Earlier controllers may accept the stable wire protocol but lack the coordinated execution markers and ordering.
+Full watcher/update support requires Drydock `v1.6.0-rc.11+`. Earlier controllers may accept the stable wire protocol but lack the coordinated execution markers and ordering.
 </Callout>
 
 Handshake sequence:
@@ -320,9 +320,9 @@ Handshake sequence:
 {
   "type": "hello",
   "data": {
-    "version": "1.11.0",
+    "version": "1.12.0",
     "protocol": "portwing/1.0",
-    "agentId": "uuid",
+    "agentId": "<32 hex characters>",
     "agentName": "my-server",
     "pubKeyId": "a3f2b1c9d8e7f6a4",
     "timestamp": 1749820800,
@@ -540,8 +540,10 @@ Sockguard only includes the detailed reason in its `reason` field when the prese
 | `dd:container_log_error` | Agent → Controller | Streaming request failed |
 | `dd:container_log_cancel` | Controller → Agent | Cancel a streaming request when its viewer closes |
 | `dd:container_log_response` | Agent → Controller | Legacy bounded, one-shot container log data |
-| `dd:container_delete_request` | Controller → Agent | Request container removal |
-| `dd:container_delete_response` | Agent → Controller | Removal result (`success`/`error`, correlated by `requestId`) |
+| `dd:container_delete_request` | Controller → Agent | Drydock's Delete; nothing is removed |
+| `dd:container_delete_response` | Agent → Controller | Delete result (`success`/`error`, correlated by `requestId`) |
+
+Delete in Drydock means "stop tracking this container until it's rediscovered". Portwing's inventory mirrors Docker and has no tracking to turn off, so neither this frame nor `DELETE /api/containers/{id}` removes anything, and the container stays in `GET /api/containers`. In Standard Mode Drydock lists the container again at the agent's next poll. In Edge Mode it comes back when Drydock rescans the agent's containers or the agent reconnects. To remove a container, use `DELETE /containers/{id}` through the Docker API proxy.
 
 For continuous logs, Drydock sends `stream:true` with a mandatory `requestId`.
 Portwing emits separate `stdout`/`stderr` chunks and then an end or error frame.
@@ -573,7 +575,7 @@ unrecognized code are retried with backoff.
 
 | Variable | Purpose | Drydock counterpart |
 |---|---|---|
-| `TOKEN` | Shared secret (preferred) | Drydock agent `secret` |
+| `TOKEN` | Shared secret (plaintext; prefer `TOKEN_HASH` in Standard mode) | Drydock agent `secret` |
 | `DD_AGENT_SECRET` | Drydock agent secret | Drydock agent `secret` |
 | `TOKEN_FILE` | Path to file containing token | Drydock `DD_AGENT_SECRET_FILE` |
 | `DD_AGENT_SECRET_FILE` | Path to file containing token | Drydock `DD_AGENT_SECRET_FILE` |
@@ -590,7 +592,7 @@ unrecognized code are retried with backoff.
 | `ADAPTER` | `drydock` (default) or `generic` | n/a |
 
 <Callout type="info">
-`AGENT_NAME`: in Edge Mode the (sanitized) `hello.agentName` sent by Portwing is now honored by Drydock as the agent's display name, as of Drydock dev/v1.6. Sanitization lowercases the name, replaces runs of non-`[a-z0-9-]` characters with a single `-`, trims leading/trailing `-`, and truncates to 63 characters; an empty result falls back to `portwing-edge-<agentId>`.
+`AGENT_NAME`: in Edge Mode the (sanitized) `hello.agentName` sent by Portwing is now honored by Drydock as the agent's display name, since Drydock v1.6. Sanitization lowercases the name, replaces runs of non-`[a-z0-9-]` characters with a single `-`, trims leading/trailing `-`, and truncates to 63 characters; an empty result falls back to `portwing-edge-<agentId>`.
 </Callout>
 
 <Callout type="info">
@@ -626,7 +628,7 @@ These are set in Drydock's agent component configuration, not environment variab
 ```yaml
 services:
   portwing:
-    image: ghcr.io/codeswhat/portwing:1.11.0
+    image: ghcr.io/codeswhat/portwing:1.12.0
     environment:
       TOKEN: "${DD_AGENT_SECRET}"
       PORT: "3000"
@@ -668,8 +670,7 @@ Never pair `TOKEN` with plain HTTP on a port published to all interfaces. If the
 
 ## Controller-managed upgrades
 
-Portwing has no self-updater, host package manager or privileged helper, and
-this release adds none. A controller upgrades a Portwing container the same way
+Portwing has no self-updater, host package manager or privileged helper. A controller upgrades a Portwing container the same way
 it upgrades any other workload: through the Docker API calls Portwing already
 proxies. Drydock owns the sequencing, the health decision and the rollback
 policy. Portwing only needs to start up with the same identity.

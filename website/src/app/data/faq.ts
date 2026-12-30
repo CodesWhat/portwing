@@ -23,7 +23,7 @@ export const faqItems: Array<{ question: string; answer: string }> = [
       "Use standard mode when your Drydock instance can reach the host, and edge mode when it can't, such as behind NAT or a firewall.",
       "Standard mode runs an HTTP/SSE server on port 3000. The Drydock controller connects inbound, calls the agent's inventory endpoints, and holds a long-lived SSE stream for real-time events.",
       "Edge mode flips the control direction: the agent dials out to Drydock over the stable portwing/1.0 WebSocket tunnel, so no inbound control port is published. Its unauthenticated local operations listener must remain private.",
-      "Use Drydock v1.6.0-rc.11+ with Portwing v0.9.0 or later for the complete controller-owned watcher/update feature path.",
+      "Use Drydock v1.6.0-rc.11+ for the complete controller-owned watcher/update feature path.",
     ].join("\n\n"),
   },
   {
@@ -67,7 +67,7 @@ export const faqItems: Array<{ question: string; answer: string }> = [
     answer: [
       `Yes, both standard and edge modes are production supported in Portwing v${SITE_CONFIG.version}, the current release line of the stable v1 series.`,
       "GitHub Releases (https://github.com/CodesWhat/portwing/releases) lists what's published. The latest container tag follows the latest published stable release. The v1 semver guarantees already apply. The 0.9 line is no longer supported. Pin versions and review the changelog and stability policy.",
-      "Edge mode is gated by a real multi-agent reconnect/load soak with concurrent exec, continuous logs, and controller backpressure. Use Drydock v1.6.0-rc.11+ for full v0.9 watcher/update feature compatibility; the stable wire contract remains DrydockCompat 1.4.0.",
+      "Edge mode is gated by a real multi-agent reconnect/load soak with concurrent exec, continuous logs, and controller backpressure. Use Drydock v1.6.0-rc.11+ for full watcher/update support; the stable wire contract remains DrydockCompat 1.4.0.",
       "For the strongest deployment posture, pair either mode with sockguard. Report issues at https://github.com/CodesWhat/portwing/issues and security concerns at security@codeswhat.com.",
     ].join("\n\n"),
   },
