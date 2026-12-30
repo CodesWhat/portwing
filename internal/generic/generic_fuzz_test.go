@@ -265,9 +265,12 @@ var fuzzContainerRef = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,127}$`)
 //   - otherwise makes exactly one daemon call, on /v1.44/containers/{id}/logs
 //     with no extra path, whose query holds only stdout, stderr, tail, since,
 //     until, follow and timestamps, each at most once;
-//   - forwards stdout=1 and stderr=1, a normalized tail, and since and until
-//     byte for byte, sets follow only when the request asked for it, and never
-//     sets timestamps, which the generic surface has no parameter for;
+//   - answers 400, without calling the daemon, when stdout and stderr are both
+//     "false" or "0";
+//   - forwards stdout=1 and stderr=1 for each stream not turned off that way, a
+//     normalized tail, and since and until byte for byte, sets follow only when
+//     the request asked for it, and never sets timestamps, which the generic
+//     surface has no parameter for;
 //   - never forwards a caller-supplied parameter it does not know, however it
 //     is spelled.
 //
@@ -301,6 +304,9 @@ func FuzzGenericContainerLogsQuery(f *testing.F) {
 		{"container-1", "follow=TRUE&timestamps=1"},
 		{"container-1", "timestamps=1&stdout=0&stderr=0"},
 		{"container-1", "stdout=0&details=1&bogus=x&Tail=5"},
+		{"container-1", "stdout=false"},
+		{"container-1", "stderr=false&stderr=1"},
+		{"../etc/passwd", "stdout=false&stderr=false"},
 		{"container-1", "tail=5;since=1h"},
 		{"container-1", "tail=%zz&since=1h"},
 		{"container-1", "%"},
@@ -363,6 +369,18 @@ func FuzzGenericContainerLogsQuery(f *testing.F) {
 			}
 		}
 
+		leftOut := func(key string) bool { v := in.Get(key); return v == "false" || v == "0" }
+		noStdout, noStderr := leftOut("stdout"), leftOut("stderr")
+		if noStdout && noStderr {
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("query=%q: status %d, want 400 with no streams", rawQuery, rec.Code)
+			}
+			if len(hits) != 0 {
+				t.Fatalf("query=%q reached the daemon: %#v", rawQuery, hits)
+			}
+			return
+		}
+
 		if !fuzzContainerRef.MatchString(id) {
 			if len(hits) != 0 {
 				t.Fatalf("id=%q reached the daemon: %#v", id, hits)
@@ -406,8 +424,8 @@ func FuzzGenericContainerLogsQuery(f *testing.F) {
 				t.Fatalf("%s=%q, want %q (raw %q)", key, got[0], want, hit.rawQuery)
 			}
 		}
-		check("stdout", "1", true)
-		check("stderr", "1", true)
+		check("stdout", "1", !noStdout)
+		check("stderr", "1", !noStderr)
 		check("timestamps", "", false)
 		check("follow", "1", follow)
 		wantTail := ""

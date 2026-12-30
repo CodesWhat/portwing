@@ -5,6 +5,7 @@ package protocol
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -99,6 +100,41 @@ func requestIDFromDDContainerMessage(t *testing.T, value any) string {
 	default:
 		t.Fatalf("unexpected message type %T", value)
 		return ""
+	}
+}
+
+// An absent stdout or stderr field means the stream is wanted, so nil and false
+// must stay distinct on the wire.
+func TestDDContainerLogRequestStreamSelectionJSON(t *testing.T) {
+	t.Parallel()
+
+	off, on := false, true
+	for _, tc := range []struct {
+		name  string
+		value DDContainerLogRequestMessage
+		want  string
+	}{
+		{"nil is omitted", DDContainerLogRequestMessage{ContainerID: "c"}, `{"containerId":"c"}`},
+		{"false is sent", DDContainerLogRequestMessage{ContainerID: "c", Stdout: &off, Stderr: &on}, `{"containerId":"c","stdout":false,"stderr":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			data, err := json.Marshal(tc.value)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			if string(data) != tc.want {
+				t.Fatalf("json = %s, want %s", data, tc.want)
+			}
+			var got DDContainerLogRequestMessage
+			if err := json.Unmarshal(data, &got); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.value) {
+				t.Fatalf("round trip = %+v, want %+v", got, tc.value)
+			}
+		})
 	}
 }
 

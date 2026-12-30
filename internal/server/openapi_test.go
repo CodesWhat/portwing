@@ -99,3 +99,49 @@ func TestOpenAPIProtectedResponses(t *testing.T) {
 		t.Fatal("no protected operations in OpenAPI document")
 	}
 }
+
+func TestOpenAPILogStreamSelection(t *testing.T) {
+	t.Parallel()
+
+	spec, err := os.Open("../../api/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spec.Close()
+
+	type parameter struct {
+		Name   string
+		In     string
+		Schema map[string]yaml.Node
+	}
+	var doc struct {
+		Paths map[string]struct {
+			Get struct{ Parameters []parameter }
+		}
+	}
+	if err := yaml.NewDecoder(spec).Decode(&doc); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{"/api/containers/{id}/logs", "/api/v1/containers/{id}/logs"} {
+		t.Run(path, func(t *testing.T) {
+			params := doc.Paths[path].Get.Parameters
+			for _, name := range []string{"stdout", "stderr"} {
+				index := slices.IndexFunc(params, func(p parameter) bool {
+					return p.Name == name && p.In == "query"
+				})
+				if index < 0 {
+					t.Errorf("missing %s query parameter", name)
+					continue
+				}
+				schema := params[index].Schema
+				if got := schema["type"].Value; got != "string" {
+					t.Errorf("%s schema type = %q, want string", name, got)
+				}
+				if _, ok := schema["enum"]; ok {
+					t.Errorf("%s must accept any string, but its schema has an enum", name)
+				}
+			}
+		})
+	}
+}

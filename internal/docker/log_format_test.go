@@ -49,7 +49,7 @@ func TestGetContainerLogsPreservesRawContentType(t *testing.T) {
 	}))
 	defer srv.Close()
 	client := newTestClient(srv)
-	body, err := client.GetContainerLogs(context.Background(), "raw-tty", "", "", "", false, false)
+	body, err := client.GetContainerLogs(context.Background(), "raw-tty", LogOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestContainerLogFormatSurvivesLimits(t *testing.T) {
 			defer srv.Close()
 			client := newTestClient(srv)
 			client.apiVersion = tc.apiVersion
-			body, err := client.GetContainerLogs(context.Background(), "test", "", "", "", false, false)
+			body, err := client.GetContainerLogs(context.Background(), "test", LogOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}

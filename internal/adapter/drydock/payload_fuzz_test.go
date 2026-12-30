@@ -40,7 +40,8 @@ func (s *payloadFuzzSender) SendTypedMessage(msgType string, data any) error {
 //
 // The handlers that reach the Docker client (buffered logs, streamed logs with
 // ids) are skipped; they have no parsing of their own beyond the
-// json.Unmarshal this target already covers for the other frame types.
+// json.Unmarshal this target already covers for the other frame types. A log
+// request with both streams off never reaches it, so those are driven.
 // Container delete answers from its own goroutine, so its handler is called
 // directly, with no Docker client for it to reach for.
 func FuzzDrydockPayloads(f *testing.F) {
@@ -49,6 +50,9 @@ func FuzzDrydockPayloads(f *testing.F) {
 	f.Add(protocol.TypeDDWatchContainerRequest, []byte(`{"watcherType":"docker","watcherName":"local","containerId":"c1"}`), "/api/watchers/Docker/LOCAL")
 	f.Add(protocol.TypeDDTriggerRequest, []byte(`{"triggerType":"restart","triggerName":"web"}`), "/api/triggers")
 	f.Add(protocol.TypeDDContainerLogRequest, []byte(`{"stream":true,"requestId":"","containerId":"c1"}`), "/api/log/entries")
+	f.Add(protocol.TypeDDContainerLogRequest, []byte(`{"requestId":"r1","containerId":"c1","stdout":false,"stderr":false}`), "/")
+	f.Add(protocol.TypeDDContainerLogRequest, []byte(`{"stream":true,"requestId":"r1","containerId":"c1","stdout":false,"stderr":false}`), "/")
+	f.Add(protocol.TypeDDContainerLogRequest, []byte(`{"stream":true,"requestId":"","containerId":"c1","stdout":true,"stderr":null}`), "/")
 	f.Add(protocol.TypeDDContainerLogCancel, []byte(`{"requestId":"r1","containerId":"c1"}`), "/api/watchers")
 	f.Add(protocol.TypeDDCancel, []byte(`{"requestId":"r1","reason":"timeout"}`), "/api/watchers/docker")
 	f.Add(protocol.TypeDDCancel, []byte(`{"requestId":123}`), "/api/watchers/a/b/c")
@@ -84,8 +88,20 @@ func FuzzDrydockPayloads(f *testing.F) {
 		}
 		if msgType == protocol.TypeDDContainerLogRequest {
 			var req protocol.DDContainerLogRequestMessage
-			if json.Unmarshal(data, &req) == nil && (!req.Stream || (req.RequestID != "" && req.ContainerID != "")) {
-				msgType = "dd:unknown"
+			if json.Unmarshal(data, &req) == nil {
+				// With both streams off, each path answers with an error before
+				// it reaches the Docker client.
+				refused := req.Stdout != nil && !*req.Stdout && req.Stderr != nil && !*req.Stderr
+				if refused && !req.Stream {
+					replies := &payloadFuzzSender{}
+					a.handleContainerLogRequest(ctx, replies, req)
+					if len(replies.sent) != 1 || replies.sent[0].msgType != protocol.TypeDDContainerLogResponse {
+						t.Fatalf("a log request with no streams got %d replies, want one %s", len(replies.sent), protocol.TypeDDContainerLogResponse)
+					}
+				}
+				if !req.Stream || (!refused && req.RequestID != "" && req.ContainerID != "") {
+					msgType = "dd:unknown"
+				}
 			}
 		}
 

@@ -509,29 +509,45 @@ func (c *Client) InspectContainer(ctx context.Context, id string) (*ContainerIns
 	return &info, nil
 }
 
+// LogOptions selects what GetContainerLogs asks the daemon for. Empty strings
+// are not sent. The zero value reads both streams.
+type LogOptions struct {
+	Tail       string
+	Since      string
+	Until      string
+	Follow     bool
+	Timestamps bool
+	OmitStdout bool
+	OmitStderr bool
+}
+
 // GetContainerLogs returns a stream of container logs. The caller is
 // responsible for closing the returned ReadCloser.
-func (c *Client) GetContainerLogs(ctx context.Context, id, tail, since, until string, follow, timestamps bool) (io.ReadCloser, error) {
+func (c *Client) GetContainerLogs(ctx context.Context, id string, opts LogOptions) (io.ReadCloser, error) {
 	if err := validateContainerRef(id); err != nil {
 		return nil, fmt.Errorf("container logs: %w", err)
 	}
 
 	q := url.Values{}
-	q.Set("stdout", "1")
-	q.Set("stderr", "1")
-	if tail != "" {
-		q.Set("tail", tail)
+	if !opts.OmitStdout {
+		q.Set("stdout", "1")
 	}
-	if since != "" {
-		q.Set("since", since)
+	if !opts.OmitStderr {
+		q.Set("stderr", "1")
 	}
-	if until != "" {
-		q.Set("until", until)
+	if opts.Tail != "" {
+		q.Set("tail", opts.Tail)
 	}
-	if follow {
+	if opts.Since != "" {
+		q.Set("since", opts.Since)
+	}
+	if opts.Until != "" {
+		q.Set("until", opts.Until)
+	}
+	if opts.Follow {
 		q.Set("follow", "1")
 	}
-	if timestamps {
+	if opts.Timestamps {
 		q.Set("timestamps", "1")
 	}
 
@@ -546,7 +562,7 @@ func (c *Client) GetContainerLogs(ctx context.Context, id, tail, since, until st
 	// here; callers bound them through ctx.
 	var idle *idleTimeoutBody
 	reqCtx := ctx
-	if !follow {
+	if !opts.Follow {
 		timeout := c.dialTimeout
 		if timeout <= 0 {
 			timeout = defaultDialTimeout

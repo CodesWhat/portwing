@@ -62,6 +62,32 @@ func newCustomLogDaemonClient(t *testing.T, requestTimeout int, logs http.Handle
 	return client
 }
 
+func TestServeContainerLogsFollowFlushesHeadersBeforeBody(t *testing.T) {
+	t.Parallel()
+
+	client := newCustomLogDaemonClient(t, 5, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.docker.multiplexed-stream")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.SetPathValue("id", "container-1")
+		ServeContainerLogs(w, r, ContainerLogOptions{Client: client})
+	}))
+	defer srv.Close()
+
+	httpClient := srv.Client()
+	httpClient.Timeout = 2 * time.Second
+	resp, err := httpClient.Get(srv.URL + "/logs?follow=1&stdout=0")
+	if err != nil {
+		t.Fatalf("waiting for follow response headers: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+}
+
 func TestServeContainerLogsNonFollowOutlivesRequestTimeout(t *testing.T) {
 	t.Parallel()
 

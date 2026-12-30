@@ -77,7 +77,7 @@ func TestGetContainerLogsNon200ReturnsAPIErrorWhenBodyCloseFails1210(t *testing.
 	for _, follow := range []bool{false, true} {
 		c, body := newCloseErrClient(http.StatusNotFound, `{"message":"no such container"}`)
 
-		_, err := c.GetContainerLogs(t.Context(), "abc", "", "", "", follow, false)
+		_, err := c.GetContainerLogs(t.Context(), "abc", LogOptions{Follow: follow})
 		var apiErr *APIError
 		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Message != "no such container" {
 			t.Fatalf("follow=%v: err = %v, want APIError 404 'no such container'", follow, err)

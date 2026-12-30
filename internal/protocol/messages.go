@@ -403,6 +403,10 @@ type DDContainerLogRequestMessage struct {
 	Follow      bool   `json:"follow,omitempty"`
 	Timestamps  bool   `json:"timestamps,omitempty"`
 	Stream      bool   `json:"stream,omitempty"`
+	// Stdout and Stderr select the container's output streams. Nil keeps the
+	// stream, so a controller that sends neither gets both.
+	Stdout *bool `json:"stdout,omitempty"`
+	Stderr *bool `json:"stderr,omitempty"`
 }
 
 type DDContainerLogResponseMessage struct {
