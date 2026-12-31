@@ -233,6 +233,7 @@ type Server struct {
 	// containerMetrics is the one collector every scrape shares so overlapping
 	// scrapes cost Docker a single stats pool.
 	containerMetrics ops.ContainerMetrics
+	diskMetrics      *metrics.DiskUsageCollector
 
 	shutdownOnce   sync.Once
 	auditCloseOnce sync.Once
@@ -415,6 +416,9 @@ func NewServer(cfg *config.Config, dockerClient *docker.Client, a adapter.Server
 		hijackConns:  make(map[net.Conn]struct{}),
 		streamSem:    newConcurrencyLimiter(cfg.MaxStreamSessions),
 		execSem:      newConcurrencyLimiter(cfg.MaxExecSessions),
+	}
+	if dockerClient != nil && !cfg.SkipDFCollection {
+		s.diskMetrics = metrics.NewDiskUsageCollector(dockerClient)
 	}
 	s.readonlyStreamSem = newConcurrencyLimiter(readonlyStreamShare(cfg.MaxStreamSessions))
 	s.metricsVerifier = metricsVerifier

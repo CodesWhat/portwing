@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Prometheus metrics now show Docker's reclaimable disk space by object type on Docker API v1.52 and later. Each agent caches the result for 60 seconds.
+
 - Drydock now gets each container's network names, and which container's network it shares if it uses `network_mode: container:`. Attaching or detaching a network shows up at the next poll.
 
 ### Changed
