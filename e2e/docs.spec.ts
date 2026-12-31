@@ -77,6 +77,12 @@ test.describe("docs on desktop", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/docs/api-reference");
     await expect(page.locator("#nd-toc")).toBeVisible();
+    const links = page.locator("#nd-toc a[href]");
+    await expect(links.first()).toBeVisible();
+    const heights = await links.evaluateAll((items) =>
+      items.map((link) => link.getBoundingClientRect().height),
+    );
+    expect(Math.min(...heights)).toBeGreaterThanOrEqual(24);
     expect(await overflowsHorizontally(page)).toBe(false);
   });
 });
