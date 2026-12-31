@@ -944,6 +944,50 @@ func TestRunCtxAlreadyCancelledBeforeLoop(t *testing.T) {
 	}
 }
 
+func TestRunStartsOTLPMetricsExport(t *testing.T) {
+	t.Parallel()
+
+	// A ClientHello observes the export attempt without installing a test CA.
+	attempt := make(chan struct{}, 1)
+	collector := httptest.NewUnstartedServer(nil)
+	collector.TLS = &tls.Config{
+		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+			attempt <- struct{}{}
+			return nil, nil
+		},
+	}
+	collector.StartTLS()
+	t.Cleanup(collector.Close)
+
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(controller.Close)
+
+	cfg := &config.Config{
+		DrydockURL:          controller.URL,
+		BindAddress:         "127.0.0.1",
+		Port:                "0",
+		ReconnectDelay:      60,
+		MaxReconnectDelay:   60,
+		OTLPMetricsEndpoint: collector.URL + "/v1/metrics",
+		SkipDFCollection:    true,
+	}
+	c := newWireClient(t, cfg)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go func() {
+		select {
+		case <-attempt:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	if err := c.Run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run() = %v; want cancellation after the collector receives a TLS handshake", err)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Run — reconnect loop: non-fatal error, backoff reset after established
 // ---------------------------------------------------------------------------

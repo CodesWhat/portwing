@@ -26,6 +26,13 @@ func scrapeDiskUsage(ctx context.Context, collector *DiskUsageCollector) string 
 	return b.String()
 }
 
+func TestDisabledDiskUsageCollectorOmitsMetrics(t *testing.T) {
+	t.Parallel()
+	if body := scrapeDiskUsage(t.Context(), nil); body != "" {
+		t.Fatalf("disabled collector emitted metrics:\n%s", body)
+	}
+}
+
 func TestDiskUsageCollectorSharesAndRefreshesCache(t *testing.T) {
 	t.Parallel()
 

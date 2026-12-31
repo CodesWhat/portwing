@@ -4,9 +4,12 @@ package metrics
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -162,6 +165,9 @@ func TestRunOTLPTakesFreshSnapshots(t *testing.T) {
 		var times []time.Time
 		runOTLP(ctx, otlpInterval, func(context.Context) error {
 			times = append(times, time.Now())
+			if len(times) == 1 {
+				return errors.New("collector unavailable")
+			}
 			if len(times) == 2 {
 				cancel()
 			}
@@ -171,6 +177,57 @@ func TestRunOTLPTakesFreshSnapshots(t *testing.T) {
 			t.Fatalf("export times = %v", times)
 		}
 	})
+}
+
+func TestPostOTLPRejectsUnencodableBatch(t *testing.T) {
+	t.Parallel()
+	batch := otlpRequest{ResourceMetrics: []otlpResourceMetrics{{
+		ScopeMetrics: []otlpScopeMetrics{{
+			Metrics: []otlpMetric{{
+				Gauge: &otlpGauge{DataPoints: []otlpNumberPoint{{AsDouble: new(math.NaN())}}},
+			}},
+		}},
+	}}}
+	err := postOTLP(t.Context(), nil, "https://unused.invalid", batch)
+	var unsupported *json.UnsupportedValueError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("error = %v, want JSON unsupported value error", err)
+	}
+}
+
+func TestPostOTLPReportsExpiredDeadline(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	client := newOTLPClient()
+	defer client.CloseIdleConnections()
+	err := postOTLP(ctx, client, "https://unused.invalid", otlpRequest{})
+	if err == nil || err.Error() != "collector request timed out" {
+		t.Fatalf("error = %v, want sanitized collector timeout", err)
+	}
+}
+
+func TestStartOTLPAttemptsExportImmediately(t *testing.T) {
+	t.Parallel()
+	handshake := make(chan struct{}, 1)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("export reached a collector with an untrusted certificate")
+	}))
+	srv.TLS = &tls.Config{
+		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+			handshake <- struct{}{}
+			return nil, nil
+		},
+	}
+	srv.StartTLS()
+	defer srv.Close()
+	stop := StartOTLP(t.Context(), srv.URL, time.Now(), "dev", NewRegistry())
+	defer stop()
+	select {
+	case <-handshake:
+	case <-time.After(otlpTimeout):
+		t.Fatal("exporter did not connect to the collector")
+	}
 }
 
 func TestStartOTLPJoinsOnShutdown(t *testing.T) {

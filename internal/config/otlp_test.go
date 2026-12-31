@@ -52,3 +52,13 @@ func TestLoadConfigUsesOTLPMetricsEndpoint(t *testing.T) {
 		t.Fatalf("OTLP endpoint = %q", cfg.OTLPMetricsEndpoint)
 	}
 }
+
+func TestLoadConfigRejectsInvalidOTLPMetricsEndpoint(t *testing.T) {
+	clearSecretFileEnv(t)
+	t.Setenv("TOKEN", "standard-secret")
+	t.Setenv("PORTWING_OTLP_METRICS_ENDPOINT", "http://collector")
+	cfg, err := Load()
+	if cfg != nil || err == nil || !strings.Contains(err.Error(), "PORTWING_OTLP_METRICS_ENDPOINT") {
+		t.Fatalf("Load() returned config = %t, error = %v; want an OTLP endpoint error", cfg != nil, err)
+	}
+}
