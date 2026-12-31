@@ -34,7 +34,9 @@ func (c *Client) DiskReclaimable(ctx context.Context) (DiskReclaimableBytes, err
 		return result, nil
 	}
 
-	resp, err := c.Do(ctx, http.MethodGet, "/system/df?verbose=false", nil)
+	// The shared sampler supplies its own deadline. Reading disk usage on
+	// hosts with large layer caches can outlast a normal API request.
+	resp, err := c.DoStream(ctx, http.MethodGet, "/system/df?verbose=false", nil)
 	if err != nil {
 		return result, fmt.Errorf("request Docker disk usage: %w", err)
 	}

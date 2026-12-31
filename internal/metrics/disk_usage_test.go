@@ -122,15 +122,50 @@ func TestDiskUsageCollectorBoundsWorkAndHonorsScrapeCancellation(t *testing.T) {
 			t.Fatalf("already cancelled scrape caused a disk usage request")
 		}
 
-		scrape, cancel = context.WithTimeout(t.Context(), time.Second)
+		scrape, cancel = context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
 		start := time.Now()
-		if body := scrapeDiskUsage(scrape, collector); body != "" || time.Since(start) != time.Second {
+		if body := scrapeDiskUsage(scrape, collector); body != "" || time.Since(start) != 100*time.Millisecond {
 			t.Fatalf("scrape should have exited on its own deadline")
 		}
 
-		if body := scrapeDiskUsage(t.Context(), collector); body != "" || time.Since(start) != 2*time.Second || calls.Load() != 1 {
-			t.Fatalf("scrape should share the original request's deadline, calls = %d, elapsed = %v", calls.Load(), time.Since(start))
+		if body := scrapeDiskUsage(t.Context(), collector); body != "" || time.Since(start) != 100*time.Millisecond+diskScrapeWait || calls.Load() != 1 {
+			t.Fatalf("scrape should stop waiting for the shared request, calls = %d, elapsed = %v", calls.Load(), time.Since(start))
+		}
+		time.Sleep(diskUsageTimeout)
+		synctest.Wait()
+		if body := scrapeDiskUsage(t.Context(), collector); body != "" || calls.Load() != 1 {
+			t.Fatal("deadline failure was not cached")
+		}
+	})
+}
+
+func TestDiskUsageSlowDaemon(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		collector := NewDiskUsageCollector(diskUsageClientFunc(func(ctx context.Context) (docker.DiskReclaimableBytes, error) {
+			n := calls.Add(1)
+			select {
+			case <-ctx.Done():
+				return docker.DiskReclaimableBytes{}, ctx.Err()
+			case <-time.After(65 * time.Second):
+				return docker.DiskReclaimableBytes{Images: new(int64(n))}, nil
+			}
+		}))
+		if got := scrapeDiskUsage(t.Context(), collector); got != "" {
+			t.Fatalf("cold scrape: %s", got)
+		}
+		time.Sleep(65 * time.Second)
+		if got := scrapeDiskUsage(t.Context(), collector); !strings.Contains(got, `{type="image"} 1`) {
+			t.Fatalf("first sample: %s", got)
+		}
+		time.Sleep(time.Minute)
+		if got := scrapeDiskUsage(t.Context(), collector); !strings.Contains(got, `{type="image"} 1`) {
+			t.Fatalf("in-flight refresh: %s", got)
+		}
+		time.Sleep(65 * time.Second)
+		if got := scrapeDiskUsage(t.Context(), collector); !strings.Contains(got, `{type="image"} 2`) || calls.Load() != 2 {
+			t.Fatalf("second sample: %s", got)
 		}
 	})
 }

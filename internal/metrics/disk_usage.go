@@ -15,7 +15,8 @@ import (
 
 const (
 	diskUsageTTL     = time.Minute
-	diskUsageTimeout = 2 * time.Second
+	diskUsageTimeout = 2 * time.Minute
+	diskScrapeWait   = 500 * time.Millisecond
 )
 
 type diskUsageClient interface {
@@ -57,12 +58,17 @@ func (c *DiskUsageCollector) collect(ctx context.Context) docker.DiskReclaimable
 		c.flight = flight
 
 		// Keep the shared sample independent of individual scrape deadlines.
-		// Its own short deadline also applies when every scraper disconnects.
+		// Its own deadline also applies when every scraper disconnects.
 		go c.refresh(context.WithoutCancel(ctx), flight)
 	}
+	previous := c.result
 	c.mu.Unlock()
 
+	timer := time.NewTimer(diskScrapeWait)
+	defer timer.Stop()
 	select {
+	case <-timer.C:
+		return previous
 	case <-ctx.Done():
 		return docker.DiskReclaimableBytes{}
 	case <-flight.done:

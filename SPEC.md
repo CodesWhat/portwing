@@ -502,7 +502,8 @@ failed exports. The collector must present a trusted certificate.
 With Docker API v1.52 or later, the Prometheus scrape routes also export
 `portwing_docker_disk_reclaimable_bytes{type}` using Docker's `/system/df` summary.
 Each agent shares one collection in flight and caches its result for 60 seconds.
-The collection times out after two seconds. Requests that fail and types
+Scrapes wait up to 500 ms and use the previous sample during a slow refresh.
+The shared collection has its own two-minute deadline. Requests that fail and types
 without a reported count are omitted. `SKIP_DF_COLLECTION` disables collection.
 
 ```json
