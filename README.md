@@ -323,7 +323,7 @@ for availability and configuration.
 | Configuration | [Environment variable reference](https://portwing.codeswhat.com/docs/configuration) |
 | API reference | [HTTP endpoints](https://portwing.codeswhat.com/docs/api-reference) |
 | MCP server | [AI assistant integration and client setup](https://portwing.codeswhat.com/docs/mcp-server) |
-| Observability | [Prometheus metrics and health endpoints](https://portwing.codeswhat.com/docs/observability) |
+| Observability | [Prometheus, OpenTelemetry and health endpoints](https://portwing.codeswhat.com/docs/observability) |
 | Audit logging | [Structured audit trail](https://portwing.codeswhat.com/docs/audit-logging) |
 | Verifying releases | [Cosign, attestations, checksums, SBOM](https://portwing.codeswhat.com/docs/verification) |
 | Security model | [Website](https://portwing.codeswhat.com/docs/security-model), [`docs/security-model.md`](docs/security-model.md) |
@@ -395,7 +395,8 @@ flowchart LR
 | **Argon2id token hashing** | Hash your token at rest with OWASP-recommended Argon2id parameters; `TOKEN_HASH_FILE` for Docker secrets support; SHA-256 success cache keeps per-request overhead flat. |
 | **MCP server** | AI assistants connect to `/_portwing/mcp` (Streamable HTTP, protocol revisions 2026-07-28 and 2025-11-25). Read-only tools: `list_containers`, `inspect_container`, `container_logs`, `host_metrics`, `container_stats`. Inspection withholds environment variable values; logs may contain secrets. A shared token or full-role key that can call it also authorizes the mutating Docker proxy, so give MCP clients their own Ed25519 key with `role=readonly` (Standard mode), which is limited to a short list of read routes plus the MCP endpoint. See [MCP security boundaries](https://portwing.codeswhat.com/docs/mcp-server#read-only-tools-not-a-read-only-credential). |
 | **Container inventory** | Full container metadata with `dd.*` label parsing and SSE broadcasting. Portwing marks watcher execution as controller-owned so compatible Drydock runs native watcher/update calls through the Standard or Edge Docker proxy. |
-| **Prometheus metrics** | Host and per-container CPU/memory/network in cAdvisor-compatible format at `/_portwing/metrics`, plus container state and health gauges (stopped containers included) and Docker lifecycle event counts (`die`, `oom`, `restart`, `kill`, `health_status`). Zero external dependencies. |
+| **Prometheus metrics** | Host and per-container CPU/memory/network in cAdvisor-compatible format at `/_portwing/metrics`, plus container state and health gauges (stopped containers included) and Docker lifecycle event counts (`die`, `oom`, `restart`, `kill`, `health_status`). Docker API v1.52 and later also report reclaimable bytes by object type. |
+| **OpenTelemetry** | Set `PORTWING_OTLP_METRICS_ENDPOINT` to an HTTPS collector URL to export agent metrics once a minute. Off by default. |
 | **Audit logging** | Structured JSON of every authenticated API call, auth event, exec session, and Compose operation. Recent records are retained in memory by default; file/stdout/stderr persistence is opt-in. |
 | **Host metrics** | CPU, memory, disk, network, and uptime collection. |
 | **Interactive exec** | Terminal sessions via WebSocket or HTTP hijack with a default cap of 100 concurrent sessions. |

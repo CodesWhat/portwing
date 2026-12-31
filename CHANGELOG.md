@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Prometheus metrics now show Docker's reclaimable disk space by object type on Docker API v1.52 and later. Each agent caches the result for 60 seconds.
-
+- Prometheus now shows Docker's reclaimable disk space by object type on Docker API v1.52 and later. Each agent caches the result for 60 seconds.
+- Set `PORTWING_OTLP_METRICS_ENDPOINT` to send agent metrics to an OpenTelemetry collector over HTTPS in Standard or Edge mode.
 - Drydock now gets each container's network names, and which container's network it shares if it uses `network_mode: container:`. Attaching or detaching a network shows up at the next poll.
 
 ### Changed
@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Copying the Quick start command no longer includes the shell prompt. On mobile, Escape closes the docs version picker first and leaves the navigation drawer open. The terminal demo announces when playback finishes.
 - Large container inventory updates now wait for space on the Edge connection. In Standard mode, a slow SSE client catches up with missed removals and a fresh snapshot as soon as its queue drains.
 - Container log requests can now leave out stdout or stderr. Set `stdout=false` or `stderr=false` on the HTTP log routes, or `stdout` or `stderr` to `false` in `dd:container_log_request`. Both streams always came back before.
 - A follow request for container logs now gets its response headers right away. It used to wait for the first log line.
