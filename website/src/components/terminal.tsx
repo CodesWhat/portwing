@@ -122,13 +122,15 @@ export function Terminal() {
   const bodyRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLElement>(null);
   const liveRef = useRef<HTMLParagraphElement>(null);
+  const skipRef = useRef<HTMLButtonElement>(null);
   const cmdsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const root = rootRef.current;
     const body = bodyRef.current;
     const cmds = cmdsRef.current;
-    if (!root || !body || !cmds) return;
+    const skip = skipRef.current;
+    if (!root || !body || !cmds || !skip) return;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const btns = [...cmds.querySelectorAll<HTMLButtonElement>(".tcmd")];
     let token = 0;
@@ -142,6 +144,8 @@ export function Terminal() {
       body.scrollTop = body.scrollHeight;
     };
     const finish = (scenes: TermScene[]) => {
+      if (document.activeElement === skip) body.focus({ preventScroll: true });
+      skip.hidden = true;
       root.dataset.state = "done";
       body.querySelector(".caret")?.remove();
       if (liveRef.current && scenes.length === 1) {
@@ -177,6 +181,8 @@ export function Terminal() {
       const my = ++token;
       clearTimeout(timer);
       if (clear) body.textContent = "";
+      skip.hidden = false;
+      skip.onclick = () => renderInstant(scenes, true);
       root.dataset.state = "playing";
       const queue = scenes.flatMap((sc) => sc.events);
       let i = 0;
@@ -264,6 +270,7 @@ export function Terminal() {
     return () => {
       token++;
       clearTimeout(timer);
+      skip.onclick = null;
       observer?.disconnect();
       for (const [b, onClick] of handlers) b.removeEventListener("click", onClick);
     };
@@ -287,6 +294,10 @@ export function Terminal() {
         <b id="term-title" ref={titleRef}>
           portwing {TERM_RECORDING_VERSION} · Ed25519 auth
         </b>
+        <span className="grow" />
+        <button type="button" ref={skipRef} hidden>
+          Skip animation
+        </button>
       </div>
       <div
         className="term-body"

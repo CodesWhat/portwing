@@ -168,6 +168,18 @@ test.describe("home on desktop", () => {
     );
   });
 
+  test("skip animation leaves the full terminal output in focus", async ({ page }) => {
+    await page.goto("/");
+    const term = page.locator("#term");
+    await term.scrollIntoViewIfNeeded();
+    const skip = term.getByRole("button", { name: "Skip animation" });
+    await skip.press("Enter");
+    await expect(term).toHaveAttribute("data-state", "done");
+    await expect(term.locator("#term-body")).toBeFocused();
+    await expect(term.locator("#term-body")).toContainText("compose sandbox active");
+    await expect(skip).toBeHidden();
+  });
+
   test("terminal replay plays and reaches its done state", async ({ page }) => {
     await page.goto("/");
     const term = page.locator("#term");

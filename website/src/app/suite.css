@@ -85,7 +85,7 @@ h1.display .mut{color:var(--tx-sec)}
 .strip li:last-child{border-right:0}
 .strip b{font-size:15px}
 .lcol{position:relative}
-.mascot{display:block;width:150px;height:auto;margin:30px 0 0 auto;filter:drop-shadow(0 12px 14px rgba(0,0,0,.35));animation:bob 5s ease-in-out infinite;pointer-events:none}
+.mascot{display:block;width:150px;height:auto;margin:30px 0 0 auto;filter:drop-shadow(0 12px 14px rgba(0,0,0,.35));animation:bob 5s ease-in-out;pointer-events:none}
 @keyframes bob{50%{transform:translateY(-8px) rotate(-1.5deg)}}
 .heroobj{position:relative;min-width:0}
 .dashcap{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:10px 2px 0;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--tx-sec)}
@@ -464,7 +464,7 @@ html[data-product="drydock"] .modetog,html:not([data-product="drydock"]) details
 .term-bar .dots i:first-child{background:var(--term-red)}.term-bar .dots i:nth-child(2){background:var(--term-amber)}.term-bar .dots i:nth-child(3){background:var(--term-green)}
 .term-bar b{font-weight:600;letter-spacing:.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .term-bar .grow{flex:1}
-.term-bar button{border:1px solid #ffffff30;background:transparent;color:#dfe5ef;border-radius:var(--r-sm);padding:3px 9px;font-size:12px;cursor:pointer;min-height:26px}
+.term-bar button{flex:none;border:1px solid #ffffff30;background:transparent;color:#dfe5ef;border-radius:var(--r-sm);padding:3px 9px;font-size:12px;cursor:pointer;min-height:26px}
 .term-bar button:hover{background:#ffffff14}
 .term-bar button:focus-visible,.tcmd:focus-visible{outline:2px solid var(--term-prompt);outline-offset:2px}
 .term-body{height:380px;max-height:380px;overflow:auto;padding:12px 14px 16px;font:12px/1.55 var(--mono);color:var(--code-fg);overscroll-behavior:contain}
