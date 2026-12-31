@@ -5,10 +5,12 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +20,59 @@ import (
 
 	"github.com/codeswhat/portwing/internal/auth"
 )
+
+func TestListenAndServeStartsOTLPMetricsExport(t *testing.T) {
+	t.Parallel()
+
+	// A ClientHello observes the export attempt without installing a test CA.
+	attempt := make(chan struct{}, 1)
+	collector := httptest.NewUnstartedServer(nil)
+	collector.TLS = &tls.Config{
+		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+			attempt <- struct{}{}
+			return nil, nil
+		},
+	}
+	collector.StartTLS()
+	t.Cleanup(collector.Close)
+
+	client, stop := newStubDockerClient(t)
+	t.Cleanup(stop)
+	cfg := minimalConfig()
+	cfg.Port = "0"
+	cfg.OTLPMetricsEndpoint = collector.URL + "/v1/metrics"
+	s, err := NewServer(cfg, client, &stubServerAdapter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shutdown := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := s.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown() = %v", err)
+		}
+	}
+	t.Cleanup(shutdown)
+
+	done := make(chan error, 1)
+	go func() { done <- s.ListenAndServe() }()
+	select {
+	case <-attempt:
+	case err := <-done:
+		t.Fatalf("ListenAndServe() exited before exporting metrics: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("collector received no TLS handshake")
+	}
+	shutdown()
+	select {
+	case err := <-done:
+		if !errors.Is(err, http.ErrServerClosed) {
+			t.Fatalf("ListenAndServe() = %v; want %v", err, http.ErrServerClosed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ListenAndServe() did not exit after shutdown")
+	}
+}
 
 // TestServerRejectsShortTokenHashAtStartup checks that an imported PHC whose
 // derived key is one byte long is refused when the server is built.

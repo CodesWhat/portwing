@@ -5,12 +5,14 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -151,6 +153,72 @@ func TestHandleMetricsBuildInfo(t *testing.T) {
 	ct := rr.Header().Get("Content-Type")
 	if !strings.HasPrefix(ct, "text/plain") {
 		t.Errorf("unexpected Content-Type: %s", ct)
+	}
+}
+
+func TestMetricsRoutesShareDockerDiskUsage(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name      string
+		skip      bool
+		wantCalls int32
+	}{
+		{name: "both routes share one sample", wantCalls: 1},
+		{name: "skip disables Docker disk metrics", skip: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var dfCalls atomic.Int32
+			socket, cleanup := shortSocketPath(t)
+			t.Cleanup(cleanup)
+			listener := newUnixListener(t, socket)
+			mux := http.NewServeMux()
+			mux.HandleFunc("/version", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"ApiVersion":"1.56"}`)
+			})
+			mux.HandleFunc("/v1.56/containers/json", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `[]`)
+			})
+			mux.HandleFunc("/v1.56/system/df", func(w http.ResponseWriter, _ *http.Request) {
+				dfCalls.Add(1)
+				_, _ = io.WriteString(w, `{"ImageUsage":{"Reclaimable":4080}}`)
+			})
+			daemon := &http.Server{Handler: mux}
+			go func() { _ = daemon.Serve(listener) }()
+			defer func() { _ = daemon.Close() }()
+
+			client, err := docker.NewClient(socket, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := minimalConfig()
+			cfg.SkipDFCollection = tt.skip
+			server, err := NewServer(cfg, client, &stubServerAdapter{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_ = server.Shutdown(ctx)
+			}()
+
+			for _, route := range []string{"/metrics", "/_portwing/metrics"} {
+				response := httptest.NewRecorder()
+				server.httpServer.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://localhost"+route, nil))
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s returned %d, want 200", route, response.Code)
+				}
+				const sample = "portwing_docker_disk_reclaimable_bytes{type=\"image\"} 4080\n"
+				if got := strings.Contains(response.Body.String(), sample); got == tt.skip {
+					t.Errorf("%s contains disk usage sample: %t, want %t", route, got, !tt.skip)
+				}
+			}
+			if got := dfCalls.Load(); got != tt.wantCalls {
+				t.Errorf("disk usage calls = %d, want %d", got, tt.wantCalls)
+			}
+		})
 	}
 }
 

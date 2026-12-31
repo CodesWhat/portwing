@@ -21,6 +21,8 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	metrics.WriteHostPrometheus(&b, s.collector)
 	metrics.WriteContainerPrometheus(r.Context(), &b, s.containerCollector(), metrics.EscapeLabelValue)
 
+	s.diskMetrics.WritePrometheus(r.Context(), &b)
+
 	if s.metrics != nil {
 		if s.auditor != nil {
 			s.setAuditMetrics(s.auditor.Stats())

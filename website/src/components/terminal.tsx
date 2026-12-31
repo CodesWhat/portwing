@@ -122,13 +122,15 @@ export function Terminal() {
   const bodyRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLElement>(null);
   const liveRef = useRef<HTMLParagraphElement>(null);
+  const skipRef = useRef<HTMLButtonElement>(null);
   const cmdsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const root = rootRef.current;
     const body = bodyRef.current;
     const cmds = cmdsRef.current;
-    if (!root || !body || !cmds) return;
+    const skip = skipRef.current;
+    if (!root || !body || !cmds || !skip) return;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const btns = [...cmds.querySelectorAll<HTMLButtonElement>(".tcmd")];
     let token = 0;
@@ -141,9 +143,18 @@ export function Terminal() {
     const bottom = () => {
       body.scrollTop = body.scrollHeight;
     };
-    const finish = () => {
+    const finish = (scenes: TermScene[]) => {
+      if (document.activeElement === skip) body.focus({ preventScroll: true });
+      skip.hidden = true;
       root.dataset.state = "done";
       body.querySelector(".caret")?.remove();
+      if (liveRef.current && scenes.length === 1) {
+        const scene = scenes[0];
+        const results = scene.events
+          .filter((ev) => ev.k === "out" && /^< \d{3} /.test(ev.s))
+          .map((ev) => ev.s.slice(2));
+        liveRef.current.textContent = [`Finished playing ${scene.title}.`, ...results].join(" ");
+      }
     };
     const renderInstant = (scenes: TermScene[], clear: boolean) => {
       token++;
@@ -160,7 +171,7 @@ export function Terminal() {
         }
       }
       bottom();
-      finish();
+      finish(scenes);
     };
     const play = (scenes: TermScene[], clear: boolean) => {
       if (reduce) {
@@ -170,6 +181,8 @@ export function Terminal() {
       const my = ++token;
       clearTimeout(timer);
       if (clear) body.textContent = "";
+      skip.hidden = false;
+      skip.onclick = () => renderInstant(scenes, true);
       root.dataset.state = "playing";
       const queue = scenes.flatMap((sc) => sc.events);
       let i = 0;
@@ -179,7 +192,7 @@ export function Terminal() {
       const step = () => {
         if (my !== token) return;
         if (i >= queue.length) {
-          finish();
+          finish(scenes);
           return;
         }
         const ev = queue[i++];
@@ -223,9 +236,10 @@ export function Terminal() {
       const onClick = () => {
         const sc = sceneById(b.dataset.scene ?? "");
         if (!sc) return;
+        started = true;
         mark(sc.id);
         setTitle(`portwing ${TERM_RECORDING_VERSION} / ${sc.title}`);
-        if (liveRef.current) liveRef.current.textContent = `Playing ${sc.title}`;
+        if (!reduce && liveRef.current) liveRef.current.textContent = `Playing ${sc.title}`;
         play([sc], true);
       };
       b.addEventListener("click", onClick);
@@ -256,6 +270,7 @@ export function Terminal() {
     return () => {
       token++;
       clearTimeout(timer);
+      skip.onclick = null;
       observer?.disconnect();
       for (const [b, onClick] of handlers) b.removeEventListener("click", onClick);
     };
@@ -279,6 +294,10 @@ export function Terminal() {
         <b id="term-title" ref={titleRef}>
           portwing {TERM_RECORDING_VERSION} · Ed25519 auth
         </b>
+        <span className="grow" />
+        <button type="button" ref={skipRef} hidden>
+          Skip animation
+        </button>
       </div>
       <div
         className="term-body"

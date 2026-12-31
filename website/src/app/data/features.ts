@@ -75,10 +75,10 @@ export const features: Feature[] = [
     category: "control",
   },
   {
-    title: "Prometheus metrics",
+    title: "Prometheus and OpenTelemetry",
     href: "/docs/observability",
     description:
-      "The zero-dependency `/metrics` endpoint exports host/container telemetry, container state and health, Docker lifecycle event counts, plus edge connection, reconnect, backpressure, and audit health. Explicit `/health` and `/ready` probes keep dependency outages from becoming restart loops.",
+      "Scrape `/metrics` for host and container usage, health, lifecycle events, Edge connections and audit health. Docker API v1.52 and later also report reclaimable disk space. To send agent metrics to an OpenTelemetry collector, set `PORTWING_OTLP_METRICS_ENDPOINT`.",
     category: "operations",
   },
   {

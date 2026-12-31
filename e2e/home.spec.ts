@@ -22,6 +22,34 @@ test.describe("home at 375px", () => {
     await expect(trigger).toBeFocused();
   });
 
+  test("install commands scroll with the keyboard", async ({ page }) => {
+    await page.goto("/");
+    for (const id of ["quick", "secure", "native"]) {
+      await page.locator(`#tab-${id}`).click();
+      const code = page.locator(`#panel-${id} pre`);
+      await expect(code).toHaveAttribute("tabindex", "0");
+      if (id === "quick") {
+        expect(await code.innerText()).toMatch(/^docker run -d /m);
+      }
+      await code.focus();
+      await expect(code).toBeFocused();
+      await page.keyboard.press("ArrowRight", { delay: 150 });
+      await expect.poll(() => code.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+    }
+  });
+
+  test("roadmap controls name both states", async ({ page }) => {
+    await page.goto("/");
+    const older = page.locator("#roadmap .older > summary");
+    await expect(older).toHaveAccessibleName(/^Show \d+ earlier releases$/);
+    await older.press("Enter");
+    await expect(older).toHaveAccessibleName("Hide earlier releases");
+    const more = page.locator("#roadmap .row summary").first();
+    await expect(more).toHaveAccessibleName(/^\+\d+ more$/);
+    await more.press("Enter");
+    await expect(more).toHaveAccessibleName("show less");
+  });
+
   test("has no horizontal overflow", async ({ page }) => {
     await page.goto("/");
     await page.waitForLoadState("load");
@@ -140,6 +168,18 @@ test.describe("home on desktop", () => {
     );
   });
 
+  test("skip animation leaves the full terminal output in focus", async ({ page }) => {
+    await page.goto("/");
+    const term = page.locator("#term");
+    await term.scrollIntoViewIfNeeded();
+    const skip = term.getByRole("button", { name: "Skip animation" });
+    await skip.press("Enter");
+    await expect(term).toHaveAttribute("data-state", "done");
+    await expect(term.locator("#term-body")).toBeFocused();
+    await expect(term.locator("#term-body")).toContainText("compose sandbox active");
+    await expect(skip).toBeHidden();
+  });
+
   test("terminal replay plays and reaches its done state", async ({ page }) => {
     await page.goto("/");
     const term = page.locator("#term");
@@ -150,9 +190,13 @@ test.describe("home on desktop", () => {
     await replay.click();
     await expect(replay).toHaveAttribute("aria-pressed", "true");
     await expect(term).toHaveAttribute("data-state", "playing");
+    await expect(term.locator("#term-live")).toHaveText("Playing change the path");
     await expect(term).toHaveAttribute("data-state", "done", { timeout: 30_000 });
     expect(await term.locator("#term-body .tl").count()).toBeGreaterThan(1);
     await expect(term.locator(".caret")).toHaveCount(0);
+    await expect(term.locator("#term-live")).toHaveText(
+      "Finished playing change the path. 401 Unauthorized",
+    );
   });
 });
 
@@ -208,6 +252,10 @@ test.describe("home with reduced motion", () => {
     const term = page.locator("#term");
     await expect(term).toHaveAttribute("data-state", "done");
     expect(await term.locator("#term-body .tl").count()).toBeGreaterThan(1);
+    await term.getByRole("button", { name: "bad path" }).click();
+    await expect(term.locator("#term-live")).toHaveText(
+      "Finished playing change the path. 401 Unauthorized",
+    );
     await expect(term.locator(".caret")).toHaveCount(0);
   });
 });
