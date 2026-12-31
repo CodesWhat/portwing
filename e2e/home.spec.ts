@@ -33,7 +33,7 @@ test.describe("home at 375px", () => {
       }
       await code.focus();
       await expect(code).toBeFocused();
-      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("ArrowRight", { delay: 150 });
       await expect.poll(() => code.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
     }
   });
