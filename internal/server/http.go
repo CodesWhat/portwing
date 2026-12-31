@@ -1497,6 +1497,10 @@ func (s *Server) reloadTLS() {
 // ListenAndServe starts the HTTP server. It launches background container
 // polling and uses TLS if certificates are configured.
 func (s *Server) ListenAndServe() error {
+	if endpoint := s.cfg.OTLPMetricsEndpoint; endpoint != "" {
+		stopExport := metrics.StartOTLP(s.pollCtx, endpoint, s.startTime, protocol.AgentVersion, s.metrics)
+		defer stopExport()
+	}
 	go s.pollContainers(s.pollCtx)
 	go s.forwardContainerEvents(s.pollCtx)
 

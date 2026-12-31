@@ -1,6 +1,6 @@
 ---
 title: Observability
-description: Prometheus metrics, health checks, and the info endpoint exposed by the Portwing agent.
+description: Prometheus and OpenTelemetry metrics, health checks, and the info endpoint exposed by the Portwing agent.
 ---
 
 Portwing ships a zero-dependency Prometheus metrics endpoint plus explicit
@@ -82,6 +82,34 @@ scrape_configs:
     static_configs:
       - targets: ["portwing-edge:3000"]
 ```
+
+## OpenTelemetry export
+
+Set `PORTWING_OTLP_METRICS_ENDPOINT=https://collector.example:4318/v1/metrics`
+to send agent metrics to a collector that accepts OTLP/HTTP JSON. Export
+is off by default and works in Standard and Edge mode. If you supply just
+the collector origin, Portwing uses `/v1/metrics`. For a custom endpoint,
+give the full path. Configure the collector's HTTP receiver for TLS and add
+it to a metrics pipeline.
+
+Portwing verifies the collector's certificate and hostname using the system
+trust store. Install a private CA in the agent's trust store if the
+collector uses one. The URL cannot include credentials, a query or a
+fragment. The exporter connects directly and refuses redirects.
+`TLS_SKIP_VERIFY` applies only to the Edge controller connection.
+
+Each batch includes process uptime, HTTP request counts and duration,
+authentication and rate-limit counts, container lifecycle event counts,
+and audit export outcomes. Edge batches also include controller connection
+and backpressure metrics. The batch has one `service.instance.id` for the
+life of the process and carries no container names, IDs, labels, or
+audit records. Host and per-container resource metrics remain available
+through Prometheus.
+
+The first export runs at startup, followed by one every minute. Each
+request has a five-second timeout. Failed batches are dropped and logged.
+The next successful batch includes the latest cumulative counters and
+histogram. The exporter holds no backlog during an outage.
 
 ## Exported metrics
 

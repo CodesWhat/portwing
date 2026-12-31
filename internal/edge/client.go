@@ -425,6 +425,10 @@ func (c *Client) Run(ctx context.Context) error {
 	if err := c.initKeyRotation(); err != nil {
 		return fmt.Errorf("configuring key rotation: %w", err)
 	}
+	if endpoint := c.cfg.OTLPMetricsEndpoint; endpoint != "" {
+		stopExport := metrics.StartOTLP(ctx, endpoint, c.startTime, protocol.AgentVersion, c.metrics)
+		defer stopExport()
+	}
 	// Start minimal health HTTP server for Docker HEALTHCHECK.
 	c.startHealthServer()
 	defer func() {

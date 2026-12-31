@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Standard and Edge agents can send agent metrics to an OpenTelemetry collector over HTTPS. Set `PORTWING_OTLP_METRICS_ENDPOINT` to enable it.
+
 - Drydock now gets each container's network names, and which container's network it shares if it uses `network_mode: container:`. Attaching or detaching a network shows up at the next poll.
 
 ### Changed

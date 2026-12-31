@@ -136,6 +136,9 @@ type Config struct {
 	// every other route still needs the standard credential. Never log it.
 	MetricsAuth string
 
+	// OTLPMetricsEndpoint enables outbound metrics export when nonempty.
+	OTLPMetricsEndpoint string
+
 	// Model C enrollment token (consumed on first use)
 	EnrollmentToken         string // ENROLLMENT_TOKEN / ENROLLMENT_TOKEN_FILE
 	AllowInsecureEnrollment bool
@@ -207,6 +210,10 @@ func Load() (*Config, error) {
 
 	drydockURL := getEnv("DRYDOCK_URL", "")
 	metricsAuth, err := loadMetricsAuth(token, enrollmentToken, drydockURL != "")
+	if err != nil {
+		return nil, err
+	}
+	otlpEndpoint, err := loadOTLPMetricsEndpoint()
 	if err != nil {
 		return nil, err
 	}
@@ -422,9 +429,10 @@ func Load() (*Config, error) {
 		AuditLog:        getEnv("AUDIT_LOG", ""),
 		AuditBufferSize: getEnvInt("AUDIT_BUFFER_SIZE", 256),
 
-		AuthorizedKeysFile: authorizedKeysFile,
-		MetricsAuth:        metricsAuth,
-		NonceLRUSize:       getEnvInt("NONCE_LRU_SIZE", 10000),
+		AuthorizedKeysFile:  authorizedKeysFile,
+		MetricsAuth:         metricsAuth,
+		OTLPMetricsEndpoint: otlpEndpoint,
+		NonceLRUSize:        getEnvInt("NONCE_LRU_SIZE", 10000),
 
 		SignatureMinVersion: signatureMinVersion,
 
