@@ -157,6 +157,12 @@ Alert on a container that's stopped and isn't running anymore:
 portwing_container_state{state="exited"} == 1
 ```
 
+### Reclaimable Docker disk space
+
+`portwing_docker_disk_reclaimable_bytes{type}` is a gauge from Docker's `/system/df` summary. The `type` label is `image`, `container`, `volume` or `build-cache`. The metric uses the byte count Docker reports for each type. Missing counts are omitted, and Docker needs API v1.52 or later to report the summaries. Podman's legacy-format response doesn't include them.
+
+Each agent caches the result for 60 seconds. In Standard mode both scrape routes share the cache. In Edge mode the metric is on `/metrics` on the operations listener. The first scrape after it expires can spend up to two seconds collecting a new sample. If that request fails, the other scrape metrics still work and the reclaimable series are omitted for the next 60 seconds. Set `SKIP_DF_COLLECTION=true` to disable both this gauge and the host disk series.
+
 ### Request metrics
 
 These metrics track HTTP request activity and are the most operationally relevant signals for latency alerting and security monitoring.

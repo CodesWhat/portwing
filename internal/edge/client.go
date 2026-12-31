@@ -276,6 +276,7 @@ type Client struct {
 	// server's /metrics shares so overlapping scrapes cost Docker a single
 	// stats pool.
 	containerMetrics ops.ContainerMetrics
+	diskMetrics      *metrics.DiskUsageCollector
 
 	// welcomePollInterval is the poll interval (seconds) received from the
 	// controller's welcome frame. Zero means the controller did not supply one,
@@ -374,6 +375,9 @@ func NewClient(cfg *config.Config, dockerClient *docker.Client, a adapter.EdgeAd
 		auditor:         auditor,
 		startTime:       time.Now(),
 		streamSem:       make(chan struct{}, maxStreams),
+	}
+	if dockerClient != nil && !cfg.SkipDFCollection {
+		c.diskMetrics = metrics.NewDiskUsageCollector(dockerClient)
 	}
 	// Typed adapter frames (container delete and log requests) bypass the
 	// tunneled request path, so the adapter reports them for audit here.
@@ -2316,6 +2320,7 @@ func (c *Client) startHealthServer() {
 			metrics.WriteHostPrometheus(&b, hostCol)
 		}
 		metrics.WriteContainerPrometheus(r.Context(), &b, c.containerCollector(), metrics.EscapeLabelValue)
+		c.diskMetrics.WritePrometheus(r.Context(), &b)
 		c.metrics.WritePrometheus(&b, metrics.EscapeLabelValue)
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		_, _ = io.WriteString(w, b.String())

@@ -493,6 +493,12 @@ The controller should send `exec_input` after `exec_ready`. The agent also accep
 
 In addition to host/container metrics, the Prometheus endpoints (`/_portwing/metrics`, `/metrics`) expose agent-level series: `portwing_http_requests_total{method,code}` (counter), `portwing_http_request_duration_seconds` (histogram), `portwing_http_requests_in_flight` (gauge), `portwing_auth_failures_total{reason}` (counter), `portwing_rate_limited_total` (counter). It also exports container state and health and Docker event counts: `portwing_container_state{id,name,image,state}` and `portwing_container_health_status{id,name,image,status}` are one-hot gauges that cover stopped containers, and `portwing_container_events_total{event}` counts `die`, `oom`, `restart`, `kill` and `health_status` events seen since the agent started.
 
+With Docker API v1.52 or later, the Prometheus scrape routes also export
+`portwing_docker_disk_reclaimable_bytes{type}` using Docker's `/system/df` summary.
+Each agent shares one collection in flight and caches its result for 60 seconds.
+The collection times out after two seconds. Requests that fail and types
+without a reported count are omitted. `SKIP_DF_COLLECTION` disables collection.
+
 ```json
 {
   "cpuUsage": 23.5,
