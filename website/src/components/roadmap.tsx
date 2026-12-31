@@ -34,20 +34,16 @@ function Row({ milestone, head, first }: { milestone: Milestone; head: boolean; 
           <span className="tt">{milestone.title}</span>
         </div>
         {preview.map((item) => (
-          <span className="it" key={item}>
-            {item}
-          </span>
+          <p key={item}>{item}</p>
         ))}
         {rest.length > 0 ? (
           <details>
             <summary>
-              <span className="collapsed">+{rest.length} more</span>
+              <span className="collapsed">{`+${rest.length} more`}</span>
               <span className="expanded">show less</span>
             </summary>
             {rest.map((item) => (
-              <span className="it" key={item}>
-                {item}
-              </span>
+              <p key={item}>{item}</p>
             ))}
           </details>
         ) : null}
@@ -98,7 +94,7 @@ export function Roadmap() {
               <details className="older">
                 <summary>
                   <span className="rail" aria-hidden="true" />
-                  <span className="collapsed">Show {older.length} earlier releases</span>
+                  <span className="collapsed">{`Show ${older.length} earlier releases`}</span>
                   <span className="expanded">Hide earlier releases</span>
                 </summary>
                 <ol className="rows sub">

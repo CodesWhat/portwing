@@ -198,8 +198,8 @@ ol.rows{list-style:none;margin:0;padding:10px 0 4px}
 .row .v{font-weight:700;font-size:13px}
 .row.plannedrow .v,.row.plannedrow .tt{color:var(--tx-sec)}
 .row .tt{font-weight:500;font-size:13px}
-.row .it{margin:3px 0 0;color:var(--tx-sec);font-size:12px;line-height:1.55;display:block}
-.row .it:before{content:"│ ";color:var(--dd-border-strong);color:var(--tx-sec);opacity:.6}
+.log .row p{margin:3px 0 0;color:var(--tx-sec);font-size:12px;line-height:1.55;display:block}
+.log .row p:before{content:"│ ";color:var(--dd-border-strong);color:var(--tx-sec);opacity:.6}
 .row details{margin:0}
 .row details summary{cursor:pointer;font-size:12px;color:var(--tx-primary);margin-top:3px;list-style:none;display:inline-block}
 .row details summary::-webkit-details-marker{display:none}
