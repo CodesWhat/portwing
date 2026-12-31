@@ -203,8 +203,7 @@ ol.rows{list-style:none;margin:0;padding:10px 0 4px}
 .row details{margin:0}
 .row details summary{cursor:pointer;font-size:12px;color:var(--tx-primary);margin-top:3px;list-style:none;display:inline-block}
 .row details summary::-webkit-details-marker{display:none}
-.row details summary:after{content:"+" attr(data-n) " more"}
-.row details[open] summary:after{content:"show less"}
+.log details:not([open])>summary>.expanded,.log details[open]>summary>.collapsed{display:none}
 .row.root .body{padding-bottom:16px;color:var(--tx-sec)}
 .row.root .rail:before{bottom:auto;height:16px}
 
@@ -521,9 +520,8 @@ html[data-product="drydock"] .modetog,html:not([data-product="drydock"]) details
 .rfold summary::-webkit-details-marker{display:none}
 .rfold summary .rail{position:relative;display:block;min-height:36px}
 .rfold summary .rail:before{content:"";position:absolute;left:50%;top:0;bottom:0;width:1px;background:color-mix(in srgb,var(--tx-sec) 40%,transparent)}
-.rfold summary:after{content:"Show " attr(data-n) " earlier releases";padding:8px 16px 12px 0;align-self:center}
-.rfold details[open]>summary:after{content:"Hide earlier releases"}
-.rfold summary:hover:after{text-decoration:underline;text-underline-offset:3px}
+.rfold .older>summary>span:not(.rail){padding:8px 16px 12px 0;align-self:center}
+.rfold .older>summary:hover>span:not(.rail){text-decoration:underline;text-underline-offset:3px}
 .rfold summary:focus-visible{outline:2px solid var(--dd-primary);outline-offset:-2px}
 ol.rows.sub{padding:0}
 
@@ -542,7 +540,7 @@ ol.rows.sub{padding:0}
   html .fgrid ul{gap:0}
   html .icons{gap:0}
   html .row details summary{display:inline-flex;align-items:center}
-  html .rfold summary:after{padding:12px 16px 12px 0}
+  html .rfold .older>summary>span:not(.rail){padding:12px 16px 12px 0}
 }
 
 /* ---- section header variants: A = split (header left), B = compact side-by-side, C = centered. Same copy in all three. ---- */

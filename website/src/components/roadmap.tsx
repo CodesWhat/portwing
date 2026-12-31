@@ -40,7 +40,10 @@ function Row({ milestone, head, first }: { milestone: Milestone; head: boolean; 
         ))}
         {rest.length > 0 ? (
           <details>
-            <summary data-n={rest.length} />
+            <summary>
+              <span className="collapsed">+{rest.length} more</span>
+              <span className="expanded">show less</span>
+            </summary>
             {rest.map((item) => (
               <span className="it" key={item}>
                 {item}
@@ -93,8 +96,10 @@ export function Roadmap() {
           {older.length > 0 ? (
             <li className="rfold">
               <details className="older">
-                <summary data-n={older.length}>
+                <summary>
                   <span className="rail" aria-hidden="true" />
+                  <span className="collapsed">Show {older.length} earlier releases</span>
+                  <span className="expanded">Hide earlier releases</span>
                 </summary>
                 <ol className="rows sub">
                   {older.map((milestone) => (

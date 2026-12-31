@@ -18,7 +18,7 @@ export function MenuDismiss() {
     const drawerClose = () =>
       document.querySelector<HTMLButtonElement>(`${DRAWER} button[aria-label="Close Sidebar"]`);
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       const close = drawerClose();
       if (close) {
         close.click();

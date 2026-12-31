@@ -141,9 +141,16 @@ export function Terminal() {
     const bottom = () => {
       body.scrollTop = body.scrollHeight;
     };
-    const finish = () => {
+    const finish = (scenes: TermScene[]) => {
       root.dataset.state = "done";
       body.querySelector(".caret")?.remove();
+      if (liveRef.current && scenes.length === 1) {
+        const scene = scenes[0];
+        const results = scene.events
+          .filter((ev) => ev.k === "out" && /^< \d{3} /.test(ev.s))
+          .map((ev) => ev.s.slice(2));
+        liveRef.current.textContent = [`Finished playing ${scene.title}.`, ...results].join(" ");
+      }
     };
     const renderInstant = (scenes: TermScene[], clear: boolean) => {
       token++;
@@ -160,7 +167,7 @@ export function Terminal() {
         }
       }
       bottom();
-      finish();
+      finish(scenes);
     };
     const play = (scenes: TermScene[], clear: boolean) => {
       if (reduce) {
@@ -179,7 +186,7 @@ export function Terminal() {
       const step = () => {
         if (my !== token) return;
         if (i >= queue.length) {
-          finish();
+          finish(scenes);
           return;
         }
         const ev = queue[i++];
@@ -223,9 +230,10 @@ export function Terminal() {
       const onClick = () => {
         const sc = sceneById(b.dataset.scene ?? "");
         if (!sc) return;
+        started = true;
         mark(sc.id);
         setTitle(`portwing ${TERM_RECORDING_VERSION} / ${sc.title}`);
-        if (liveRef.current) liveRef.current.textContent = `Playing ${sc.title}`;
+        if (!reduce && liveRef.current) liveRef.current.textContent = `Playing ${sc.title}`;
         play([sc], true);
       };
       b.addEventListener("click", onClick);

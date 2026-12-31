@@ -24,6 +24,22 @@ test.describe("docs at 375px", () => {
     await expect(trigger).toBeFocused();
   });
 
+  test("Escape dismisses the version picker before its drawer", async ({ page }) => {
+    await page.goto("/docs");
+    const trigger = page.locator("#nd-subnav").getByRole("button", { name: "Open Sidebar" });
+    await trigger.click();
+    const drawer = page.locator("#nd-sidebar-mobile");
+    const picker = drawer.locator('button[aria-haspopup="dialog"]');
+    await picker.press("Enter");
+    await expect(picker).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(picker).toHaveAttribute("aria-expanded", "false");
+    await expect(picker).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+    await expect(trigger).toBeFocused();
+  });
+
   test("mobile drawer carries the theme toggle and the header has none", async ({ page }) => {
     await page.goto("/docs");
     await expect(page.locator("#top button.modetog")).toHaveCount(0);

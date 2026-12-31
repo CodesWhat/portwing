@@ -162,12 +162,12 @@ export function GetStarted() {
             <Ic name="terminal-window" />
             Quick start · docker run
           </div>
-          <pre>
+          <pre tabIndex={0}>
             <code>
               <span className="y-c"># Linux Docker host (the group lookup uses GNU stat)</span>
               {`
 `}
-              <span className="y-c">$</span> <span className="y-v">docker run</span>
+              <span className="y-v">docker run</span>
               {` -d \\
   --name portwing \\
   --group-add $(stat -c '%g' /var/run/docker.sock) \\
@@ -196,7 +196,7 @@ export function GetStarted() {
             <Ic name="terminal-window" />
             docker-compose.standard.yml
           </div>
-          <pre>
+          <pre tabIndex={0}>
             <code>
               <HighlightedYaml code={dockerCompose} />
             </code>
@@ -240,7 +240,7 @@ export function GetStarted() {
             <Ic name="package" />
             Native packages
           </div>
-          <pre>
+          <pre tabIndex={0}>
             <code>
               <span className="y-c"># macOS: no native binary, run the container image</span>
               {`
