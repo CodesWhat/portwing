@@ -352,6 +352,7 @@ figure.shiki > div:first-child:not([role="region"]) {
   font-weight: 600;
 }
 #nd-toc a {
+  min-height: 24px;
   font-size: 12px;
   line-height: 1.45;
   color: var(--tx-sec);
