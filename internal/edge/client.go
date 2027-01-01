@@ -285,8 +285,8 @@ type Client struct {
 	welcomePollInterval int
 
 	// healthHints wakes the poll loop early. initialSync is closed once the
-	// current connection's OnConnect has returned; like welcomePollInterval it
-	// is set per connection before writePump starts.
+	// current connection's OnConnect has succeeded. Like welcomePollInterval,
+	// it is set per connection before writePump starts.
 	healthHints adapter.HealthHints
 	initialSync <-chan struct{}
 
@@ -322,13 +322,11 @@ type Client struct {
 	dispatchingBodies map[uint64]int64
 	nextDispatchSeq   uint64
 
-	// metricsCollectFailing records whether the last host-metrics collection
-	// failed, so sendMetrics can log the transitions instead of repeating one
-	// warning every heartbeat forever on a host that can never report them.
-	// It tracks the collection, not the connection, so a reconnect does not
-	// re-announce a condition that never changed. Atomic because Swap is what
-	// makes the transition log fire exactly once, which holds even if a caller
-	// is ever added off the write pump.
+	// metricsSampling limits collection to one in-flight sample for this
+	// client across reconnects. A filesystem call may outlive its session.
+	metricsSampling atomic.Bool
+	// metricsCollectFailing tracks transitions across reconnects so a failure
+	// warning isn't repeated for every sample.
 	metricsCollectFailing atomic.Bool
 
 	// Health server for Docker HEALTHCHECK.
@@ -973,7 +971,7 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	syncDone := c.startInitialInventory(pumpCtx)
 
 	// Send initial metrics.
-	c.sendMetrics()
+	c.sampleMetrics(pumpCtx)
 
 	// Run pumps.
 	wg.Add(2)
@@ -1032,15 +1030,21 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 
 func (c *Client) startInitialInventory(ctx context.Context) <-chan struct{} {
 	sender := c.currentMessageSender()
+	ready := make(chan struct{})
 	syncDone := make(chan struct{})
 	// Keep queued hints for the poller. It refreshes once after the initial
 	// sync finishes, even if the sync already picked up the change.
-	c.initialSync = syncDone
+	c.initialSync = ready
 	go func() {
 		defer close(syncDone)
 		if err := c.adapter.OnConnect(ctx, sender); err != nil {
-			slog.Warn("adapter OnConnect failed", "error", err)
+			if ctx.Err() == nil {
+				slog.Warn("adapter OnConnect failed", "error", err)
+				c.failConn(sender.target.conn, "initial sync failed")
+			}
+			return
 		}
+		close(ready)
 	}()
 	return syncDone
 }
@@ -1886,7 +1890,7 @@ func (c *Client) writePump(ctx context.Context) {
 
 		case <-heartbeatTicker.C:
 			// Send metrics.
-			c.sendMetrics()
+			c.sampleMetrics(ctx)
 
 			// Send keepalive ping; best-effort — connection loss surfaces on the read pump.
 			_ = c.sendTypedMessage(protocol.TypePing, protocol.PingMessage{
@@ -1900,6 +1904,20 @@ func (c *Client) writePump(ctx context.Context) {
 // not be collected — the wire's marker for "this agent is alive and cannot
 // report these numbers", as distinct from an agent that has gone quiet.
 const metricsUnavailableCode = "host-metrics-unavailable"
+
+// sampleMetrics starts a sample without holding up a tunnel pump. Collect
+// may be blocked in a filesystem syscall that cannot be canceled. Keep its
+// slot until it actually returns, even if the session ends while it runs.
+func (c *Client) sampleMetrics(ctx context.Context) {
+	if ctx.Err() != nil || !c.metricsSampling.CompareAndSwap(false, true) {
+		return
+	}
+	target := c.currentOutboundTarget()
+	go func() {
+		defer c.metricsSampling.Store(false)
+		c.sendMetrics(ctx, target)
+	}()
+}
 
 // sendMetrics collects and sends host metrics, and reports a failed collection
 // instead of swallowing it.
@@ -1923,8 +1941,11 @@ const metricsUnavailableCode = "host-metrics-unavailable"
 // startup, or the first after a recovery) warns, repeats while failed drop to
 // debug, and a recovery says so once at info. Swap reports the previous state,
 // so exactly one call logs each transition.
-func (c *Client) sendMetrics() {
+func (c *Client) sendMetrics(ctx context.Context, target outboundTarget) {
 	m, err := c.collector.Collect()
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		if c.metricsCollectFailing.Swap(true) {
 			slog.Debug("metrics collection failed", "error", err)
@@ -1933,7 +1954,7 @@ func (c *Client) sendMetrics() {
 		}
 		// Best-effort, like the metrics send below. Sent on every failed tick
 		// whatever the log level, so the controller's signal stays periodic.
-		_ = c.sendTypedMessage(protocol.TypeError, protocol.ErrorMessage{
+		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
 			Message: err.Error(),
 			Code:    metricsUnavailableCode,
 		})
@@ -1943,7 +1964,7 @@ func (c *Client) sendMetrics() {
 		slog.Info("metrics collection recovered")
 	}
 	// Best-effort metrics send; connection loss surfaces on the read pump.
-	_ = c.sendTypedMessage(protocol.TypeMetrics, m)
+	_ = c.sendTypedMessageTo(target, protocol.TypeMetrics, m)
 }
 
 // sendTypedMessage wraps data in an Envelope and sends it over the WebSocket.

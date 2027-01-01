@@ -11,6 +11,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -274,7 +275,9 @@ func TestSendComponentSync_SendsDDComponentSync(t *testing.T) {
 	t.Parallel()
 	a := &Adapter{}
 	sender := &captureSender{}
-	a.sendComponentSync(sender)
+	if err := a.sendComponentSync(t.Context(), sender); err != nil {
+		t.Fatal(err)
+	}
 	if sender.msgType != protocol.TypeDDComponentSync {
 		t.Fatalf("expected %q, got %q", protocol.TypeDDComponentSync, sender.msgType)
 	}
@@ -621,28 +624,28 @@ func TestHandleContainerLogRequest_TruncatedFrameReturnsErrorNotPartialLogs(t *t
 	body := append(routeTestDockerLogHeader(1, uint32(len("partial\n"))), []byte("part")...)
 	calls.setLogsResponse("truncated-container", body)
 
-	a := NewAdapter(client, "test-agent", AgentInfo{})
-	sender := newSyncCaptureSender()
+	for _, follow := range []bool{false, true} {
+		t.Run(fmt.Sprintf("follow=%t", follow), func(t *testing.T) {
+			a := NewAdapter(client, "test-agent", AgentInfo{})
+			sender := newSyncCaptureSender()
 
-	payload := json.RawMessage(`{"requestId":"req-truncated","containerId":"truncated-container"}`)
-	handled := a.HandleMessage(context.Background(), sender, protocol.TypeDDContainerLogRequest, payload)
-	if !handled {
-		t.Fatal("expected dd:container_log_request to be handled")
-	}
+			payload := json.RawMessage(fmt.Sprintf(`{"requestId":"req-truncated","containerId":"truncated-container","follow":%t}`, follow))
+			if !a.HandleMessage(t.Context(), sender, protocol.TypeDDContainerLogRequest, payload) {
+				t.Fatal("expected dd:container_log_request to be handled")
+			}
 
-	data := waitForSyncCaptureResponse(t, sender, protocol.TypeDDContainerLogResponse)
-	resp, ok := data.(protocol.DDContainerLogResponseMessage)
-	if !ok {
-		t.Fatalf("response payload type = %T, want protocol.DDContainerLogResponseMessage", data)
-	}
-	if resp.RequestID != "req-truncated" {
-		t.Fatalf("RequestID = %q, want req-truncated", resp.RequestID)
-	}
-	if resp.ContainerID != "truncated-container" {
-		t.Fatalf("ContainerID = %q, want truncated-container", resp.ContainerID)
-	}
-	if want := "error: reading container logs: unexpected EOF"; resp.Logs != want {
-		t.Fatalf("Logs = %q, want %q (a cut-off read must not pass as the whole log)", resp.Logs, want)
+			data := waitForSyncCaptureResponse(t, sender, protocol.TypeDDContainerLogResponse)
+			resp, ok := data.(protocol.DDContainerLogResponseMessage)
+			if !ok {
+				t.Fatalf("response payload type = %T, want protocol.DDContainerLogResponseMessage", data)
+			}
+			if resp.RequestID != "req-truncated" || resp.ContainerID != "truncated-container" {
+				t.Fatalf("unexpected response IDs: %+v", resp)
+			}
+			if want := "error: reading container logs: unexpected EOF"; resp.Logs != want {
+				t.Fatalf("Logs = %q, want %q", resp.Logs, want)
+			}
+		})
 	}
 }
 
@@ -693,8 +696,65 @@ func TestHandleContainerLogRequest_FollowDeadlineReturnsPartialLogs(t *testing.T
 	if resp.RequestID != "req-follow-deadline" {
 		t.Fatalf("RequestID = %q, want req-follow-deadline", resp.RequestID)
 	}
-	if !strings.Contains(resp.Logs, logs) {
-		t.Fatalf("Logs = %q, want to contain %q", resp.Logs, logs)
+	if resp.Logs != logs {
+		t.Fatalf("Logs = %q, want %q", resp.Logs, logs)
+	}
+}
+
+func TestHandleContainerLogRequest_FollowReadResults(t *testing.T) {
+	t.Parallel()
+
+	const preceding = "follow chunk\n"
+	for _, tc := range []struct {
+		name       string
+		sendError  bool
+		cancelRead bool
+		want       string
+	}{
+		{name: "clean EOF", want: preceding},
+		{name: "parent cancellation", cancelRead: true, want: "error: reading container logs: context canceled"},
+		{name: "daemon error", sendError: true, want: "error: reading container logs: error from daemon in log stream: driver failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			client, calls, shutdown := newRouteTestDockerClient(t)
+			defer shutdown()
+			body := routeTestDockerLogFrame(1, []byte(preceding))
+			if tc.sendError {
+				body = append(body, routeTestDockerLogFrame(3, []byte("driver failed"))...)
+			}
+			if tc.cancelRead || tc.sendError {
+				calls.setBlockingLogsResponse("container-1", body)
+			} else {
+				calls.setLogsResponse("container-1", body)
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			a := NewAdapter(client, "test-agent", AgentInfo{})
+			if tc.cancelRead {
+				a.SetAuditHook(func(_, _, outcome, _ string, _ float64) {
+					if outcome == auditAllowed {
+						cancel()
+					}
+				})
+			}
+			sender := newSyncCaptureSender()
+			payload := json.RawMessage(`{"requestId":"req-follow","containerId":"container-1","follow":true}`)
+			if !a.HandleMessage(ctx, sender, protocol.TypeDDContainerLogRequest, payload) {
+				t.Fatal("expected dd:container_log_request to be handled")
+			}
+
+			data := waitForSyncCaptureResponse(t, sender, protocol.TypeDDContainerLogResponse)
+			resp, ok := data.(protocol.DDContainerLogResponseMessage)
+			if !ok {
+				t.Fatalf("response payload type = %T, want protocol.DDContainerLogResponseMessage", data)
+			}
+			if resp.Logs != tc.want {
+				t.Fatalf("Logs = %q, want %q", resp.Logs, tc.want)
+			}
+		})
 	}
 }
 
@@ -1087,38 +1147,12 @@ func newErrorDockerServer(t *testing.T, logsStatus int) (*docker.Client, func())
 }
 
 // ---------------------------------------------------------------------------
-// adapter.go — OnConnect: error path when BuildInventory fails
-// ---------------------------------------------------------------------------
-
-func TestOnConnect_StillSendsComponentSyncWhenContainerSyncFails(t *testing.T) {
+// A nil sender cannot announce a complete inventory.
+func TestOnConnectRequiresSender(t *testing.T) {
 	t.Parallel()
-
-	// Use an error server — lists endpoint returns empty list so NewAdapter works,
-	// but we cancel context before BuildInventory to simulate failure.
-	client, shutdown := newErrorDockerServer(t, http.StatusInternalServerError)
-	defer shutdown()
-
-	a := NewAdapter(client, "test-agent", AgentInfo{})
-	coll := &collectingSender{}
-
-	// Cancel the context immediately so BuildInventory fails.
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	if err := a.OnConnect(ctx, coll); err != nil {
-		t.Fatalf("OnConnect: %v", err)
-	}
-
-	// Even when container sync fails, component sync must still be sent.
-	found := false
-	for _, s := range coll.sent {
-		if s == protocol.TypeDDComponentSync {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("expected dd:component_sync to be sent even when container sync fails, got: %v", coll.sent)
+	a := NewAdapter(nil, "test-agent", AgentInfo{})
+	if err := a.OnConnect(t.Context(), nil); err == nil {
+		t.Fatal("OnConnect succeeded without a sender")
 	}
 }
 

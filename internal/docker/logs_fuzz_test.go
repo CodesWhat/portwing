@@ -41,6 +41,8 @@ func FuzzDecodeContainerLogStream(f *testing.F) {
 	f.Add(dockerLogFrame(byte(ContainerLogStdout), []byte("hello stdout")))
 	// Seed: a single valid stderr frame.
 	f.Add(dockerLogFrame(byte(ContainerLogStderr), []byte("hello stderr")))
+	// Seed: an in-band daemon error frame.
+	f.Add(dockerLogFrame(dockerLogSystemError, []byte("log driver failed")))
 	// Seed: a header claiming a size larger than the payload actually
 	// present (truncated frame) — header says 25 bytes, only a few follow.
 	truncated := dockerLogFrame(byte(ContainerLogStdout), []byte("this is the full payload"))

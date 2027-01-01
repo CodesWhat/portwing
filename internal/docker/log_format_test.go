@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -68,6 +69,74 @@ func TestDecodeContainerLogsRejectsTruncatedHeader(t *testing.T) {
 	}
 }
 
+func TestDecodeContainerLogsReportsDaemonErrorFrames(t *testing.T) {
+	t.Parallel()
+
+	const diagnostic = "log driver failed"
+	failure := dockerLogFrame(3, []byte(diagnostic))
+	preceding := dockerLogFrame(1, []byte("container output\n"))
+	following := dockerLogFrame(2, []byte("after daemon error\n"))
+	for _, tc := range []struct {
+		name   string
+		format logStreamFormat
+		input  []byte
+		want   []byte
+	}{
+		{"first multiplexed", logFormatMultiplexed, failure, nil},
+		{"first autodetected", logFormatAuto, failure, nil},
+		{"after output multiplexed", logFormatMultiplexed, bytes.Join([][]byte{preceding, failure, following}, nil), []byte("container output\n")},
+		{"after output autodetected", logFormatAuto, bytes.Join([][]byte{preceding, failure, following}, nil), []byte("container output\n")},
+		{"raw lookalike", logFormatRaw, failure, failure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := DecodeContainerLogs(formattedLogReader{Reader: bytes.NewReader(tc.input), format: tc.format})
+			if tc.format == logFormatRaw {
+				if err != nil {
+					t.Fatalf("raw logs returned %v", err)
+				}
+			} else if want := "error from daemon in log stream: " + diagnostic; err == nil || err.Error() != want {
+				t.Fatalf("error = %v, want %q", err, want)
+			}
+			if !bytes.Equal(got, tc.want) {
+				t.Fatalf("logs = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDecodeContainerLogsBoundsDaemonError(t *testing.T) {
+	t.Parallel()
+
+	message := bytes.Repeat([]byte{'x'}, maxDockerErrorBodyBytes+1)
+	body := bytes.NewReader(dockerLogFrame(3, message))
+	got, err := DecodeContainerLogs(body)
+	want := "error from daemon in log stream: " + string(message[:maxDockerErrorBodyBytes])
+	if len(got) != 0 || err == nil || err.Error() != want || body.Len() != 1 {
+		t.Fatalf("output bytes = %d, wrong diagnostic = %t, unread bytes = %d", len(got), err == nil || err.Error() != want, body.Len())
+	}
+
+	for _, tc := range []struct {
+		name string
+		body []byte
+	}{
+		{"empty diagnostic", dockerLogFrame(3, nil)},
+		{"truncated diagnostic", []byte{3, 0, 0, 0, 0, 0, 0, 5, 'x'}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := DecodeContainerLogs(bytes.NewReader(tc.body))
+			if len(got) != 0 || err == nil || !strings.HasPrefix(err.Error(), "error from daemon in log stream:") {
+				t.Fatalf("logs = %q, error = %v, want a daemon error", got, err)
+			}
+		})
+	}
+
+	_, err = DecodeContainerLogs(LimitContainerLogStream(bytes.NewReader(dockerLogFrame(3, message)), 10))
+	if !errors.Is(err, ErrContainerLogLimitExceeded) {
+		t.Fatalf("error = %v, want size limit error", err)
+	}
+}
+
 func TestDecodeContainerLogsPreservesLargeFrames(t *testing.T) {
 	payload := bytes.Repeat([]byte{'x'}, maxLogFrameSize+1)
 	input := append([]byte{1, 0, 0, 0, 0, 4, 0, 1}, payload...)
@@ -84,11 +153,11 @@ func TestContainerLogFormatSurvivesLimits(t *testing.T) {
 		name, apiVersion, contentType string
 		input, want                   []byte
 		limit                         int64
-		wantError                     bool
+		wantError                     error
 	}{
-		{"limited raw", "v1.44", "application/vnd.docker.raw-stream; charset=utf-8", frame, frame[:9], 9, false},
-		{"explicit short multiplexed header", "v1.44", "application/vnd.docker.multiplexed-stream", frame[:3], nil, 3, true},
-		{"legacy ambiguous content type", "v1.41", "application/vnd.docker.raw-stream", frame, []byte("hello"), int64(len(frame)), false},
+		{"limited raw", "v1.44", "application/vnd.docker.raw-stream; charset=utf-8", frame, frame[:9], 9, ErrContainerLogLimitExceeded},
+		{"explicit short multiplexed header", "v1.44", "application/vnd.docker.multiplexed-stream", frame[:3], nil, 3, io.ErrUnexpectedEOF},
+		{"legacy ambiguous content type", "v1.41", "application/vnd.docker.raw-stream", frame, []byte("hello"), int64(len(frame)), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -105,11 +174,8 @@ func TestContainerLogFormatSurvivesLimits(t *testing.T) {
 			}
 			defer body.Close()
 			got, err := DecodeContainerLogs(LimitContainerLogStream(body, tc.limit))
-			if tc.wantError && !errors.Is(err, io.ErrUnexpectedEOF) {
-				t.Fatalf("error %v, want unexpected EOF", err)
-			}
-			if !tc.wantError && err != nil {
-				t.Fatal(err)
+			if !errors.Is(err, tc.wantError) {
+				t.Fatalf("error = %v, want %v", err, tc.wantError)
 			}
 			if !bytes.Equal(got, tc.want) {
 				t.Fatalf("got %v, want %v", got, tc.want)

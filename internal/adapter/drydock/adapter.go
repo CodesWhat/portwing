@@ -59,8 +59,9 @@ const (
 // `until`, preventing an indefinitely held handler semaphore slot. They are vars
 // (not consts) only so tests can shrink the window; treat them as constants.
 var (
-	followLogWindow = 5 * time.Second
-	followLogGrace  = 2 * time.Second
+	followLogWindow      = 5 * time.Second
+	followLogGrace       = 2 * time.Second
+	errFollowLogDeadline = errors.New("buffered log follow window expired")
 )
 
 // Adapter is the Drydock adapter for Portwing. It provides container sync,
@@ -185,24 +186,33 @@ func (a *Adapter) PollInterval() int { return 0 }
 // an edge-mode connection is established. Controllers must know which fields
 // they own before ingesting Portwing's raw container state.
 func (a *Adapter) OnConnect(ctx context.Context, sender adapter.MessageSender) error {
+	if sender == nil {
+		return errors.New("initial inventory sender is nil")
+	}
 	// The session is authenticated by now. Live container events are held back
 	// until the replay of the ones missed since the last delivery has caught up,
 	// which runs after the inventory sync so the controller knows the containers
 	// first.
 	session := a.beginReplaySession(ctx, sender)
-	defer a.runReplay(session)
 
-	a.sendComponentSync(sender)
+	if err := a.sendComponentSync(ctx, sender); err != nil {
+		return fmt.Errorf("sending component sync: %w", err)
+	}
 
 	// The sync is sent while the inventory operation is still held, so a
 	// periodic refresh can neither commit before this build nor emit its diff
 	// ahead of the sync.
+	var sendErr error
 	_, err := a.containers.BuildInventoryThen(ctx, func(containers []adapter.Container) {
-		a.sendContainerSync(sender, containers)
+		sendErr = a.sendContainerSync(ctx, sender, containers)
 	})
 	if err != nil {
-		slog.Warn("initial container sync failed", "error", err)
+		return fmt.Errorf("building initial container sync: %w", err)
 	}
+	if sendErr != nil {
+		return fmt.Errorf("sending initial container sync: %w", sendErr)
+	}
+	a.runReplay(session)
 	return nil
 }
 
@@ -543,7 +553,7 @@ func (a *Adapter) handleContainerLogRequest(ctx context.Context, sender adapter.
 		// backstop in case an old daemon ignores `until`.
 		until = strconv.FormatInt(time.Now().Add(followLogWindow).Unix(), 10)
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, followLogWindow+followLogGrace)
+		ctx, cancel = context.WithTimeoutCause(ctx, followLogWindow+followLogGrace, errFollowLogDeadline)
 		defer cancel()
 	}
 
@@ -573,18 +583,12 @@ func (a *Adapter) handleContainerLogRequest(ctx context.Context, sender adapter.
 	// Decode to plain text: strip Docker's 8-byte multiplex frame headers for a
 	// non-TTY container, or pass a TTY container's raw stream through unchanged
 	// (demuxing raw output would corrupt it). Matches what the HTTP /logs route
-	// returns for the same container. A trailing read error (EOF, or the follow
-	// window's deadline firing mid-read) still yields the bytes read so far, so
-	// use them and keep the error at debug.
+	// returns for the same container.
 	data, err := docker.DecodeContainerLogs(docker.LimitContainerLogStream(body, maxContainerLogBytes))
 	if err != nil {
 		logLogDecodeError(msg.ContainerID, err)
 	}
-	// The limiter stops at the cap without saying whether more was waiting.
-	// Probe one byte so an oversized log errors out instead of being sent
-	// silently truncated as if it were the whole log.
-	var probe [1]byte
-	if n, _ := body.Read(probe[:]); n > 0 {
+	if errors.Is(err, docker.ErrContainerLogLimitExceeded) {
 		a.sendTypedMessage(sender, protocol.TypeDDContainerLogResponse, protocol.DDContainerLogResponseMessage{
 			RequestID:   msg.RequestID,
 			ContainerID: msg.ContainerID,
@@ -594,11 +598,8 @@ func (a *Adapter) handleContainerLogRequest(ctx context.Context, sender adapter.
 		return
 	}
 
-	// A follow request ends at its own deadline, so a read error there is the
-	// expected end of the window. Otherwise it is a failed read, and the
-	// partial text must not go out as if it were the whole log. (The over-cap
-	// case above also surfaces as a decode error, so it is checked first.)
-	if err != nil && !msg.Follow {
+	// Only the adapter's own deadline can successfully end a partial read.
+	if err != nil && !errors.Is(err, errFollowLogDeadline) {
 		a.sendTypedMessage(sender, protocol.TypeDDContainerLogResponse, protocol.DDContainerLogResponseMessage{
 			RequestID:   msg.RequestID,
 			ContainerID: msg.ContainerID,
@@ -967,15 +968,15 @@ func (a *Adapter) handleContainerDeleteRequest(ctx context.Context, sender adapt
 	})
 }
 
-func (a *Adapter) sendContainerSync(sender adapter.MessageSender, containers []adapter.Container) {
-	a.sendTypedMessage(sender, protocol.TypeDDContainerSync, struct {
+func (a *Adapter) sendContainerSync(ctx context.Context, sender adapter.MessageSender, containers []adapter.Container) error {
+	return sendInitialInventoryMessage(ctx, sender, protocol.TypeDDContainerSync, struct {
 		Containers []drydockContainer `json:"containers"`
 	}{
 		Containers: toDrydockContainers(containers),
 	})
 }
 
-func (a *Adapter) sendComponentSync(sender adapter.MessageSender) {
+func (a *Adapter) sendComponentSync(ctx context.Context, sender adapter.MessageSender) error {
 	watchers := GetWatcherComponents()
 	triggers := GetTriggerComponents()
 
@@ -996,10 +997,20 @@ func (a *Adapter) sendComponentSync(sender adapter.MessageSender) {
 		}
 	}
 
-	a.sendTypedMessage(sender, protocol.TypeDDComponentSync, protocol.DDComponentSyncMessage{
+	return sendInitialInventoryMessage(ctx, sender, protocol.TypeDDComponentSync, protocol.DDComponentSyncMessage{
 		Watchers: protoWatchers,
 		Triggers: protoTriggers,
 	})
+}
+
+func sendInitialInventoryMessage(ctx context.Context, sender adapter.MessageSender, msgType string, data any) error {
+	if bulk, ok := sender.(adapter.BulkMessageSender); ok {
+		return sendBulkInventory(ctx, bulk, msgType, data)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return sender.SendTypedMessage(msgType, data)
 }
 
 type inventoryContainerEvent struct {

@@ -1994,7 +1994,7 @@ func TestSendMetricsReportsFailedCollection(t *testing.T) {
 			c, ctrl := newTestClient(t)
 			c.collector = tc.collector
 
-			c.sendMetrics()
+			c.sendMetrics(t.Context(), c.currentOutboundTarget())
 
 			data := expectType(t, ctrl, tc.wantType)
 			if tc.wantType == protocol.TypeMetrics {
@@ -2034,7 +2034,7 @@ func TestSendMetricsFailureCarriesNoZeroedSnapshot(t *testing.T) {
 		err:      metrics.ErrHostMetricsUnsupported,
 	}
 
-	c.sendMetrics()
+	c.sendMetrics(t.Context(), c.currentOutboundTarget())
 
 	// The error frame is the only frame. A metrics frame arriving either
 	// before or after it would be the zero-filled snapshot.
@@ -2166,7 +2166,7 @@ func TestSendMetricsLogsCollectionTransitionsOnly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c.collector = tc.collector
 
-			c.sendMetrics()
+			c.sendMetrics(t.Context(), c.currentOutboundTarget())
 
 			// Reading the frame first is the ordering barrier: sendMetrics
 			// logs before it sends, so a frame in hand means the record is
@@ -2850,7 +2850,7 @@ func TestSendMetricsWithFailingCollector(t *testing.T) {
 
 	// sendMetrics should log the error and return without panicking.
 	// On systems where /var/lib/docker exists this may succeed; that's ok.
-	c.sendMetrics()
+	c.sendMetrics(t.Context(), c.currentOutboundTarget())
 }
 
 // ---------------------------------------------------------------------------

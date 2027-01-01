@@ -42,10 +42,10 @@ type eventSink struct {
 func (s *eventSink) SendTypedMessage(msgType string, data any) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.err != nil {
-		return s.err
-	}
 	if msg, ok := data.(protocol.DDContainerEventMessage); ok && msgType == protocol.TypeDDContainerEvent {
+		if s.err != nil {
+			return s.err
+		}
 		s.msgs = append(s.msgs, msg)
 	}
 	return nil
@@ -335,10 +335,12 @@ type blockingBulkSender struct {
 }
 
 func (s *blockingBulkSender) SendBulkTypedMessage(_ context.Context, msgType string, data any) error {
-	s.once.Do(func() {
-		close(s.entered)
-		<-s.release
-	})
+	if msgType == protocol.TypeDDContainerEvent {
+		s.once.Do(func() {
+			close(s.entered)
+			<-s.release
+		})
+	}
 	return s.SendTypedMessage(msgType, data)
 }
 
@@ -416,8 +418,8 @@ func TestReplayStopsWhenSessionContextEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	sink := &eventSink{}
-	if err := a.OnConnect(ctx, sink); err != nil {
-		t.Fatal(err)
+	if err := a.OnConnect(ctx, sink); !errors.Is(err, context.Canceled) {
+		t.Fatalf("OnConnect: %v, want context.Canceled", err)
 	}
 	if got := sink.events(); len(got) != 0 {
 		t.Fatalf("sent %v on a dead session", keysOf(got))
@@ -791,7 +793,7 @@ func TestSSEReplayFlushFailureLeavesEventUndelivered(t *testing.T) {
 	a := NewAdapter(nil, "agent", AgentInfo{})
 	a.OnDockerEvent(context.Background(), nil, replayEvent("die", "web", 1_700_000_000_000_000_001))
 
-	w := &flakyWriter{okFlushes: 0}
+	w := &flakyWriter{okFlushes: 3} // Headers, ack and snapshot reach the client.
 	done := make(chan struct{})
 	serveFlaky(t, a, w, context.Background(), done)
 	select {
@@ -812,7 +814,9 @@ func TestSSEReplayWriteFailureReturnsFalse(t *testing.T) {
 	a := NewAdapter(nil, "agent", AgentInfo{})
 	a.OnDockerEvent(context.Background(), nil, replayEvent("die", "web", 1_700_000_000_000_000_001))
 	client := &SSEClient{id: "c", events: make(chan sseFrame, 1)}
-	if a.sse.replayMissedEvents(&flakyWriter{writeErr: errors.New("closed")}, client) {
+	w := &flakyWriter{writeErr: errors.New("closed")}
+	stream := &sseWriter{ctx: context.Background(), w: w, rc: http.NewResponseController(w)}
+	if a.sse.replayMissedEvents(stream, client) {
 		t.Fatal("replay reported success on a failed write")
 	}
 }
@@ -821,8 +825,7 @@ func TestSSEReplayWriteFailureReturnsFalse(t *testing.T) {
 func TestSSELiveFlushFailureLeavesEventUndelivered(t *testing.T) {
 	t.Parallel()
 	a := NewAdapter(nil, "agent", AgentInfo{})
-	// Nothing to replay, so the first FlushError belongs to the live frame.
-	w := &flakyWriter{okFlushes: 0}
+	w := &flakyWriter{okFlushes: 3} // Fail the first live frame after the preamble.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
@@ -883,7 +886,8 @@ func TestSSEReplaySendsEventRecordedBeforeItFlipsLive(t *testing.T) {
 	w := &flakyWriter{okFlushes: 100}
 	client := &SSEClient{id: "c", events: make(chan sseFrame, 1)}
 	client.replaying.Store(true)
-	if !a.sse.replayMissedEvents(w, client) {
+	stream := &sseWriter{ctx: context.Background(), w: w, rc: http.NewResponseController(w)}
+	if !a.sse.replayMissedEvents(stream, client) {
 		t.Fatal("replay failed")
 	}
 	if !strings.Contains(w.body.String(), late.DedupeKey) || client.replaying.Load() {

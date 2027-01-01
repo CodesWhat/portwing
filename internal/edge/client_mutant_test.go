@@ -299,8 +299,13 @@ func TestConnectWelcomeCompatMismatchLogsWarning(t *testing.T) {
 		sendWelcomeMsg(t, ctrl, protocol.WelcomeMessage{
 			Config: map[string]string{"serverCompatLevel": "99.0"},
 		})
-		// Close immediately: the pumps finish as soon as the read errors,
-		// instead of idling until a hardcoded server-side deadline.
+		// Keep the session open so the initial sync failure triggers teardown.
+		_ = ctrl.SetReadDeadline(time.Now().Add(readTimeout))
+		for {
+			if _, _, err := ctrl.ReadMessage(); err != nil {
+				return
+			}
+		}
 	})
 
 	cfg := &config.Config{

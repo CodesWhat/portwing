@@ -171,8 +171,8 @@ func TestDecodeContainerLogs(t *testing.T) {
 		},
 		{
 			name: "raw stream with non header prefix passes through unchanged",
-			in:   []byte{3, 0, 0, 0, 0, 0, 0, 5, 'h', 'e', 'l', 'l', 'o'},
-			want: []byte{3, 0, 0, 0, 0, 0, 0, 5, 'h', 'e', 'l', 'l', 'o'},
+			in:   []byte{4, 0, 0, 0, 0, 0, 0, 5, 'h', 'e', 'l', 'l', 'o'},
+			want: []byte{4, 0, 0, 0, 0, 0, 0, 5, 'h', 'e', 'l', 'l', 'o'},
 		},
 		{
 			name: "truncated multiplexed frame returns partial bytes and error",

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"strconv"
@@ -18,6 +19,13 @@ import (
 // maxLogFrameSize bounds the allocation used to decode one multiplexed frame.
 // Larger frames are streamed in chunks within this limit.
 const maxLogFrameSize = 256 << 10 // 256 KiB
+
+// dockerLogSystemError is Docker's multiplex stream type for daemon errors.
+const dockerLogSystemError = 3
+
+// ErrContainerLogLimitExceeded indicates that a bounded log stream had more
+// input than the reader's byte limit.
+var ErrContainerLogLimitExceeded = errors.New("container log stream exceeds byte limit")
 
 type logStreamFormat byte
 
@@ -65,13 +73,30 @@ func responseLogFormat(contentType, apiVersion string) logStreamFormat {
 	return logFormatAuto
 }
 
-// LimitContainerLogStream bounds reads while preserving the daemon's log format.
+// LimitContainerLogStream bounds input while preserving the daemon's log
+// format. If the decoder reaches the limit, the next read probes for one more
+// byte and reports ErrContainerLogLimitExceeded if it finds one.
 func LimitContainerLogStream(r io.Reader, limit int64) io.Reader {
-	limited := io.LimitReader(r, limit)
+	limited := &logStreamLimiter{LimitedReader: io.LimitedReader{R: r, N: limit}}
 	if source, ok := r.(logFormatSource); ok {
 		return formattedLogReader{Reader: limited, format: source.containerLogFormat()}
 	}
 	return limited
+}
+
+type logStreamLimiter struct {
+	io.LimitedReader
+}
+
+func (r *logStreamLimiter) Read(p []byte) (int, error) {
+	if r.N > 0 || len(p) == 0 {
+		return r.LimitedReader.Read(p)
+	}
+	var probe [1]byte
+	if n, err := r.R.Read(probe[:]); n == 0 {
+		return 0, err
+	}
+	return 0, ErrContainerLogLimitExceeded
 }
 
 // ContainerLogStream identifies the source stream for a decoded Docker log
@@ -88,6 +113,7 @@ const (
 // multiplexed log format and calls emit for each payload in stream order.
 // The payload passed to emit aliases a reused buffer (pooled for raw streams)
 // and is valid only until emit returns. Callers that keep it must copy it.
+// A daemon error frame ends decoding and is returned as an error.
 func DecodeContainerLogStream(r io.Reader, emit func(ContainerLogStream, []byte) error) error {
 	format := logFormatAuto
 	if source, ok := r.(logFormatSource); ok {
@@ -98,7 +124,7 @@ func DecodeContainerLogStream(r io.Reader, emit func(ContainerLogStream, []byte)
 	}
 	br := bufio.NewReaderSize(r, 8)
 	prefix, _ := br.Peek(1)
-	if format != logFormatRaw && len(prefix) == 1 && prefix[0] <= 2 {
+	if format != logFormatRaw && len(prefix) == 1 && prefix[0] <= dockerLogSystemError {
 		prefix, _ = br.Peek(4)
 		if len(prefix) == 4 && prefix[1] == 0 && prefix[2] == 0 && prefix[3] == 0 {
 			header, _ := br.Peek(8)
@@ -145,11 +171,11 @@ func DecodeContainerLogs(r io.Reader) ([]byte, error) {
 }
 
 // looksMultiplexed reports whether b begins with a Docker multiplexed-stream
-// frame header: byte 0 is the stream type (0=stdin, 1=stdout, 2=stderr) and
-// bytes 1-3 are always zero. Raw TTY output can share this prefix, so the
-// heuristic is used only when the daemon's format is unavailable.
+// frame header. Byte 0 is the stream type (stdin, stdout, stderr or daemon
+// error) and bytes 1-3 are always zero. Raw TTY output can share this prefix,
+// so the heuristic is used only when the daemon's format is unavailable.
 func looksMultiplexed(b []byte) bool {
-	return len(b) >= 8 && b[0] <= 2 && b[1] == 0 && b[2] == 0 && b[3] == 0
+	return len(b) >= 8 && b[0] <= dockerLogSystemError && b[1] == 0 && b[2] == 0 && b[3] == 0
 }
 
 func decodeMultiplexedLogStream(r io.Reader, emit func(ContainerLogStream, []byte) error) error {
@@ -168,6 +194,9 @@ func decodeMultiplexedLogStream(r io.Reader, emit func(ContainerLogStream, []byt
 		}
 
 		size := binary.BigEndian.Uint32(hdr[4:8])
+		if hdr[0] == dockerLogSystemError {
+			return readDaemonLogError(r, size)
+		}
 		if size == 0 {
 			continue
 		}
@@ -199,4 +228,15 @@ func decodeMultiplexedLogStream(r io.Reader, emit func(ContainerLogStream, []byt
 			remaining -= partSize
 		}
 	}
+}
+
+func readDaemonLogError(r io.Reader, size uint32) error {
+	// An error frame is terminal even when its diagnostic text is incomplete.
+	// Read at most the same amount as a non-2xx Docker error body.
+	message := make([]byte, min(size, maxDockerErrorBodyBytes))
+	n, err := io.ReadFull(r, message)
+	if errors.Is(err, ErrContainerLogLimitExceeded) {
+		return err
+	}
+	return fmt.Errorf("error from daemon in log stream: %s", message[:n])
 }

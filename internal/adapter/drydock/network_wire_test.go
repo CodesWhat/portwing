@@ -95,7 +95,9 @@ func TestNetworkDetailsOnEveryTransport(t *testing.T) {
 			}
 
 			sender := &captureSender{}
-			a.sendContainerSync(sender, containers)
+			if err := a.sendContainerSync(t.Context(), sender, containers); err != nil {
+				t.Fatal(err)
+			}
 			raw, err := json.Marshal(sender.data)
 			if err != nil {
 				t.Fatal(err)

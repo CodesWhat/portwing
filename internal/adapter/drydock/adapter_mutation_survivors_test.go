@@ -4,45 +4,22 @@ package drydock
 
 import (
 	"context"
-	"net/http"
-	"strings"
+	"errors"
 	"testing"
 )
 
-// A failed initial inventory is logged, not returned, and a successful one is
-// not logged as a failure. Not parallel: it swaps the default logger.
-func TestOnConnectLogsInitialSyncFailureOnly(t *testing.T) {
-	const failed = "initial container sync failed"
-
-	t.Run("failure is logged", func(t *testing.T) {
-		sink := captureDebugLogs(t)
-		client, shutdown := newErrorDockerServer(t, http.StatusInternalServerError)
-		defer shutdown()
-
-		a := NewAdapter(client, "test-agent", AgentInfo{})
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		if err := a.OnConnect(ctx, &collectingSender{}); err != nil {
-			t.Fatalf("OnConnect: %v", err)
-		}
-		if !strings.Contains(sink.String(), failed) {
-			t.Fatalf("log output has no %q record:\n%s", failed, sink.String())
-		}
-	})
-
-	t.Run("success is silent", func(t *testing.T) {
-		sink := captureDebugLogs(t)
-		client, _, shutdown := newRouteTestDockerClient(t)
-		defer shutdown()
-
-		a := NewAdapter(client, "test-agent", AgentInfo{})
-		if err := a.OnConnect(context.Background(), &collectingSender{}); err != nil {
-			t.Fatalf("OnConnect: %v", err)
-		}
-		if strings.Contains(sink.String(), failed) {
-			t.Fatalf("log output reports a failed sync after a good one:\n%s", sink.String())
-		}
-	})
+func TestOnConnectCancellationPreventsSyncAndReplay(t *testing.T) {
+	t.Parallel()
+	a := NewAdapter(nil, "agent", AgentInfo{})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	sender := &collectingSender{}
+	if err := a.OnConnect(ctx, sender); !errors.Is(err, context.Canceled) {
+		t.Fatalf("OnConnect: %v, want context.Canceled", err)
+	}
+	if len(sender.sent) != 0 {
+		t.Fatalf("sent frames after cancellation: %v", sender.sent)
+	}
 }
 
 // A lone lead byte (no earlier ASCII to walk past) still counts as an
