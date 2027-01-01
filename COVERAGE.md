@@ -25,8 +25,8 @@ impractical test infrastructure:
 The **enforced floor defaults to 98.2%** (`COVERAGE_MIN` in
 `scripts/ci/go-test.sh`; the env override exists for local experiments, CI
 does not set it, so 98.2 is what every CI run enforces). The Go jobs on
-[v1.11.0](https://github.com/CodesWhat/portwing/actions/runs/52343932148/job/161894658047)
-and [v1.12.0](https://github.com/CodesWhat/portwing/actions/runs/52780963105/job/163369673328)
+[7ed275653](https://github.com/CodesWhat/portwing/actions/runs/52343932148/job/161894658047)
+and [dd3b73704](https://github.com/CodesWhat/portwing/actions/runs/52780963105/job/163369673328)
 both measured 99.2% statement coverage. To raise the floor, change
 the default in `go-test.sh`, this paragraph and `scripts/ci-adapters.test.mjs`
 together. Keeping a floor below the achieved total is the org standard for the

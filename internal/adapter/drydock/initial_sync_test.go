@@ -22,7 +22,7 @@ func (s *failedSyncSender) SendBulkTypedMessage(_ context.Context, msgType strin
 	if msgType == s.failType {
 		return s.failErr
 	}
-	return s.collectingSender.SendTypedMessage(msgType, data)
+	return s.SendTypedMessage(msgType, data)
 }
 
 func TestOnConnectRetainsReplayAfterSyncSendFailure(t *testing.T) {

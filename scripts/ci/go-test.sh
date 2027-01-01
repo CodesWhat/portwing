@@ -55,7 +55,7 @@ go test -race -shuffle=on -covermode=atomic -coverprofile="${coverage_file}" ${p
 # only other place they run, and one broken benchmark stops its comparison.
 go test -run='^$' -bench=. -benchtime=1x ${packages[@]+"${packages[@]}"}
 
-# Both v1.11.0 and v1.12.0 measured 99.2%. Subtract one point and round
+# Two consecutive releases measured 99.2%. Subtract one point and round
 # down to a tenth. Keep COVERAGE.md and ci-adapters.test.mjs in sync.
 COVERAGE_MIN="${COVERAGE_MIN:-98.2}"
 if [[ ! ${COVERAGE_MIN} =~ ^[0-9]+([.][0-9]+)?$ ]]; then
