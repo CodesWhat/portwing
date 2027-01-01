@@ -5,6 +5,7 @@ package drydock
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -26,6 +27,10 @@ import (
 // declares the stream dead, and keeps idle-timeout proxies from cutting a
 // quiet stream.
 const sseHeartbeatInterval = 15 * time.Second
+
+// Limit each SSE write and the final HTTP flush within the server's 10-second
+// shutdown grace period. Idle streams have no write deadline.
+const sseWriteTimeout = 4 * time.Second
 
 const maxSSEMissedRemovals = 512
 
@@ -110,8 +115,7 @@ func NewSSEBroadcaster(manager ContainerProvider, agentVersion string, info Agen
 // appropriate headers, registers the client, sends an initial dd:ack
 // event, and then streams events until the client disconnects.
 func (b *SSEBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "streaming not supported", http.StatusInternalServerError)
 		return
 	}
@@ -119,8 +123,15 @@ func (b *SSEBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-store")
 	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
-	flusher.Flush()
+	ctx := r.Context()
+	stream := &sseWriter{ctx: ctx, w: w, rc: http.NewResponseController(w)}
+	defer stream.finish()
+	if !stream.send(func() error {
+		w.WriteHeader(http.StatusOK)
+		return nil
+	}) {
+		return
+	}
 
 	client := &SSEClient{
 		id:     uuid.New().String(),
@@ -136,62 +147,48 @@ func (b *SSEBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	b.clients[client.id] = client
 	b.mu.Unlock()
+	defer b.removeClient(client.id)
 
 	slog.Info("SSE client connected", "clientId", client.id)
 
 	// Send initial dd:ack event.
 	ackPayload := b.buildAckPayload()
-	ackEvent := fmt.Sprintf("data: %s\n\n", ackPayload)
-	if _, err := w.Write([]byte(ackEvent)); err != nil {
-		b.removeClient(client.id)
+	if !stream.write("data: %s\n\n", ackPayload) {
 		return
 	}
-	flusher.Flush()
 
 	// Follow with the current watcher snapshot so the client immediately
 	// has the authoritative inventory without waiting for a poll cycle.
 	if snap, err := b.buildWatcherSnapshotPayload(); err == nil {
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", snap); err != nil {
-			b.removeClient(client.id)
+		if !stream.write("data: %s\n\n", snap) {
 			return
 		}
-		flusher.Flush()
 	}
 
-	if b.replay != nil && !b.replayMissedEvents(w, client) {
-		b.removeClient(client.id)
+	if b.replay != nil && !b.replayMissedEvents(stream, client) {
 		return
 	}
 
-	// Stream events until client disconnects. rc reports a flush that failed, so
-	// a frame is only counted as delivered once it has left the response buffer.
-	rc := http.NewResponseController(w)
-	ctx := r.Context()
 	heartbeat := time.NewTicker(b.heartbeatInterval)
 	defer heartbeat.Stop()
 
 	for {
-		if !b.resyncClient(ctx, w, rc, client) {
-			b.removeClient(client.id)
+		if !b.resyncClient(stream, client) {
 			return
 		}
 		select {
 		case <-ctx.Done():
 			slog.Info("SSE client disconnected", "clientId", client.id)
-			b.removeClient(client.id)
 			return
 		case <-heartbeat.C:
-			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
-				b.removeClient(client.id)
+			if !stream.write(": heartbeat\n\n") {
 				return
 			}
-			flusher.Flush()
 		case frame, ok := <-client.events:
 			if !ok {
 				return
 			}
-			if !writeSSEFrame(w, rc, frame.data) {
-				b.removeClient(client.id)
+			if !stream.write("data: %s\n\n", frame.data) {
 				return
 			}
 			if frame.seq != 0 && b.replay != nil {
@@ -201,12 +198,48 @@ func (b *SSEBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func writeSSEFrame(w http.ResponseWriter, rc *http.ResponseController, data []byte) bool {
-	_, err := fmt.Fprintf(w, "data: %s\n\n", data)
-	return err == nil && rc.Flush() == nil
+type sseWriter struct {
+	ctx   context.Context
+	w     http.ResponseWriter
+	rc    *http.ResponseController
+	armed bool
 }
 
-func (b *SSEBroadcaster) resyncClient(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, client *SSEClient) bool {
+func (s *sseWriter) write(format string, args ...any) bool {
+	return s.send(func() error {
+		_, err := fmt.Fprintf(s.w, format, args...)
+		return err
+	})
+}
+
+func (s *sseWriter) send(write func() error) bool {
+	if s.ctx.Err() != nil {
+		return false
+	}
+	err := s.rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return false
+	}
+	s.armed = err == nil
+	if write() != nil || s.rc.Flush() != nil {
+		return false
+	}
+	if s.armed && s.rc.SetWriteDeadline(time.Time{}) != nil {
+		return false
+	}
+	s.armed = false
+	return true
+}
+
+func (s *sseWriter) finish() {
+	// net/http can write the final chunk after the handler returns. Preserve
+	// the existing deadline after a failed send, or bound that final write.
+	if !s.armed {
+		_ = s.rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+	}
+}
+
+func (b *SSEBroadcaster) resyncClient(stream *sseWriter, client *SSEClient) bool {
 	if len(client.events) != 0 {
 		return true
 	}
@@ -241,12 +274,12 @@ func (b *SSEBroadcaster) resyncClient(ctx context.Context, w http.ResponseWriter
 		if _, ok := present[frame.removal.ID]; ok {
 			continue
 		}
-		if ctx.Err() != nil || !writeSSEFrame(w, rc, frame.data) {
+		if !stream.write("data: %s\n\n", frame.data) {
 			return false
 		}
 	}
 	snapshot, err := marshalWatcherSnapshot(containers)
-	return err == nil && ctx.Err() == nil && writeSSEFrame(w, rc, snapshot)
+	return err == nil && stream.write("data: %s\n\n", snapshot)
 }
 
 // replayMissedEvents writes every held container event past the client's cursor,
@@ -255,8 +288,7 @@ func (b *SSEBroadcaster) resyncClient(ctx context.Context, w http.ResponseWriter
 // which broadcast also holds while it decides to skip a replaying client, so an
 // event recorded meanwhile is sent here or live, never both. It returns false
 // when a write fails.
-func (b *SSEBroadcaster) replayMissedEvents(w http.ResponseWriter, client *SSEClient) bool {
-	rc := http.NewResponseController(w)
+func (b *SSEBroadcaster) replayMissedEvents(stream *sseWriter, client *SSEClient) bool {
 	for {
 		entries := b.replay.after(client.cursor.Load())
 		if len(entries) == 0 {
@@ -274,10 +306,7 @@ func (b *SSEBroadcaster) replayMissedEvents(w http.ResponseWriter, client *SSECl
 			msg.Replayed = true
 			// The payload holds only strings, ints and pointers, so Marshal can't fail.
 			data, _ := json.Marshal(map[string]any{"type": "dd:container-event", "data": msg})
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
-				return false
-			}
-			if err := rc.Flush(); err != nil {
+			if !stream.write("data: %s\n\n", data) {
 				return false
 			}
 			client.cursor.Store(e.seq)

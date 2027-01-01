@@ -6,13 +6,16 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/codeswhat/portwing/internal/docker"
@@ -170,20 +173,7 @@ func TestServeHTTPEventChannelClosed(t *testing.T) {
 	}
 }
 
-// TestServeHTTPHeartbeatWriteError exercises the heartbeat write-error branch
-// (events.go:98-101) by shortening the ticker interval via a custom writer
-// that fails after the initial flush but before the heartbeat.
-//
-// Because the 30-second heartbeat ticker is internal to ServeHTTP we cannot
-// inject a fast ticker without changing production code. This test instead
-// verifies the broader ServeHTTP flow using failAfterNWriter and provides
-// documentation that the heartbeat branch requires an extended soak to reach
-// in a real test.
-//
-// Coverage of the heartbeat tick (case <-heartbeat.C) requires waiting 30 s,
-// which is impractical in unit tests without mocking the ticker. This test
-// documents that constraint. The actual coverage gap is recorded in residual.
-func TestServeHTTPHeartbeatDocumented(t *testing.T) {
+func TestServeHTTPReturnsWhenIdleRequestIsCanceled(t *testing.T) {
 	t.Parallel()
 
 	// Confirm ServeHTTP exits cleanly on context cancel without reaching the
@@ -314,40 +304,113 @@ func TestServeHTTPHeartbeat(t *testing.T) {
 	}
 }
 
-// TestServeHTTPHeartbeatWriteError exercises the heartbeat write-error branch
-// (events.go:99-100) where fmt.Fprintf returns an error after the heartbeat
-// tick fires. The ticker fires after 30 s, so this test is skipped with -short.
 func TestServeHTTPHeartbeatWriteError(t *testing.T) {
-	if testing.Short() {
-		t.Skip("heartbeat fires every 30 s — skipped in short mode")
+	synctest.Test(t, func(t *testing.T) {
+		b := NewEventBroadcaster()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/events", nil)
+		w := &heartbeatWriteError{ResponseRecorder: httptest.NewRecorder(), writes: make(chan string, 1)}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			b.ServeHTTP(w, req)
+		}()
+		synctest.Wait()
+		if n := sseClientCount(b); n != 1 {
+			t.Fatalf("clients before heartbeat = %d, want 1", n)
+		}
+		time.Sleep(b.heartbeatInterval)
+		synctest.Wait()
+		select {
+		case attempt := <-w.writes:
+			if attempt != ": heartbeat\n\n" {
+				t.Errorf("failed write = %q, want heartbeat", attempt)
+			}
+		default:
+			t.Error("heartbeat write did not fail")
+		}
+		assertSSEStopped(t, b, done)
+	})
+}
+
+type heartbeatWriteError struct {
+	*httptest.ResponseRecorder
+	writes chan string
+}
+
+func (w *heartbeatWriteError) Write(p []byte) (int, error) {
+	select {
+	case w.writes <- string(p):
+	default:
 	}
+	return 0, io.ErrClosedPipe
+}
 
-	// No event writes happen before the heartbeat. failAfterNWriter{n:0} fails
-	// on the very first fmt.Fprintf call, which is the heartbeat write.
-	b := NewEventBroadcaster()
+type eventFlushError struct {
+	*httptest.ResponseRecorder
+	failOn  int32
+	flushes atomic.Int32
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
-	defer cancel()
+func (w *eventFlushError) FlushError() error {
+	if w.flushes.Add(1) == w.failOn {
+		return io.ErrClosedPipe
+	}
+	w.Flush()
+	return nil
+}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil).WithContext(ctx)
-	// n=0: fail on the very first Write call (the heartbeat "data: ..." line).
-	w := &failAfterNWriter{n: 0}
+func TestServeHTTPFlushError(t *testing.T) {
+	for _, phase := range []string{"headers", "heartbeat", "event"} {
+		t.Run(phase, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := NewEventBroadcaster()
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/events", nil)
+				w := &eventFlushError{ResponseRecorder: httptest.NewRecorder(), failOn: 2}
+				if phase == "headers" {
+					w.failOn = 1
+				}
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					b.ServeHTTP(w, req)
+				}()
+				synctest.Wait()
+				switch phase {
+				case "heartbeat":
+					time.Sleep(b.heartbeatInterval)
+				case "event":
+					b.broadcast([]byte("{}"))
+				}
+				synctest.Wait()
+				if n := w.flushes.Load(); n != w.failOn {
+					t.Errorf("flushes = %d, want %d", n, w.failOn)
+				}
+				assertSSEStopped(t, b, done)
+			})
+		})
+	}
+}
 
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		b.ServeHTTP(w, req)
-	}()
-
-	// ServeHTTP should exit on its own once the heartbeat write fails.
+func assertSSEStopped(t *testing.T, b *EventBroadcaster, done <-chan struct{}) {
+	t.Helper()
 	select {
 	case <-done:
-		// Good — ServeHTTP returned after the heartbeat write error.
-	case <-time.After(35 * time.Second):
-		cancel()
-		<-done
-		t.Fatal("ServeHTTP did not return after heartbeat write error")
+	default:
+		t.Error("handler still running after stream failure")
 	}
+	if n := sseClientCount(b); n != 0 {
+		t.Errorf("clients after stream failure = %d, want 0", n)
+	}
+}
+
+func sseClientCount(b *EventBroadcaster) int {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return len(b.clients)
 }
 
 // TestHandleContainerLogsCustomError exercises the slog.Debug path via a

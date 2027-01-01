@@ -20,6 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Edge retries the full inventory sync if Docker is unavailable during reconnect. The first poll reuses unchanged container inspections. A stalled disk sample no longer holds up the tunnel or its keepalives.
+- Standard mode drops stalled Drydock event streams after four seconds per write. The generic event stream releases its subscription when a flush fails.
+- Docker log errors no longer show up as container output. Buffered Drydock follow requests report incomplete log frames.
+- Prometheus now gets Podman health from container inspection when the list leaves it out.
+- Compose `ps` keeps warnings in `stderr` so callers can parse the JSON in `output`.
+- The health check accepts IPv6 addresses with an interface name such as `fe80::1%en0`.
+
 - Copying the Quick start command no longer includes the shell prompt. On mobile, Escape closes the docs version picker first and leaves the navigation drawer open. The terminal demo announces when playback finishes.
 - Large container inventory updates now wait for space on the Edge connection. In Standard mode, a slow SSE client catches up with missed removals and a fresh snapshot as soon as its queue drains.
 - Container log requests can now leave out stdout or stderr. Set `stdout=false` or `stderr=false` on the HTTP log routes, or `stdout` or `stderr` to `false` in `dd:container_log_request`. Both streams always came back before.
