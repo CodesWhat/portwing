@@ -405,7 +405,9 @@ func TestInitialHealthSyncRefresh(t *testing.T) {
 				if tc.pendingHint {
 					c.healthHints.Signal()
 				}
-				syncDone := c.startInitialInventory(ctx)
+				ready := make(chan struct{})
+				c.initialSync = ready
+				syncDone := c.startInitialInventory(ctx, ready)
 				go c.writePump(ctx)
 
 				synctest.Wait()

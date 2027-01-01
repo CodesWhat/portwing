@@ -1207,7 +1207,7 @@ func TestSendMetricsCarriesDiskUnavailability(t *testing.T) {
 	// DiskMetricsAvailable comes back false with a non-empty DiskError.
 	c.collector = metrics.NewCollector("/definitely-does-not-exist-portwing-test", false)
 
-	c.sendMetrics(t.Context(), c.currentOutboundTarget())
+	sendTestMetrics(c)
 
 	data := expectType(t, ctrl, protocol.TypeMetrics)
 	var msg protocol.MetricsMessage

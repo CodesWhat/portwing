@@ -358,6 +358,23 @@ func eventSender(t *testing.T, c *Client) adapter.MessageSender {
 	return sender
 }
 
+func TestConnectedMessageSenderWaitsForInventoryBeforeLiveReplayEvents(t *testing.T) {
+	t.Parallel()
+	ready := make(chan struct{})
+	c := &Client{
+		adapter:     drydock.NewAdapter(nil, "agent", drydock.AgentInfo{}),
+		initialSync: ready,
+		sendCh:      make(chan protocol.Envelope, 1),
+	}
+	if _, ok := c.connectedMessageSender(); ok {
+		t.Fatal("live events could bypass replay before the initial sync")
+	}
+	close(ready)
+	if _, ok := c.connectedMessageSender(); !ok {
+		t.Fatal("live events were still held after the initial sync")
+	}
+}
+
 func TestContainerEventsDropOnFullQueueWithoutEviction(t *testing.T) {
 	t.Parallel()
 

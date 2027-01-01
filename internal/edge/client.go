@@ -544,7 +544,18 @@ func (c *Client) forwardContainerEvents(ctx context.Context) {
 // means an event can't be written directly during a later connection's
 // handshake, and a queue that has since closed just drops the event.
 func (c *Client) connectedMessageSender() (adapter.MessageSender, bool) {
-	target := c.currentOutboundTarget()
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	// Replay-capable adapters record events until their inventory is queued,
+	// including the time before OnConnect starts its replay session.
+	if _, records := c.adapter.(adapter.ContainerEventRecorder); records && c.initialSync != nil {
+		select {
+		case <-c.initialSync:
+		default:
+			return nil, false
+		}
+	}
+	target := c.currentOutboundTargetLocked()
 	if target.ch == nil {
 		return nil, false
 	}
@@ -949,9 +960,11 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	// (the only writer) instead of writing the conn concurrently.
 	sendCh := make(chan protocol.Envelope, sendQueueSize)
 	sendState := &outboundQueueState{}
+	inventoryReady := make(chan struct{})
 	c.connMu.Lock()
 	c.sendCh = sendCh
 	c.sendState = sendState
+	c.initialSync = inventoryReady
 	c.connMu.Unlock()
 
 	wg.Add(1)
@@ -968,10 +981,7 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	// outlives the connection can only write to a queue that is already closed,
 	// never to the next connection's. The task runs on pumpCtx and is joined
 	// after the pumps stop, so teardown cancels it and waits for it.
-	syncDone := c.startInitialInventory(pumpCtx)
-
-	// Send initial metrics.
-	c.sampleMetrics(pumpCtx)
+	syncDone := c.startInitialInventory(pumpCtx, inventoryReady)
 
 	// Run pumps.
 	wg.Add(2)
@@ -1021,6 +1031,7 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	}
 	c.sendCh = nil
 	c.sendState = nil
+	c.initialSync = nil
 	c.connMu.Unlock()
 
 	// Reaching here means the welcome handshake succeeded, so the connection
@@ -1028,13 +1039,11 @@ func (c *Client) connect(ctx context.Context) (bool, error) {
 	return true, readErr
 }
 
-func (c *Client) startInitialInventory(ctx context.Context) <-chan struct{} {
+func (c *Client) startInitialInventory(ctx context.Context, ready chan<- struct{}) <-chan struct{} {
 	sender := c.currentMessageSender()
-	ready := make(chan struct{})
 	syncDone := make(chan struct{})
 	// Keep queued hints for the poller. It refreshes once after the initial
 	// sync finishes, even if the sync already picked up the change.
-	c.initialSync = ready
 	go func() {
 		defer close(syncDone)
 		if err := c.adapter.OnConnect(ctx, sender); err != nil {
@@ -1862,6 +1871,10 @@ func (c *Client) writePump(ctx context.Context) {
 	defer heartbeatTicker.Stop()
 
 	sender := c.currentMessageSender()
+	samples := make(chan hostMetricsSample, 1)
+	if sender.target.ch != nil {
+		c.sampleMetrics(ctx, samples)
+	}
 	pollDone := make(chan struct{})
 	poller := adapter.InventoryPoller{
 		Interval: pollDuration,
@@ -1888,9 +1901,13 @@ func (c *Client) writePump(ctx context.Context) {
 		case <-ctx.Done():
 			return
 
+		case sample := <-samples:
+			if ctx.Err() == nil {
+				c.sendMetrics(sample)
+			}
+
 		case <-heartbeatTicker.C:
-			// Send metrics.
-			c.sampleMetrics(ctx)
+			c.sampleMetrics(ctx, samples)
 
 			// Send keepalive ping; best-effort — connection loss surfaces on the read pump.
 			_ = c.sendTypedMessage(protocol.TypePing, protocol.PingMessage{
@@ -1905,22 +1922,29 @@ func (c *Client) writePump(ctx context.Context) {
 // report these numbers", as distinct from an agent that has gone quiet.
 const metricsUnavailableCode = "host-metrics-unavailable"
 
+type hostMetricsSample struct {
+	metrics *metrics.HostMetrics
+	err     error
+}
+
 // sampleMetrics starts a sample without holding up a tunnel pump. Collect
 // may be blocked in a filesystem syscall that cannot be canceled. Keep its
-// slot until it actually returns, even if the session ends while it runs.
-func (c *Client) sampleMetrics(ctx context.Context) {
-	if ctx.Err() != nil || !c.metricsSampling.CompareAndSwap(false, true) {
+// slot until it actually returns. Results belong only to this write pump.
+func (c *Client) sampleMetrics(ctx context.Context, samples chan<- hostMetricsSample) {
+	if ctx.Err() != nil || c.collector == nil || !c.metricsSampling.CompareAndSwap(false, true) {
 		return
 	}
-	target := c.currentOutboundTarget()
 	go func() {
 		defer c.metricsSampling.Store(false)
-		c.sendMetrics(ctx, target)
+		snapshot, err := c.collector.Collect()
+		select {
+		case samples <- hostMetricsSample{metrics: snapshot, err: err}:
+		case <-ctx.Done():
+		}
 	}()
 }
 
-// sendMetrics collects and sends host metrics, and reports a failed collection
-// instead of swallowing it.
+// sendMetrics publishes a completed host sample or reports it as unavailable.
 //
 // Collect hands back a partially populated snapshot alongside its error, and
 // forwarding that is exactly what ErrHostMetricsUnsupported exists to prevent:
@@ -1941,11 +1965,8 @@ func (c *Client) sampleMetrics(ctx context.Context) {
 // startup, or the first after a recovery) warns, repeats while failed drop to
 // debug, and a recovery says so once at info. Swap reports the previous state,
 // so exactly one call logs each transition.
-func (c *Client) sendMetrics(ctx context.Context, target outboundTarget) {
-	m, err := c.collector.Collect()
-	if ctx.Err() != nil {
-		return
-	}
+func (c *Client) sendMetrics(sample hostMetricsSample) {
+	err := sample.err
 	if err != nil {
 		if c.metricsCollectFailing.Swap(true) {
 			slog.Debug("metrics collection failed", "error", err)
@@ -1954,7 +1975,7 @@ func (c *Client) sendMetrics(ctx context.Context, target outboundTarget) {
 		}
 		// Best-effort, like the metrics send below. Sent on every failed tick
 		// whatever the log level, so the controller's signal stays periodic.
-		_ = c.sendTypedMessageTo(target, protocol.TypeError, protocol.ErrorMessage{
+		_ = c.sendTypedMessage(protocol.TypeError, protocol.ErrorMessage{
 			Message: err.Error(),
 			Code:    metricsUnavailableCode,
 		})
@@ -1964,7 +1985,7 @@ func (c *Client) sendMetrics(ctx context.Context, target outboundTarget) {
 		slog.Info("metrics collection recovered")
 	}
 	// Best-effort metrics send; connection loss surfaces on the read pump.
-	_ = c.sendTypedMessageTo(target, protocol.TypeMetrics, m)
+	_ = c.sendTypedMessage(protocol.TypeMetrics, sample.metrics)
 }
 
 // sendTypedMessage wraps data in an Envelope and sends it over the WebSocket.
@@ -2001,6 +2022,11 @@ func (c *Client) sendMessage(env protocol.Envelope) {
 
 func (c *Client) currentOutboundTarget() outboundTarget {
 	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	return c.currentOutboundTargetLocked()
+}
+
+func (c *Client) currentOutboundTargetLocked() outboundTarget {
 	ch := c.sendCh
 	conn := c.conn
 	state := c.sendState
@@ -2013,7 +2039,6 @@ func (c *Client) currentOutboundTarget() outboundTarget {
 	c.keyIDMu.RLock()
 	keyID := c.signedHelloKeyID
 	c.keyIDMu.RUnlock()
-	c.connMu.Unlock()
 	return outboundTarget{conn: conn, ch: ch, state: state, keyID: keyID}
 }
 
