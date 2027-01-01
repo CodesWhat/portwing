@@ -43,13 +43,7 @@ func newComposeHarness(t *testing.T) *composeHarness {
 	if out, err := exec.Command("docker", "compose", "version").CombinedOutput(); err != nil {
 		t.Skipf("docker compose not available: %v\n%s", err, out)
 	}
-	socket := os.Getenv("PORTWING_TEST_DOCKER_SOCKET")
-	if socket == "" {
-		socket = strings.TrimPrefix(os.Getenv("DOCKER_HOST"), "unix://")
-	}
-	if socket == "" {
-		socket = "/var/run/docker.sock"
-	}
+	socket := testDockerSocket()
 	// The NAS helper exports COMPOSE_PROJECT_NAME, which outranks both -p-less
 	// naming and a file's "name:". Production hosts don't set it.
 	t.Setenv("COMPOSE_PROJECT_NAME", "")
@@ -67,9 +61,8 @@ func (h *composeHarness) docker(dir string, args ...string) string {
 	h.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd := fixtureCommand(ctx, h.socket, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "DOCKER_HOST=unix://"+h.socket, "DOCKER_CONTEXT=")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		h.t.Fatalf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
@@ -84,9 +77,7 @@ func (h *composeHarness) dockerQuiet(args ...string) string {
 }
 
 func (h *composeHarness) dockerCommand(args ...string) *exec.Cmd {
-	cmd := exec.Command("docker", args...)
-	cmd.Env = append(os.Environ(), "DOCKER_HOST=unix://"+h.socket, "DOCKER_CONTEXT=")
-	return cmd
+	return fixtureCommand(context.Background(), h.socket, args...)
 }
 
 func (h *composeHarness) cleanup() {
