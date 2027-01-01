@@ -315,3 +315,20 @@ func TestHintedRefreshRetriesFailedHealthInspects(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildInventoryKeepsConcurrentHealthHint(t *testing.T) {
+	t.Parallel()
+	client, fixture, shutdown := newDynamicDockerClient(t)
+	defer shutdown()
+	manager := NewContainerManager(client, "test-agent", nil)
+	fixture.Set(healthSnapshot("healthy"))
+	fixture.SetOnInspect(func() { manager.NoteHealthEvent(healthEvent("c1", "unhealthy")) })
+	if _, err := manager.BuildInventory(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fixture.SetOnInspect(nil)
+	fixture.Set(healthSnapshot("unhealthy"))
+	if got := refreshedHealth(t, manager); len(got) != 1 || got[0] != "unhealthy" {
+		t.Fatalf("updated health = %v", got)
+	}
+}

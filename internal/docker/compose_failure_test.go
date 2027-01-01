@@ -164,3 +164,27 @@ func contextWithCancelOnFile(t *testing.T, path string) (context.Context, contex
 	}()
 	return ctx, cancel, seen.Load
 }
+
+func TestExecutePSDiagnostics(t *testing.T) {
+	const rows = "{\"ID\":\"first\"}\n{\"ID\":\"second\"}\n"
+	const warning = "version is obsolete"
+	for _, tc := range []struct {
+		name, script string
+		want         ComposeResponse
+	}{
+		{"success", "printf '" + rows + "'\nprintf '" + warning + "' >&2\n", ComposeResponse{Success: true, Output: rows, Stderr: warning}},
+		{"failure", "printf 'partial'\nprintf 'failed' >&2\nexit 1\n", ComposeResponse{Output: "partial\nfailed", Error: "exit status 1"}},
+		{"truncated", "dd if=/dev/zero bs=1048576 count=11 2>/dev/null\n", ComposeResponse{Error: "compose ps exceeded the combined output limit"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cm := composeScriptManager(t, tc.script)
+			resp, err := cm.Execute(t.Context(), ComposeRequest{StackName: "app", Operation: "ps"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if *resp != tc.want {
+				t.Fatalf("success=%t output=%.100q stderr=%.100q error=%q", resp.Success, resp.Output, resp.Stderr, resp.Error)
+			}
+		})
+	}
+}

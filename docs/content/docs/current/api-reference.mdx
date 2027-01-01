@@ -541,7 +541,9 @@ For the `logs` operation, `tail` defaults to 100 lines and is clamped to a
 maximum of 500. The agent always passes an explicit `--tail`, so an unbounded
 dump is never the default. Combined stdout and stderr from any compose
 operation is capped at 10 MB; output past the cap is dropped and the captured
-output ends with an `[output truncated: ...]` marker.
+output ends with an `[output truncated: ...]` marker. For `ps`, the agent returns
+JSON lines in `output` and any warnings in `stderr`. If the combined output
+exceeds the cap, `ps` fails so callers never receive partial JSON as a success.
 
 The request body is capped at 32 MiB (this covers `files` and `envVars`). With
 Ed25519 signing the agent buffers the body to verify its hash, and this route

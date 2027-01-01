@@ -171,6 +171,7 @@ type RegistryAuth struct {
 type ComposeResponse struct {
 	Success bool   `json:"success"`
 	Output  string `json:"output"`
+	Stderr  string `json:"stderr,omitempty"`
 	Error   string `json:"error,omitempty"`
 	// Cancelled is set when the request context ended while the compose
 	// subprocess was running and the subprocess has since exited. It is not
@@ -1013,6 +1014,13 @@ func (cm *ComposeManager) Execute(ctx context.Context, req ComposeRequest) (*Com
 	cancelled := err != nil && ctx.Err() != nil
 
 	output := stdout.buf.String()
+	if req.Operation == "ps" && err == nil && launchErr == nil {
+		// ps returns JSON lines. A warning or truncation marker would corrupt them.
+		if limiter.isTruncated() {
+			return done(&ComposeResponse{Error: "compose ps exceeded the combined output limit", Stderr: stderr.buf.String()}), nil
+		}
+		return done(&ComposeResponse{Success: true, Output: output, Stderr: stderr.buf.String()}), nil
+	}
 	if stderr.buf.Len() > 0 {
 		if output != "" {
 			output += "\n"

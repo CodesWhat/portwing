@@ -184,7 +184,7 @@ func TestRefreshBypassesStaleCacheWhenContainerSignalChanges(t *testing.T) {
 				t.Fatalf("build inventory: %v", err)
 			}
 
-			// First refresh populates the inspect cache with the "running" signal.
+			// The first refresh should reuse the initial "running" signal.
 			if _, _, _, err := manager.Refresh(context.Background()); err != nil {
 				t.Fatalf("first refresh: %v", err)
 			}
@@ -273,7 +273,7 @@ func TestRefreshServesTheNewNameAfterARename(t *testing.T) {
 	if _, err := manager.BuildInventory(context.Background()); err != nil {
 		t.Fatalf("build inventory: %v", err)
 	}
-	// The first refresh caches the inspect result under the old name.
+	// The first refresh still sees the old name.
 	if _, _, _, err := manager.Refresh(context.Background()); err != nil {
 		t.Fatalf("first refresh: %v", err)
 	}
@@ -528,6 +528,7 @@ func buildInventorySnapshot(containers []fixtureContainer) dockerInventorySnapsh
 		}
 
 		listed = append(listed, docker.ContainerJSON{
+			State:   c.state,
 			ID:      c.id,
 			Image:   image,
 			ImageID: "sha256:" + c.id,
