@@ -132,6 +132,7 @@ type VersionResponse struct {
 type Client struct {
 	socketPath   string
 	apiVersion   string
+	podman       bool
 	httpClient   *http.Client
 	streamClient *http.Client
 
@@ -202,8 +203,8 @@ func NewClient(socketPath string, requestTimeout int) (*Client, error) {
 	return c, nil
 }
 
-// negotiateAPIVersion queries the Docker daemon for its API version and
-// stores it for subsequent requests.
+// negotiateAPIVersion records the daemon's API version and whether its
+// compatibility API comes from Podman.
 func (c *Client) negotiateAPIVersion(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/version", nil)
 	if err != nil {
@@ -216,7 +217,10 @@ func (c *Client) negotiateAPIVersion(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 
-	var ver VersionResponse
+	var ver struct {
+		VersionResponse
+		Components []struct{ Name string } `json:"Components"`
+	}
 	if err := json.NewDecoder(resp.Body).Decode(&ver); err != nil {
 		return fmt.Errorf("decoding version: %w", err)
 	}
@@ -225,6 +229,13 @@ func (c *Client) negotiateAPIVersion(ctx context.Context) error {
 		c.apiVersion = "v" + ver.APIVersion
 	} else {
 		c.apiVersion = "v1.44"
+	}
+	c.podman = false
+	for _, component := range ver.Components {
+		if component.Name == "Podman Engine" {
+			c.podman = true
+			break
+		}
 	}
 
 	return nil
@@ -863,6 +874,11 @@ func (c *Client) GetDockerInfo(ctx context.Context) (*DockerInfo, error) {
 // GetAPIVersion returns the negotiated Docker API version string (e.g. "v1.45").
 func (c *Client) GetAPIVersion() string {
 	return c.apiVersion
+}
+
+// IsPodman reports whether the daemon identified itself as Podman in /version.
+func (c *Client) IsPodman() bool {
+	return c.podman
 }
 
 // GetSocketPath returns the Unix socket path used by this client.
