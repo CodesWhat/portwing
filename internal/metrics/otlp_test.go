@@ -12,6 +12,8 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -162,19 +164,36 @@ func TestRunOTLPTakesFreshSnapshots(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		var times []time.Time
-		runOTLP(ctx, otlpInterval, func(context.Context) error {
-			times = append(times, time.Now())
-			if len(times) == 1 {
+		reg := NewRegistry()
+		start := time.Now().Add(-time.Minute)
+		record := func() { reg.IncRequest("GET", 200); reg.ObserveRequestDuration(0.25) }
+		record()
+		var batches []otlpResourceMetrics
+		reg.runOTLP(ctx, start, "dev", func(_ context.Context, batch otlpRequest) error {
+			batches = append(batches, batch.ResourceMetrics[0])
+			if len(batches) == 1 {
+				record()
 				return errors.New("collector unavailable")
 			}
-			if len(times) == 2 {
-				cancel()
-			}
+			cancel()
 			return nil
 		})
-		if len(times) != 2 || times[1].Sub(times[0]) != time.Minute {
-			t.Fatalf("export times = %v", times)
+		if len(batches) != 2 || !reflect.DeepEqual(batches[0].Resource, batches[1].Resource) {
+			t.Fatal("expected two attempts with the same resource")
+		}
+		for i, batch := range batches {
+			byName := map[string]otlpMetric{}
+			for _, m := range batch.ScopeMetrics[0].Metrics {
+				byName[m.Name] = m
+			}
+			requests := byName["portwing_http_requests_total"].Sum.DataPoints[0]
+			duration := byName["portwing_http_request_duration_seconds"].Histogram.DataPoints[0]
+			wantStart := strconv.FormatInt(start.UnixNano(), 10)
+			wantEnd := strconv.FormatInt(start.Add(time.Duration(i+1)*time.Minute).UnixNano(), 10)
+			if requests.AsInt != strconv.Itoa(i+1) || duration.Count != uint64(i+1) || duration.Sum != float64(i+1)*0.25 ||
+				requests.StartTimeUnixNano != wantStart || duration.StartTimeUnixNano != wantStart || requests.TimeUnixNano != wantEnd || duration.TimeUnixNano != wantEnd {
+				t.Fatalf("attempt %d: requests=%+v duration=%+v", i+1, requests, duration)
+			}
 		}
 	})
 }
