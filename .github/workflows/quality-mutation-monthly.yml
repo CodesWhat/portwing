@@ -1198,7 +1198,7 @@ jobs:
           sampler_pid=""
           if [ -n "${MATRIX_MEMORY_MAX_GB:-}" ]; then
             resource_cap=(
-              sudo env "PATH=${PATH}" "HOME=${HOME}" "LC_ALL=C" "GOFLAGS=${GOFLAGS:-}"
+              sudo env "PATH=${PATH}" "HOME=${HOME}" "LC_ALL=C" "GOFLAGS=${GOFLAGS:-}" "PORTWING_CRASH_SIM=${PORTWING_CRASH_SIM:-}"
               systemd-run --scope --quiet --collect
               -p "MemoryMax=${MATRIX_MEMORY_MAX_GB}G"
               -p MemorySwapMax=0

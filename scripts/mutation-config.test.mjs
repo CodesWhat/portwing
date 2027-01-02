@@ -543,6 +543,7 @@ function assertAdvisoryJob(source, entries) {
     "the advisory step must read matrix.workers",
   );
   for (const fragment of [
+    'sudo env "PATH=${PATH}" "HOME=${HOME}" "LC_ALL=C" "GOFLAGS=${GOFLAGS:-}" "PORTWING_CRASH_SIM=${PORTWING_CRASH_SIM:-}"',
     "systemd-run --scope",
     '-p "MemoryMax=${MATRIX_MEMORY_MAX_GB}G"',
     "-p MemorySwapMax=0",
