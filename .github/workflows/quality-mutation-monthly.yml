@@ -1059,8 +1059,13 @@ jobs:
             # 0 until a full run measures the 6 extra mutators against it. The
             # row's package floor is the gating leg's efficacy, and the
             # coefficient is the gating leg's.
+            # All three attempts of run 53157031119 lost this job to runner
+            # shutdowns. Reuse edge's cgroup cap and worker limit to leave
+            # CPU and memory available to the runner.
             floor: 0
+            workers: 2
             timeout_minutes: 90
+            memory_max_gb: 10
             packages: |
               ./internal/docker|docker-compose|93.74|5
           - group: docker-compose-txn
@@ -1193,7 +1198,7 @@ jobs:
           sampler_pid=""
           if [ -n "${MATRIX_MEMORY_MAX_GB:-}" ]; then
             resource_cap=(
-              sudo env "PATH=${PATH}" "HOME=${HOME}" "LC_ALL=C" "GOFLAGS=${GOFLAGS:-}"
+              sudo env "PATH=${PATH}" "HOME=${HOME}" "LC_ALL=C" "GOFLAGS=${GOFLAGS:-}" "PORTWING_CRASH_SIM=${PORTWING_CRASH_SIM:-}"
               systemd-run --scope --quiet --collect
               -p "MemoryMax=${MATRIX_MEMORY_MAX_GB}G"
               -p MemorySwapMax=0
