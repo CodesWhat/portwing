@@ -76,6 +76,8 @@ Drydock parses SSE frames as `data: <json>\n\n`. Each frame is a JSON object wit
 
 Every 15 seconds Portwing writes a `: heartbeat` comment line (followed by a blank line) on the stream. Drydock arms its 45 s stalled-stream watchdog only after the first heartbeat, so this lets it detect a half-open stream, and it keeps proxies with short idle timeouts from cutting a quiet one. The comment isn't an event, so `AgentClient` ignores it when parsing.
 
+Portwing gives each SSE write and flush four seconds to finish. If the client stops reading and a write stalls, Portwing ends the stream so Drydock can reconnect. This deadline applies only to writes, so quiet connections can stay open between heartbeats.
+
 ### Per-request timeout hint
 
 Blocking Docker calls time out at `REQUEST_TIMEOUT` (30 s by default). When the agent advertises `dd:request-timeout`, a controller can send a per-request hint: `timeoutMs` on an Edge `request` frame, or the `X-Portwing-Timeout-Ms` header in Standard mode (digits only, at most 7 characters). The value clamps to 1 s to 15 min, and anything malformed means "no hint". It only applies to non-stream calls, and the deadline starts when the call is dispatched, so a `bodyStream` upload isn't counted against it. Portwing strips the header before the request reaches the Docker daemon.
@@ -316,9 +318,10 @@ Handshake sequence:
    controllers that support it, a `capabilities` array the agent negotiates
    against (see below).
 4. Portwing sends `dd:component_sync` (watcher/trigger descriptors) before
-   `dd:container_sync` (full container inventory), then sends an initial
-   `metrics` payload. The ordering lets Drydock establish controller-owned
-   update state before it ingests Portwing's raw inventory.
+   `dd:container_sync` (full container inventory). If either step fails,
+   Portwing reconnects with backoff and retries the full sync before sending
+   inventory changes or replaying missed events. Host metrics run independently
+   so a slow disk sample doesn't delay the connection.
 
 ### `hello` message
 
@@ -566,6 +569,9 @@ returns `dd:container_log_response`; Drydock renders it as one stdout chunk and
 ends the viewer. Requests without `stream:true` retain the bounded one-shot
 response. Docker's 8-byte stream headers are removed and converted into the
 chunk's `stream` field; a TTY container's raw stream is emitted as stdout.
+Docker daemon errors in a log stream end the request with a log error. A
+buffered `follow:true` request returns the logs collected within its follow
+window. Other read failures return an error response.
 
 A hello rejection is classified before the agent reconnects. Terminal codes
 (`ed25519-required`, `unknown-key`, `bad-signature`, `protocol-mismatch`,

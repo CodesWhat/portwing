@@ -24,8 +24,8 @@ import (
 //     together fit maxLogBytes.
 //   - The kept lines are exactly the newest ones the model produces, in order.
 //   - truncated is true exactly when the model dropped or cut a line.
-//   - An error is returned only for a frame header or payload cut short, and
-//     the lines decoded before it are still bounded and still the newest ones.
+//   - Decoder errors, including short frames and daemon errors, are forwarded
+//     with the newest preceding lines still bounded and in order.
 func FuzzDecodeContainerLogTail(f *testing.F) {
 	// logTailFrame builds one multiplexed frame with an honest length.
 	logTailFrame := func(stream byte, payload string) []byte {
@@ -48,6 +48,12 @@ func FuzzDecodeContainerLogTail(f *testing.F) {
 	// Truncated header, and a truncated payload.
 	f.Add([]byte{1, 0, 0, 0, 0, 0})
 	f.Add(logTailJoin(logTailFrame(1, "ok\n"), []byte{2, 0, 0, 0, 0, 0, 0, 9, 'a', 'b'}))
+	// Daemon errors stop decoding, including when their payload is cut short.
+	daemonError := logTailFrame(3, "log driver failed")
+	f.Add(daemonError)
+	f.Add(logTailJoin(logTailFrame(1, "ok\npartial"), daemonError, logTailFrame(2, "ignored\n")))
+	f.Add(logTailJoin(logTailFrame(2, "ok\n"), daemonError[:9]))
+	f.Add(logTailFrame(3, ""))
 	// A huge declared frame length with almost no payload.
 	f.Add([]byte{1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 'h', 'i', '\n'})
 	// A single line longer than the bound, framed and raw, plus one that
@@ -131,13 +137,12 @@ func FuzzDecodeContainerLogTail(f *testing.F) {
 		want := all[first:]
 		wantTruncated := cut || first > 0
 
-		// Error contract: only a frame header or payload cut short fails, and
-		// both decodes agree on it.
+		// The tail forwards decoder errors and retains the preceding lines.
 		if (err == nil) != (refErr == nil) {
 			t.Fatalf("error mismatch: got %v, reference %v", err, refErr)
 		}
-		if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
-			t.Fatalf("error %v is not a short frame (io.ErrUnexpectedEOF)", err)
+		if err != nil && (err.Error() != refErr.Error() || errors.Is(err, io.ErrUnexpectedEOF) != errors.Is(refErr, io.ErrUnexpectedEOF)) {
+			t.Fatalf("decoder error changed: got %v, reference %v", err, refErr)
 		}
 
 		// Bounds.

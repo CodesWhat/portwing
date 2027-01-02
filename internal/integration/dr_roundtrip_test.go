@@ -11,11 +11,11 @@ package integration
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net"
 	"net/http"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -88,12 +88,12 @@ func TestHijackAttachRoundTrip(t *testing.T) {
 	base, stop := startServer(t)
 	defer stop()
 
-	out, err := exec.Command("docker", "run", "-d", "-it", testImage, "sh", "-c", "read l; echo got:$l; sleep 60").CombinedOutput()
+	out, err := fixtureCommand(context.Background(), testDockerSocket(), "run", "-d", "-it", testImage, "sh", "-c", "read l; echo got:$l; sleep 60").CombinedOutput()
 	if err != nil {
 		t.Fatalf("docker run: %v\n%s", err, out)
 	}
 	ctrID := strings.TrimSpace(string(out))
-	defer exec.Command("docker", "rm", "-f", ctrID).Run() //nolint:errcheck
+	defer fixtureCommand(context.Background(), testDockerSocket(), "rm", "-f", ctrID).Run() //nolint:errcheck
 
 	addr := strings.TrimPrefix(base, "http://")
 	conn, err := net.Dial("tcp", addr)

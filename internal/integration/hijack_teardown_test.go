@@ -7,11 +7,11 @@ package integration
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net"
 	"net/http"
-	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -77,7 +77,7 @@ func TestDockerStopReturnsAfterControllerDropsExecSession(t *testing.T) {
 
 	const stopTimeout = 5
 	start := time.Now()
-	cmd := exec.Command("docker", "stop", "-t", strconv.Itoa(stopTimeout), ctrID)
+	cmd := fixtureCommand(context.Background(), testDockerSocket(), "stop", "-t", strconv.Itoa(stopTimeout), ctrID)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	done := make(chan error, 1)
@@ -96,7 +96,7 @@ func TestDockerStopReturnsAfterControllerDropsExecSession(t *testing.T) {
 	}
 	t.Logf("docker stop returned in %s", time.Since(start).Round(time.Millisecond))
 
-	state, err := exec.Command("docker", "inspect", "-f", "{{.State.Running}}", ctrID).CombinedOutput()
+	state, err := fixtureCommand(context.Background(), testDockerSocket(), "inspect", "-f", "{{.State.Running}}", ctrID).CombinedOutput()
 	if err != nil || strings.TrimSpace(string(state)) != "false" {
 		t.Fatalf("container still running after stop: %v %s", err, state)
 	}

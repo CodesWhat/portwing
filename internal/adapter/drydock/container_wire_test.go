@@ -16,7 +16,7 @@ func TestContainerSyncUsesCurrentDrydockImageShape(t *testing.T) {
 
 	a := &Adapter{}
 	sender := &captureSender{}
-	a.sendContainerSync(sender, []adapter.Container{
+	if err := a.sendContainerSync(t.Context(), sender, []adapter.Container{
 		{
 			ID:          "container-1",
 			Name:        "web",
@@ -32,7 +32,9 @@ func TestContainerSyncUsesCurrentDrydockImageShape(t *testing.T) {
 			},
 			UpdateKind: adapter.UpdateKindUnknown,
 		},
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	encoded, err := json.Marshal(sender.data)
 	if err != nil {

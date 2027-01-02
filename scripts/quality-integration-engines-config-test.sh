@@ -387,14 +387,10 @@ if grep -Fq "PORTWING_TEST_DOCKER_SOCKET: /var/run/docker.sock" <<<"${suite_step
 	fail "the suite must not be pointed at the runner's stock docker socket"
 fi
 
-# DOCKER_HOST covers the path PORTWING_TEST_DOCKER_SOCKET does not:
-# internal/integration's startAlpineContainer shells out to a bare `docker run`
-# with no --host, so without this the container lands on whatever daemon the
-# runner's default context points at while the rest of the suite talks to the
-# pinned one.
+# Keep the runner CLI default aligned with the explicit fixture socket.
 # shellcheck disable=SC2016 # Asserting the literal text of the workflow.
 grep -Fq 'DOCKER_HOST: unix://${{ steps.daemon.outputs.socket }}' <<<"${suite_step}" ||
-	fail "the suite step must set DOCKER_HOST to the resolved daemon socket, for the bare docker run in startAlpineContainer"
+	fail "the suite step must set DOCKER_HOST to the resolved daemon socket"
 
 if [ "${failures}" -ne 0 ]; then
 	echo "${failures} quality-integration-engines contract check(s) failed" >&2

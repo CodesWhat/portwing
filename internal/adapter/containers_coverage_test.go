@@ -719,7 +719,7 @@ func TestRefreshKeepsCachedContainerWhenInspectFails(t *testing.T) {
 	if _, err := manager.BuildInventory(context.Background()); err != nil {
 		t.Fatalf("build inventory: %v", err)
 	}
-	// The first refresh is what populates the inspect cache.
+	// The first refresh should retain the initial inspect cache.
 	if _, _, _, err := manager.Refresh(context.Background()); err != nil {
 		t.Fatalf("first refresh: %v", err)
 	}

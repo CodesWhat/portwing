@@ -170,11 +170,7 @@ jobs:
           DOCKER_HOST: unix://${{ steps.daemon.outputs.socket }}
         run: docker pull alpine:3.20
 
-      # DOCKER_HOST as well as PORTWING_TEST_DOCKER_SOCKET: the suite reads
-      # the env var for the sockets it hands to portwing itself, but
-      # internal/integration's startAlpineContainer shells out to a bare
-      # `docker run` with no --host, which would otherwise follow whatever
-      # context the runner defaults to.
+      # Keep the CLI default aligned with the socket pinned by the fixtures.
       - name: Run integration suite
         env:
           PORTWING_TEST_DOCKER_SOCKET: ${{ steps.daemon.outputs.socket }}

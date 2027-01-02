@@ -171,8 +171,8 @@ func TestDecodeContainerLogs(t *testing.T) {
 		},
 		{
 			name: "raw stream with non header prefix passes through unchanged",
-			in:   []byte{3, 0, 0, 0, 0, 0, 0, 5, 'h', 'e', 'l', 'l', 'o'},
-			want: []byte{3, 0, 0, 0, 0, 0, 0, 5, 'h', 'e', 'l', 'l', 'o'},
+			in:   []byte{4, 0, 0, 0, 0, 0, 0, 5, 'h', 'e', 'l', 'l', 'o'},
+			want: []byte{4, 0, 0, 0, 0, 0, 0, 5, 'h', 'e', 'l', 'l', 'o'},
 		},
 		{
 			name: "truncated multiplexed frame returns partial bytes and error",
@@ -329,7 +329,8 @@ func TestLooksMultiplexed(t *testing.T) {
 		{name: "valid stdout frame header", header: []byte{1, 0, 0, 0, 0, 0, 0, 0}, want: true},
 		{name: "valid stderr frame header", header: []byte{2, 0, 0, 0, 0, 0, 0, 0}, want: true},
 		{name: "too short fails length check", header: []byte{1, 0, 0, 0, 0, 0, 0}, want: false},
-		{name: "stream type out of range fails first byte check", header: []byte{3, 0, 0, 0, 0, 0, 0, 0}, want: false},
+		{name: "valid daemon error frame header", header: []byte{3, 0, 0, 0, 0, 0, 0, 0}, want: true},
+		{name: "stream type out of range fails first byte check", header: []byte{4, 0, 0, 0, 0, 0, 0, 0}, want: false},
 		{name: "byte 1 nonzero fails second byte check", header: []byte{1, 1, 0, 0, 0, 0, 0, 0}, want: false},
 		{name: "byte 2 nonzero fails third byte check", header: []byte{1, 0, 1, 0, 0, 0, 0, 0}, want: false},
 		{name: "byte 3 nonzero fails fourth byte check", header: []byte{1, 0, 0, 1, 0, 0, 0, 0}, want: false},

@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/codeswhat/portwing/internal/adapter"
@@ -198,5 +200,60 @@ func TestSSEServeHTTPSendsNoStoreCacheControl(t *testing.T) {
 	cc := rec.Header().Get("Cache-Control")
 	if !strings.Contains(cc, "no-cache") || !strings.Contains(cc, "no-store") {
 		t.Fatalf("Cache-Control = %q, want no-cache and no-store", cc)
+	}
+}
+
+type deadlineErrorWriter struct {
+	*httptest.ResponseRecorder
+	failOnClear bool
+	attempts    int
+}
+
+func (w *deadlineErrorWriter) SetWriteDeadline(deadline time.Time) error {
+	w.attempts++
+	if deadline.IsZero() == w.failOnClear {
+		return os.ErrDeadlineExceeded
+	}
+	return nil
+}
+
+func TestSSEStopsOnWriteDeadlineFailure(t *testing.T) {
+	for _, phase := range []string{"arm", "clear"} {
+		t.Run(phase, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := NewSSEBroadcaster(fakeContainerProvider{}, "v-test", AgentInfo{})
+				w := &deadlineErrorWriter{ResponseRecorder: httptest.NewRecorder(), failOnClear: phase == "clear"}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					b.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/events", nil))
+				}()
+				synctest.Wait()
+				select {
+				case <-done:
+				default:
+					t.Fatal("handler still streaming after the deadline could not be set")
+				}
+				if n := len(b.clients); n != 0 || w.Body.Len() != 0 {
+					t.Fatalf("deadline failure left %d registered clients and body %q", n, w.Body.String())
+				}
+				if w.Flushed != w.failOnClear || w.attempts != 2 {
+					t.Fatalf("flushed = %t, deadline attempts = %d for %s failure", w.Flushed, w.attempts, phase)
+				}
+			})
+		})
+	}
+}
+
+func TestSSECanceledRequestDoesNotStartStreaming(t *testing.T) {
+	b := NewSSEBroadcaster(fakeContainerProvider{}, "v-test", AgentInfo{})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w := httptest.NewRecorder()
+	b.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/events", nil))
+	if w.Flushed || w.Body.Len() != 0 {
+		t.Fatal("response written after the request was canceled")
 	}
 }

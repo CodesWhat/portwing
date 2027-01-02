@@ -52,7 +52,9 @@ func TestWatchLabelInventoryAndSyncUseAdvertisedWatcher(t *testing.T) {
 				t.Fatalf("inventory = %+v, want one container", inventory)
 			}
 			sender := &captureSender{}
-			a.sendContainerSync(sender, inventory)
+			if err := a.sendContainerSync(t.Context(), sender, inventory); err != nil {
+				t.Fatal(err)
+			}
 			encoded, err := json.Marshal(sender.data)
 			if err != nil {
 				t.Fatal(err)

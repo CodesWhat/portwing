@@ -20,6 +20,11 @@ type DockerMetricsClient interface {
 	ContainerStats(ctx context.Context, id string) (*docker.ContainerStatsResponse, error)
 }
 
+type podmanHealthClient interface {
+	IsPodman() bool
+	InspectContainer(ctx context.Context, id string) (*docker.ContainerInspect, error)
+}
+
 // WriteProcessPrometheus appends the process-level series every /metrics
 // endpoint leads with: build info and uptime. Standard mode and the edge ops
 // listener both call it so the two expose the same preamble.
@@ -131,10 +136,9 @@ type containerResult struct {
 	rxB   uint64
 	txB   uint64
 
-	// state and health come from the container list, so they exist for every
-	// listed container. hasStats is false for containers that aren't running
-	// (or whose stats call failed): they get state series and no resource
-	// series.
+	// state comes from the container list. An empty health means the
+	// Podman inspect needed to determine it failed. hasStats is false for
+	// containers that aren't running or whose stats call failed.
 	state    string
 	health   string
 	hasStats bool
@@ -215,8 +219,7 @@ func (c *ContainerCollector) leave(flight *containerFlight) {
 var containerStates = []string{"created", "running", "paused", "restarting", "removing", "exited", "dead"}
 
 // containerHealthStatuses are the values of the health gauge's status label.
-// "none" means the list reported no health status: no healthcheck, or a
-// stopped container, whose Status text drops the health suffix.
+// "none" means the container has no reported health status.
 var containerHealthStatuses = []string{"healthy", "unhealthy", "starting", "none"}
 
 // healthFromStatus reads the health suffix the list API appends to a running
@@ -236,14 +239,38 @@ func healthFromStatus(status string) string {
 	}
 }
 
-// collectContainers lists every container, then samples the running ones with
-// a worker pool bounded to eight concurrent stats requests, each with a
-// ten-second timeout. Containers that aren't running keep their state and
-// health but carry no resource figures.
+const containerMetricsRequestTimeout = 10 * time.Second
+
+// inspectHealth reads the health status missing from Podman's list response.
+// An empty result omits the health series when the inspect fails.
+func inspectHealth(ctx context.Context, client podmanHealthClient, id string) string {
+	ctx, cancel := context.WithTimeout(ctx, containerMetricsRequestTimeout)
+	defer cancel()
+	inspect, err := client.InspectContainer(ctx, id)
+	if err != nil {
+		return ""
+	}
+	if health := inspect.State.Health; health != nil {
+		switch health.Status {
+		case "healthy", "unhealthy", "starting":
+			return health.Status
+		}
+	}
+	return "none"
+}
+
+// collectContainers lists every container, then uses the same eight workers
+// for Podman health inspection and stats sampling. Each request has a
+// ten-second timeout.
 func collectContainers(ctx context.Context, client DockerMetricsClient) []containerResult {
 	containers, err := client.ListContainers(ctx, true)
 	if err != nil || len(containers) == 0 {
 		return nil
+	}
+
+	podmanClient, ok := client.(podmanHealthClient)
+	if ok && !podmanClient.IsPodman() {
+		podmanClient = nil
 	}
 
 	const maxWorkers = 8
@@ -268,11 +295,14 @@ func collectContainers(ctx context.Context, client DockerMetricsClient) []contai
 					state:  container.State,
 					health: healthFromStatus(container.Status),
 				}
+				if podmanClient != nil && base.health == "none" && (container.State == "running" || container.State == "paused") {
+					base.health = inspectHealth(ctx, podmanClient, container.ID)
+				}
 				if container.State != "" && container.State != "running" {
 					results[idx] = base
 					continue
 				}
-				statsCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				statsCtx, cancel := context.WithTimeout(ctx, containerMetricsRequestTimeout)
 				stats, err := client.ContainerStats(statsCtx, container.ID)
 				cancel()
 				if err != nil {
@@ -311,7 +341,7 @@ func collectContainers(ctx context.Context, client DockerMetricsClient) []contai
 }
 
 // WriteContainerPrometheus appends per-container Docker metrics sampled by
-// collector. Collection is bounded to eight concurrent stats requests, each
+// collector. Collection is bounded to eight concurrent daemon requests, each
 // with a ten-second timeout, and concurrent scrapes share one collection
 // instead of each starting a pool of their own.
 func WriteContainerPrometheus(
@@ -399,13 +429,16 @@ func WriteContainerPrometheus(
 			emit("portwing_container_state", labels[i], stateExtras[j], strconv.AppendInt(scratch[:0], int64(boolGauge(result.state == state)), 10))
 		}
 	}
-	fmt.Fprintf(b, "# HELP portwing_container_health_status Container healthcheck status: 1 for the container's current status, 0 for the others. none means the container list reported no health status.\n")
+	fmt.Fprintf(b, "# HELP portwing_container_health_status Container healthcheck status: 1 for the container's current status, 0 for the others. none means the container has no reported health status.\n")
 	fmt.Fprintf(b, "# TYPE portwing_container_health_status gauge\n")
 	healthExtras := make([]string, len(containerHealthStatuses))
 	for j, status := range containerHealthStatuses {
 		healthExtras[j] = `,status="` + status + `"`
 	}
 	for i, result := range valid {
+		if result.health == "" {
+			continue
+		}
 		for j, status := range containerHealthStatuses {
 			emit("portwing_container_health_status", labels[i], healthExtras[j], strconv.AppendInt(scratch[:0], int64(boolGauge(result.health == status)), 10))
 		}

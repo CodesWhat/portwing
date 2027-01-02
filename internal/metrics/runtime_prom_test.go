@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/codeswhat/portwing/internal/docker"
@@ -354,57 +355,58 @@ func (f *countingDockerMetricsFake) ContainerStats(ctx context.Context, _ string
 // scheduling order where the scrapes never overlapped.
 func TestWriteContainerPrometheusSharesOneCollection(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
 
-	const containerCount = 3
-	containers := make([]docker.ContainerJSON, containerCount)
-	for i := range containers {
-		containers[i].ID = "container-" + strconv.Itoa(i)
-	}
-	client := &countingDockerMetricsFake{
-		containers: containers,
-		entered:    make(chan struct{}, containerCount),
-		release:    make(chan struct{}),
-	}
-	collector := metrics.NewContainerCollector(client)
+		const containerCount = 3
+		containers := make([]docker.ContainerJSON, containerCount)
+		for i := range containers {
+			containers[i].ID = "container-" + strconv.Itoa(i)
+		}
+		client := &countingDockerMetricsFake{
+			containers: containers,
+			entered:    make(chan struct{}, containerCount),
+			release:    make(chan struct{}),
+		}
+		collector := metrics.NewContainerCollector(client)
 
-	bodies := make(chan string, 2)
-	scrape := func() {
-		var b strings.Builder
-		metrics.WriteContainerPrometheus(context.Background(), &b, collector, noEscape)
-		bodies <- b.String()
-	}
+		bodies := make(chan string, 2)
+		scrape := func() {
+			var b strings.Builder
+			metrics.WriteContainerPrometheus(context.Background(), &b, collector, noEscape)
+			bodies <- b.String()
+		}
 
-	go scrape()
-	// The first scrape's pool is now blocked inside ContainerStats, so its
-	// collection cannot finish before the second scrape arrives.
-	select {
-	case <-client.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the first scrape's stats call")
-	}
+		go scrape()
+		// The first scrape's pool is now blocked inside ContainerStats, so its
+		// collection cannot finish before the second scrape arrives.
+		synctest.Wait()
+		if len(client.entered) == 0 {
+			t.Fatal("no stats request in flight")
+		}
 
-	go scrape()
-	joined := collector.WaitForContainerWaiters(2, 5*time.Second)
-	close(client.release)
-	if !joined {
-		t.Fatal("second scrape did not join the collection already in flight")
-	}
+		go scrape()
+		synctest.Wait()
+		joined := collector.ContainerWaiters()
+		close(client.release)
+		if joined != 2 {
+			t.Fatalf("joined scrapes = %d, want 2", joined)
+		}
+		first := <-bodies
+		second := <-bodies
+		if first != second {
+			t.Errorf("scrapes sharing a collection reported different metrics:\nfirst:\n%s\nsecond:\n%s", first, second)
+		}
+		if !strings.Contains(first, `container_cpu_usage_seconds_total{id="container-0"`) {
+			t.Errorf("missing container series in shared scrape output:\n%s", first)
+		}
 
-	first := <-bodies
-	second := <-bodies
-	if first != second {
-		t.Errorf("scrapes sharing a collection reported different metrics:\nfirst:\n%s\nsecond:\n%s", first, second)
-	}
-	if !strings.Contains(first, `container_cpu_usage_seconds_total{id="container-0"`) {
-		t.Errorf("missing container series in shared scrape output:\n%s", first)
-	}
-
-	if got := client.lists.Load(); got != 1 {
-		t.Errorf("ListContainers calls = %d, want 1", got)
-	}
-	if got := client.statsCalls.Load(); got != containerCount {
-		t.Errorf("ContainerStats calls = %d, want %d", got, containerCount)
-	}
+		if got := client.lists.Load(); got != 1 {
+			t.Errorf("ListContainers calls = %d, want 1", got)
+		}
+		if got := client.statsCalls.Load(); got != containerCount {
+			t.Errorf("ContainerStats calls = %d, want %d", got, containerCount)
+		}
+	})
 }
 
 // TestWriteContainerPrometheusCollectsAgainAfterFlight is the other half of
@@ -446,73 +448,52 @@ func TestWriteContainerPrometheusCollectsAgainAfterFlight(t *testing.T) {
 // abandoned collection.
 func TestWriteContainerPrometheusAbandonsACollectionNobodyWaitsOn(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
 
-	client := &countingDockerMetricsFake{
-		containers: []docker.ContainerJSON{{ID: "container-0"}},
-		entered:    make(chan struct{}, 2),
-		release:    make(chan struct{}),
-	}
-	collector := metrics.NewContainerCollector(client)
+		client := &countingDockerMetricsFake{
+			containers: []docker.ContainerJSON{{ID: "container-0"}},
+			entered:    make(chan struct{}, 2),
+			release:    make(chan struct{}),
+		}
+		collector := metrics.NewContainerCollector(client)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	bodies := make(chan string, 1)
-	go func() {
-		var b strings.Builder
-		metrics.WriteContainerPrometheus(ctx, &b, collector, noEscape)
-		bodies <- b.String()
-	}()
+		ctx, cancel := context.WithCancel(context.Background())
+		bodies := make(chan string, 1)
+		go func() {
+			var b strings.Builder
+			metrics.WriteContainerPrometheus(ctx, &b, collector, noEscape)
+			bodies <- b.String()
+		}()
 
-	// The collection is now blocked in ContainerStats, so cancelling here
-	// leaves it with no waiters while it is still the collector's current
-	// flight.
-	select {
-	case <-client.entered:
-	case <-time.After(5 * time.Second):
+		// The collection is now blocked in ContainerStats, so cancelling here
+		// leaves it with no waiters while it is still the collector's current
+		// flight.
+		synctest.Wait()
+		if len(client.entered) == 0 {
+			t.Fatal("no stats request in flight")
+		}
+
 		cancel()
-		t.Fatal("timed out waiting for the scrape's stats call")
-	}
-	cancel()
 
-	select {
-	case body := <-bodies:
-		if body != "" {
-			t.Errorf("abandoned scrape wrote metrics:\n%s", body)
+		synctest.Wait()
+		if got := client.cancelled.Load(); got != 1 {
+			t.Fatalf("cancelled calls = %d, want 1", got)
 		}
-	case <-time.After(5 * time.Second):
+		if body := <-bodies; body != "" {
+			t.Errorf("abandoned scrape wrote metrics: %s", body)
+		}
 		close(client.release)
-		t.Fatal("cancelled scrape did not return")
-	}
-
-	// The collection must stop with its last waiter instead of running on
-	// against Docker: release is never closed, so only cancellation can end
-	// the blocked stats call.
-	waitFor(t, 5*time.Second, func() bool { return client.cancelled.Load() == 1 })
-
-	close(client.release)
-	var b strings.Builder
-	metrics.WriteContainerPrometheus(context.Background(), &b, collector, noEscape)
-	// The second scrape has to sample again; joining the abandoned flight
-	// would have handed it that collection's empty results.
-	if !strings.Contains(b.String(), `container_cpu_usage_seconds_total{id="container-0"`) {
-		t.Errorf("scrape after an abandoned collection returned no metrics:\n%s", b.String())
-	}
-	if got := client.lists.Load(); got != 2 {
-		t.Errorf("ListContainers calls = %d, want 2", got)
-	}
-}
-
-// waitFor blocks until cond holds or the timeout expires, failing the test in
-// the second case. It suits conditions a goroutine reaches on its own — a
-// cancelled Docker call unwinding, say — where there is nothing to receive on.
-func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for condition")
+		var b strings.Builder
+		metrics.WriteContainerPrometheus(context.Background(), &b, collector, noEscape)
+		// The second scrape has to sample again; joining the abandoned flight
+		// would have handed it that collection's empty results.
+		if !strings.Contains(b.String(), `container_cpu_usage_seconds_total{id="container-0"`) {
+			t.Errorf("scrape after an abandoned collection returned no metrics:\n%s", b.String())
 		}
-		time.Sleep(time.Millisecond)
-	}
+		if got := client.lists.Load(); got != 2 {
+			t.Errorf("ListContainers calls = %d, want 2", got)
+		}
+	})
 }
 
 func TestWriteContainerPrometheusStateAndHealth(t *testing.T) {

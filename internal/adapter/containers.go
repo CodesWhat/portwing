@@ -160,7 +160,9 @@ func (m *ContainerManager) buildInventoryLocked(ctx context.Context) ([]Containe
 	containers := make([]Container, 0, len(listed))
 	newMap := make(map[string]Container, len(listed))
 
+	cache := make(map[string]cachedContainer, len(listed))
 	for _, entry := range listed {
+		mark := m.healthMark(entry.ID)
 		inspect, err := m.dockerClient.InspectContainer(ctx, entry.ID)
 		if err != nil {
 			slog.Warn("failed to inspect container", "id", entry.ID, "error", err)
@@ -168,14 +170,29 @@ func (m *ContainerManager) buildInventoryLocked(ctx context.Context) ([]Containe
 		}
 
 		c := m.toContainer(inspect, &entry)
+		cacheInspection(cache, &entry, inspect, c, containerChangeSignal(&entry), mark)
 		containers = append(containers, c)
 		newMap[c.ID] = c
 	}
 
+	m.cacheMu.Lock()
+	m.inspectCache = cache
+	m.cacheMu.Unlock()
 	m.containersMu.Lock()
 	m.containers = newMap
 	m.containersMu.Unlock()
 	return containers, nil
+}
+
+func cacheInspection(cache map[string]cachedContainer, entry *docker.ContainerJSON, inspect *docker.ContainerInspect, c Container, signal string, mark uint64) {
+	listedSettings := entry.NetworkSettings
+	if listedSettings != nil && listedSettings.Networks != nil &&
+		networkSignal(listedSettings) != networkSignal(inspect.NetworkSettings) {
+		// An unchanged list on the next poll still needs a fresh inspect.
+		delete(cache, entry.ID)
+	} else {
+		cache[entry.ID] = cachedContainer{container: c, signal: signal, healthMark: mark}
+	}
 }
 
 // GetContainers returns the current inventory as a slice.
@@ -302,14 +319,7 @@ func (m *ContainerManager) refreshLocked(ctx context.Context) (added, updated, r
 		}
 
 		c := m.toContainer(inspect, &entry)
-		listedSettings := entry.NetworkSettings
-		if listedSettings != nil && listedSettings.Networks != nil &&
-			networkSignal(listedSettings) != networkSignal(inspect.NetworkSettings) {
-			// An unchanged list on the next poll still needs a fresh inspect.
-			delete(m.inspectCache, entry.ID)
-		} else {
-			m.inspectCache[entry.ID] = cachedContainer{container: c, signal: signal, healthMark: mark}
-		}
+		cacheInspection(m.inspectCache, &entry, inspect, c, signal, mark)
 		newMap[c.ID] = c
 	}
 

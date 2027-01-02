@@ -34,9 +34,7 @@ func StartOTLP(ctx context.Context, endpoint string, start time.Time, version st
 		defer close(done)
 		client := newOTLPClient()
 		defer client.CloseIdleConnections()
-		instance := uuid.NewString()
-		runOTLP(ctx, otlpInterval, func(ctx context.Context) error {
-			batch := reg.otlpSnapshot(start, time.Now(), version, instance)
+		reg.runOTLP(ctx, start, version, func(ctx context.Context, batch otlpRequest) error {
 			return postOTLP(ctx, client, endpoint, batch)
 		})
 	}()
@@ -63,11 +61,13 @@ func newOTLPClient() *http.Client {
 	}
 }
 
-func runOTLP(ctx context.Context, interval time.Duration, export func(context.Context) error) {
-	tick := time.NewTicker(interval)
+func (reg *Registry) runOTLP(ctx context.Context, start time.Time, version string, export func(context.Context, otlpRequest) error) {
+	instance := uuid.NewString()
+	tick := time.NewTicker(otlpInterval)
 	defer tick.Stop()
 	for ctx.Err() == nil {
-		if err := export(ctx); err != nil && ctx.Err() == nil {
+		batch := reg.otlpSnapshot(start, time.Now(), version, instance)
+		if err := export(ctx, batch); err != nil && ctx.Err() == nil {
 			slog.Warn("OTLP metrics export failed", "error", err)
 		}
 		select {

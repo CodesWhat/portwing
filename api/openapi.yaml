@@ -622,12 +622,15 @@ components:
           type: boolean
         output:
           type: string
-          description: Combined stdout + stderr from the Compose command.
+          description: Standard output for successful ps, combined stdout and stderr otherwise.
           example: "Container myapp-web-1  Started\n"
         error:
           type: string
           description: Error message if `success` is false.
           example: "exit status 1"
+        stderr:
+          type: string
+          description: Separate diagnostics for ps when Compose exits successfully.
 
     Container:
       type: object

@@ -64,8 +64,7 @@ func NewEventBroadcaster() *EventBroadcaster {
 
 // ServeHTTP implements http.Handler for SSE connections.
 func (b *EventBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "streaming not supported", http.StatusInternalServerError)
 		return
 	}
@@ -74,7 +73,10 @@ func (b *EventBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache, no-store")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
-	flusher.Flush()
+	rc := http.NewResponseController(w)
+	if rc.Flush() != nil {
+		return
+	}
 
 	client := &sseClient{
 		id:     uuid.New().String(),
@@ -82,6 +84,7 @@ func (b *EventBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	b.registerClient(client)
+	defer b.removeClient(client.id)
 
 	slog.Info("generic SSE client connected", "clientId", client.id)
 
@@ -93,26 +96,21 @@ func (b *EventBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			slog.Info("generic SSE client disconnected", "clientId", client.id)
-			b.removeClient(client.id)
 			return
 
 		case <-heartbeat.C:
-			if _, err := fmt.Fprintf(w, ": heartbeat\n\n"); err != nil {
-				b.removeClient(client.id)
+			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil || rc.Flush() != nil {
 				return
 			}
-			flusher.Flush()
 
 		case data, ok := <-client.events:
 			if !ok {
 				return
 			}
 
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
-				b.removeClient(client.id)
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil || rc.Flush() != nil {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }

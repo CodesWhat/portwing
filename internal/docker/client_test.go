@@ -1018,6 +1018,43 @@ func TestNegotiateAPIVersion_SetsVersion(t *testing.T) {
 	}
 }
 
+func TestNegotiateAPIVersion_IdentifiesEngine(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name       string
+		components string
+		wantPodman bool
+	}{
+		{name: "Docker", components: `[{"Name":"Engine"},{"Name":"containerd"}]`},
+		{name: "Podman", components: `[{"Name":"Conmon"},{"Name":"Podman Engine"}]`, wantPodman: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/version" {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"ApiVersion":"1.45","Components":%s}`, tt.components)
+			}))
+			defer srv.Close()
+
+			c := newTestClient(srv)
+			if err := c.negotiateAPIVersion(t.Context()); err != nil {
+				t.Fatalf("negotiateAPIVersion: %v", err)
+			}
+			if got := c.IsPodman(); got != tt.wantPodman {
+				t.Errorf("IsPodman() = %t, want %t", got, tt.wantPodman)
+			}
+			if got := c.GetAPIVersion(); got != "v1.45" {
+				t.Errorf("GetAPIVersion() = %q, want v1.45", got)
+			}
+		})
+	}
+}
+
 func TestNegotiateAPIVersion_EmptyAPIVersionFallback(t *testing.T) {
 	t.Parallel()
 

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -57,7 +58,8 @@ func healthcheckURL() (string, error) {
 	if healthcheckTLSCert() != "" {
 		scheme = "https"
 	}
-	return scheme + "://" + net.JoinHostPort(healthcheckHost(), port) + "/health", nil
+	endpoint := url.URL{Scheme: scheme, Host: net.JoinHostPort(healthcheckHost(), port), Path: "/health"}
+	return endpoint.String(), nil
 }
 
 // healthcheckDialContext dials the probe's connection. Tests replace it to

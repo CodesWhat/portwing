@@ -1943,6 +1943,11 @@ type stubCollector struct {
 
 func (s stubCollector) Collect() (*metrics.HostMetrics, error) { return s.snapshot, s.err }
 
+func sendTestMetrics(c *Client) {
+	snapshot, err := c.collector.Collect()
+	c.sendMetrics(hostMetricsSample{metrics: snapshot, err: err})
+}
+
 // TestSendMetricsReportsFailedCollection pins the contract for a collection
 // that fails: an explicit error frame carrying host-metrics-unavailable, never
 // silence and never the zero-filled snapshot Collect returns alongside its
@@ -1994,7 +1999,7 @@ func TestSendMetricsReportsFailedCollection(t *testing.T) {
 			c, ctrl := newTestClient(t)
 			c.collector = tc.collector
 
-			c.sendMetrics()
+			sendTestMetrics(c)
 
 			data := expectType(t, ctrl, tc.wantType)
 			if tc.wantType == protocol.TypeMetrics {
@@ -2034,7 +2039,7 @@ func TestSendMetricsFailureCarriesNoZeroedSnapshot(t *testing.T) {
 		err:      metrics.ErrHostMetricsUnsupported,
 	}
 
-	c.sendMetrics()
+	sendTestMetrics(c)
 
 	// The error frame is the only frame. A metrics frame arriving either
 	// before or after it would be the zero-filled snapshot.
@@ -2166,7 +2171,7 @@ func TestSendMetricsLogsCollectionTransitionsOnly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c.collector = tc.collector
 
-			c.sendMetrics()
+			sendTestMetrics(c)
 
 			// Reading the frame first is the ordering barrier: sendMetrics
 			// logs before it sends, so a frame in hand means the record is
@@ -2850,7 +2855,7 @@ func TestSendMetricsWithFailingCollector(t *testing.T) {
 
 	// sendMetrics should log the error and return without panicking.
 	// On systems where /var/lib/docker exists this may succeed; that's ok.
-	c.sendMetrics()
+	sendTestMetrics(c)
 }
 
 // ---------------------------------------------------------------------------

@@ -112,6 +112,37 @@ func TestContainerLogStreamMidBodyFailureEndsWithError(t *testing.T) {
 	}
 }
 
+func TestContainerLogStreamDaemonErrorEndsWithError(t *testing.T) {
+	t.Parallel()
+
+	client, calls, shutdown := newRouteTestDockerClient(t)
+	defer shutdown()
+	calls.setLogsResponse("failed-container", append(
+		routeTestDockerLogFrame(1, []byte("before failure\n")),
+		routeTestDockerLogFrame(3, []byte("driver failed"))...,
+	))
+
+	a := NewAdapter(client, "test-agent", AgentInfo{})
+	sender := newLogStreamTestSender()
+	payload := json.RawMessage(`{"requestId":"stream-error","containerId":"failed-container","stream":true}`)
+	if !a.HandleMessage(t.Context(), sender, protocol.TypeDDContainerLogRequest, payload) {
+		t.Fatal("expected streaming dd:container_log_request to be handled")
+	}
+
+	first := waitForLogStreamEvent(t, sender)
+	var chunk protocol.DDContainerLogChunkMessage
+	if err := json.Unmarshal(first.data, &chunk); err != nil {
+		t.Fatal(err)
+	}
+	if first.msgType != protocol.TypeDDContainerLogChunk || chunk.Logs != "before failure\n" {
+		t.Fatalf("first message = %q (%s), want only the container output", first.msgType, first.data)
+	}
+	last := waitForLogStreamEvent(t, sender)
+	if last.msgType != protocol.TypeDDContainerLogError || !strings.Contains(string(last.data), "driver failed") {
+		t.Fatalf("terminal message = %q (%s), want daemon error", last.msgType, last.data)
+	}
+}
+
 // TestLegacyContainerLogRequestStallErrorsAndReleasesSlot runs a non-follow
 // dd:container_log_request against a daemon that sends some bytes and goes
 // quiet. The request must end in an error response, not a partial log, and

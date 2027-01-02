@@ -77,7 +77,9 @@ func TestSendContainerSync_DoesNotPreMarshalContainers(t *testing.T) {
 		},
 	}
 
-	a.sendContainerSync(sender, containers)
+	if err := a.sendContainerSync(t.Context(), sender, containers); err != nil {
+		t.Fatal(err)
+	}
 
 	if sender.msgType != protocol.TypeDDContainerSync {
 		t.Fatalf("expected message type %q, got %q", protocol.TypeDDContainerSync, sender.msgType)

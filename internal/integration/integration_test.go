@@ -49,10 +49,7 @@ func startServer(t *testing.T) (baseURL string, cleanup func()) {
 func startServerWithEnv(t *testing.T, extraEnv []string, token string) (baseURL string, cleanup func()) {
 	t.Helper()
 
-	dockerSocket := os.Getenv("PORTWING_TEST_DOCKER_SOCKET")
-	if dockerSocket == "" {
-		dockerSocket = "/var/run/docker.sock"
-	}
+	dockerSocket := testDockerSocket()
 
 	// Use os.MkdirTemp("", "lk") to stay within darwin's 104-byte unix socket path limit.
 	tmpDir, err := os.MkdirTemp("", "lk")
@@ -150,18 +147,59 @@ func TestFixtureContainersCanOverlap(t *testing.T) {
 	}
 }
 
+func testDockerSocket() string {
+	if socket := os.Getenv("PORTWING_TEST_DOCKER_SOCKET"); socket != "" {
+		return socket
+	}
+	return "/var/run/docker.sock"
+}
+
+func fixtureCommand(ctx context.Context, socket string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Env = append(os.Environ(), "DOCKER_HOST=unix://"+socket, "DOCKER_CONTEXT=")
+	return cmd
+}
+
+func TestFixtureSocketOverridesAmbientDocker(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+printf '%s %s %s\n' "$DOCKER_HOST" "${DOCKER_CONTEXT:-unset}" "$*" >> "$FIXTURE_LOG"
+echo fixture-id
+`
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "calls")
+	t.Setenv("FIXTURE_LOG", log)
+	t.Setenv("PATH", dir)
+	t.Setenv("DOCKER_CONTEXT", "ambient")
+	t.Setenv("DOCKER_HOST", "unix:///other.sock")
+	t.Setenv("PORTWING_TEST_DOCKER_SOCKET", "/selected.sock")
+	_, cleanup := startAlpineContainer(t)
+	cleanup()
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "unix:///selected.sock unset run -d " + testImage + " sleep 300\nunix:///selected.sock unset rm -f fixture-id\n"
+	if string(data) != want {
+		t.Fatalf("calls = %q, want %q", data, want)
+	}
+}
+
 // startAlpineContainer pulls alpine (already pulled by CI step) and runs a
 // sleep container so the container list is non-trivial. Returns the container ID.
 func startAlpineContainer(t *testing.T) (id string, cleanupFn func()) {
 	t.Helper()
-	cmd := exec.Command("docker", "run", "-d", testImage, "sleep", "300")
+	socket := testDockerSocket()
+	cmd := fixtureCommand(context.Background(), socket, "run", "-d", testImage, "sleep", "300")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("docker run: %v\n%s", err, out)
 	}
 	id = strings.TrimSpace(string(out))
 	return id, func() {
-		exec.Command("docker", "rm", "-f", id).Run() //nolint:errcheck
+		fixtureCommand(context.Background(), socket, "rm", "-f", id).Run() //nolint:errcheck
 	}
 }
 
@@ -190,10 +228,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "docker not found in PATH; skipping integration tests")
 		os.Exit(0)
 	}
-	socket := os.Getenv("PORTWING_TEST_DOCKER_SOCKET")
-	if socket == "" {
-		socket = "/var/run/docker.sock"
-	}
+	socket := testDockerSocket()
 	if _, err := os.Stat(socket); err != nil {
 		fmt.Fprintf(os.Stderr, "Docker socket %s not found; skipping integration tests\n", socket)
 		os.Exit(0)

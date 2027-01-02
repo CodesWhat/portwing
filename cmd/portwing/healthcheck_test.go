@@ -227,6 +227,31 @@ func TestHealthcheckDottedBindAddressSendsLocalhostHost(t *testing.T) {
 	}
 }
 
+func TestHealthcheckScopedIPv6(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "localhost" {
+			t.Errorf("Host = %q", r.Host)
+		}
+	}))
+	defer srv.Close()
+	orig := healthcheckDialContext
+	defer func() { healthcheckDialContext = orig }()
+	healthcheckDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != "[fe80::1%en0]:3000" {
+			t.Errorf("dial address = %q", addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	t.Setenv("PORT", "3000")
+	t.Setenv("TLS_CERT", "")
+	for _, bind := range []string{"fe80::1%en0", "[fe80::1%en0]"} {
+		t.Setenv("BIND_ADDRESS", bind)
+		if err := runHealthcheck(); err != nil {
+			t.Fatalf("bind %q: %v", bind, err)
+		}
+	}
+}
+
 func TestHealthcheckURL(t *testing.T) {
 	for _, tc := range []struct{ port, cert, want string }{
 		{"", "", "http://localhost:3000/health"},

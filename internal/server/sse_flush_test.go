@@ -19,10 +19,12 @@ import (
 // sseSink is a ResponseWriter whose flush can be made to fail. It has a plain
 // Flush for http.Flusher and a FlushError for http.ResponseController.
 type sseSink struct {
-	mu       sync.Mutex
-	header   http.Header
-	body     strings.Builder
-	flushErr error
+	mu        sync.Mutex
+	header    http.Header
+	body      strings.Builder
+	flushErr  error
+	flushes   int
+	okFlushes int
 }
 
 func (s *sseSink) Header() http.Header {
@@ -40,7 +42,13 @@ func (s *sseSink) Write(p []byte) (int, error) {
 	return s.body.Write(p)
 }
 
-func (s *sseSink) FlushError() error { return s.flushErr }
+func (s *sseSink) FlushError() error {
+	s.flushes++
+	if s.flushes <= s.okFlushes {
+		return nil
+	}
+	return s.flushErr
+}
 
 func (s *sseSink) text() string {
 	s.mu.Lock()
@@ -63,7 +71,7 @@ func TestSSEFlushFailureThroughStatusRecorderDoesNotAdvanceWatermark(t *testing.
 		Actor: docker.Actor{ID: "web", Attributes: map[string]string{"name": "web"}},
 	})
 
-	broken := &sseSink{flushErr: errors.New("client gone")}
+	broken := &sseSink{flushErr: errors.New("client gone"), okFlushes: 3}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

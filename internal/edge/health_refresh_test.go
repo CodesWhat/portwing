@@ -28,6 +28,7 @@ import (
 type healthDaemon struct {
 	health       atomic.Value
 	failNextList atomic.Bool
+	emptyList    atomic.Bool
 	// onInspect, when set, runs after an inspect has read the health and
 	// before it answers.
 	onInspect atomic.Pointer[func()]
@@ -55,6 +56,10 @@ func newHealthDaemon(t *testing.T) (*healthDaemon, *docker.Client) {
 	mux.HandleFunc("/v1.44/containers/json", func(w http.ResponseWriter, _ *http.Request) {
 		if d.failNextList.Swap(false) {
 			http.Error(w, "inventory list failed", http.StatusInternalServerError)
+			return
+		}
+		if d.emptyList.Load() {
+			_, _ = w.Write([]byte("[]"))
 			return
 		}
 		_ = json.NewEncoder(w).Encode([]docker.ContainerJSON{{
@@ -237,40 +242,122 @@ func TestEdgeModeSendsHealthChangesBeforeThePoll(t *testing.T) {
 	}
 }
 
-func TestEdgeModeRefreshesPendingHintAfterFailedInitialSync(t *testing.T) {
+func TestEdgeReconnectRetriesFullInventoryBeforeReplay(t *testing.T) {
 	t.Parallel()
-	daemon, dockerClient := newHealthDaemon(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	sessions := make(chan *websocket.Conn, 1)
-	url := newControllerServer(t, func(ctrl *websocket.Conn) {
-		readAndAckHello(t, ctrl)
-		sendWelcomeMsg(t, ctrl, protocol.WelcomeMessage{})
-		sessions <- ctrl
-		<-ctx.Done()
-	})
-	c := newWireClient(t, syncTestConfig(url))
-	c.adapter = drydock.NewAdapter(dockerClient, "agent", drydock.AgentInfo{})
+	for _, tc := range []struct {
+		name string
+		want int
+	}{
+		{name: "unchanged", want: 1},
+		{name: "empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			daemon, dockerClient := newHealthDaemon(t)
+			daemon.emptyList.Store(tc.want == 0)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			sessions := make(chan *websocket.Conn, 1)
+			url := newControllerServer(t, func(ctrl *websocket.Conn) {
+				readAndAckHello(t, ctrl)
+				sendWelcomeMsg(t, ctrl, protocol.WelcomeMessage{})
+				sessions <- ctrl
+				<-ctx.Done()
+			})
+			c := newWireClient(t, syncTestConfig(url))
+			a := drydock.NewAdapter(dockerClient, "agent", drydock.AgentInfo{})
+			c.adapter = a
 
-	// Queue the only hint before connecting, then fail the initial list once.
-	c.healthHints.Signal()
-	daemon.failNextList.Store(true)
+			connect := func() (*websocket.Conn, <-chan error) {
+				t.Helper()
+				done := make(chan error, 1)
+				go func() {
+					_, err := c.connect(ctx)
+					done <- err
+				}()
+				select {
+				case ctrl := <-sessions:
+					return ctrl, done
+				case <-ctx.Done():
+					t.Fatal("agent did not connect")
+					return nil, nil
+				}
+			}
+			waitDisconnect := func(done <-chan error) {
+				t.Helper()
+				select {
+				case err := <-done:
+					if err == nil {
+						t.Fatal("connection ended without a read error")
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("failed connection did not unwind")
+				}
+			}
 
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, _ = c.connect(ctx)
-	}()
-	defer func() { cancel(); <-done }()
+			ctrl, done := connect()
+			expectFrame(t, ctrl, protocol.TypeDDComponentSync, "")
+			expectFrame(t, ctrl, protocol.TypeDDContainerSync, "")
+			_ = ctrl.Close()
+			waitDisconnect(done)
 
-	select {
-	case ctrl := <-sessions:
-		expectFrame(t, ctrl, protocol.TypeDDComponentSync, "")
-		expectFrame(t, ctrl, protocol.TypeDDContainerAdded, "healthy")
-	case <-done:
-		t.Fatal("connection ended before the health refresh")
-	case <-time.After(5 * time.Second):
-		t.Fatal("agent did not connect")
+			now := time.Now()
+			a.RecordDockerEvent(docker.DockerEvent{
+				Action: "die", Actor: docker.Actor{ID: "c1"},
+				Time: now.Unix(), TimeNano: now.UnixNano(),
+			})
+			c.healthHints.Signal()
+			daemon.failNextList.Store(true)
+			ctrl, done = connect()
+			if err := ctrl.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			for {
+				var env protocol.Envelope
+				if err := ctrl.ReadJSON(&env); err != nil {
+					var netErr net.Error
+					if errors.As(err, &netErr) && netErr.Timeout() {
+						t.Fatal("agent kept the session open after initial list failed")
+					}
+					break
+				}
+				switch env.Type {
+				case protocol.TypeDDContainerSync, protocol.TypeDDContainerAdded, protocol.TypeDDContainerUpdated,
+					protocol.TypeDDContainerRemoved, protocol.TypeDDContainerEvent:
+					t.Fatalf("failed session sent %s without an authoritative inventory", env.Type)
+				}
+			}
+			waitDisconnect(done)
+
+			ctrl, done = connect()
+			if err := ctrl.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{protocol.TypeDDComponentSync, protocol.TypeDDContainerSync, protocol.TypeDDContainerEvent} {
+				var env protocol.Envelope
+				for {
+					if err := ctrl.ReadJSON(&env); err != nil {
+						t.Fatalf("waiting for %s: %v", want, err)
+					}
+					if env.Type != protocol.TypeMetrics && env.Type != protocol.TypeError {
+						break
+					}
+				}
+				if env.Type != want {
+					t.Fatalf("frame = %s, want %s", env.Type, want)
+				}
+				if want == protocol.TypeDDContainerSync {
+					var msg struct {
+						Containers []json.RawMessage `json:"containers"`
+					}
+					if err := json.Unmarshal(env.Data, &msg); err != nil || msg.Containers == nil || len(msg.Containers) != tc.want {
+						t.Fatalf("full inventory = %s, want %d containers (decode: %v)", env.Data, tc.want, err)
+					}
+				}
+			}
+			cancel()
+			waitDisconnect(done)
+		})
 	}
 }
 
@@ -310,8 +397,7 @@ func TestInitialHealthSyncRefresh(t *testing.T) {
 				defer cancel()
 				finishSync := make(chan struct{})
 				a := &initialHealthSyncAdapter{
-					fakeAdapter: fakeAdapter{onConnectErr: errors.New("inventory list failed")},
-					finishSync:  finishSync,
+					finishSync: finishSync,
 				}
 				cfg := syncTestConfig("")
 				cfg.HeartbeatInterval = cfg.DDPollInterval + 1
@@ -319,7 +405,9 @@ func TestInitialHealthSyncRefresh(t *testing.T) {
 				if tc.pendingHint {
 					c.healthHints.Signal()
 				}
-				syncDone := c.startInitialInventory(ctx)
+				ready := make(chan struct{})
+				c.initialSync = ready
+				syncDone := c.startInitialInventory(ctx, ready)
 				go c.writePump(ctx)
 
 				synctest.Wait()

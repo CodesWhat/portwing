@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os/exec"
+
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +29,7 @@ func TestContainerLogsPreserveBinaryPrefix(t *testing.T) {
 				args = append(args, "--tty")
 			}
 			args = append(args, testImage, "sh", "-c", `printf '\001\000\000\000\000\000\000\005hello'`)
-			create := exec.CommandContext(ctx, "docker", args...)
+			create := fixtureCommand(ctx, testDockerSocket(), args...)
 			var diagnostics bytes.Buffer
 			create.Stderr = &diagnostics
 			out, err := create.Output()
@@ -40,12 +40,12 @@ func TestContainerLogsPreserveBinaryPrefix(t *testing.T) {
 			t.Cleanup(func() {
 				cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cleanupCancel()
-				if out, err := exec.CommandContext(cleanupCtx, "docker", "rm", "-f", id).CombinedOutput(); err != nil {
+				if out, err := fixtureCommand(cleanupCtx, testDockerSocket(), "rm", "-f", id).CombinedOutput(); err != nil {
 					t.Errorf("remove log fixture %s: %v: %s", id, err, out)
 				}
 			})
 			for _, action := range []string{"start", "wait"} {
-				out, err := exec.CommandContext(ctx, "docker", action, id).CombinedOutput()
+				out, err := fixtureCommand(ctx, testDockerSocket(), action, id).CombinedOutput()
 				if err != nil {
 					t.Fatalf("%s log fixture: %v: %s", action, err, out)
 				}

@@ -309,7 +309,7 @@ func TestEdgeInventoryStallReleasesSlotForNextInitialSync(t *testing.T) {
 	ch, _ := installUndrainedQueue(c, sendQueueSize)
 	nextCtx, cancelNext := context.WithTimeout(t.Context(), readTimeout)
 	defer cancelNext()
-	syncDone := c.startInitialInventory(nextCtx)
+	syncDone := c.startInitialInventory(nextCtx, make(chan struct{}))
 	select {
 	case <-syncDone:
 	case <-nextCtx.Done():

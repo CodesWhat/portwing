@@ -381,12 +381,7 @@ assert_rejected \
 	"the suite step must be pointed at the resolved daemon socket" \
 	"contract must reject a suite step with no PORTWING_TEST_DOCKER_SOCKET"
 
-# DOCKER_HOST dropped from the suite step only. The pre-pull step keeps its
-# own, so a file-wide grep still finds the string. This is the case that makes
-# the step scoping load-bearing rather than cosmetic, and it is the exact
-# regression that would send startAlpineContainer's bare `docker run` to the
-# runner's default context while the rest of the suite talks to the pinned
-# daemon.
+# Removing DOCKER_HOST from the suite must fail even when pre-pull still sets it.
 reset_all
 sed -i.bak '/PORTWING_TEST_DOCKER_SOCKET/{n;d;}' "${fixture}"
 assert_rejected \

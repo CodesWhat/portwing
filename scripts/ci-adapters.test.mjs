@@ -114,16 +114,16 @@ test("Go test adapter defaults to the documented coverage floor", (t) => {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
   const env = { COVERAGE_MIN: "", GO_LIST_FIXTURE: "success", MOCK_GO_TEST_SUCCESS: "1" };
-  const atFloor = run("go-test.sh", root, bin, { ...env, MOCK_GO_COVERAGE: "97.6" });
+  const atFloor = run("go-test.sh", root, bin, { ...env, MOCK_GO_COVERAGE: "98.2" });
   assert.equal(atFloor.status, 0, atFloor.stderr);
-  assert.match(atFloor.stdout, /Total statement coverage: 97[.]6% [(]floor 97[.]6%[)]/u);
+  assert.match(atFloor.stdout, /Total statement coverage: 98[.]2% [(]floor 98[.]2%[)]/u);
 
-  const belowFloor = run("go-test.sh", root, bin, { ...env, MOCK_GO_COVERAGE: "97.5" });
+  const belowFloor = run("go-test.sh", root, bin, { ...env, MOCK_GO_COVERAGE: "98.1" });
   assert.equal(belowFloor.status, 1, belowFloor.stderr);
-  assert.match(belowFloor.stderr, /coverage 97[.]5% is below the 97[.]6% floor/u);
+  assert.match(belowFloor.stderr, /coverage 98[.]1% is below the 98[.]2% floor/u);
   assert.match(
     fs.readFileSync(path.join(ROOT, "COVERAGE.md"), "utf8"),
-    /enforced floor defaults to 97[.]6%/u,
+    /enforced floor defaults to 98[.]2%/u,
   );
 });
 

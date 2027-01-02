@@ -55,10 +55,9 @@ go test -race -shuffle=on -covermode=atomic -coverprofile="${coverage_file}" ${p
 # only other place they run, and one broken benchmark stops its comparison.
 go test -run='^$' -bench=. -benchtime=1x ${packages[@]+"${packages[@]}"}
 
-# The 97.6% floor comes from the reported 98.61% main coverage minus one
-# point, rounded down to a tenth. The exact dev build measured 99.2% in run
-# 50938527390. Keep COVERAGE.md and ci-adapters.test.mjs in step with this value.
-COVERAGE_MIN="${COVERAGE_MIN:-97.6}"
+# Two consecutive releases measured 99.2%. Subtract one point and round
+# down to a tenth. Keep COVERAGE.md and ci-adapters.test.mjs in sync.
+COVERAGE_MIN="${COVERAGE_MIN:-98.2}"
 if [[ ! ${COVERAGE_MIN} =~ ^[0-9]+([.][0-9]+)?$ ]]; then
 	echo "COVERAGE_MIN must be a non-negative decimal percentage" >&2
 	exit 2

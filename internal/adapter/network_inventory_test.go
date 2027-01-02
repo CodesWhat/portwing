@@ -118,6 +118,7 @@ func TestRefreshReportsNetworkAttachAndDetachOnce(t *testing.T) {
 		{name: "attach again", networks: []string{"a"}, wantUpdates: 1},
 	}
 	for _, step := range steps {
+		prior := inspects.Load()
 		fixture.Set(networkSnapshot(step.networks...))
 		added, updated, removed, err := manager.Refresh(context.Background())
 		if err != nil {
@@ -126,6 +127,9 @@ func TestRefreshReportsNetworkAttachAndDetachOnce(t *testing.T) {
 		if len(added) != 0 || len(removed) != 0 || len(updated) != step.wantUpdates {
 			t.Fatalf("%s: added=%d updated=%d removed=%d, want %d updated",
 				step.name, len(added), len(updated), len(removed), step.wantUpdates)
+		}
+		if got := inspects.Load() - prior; got != int64(step.wantUpdates) {
+			t.Fatalf("%s: extra inspections = %d, want %d", step.name, got, step.wantUpdates)
 		}
 		// Repeated polls of the same state, each decoding a fresh map, must
 		// neither report nor re-inspect.
