@@ -210,11 +210,10 @@ func (s composeExecStatus) report(err error) {
 // cutAtRune returns s cut to at most limit bytes without splitting a character.
 // Bytes that aren't part of a valid one are cut at limit.
 func cutAtRune(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	// Only the last rune start before limit can begin a character that runs past it.
-	for i := limit - 1; i >= 0 && i > limit-utf8.UTFMax; i-- {
+	limit = min(len(s), limit)
+	// Scan back at most one rune's worth of bytes to find its start.
+	for offset := range min(limit, utf8.UTFMax) {
+		i := limit - 1 - offset
 		if utf8.RuneStart(s[i]) {
 			if _, size := utf8.DecodeRuneInString(s[i:]); i+size > limit {
 				return s[:i]
