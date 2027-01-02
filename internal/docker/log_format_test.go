@@ -146,6 +146,18 @@ func TestDecodeContainerLogsPreservesLargeFrames(t *testing.T) {
 	}
 }
 
+func TestDecodeContainerLogsAcceptsFrameAtByteLimit(t *testing.T) {
+	t.Parallel()
+
+	const want = "container output\n"
+	frame := dockerLogFrame(byte(ContainerLogStdout), []byte(want))
+	body := LimitContainerLogStream(bytes.NewReader(frame), int64(len(frame)))
+	got, err := DecodeContainerLogs(body)
+	if err != nil || string(got) != want {
+		t.Fatalf("decoded logs = %q, error = %v, want %q with no error", got, err, want)
+	}
+}
+
 func TestContainerLogFormatSurvivesLimits(t *testing.T) {
 	t.Parallel()
 	frame := []byte{1, 0, 0, 0, 0, 0, 0, 5, 'h', 'e', 'l', 'l', 'o'}

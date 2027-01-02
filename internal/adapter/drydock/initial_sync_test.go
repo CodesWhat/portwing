@@ -5,10 +5,13 @@ package drydock
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/codeswhat/portwing/internal/docker"
 	"github.com/codeswhat/portwing/internal/protocol"
 )
 
@@ -23,6 +26,28 @@ func (s *failedSyncSender) SendBulkTypedMessage(_ context.Context, msgType strin
 		return s.failErr
 	}
 	return s.SendTypedMessage(msgType, data)
+}
+
+func TestOnConnectStopsWhenInventoryBuildFails(t *testing.T) {
+	t.Parallel()
+
+	client, err := docker.NewClient(shortSocketPath(t), 2)
+	if err != nil {
+		t.Fatalf("new Docker client: %v", err)
+	}
+	a := NewAdapter(client, "agent", AgentInfo{})
+	a.pipe.inline = true
+	a.RecordDockerEvent(replayEvent("die", "web", time.Now().UnixNano()))
+	sender := &collectingSender{}
+
+	err = a.OnConnect(t.Context(), sender)
+	if !errors.Is(err, os.ErrNotExist) || !strings.HasPrefix(err.Error(), "building initial container sync:") {
+		t.Fatalf("OnConnect = %v, want initial inventory error wrapping missing socket", err)
+	}
+	want := []string{protocol.TypeDDComponentSync}
+	if !slices.Equal(sender.sent, want) {
+		t.Fatalf("sent frames = %v, want %v", sender.sent, want)
+	}
 }
 
 func TestOnConnectRetainsReplayAfterSyncSendFailure(t *testing.T) {
